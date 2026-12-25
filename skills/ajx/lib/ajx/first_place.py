@@ -75,6 +75,17 @@ def left_to_person(run):
             + _or_by_hand(_move(run), by_hand_way(run))) if in_project(run) and cleans_with_command(run) else ""
 
 
+def before_cleanup(run):
+    """The step that comes before the named cleanup of an attempt, which is refused until then; "" when it runs at once."""
+    stages = ("teardown", "release", "render", "archive") if run.state.get("environment") else ("teardown", "render")
+    try:
+        run.refuse_values(stages)
+        why = must_put_back(run, stages)
+    except specmod.SpecError as exc:   # refused first
+        why = str(exc)
+    return why.replace("its cleanup was not run", "its cleanup does not run now", 1)
+
+
 def cleans_with_command(run):
     """A teardown now runs a command on this machine."""
     profile = run.environment_profile
@@ -137,7 +148,7 @@ def put_back(run, stages):
         return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none.") + _or_by_hand(_move(run) + verdict, by_hand), asks, cleans
     if files:
         why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
-    return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home)}\n"
+    return (why + f"Put them back at their first place with this command, then try again:\n  {back_command(saved, home)}\n"
             + _or_by_hand("ajx works there then, and leaves that folder to you.", by_hand)), asks, cleans
 
 

@@ -194,7 +194,9 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 `[[teardown]]` starts either: a place to install in that lies there, a source outside the fixture,
 `build.ninja`, a preset. A build or a cargo target behind a link that leads out of the fixture
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
-(one warning for all of them; logs, caches and reports are left out), an
+(one warning for all of them; logs, caches and reports are left out), the same path from the home folder
+(`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
+program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that
 has the project, or another copy of it (a project of the same name), installed in editable mode and
 that a run can use (it is active, a program of it is on the `PATH`, `pip` installed there for the

@@ -3,7 +3,6 @@ package util
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -110,6 +109,7 @@ func NoteSecret(name, value string, least int) {
 }
 
 var (
+	percentPair  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	percentCode  = regexp.MustCompile(`%..`)
 	shellDoubled = regexp.MustCompile("[$\"`\\\\]")
 	shellEscaped = regexp.MustCompile(`[^A-Za-z0-9_@%+=:,./-]`)
@@ -385,7 +385,8 @@ func HideStrings(list []string) []string {
 // NoteURLSecret notes a value that a url holds: a server can print it as it came or decoded.
 func NoteURLSecret(name, value string) {
 	NoteSecret(name, value, 1)
-	if plain, err := url.PathUnescape(value); err == nil {
-		NoteSecret(name, plain, 1)
-	}
+	NoteSecret(name, percentPair.ReplaceAllStringFunc(value, func(code string) string { // a stray "%" stays, as in curl and urllib
+		plain, _ := hex.DecodeString(code[1:])
+		return string(plain)
+	}), 1)
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/royosherove/ajx/internal/spec"
@@ -84,19 +85,39 @@ func (r *Run) byHandWay() string {
 // LeftToPerson is the way on for the owed cleanup of an attempt whose folder lies in the
 // person's project, as it follows "cleanup not confirmed"; "" for every other attempt.
 func LeftToPerson(sp M, id string) string {
-	plan, err := spec.RunPlan(sp, nil)
-	if sp == nil || err != nil {
-		return ""
-	}
-	for _, it := range plan {
-		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) != id {
-			continue
-		}
-		if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.inProject() != "" && r.cleansWithCommand() {
-			return ". Its folder lies inside " + r.inProject() + ", where ajx starts no cleanup." + orByHand(r.move(), r.byHandWay())
-		}
+	plan, _ := spec.RunPlan(sp, nil)
+	if r := attemptOf(sp, plan, id); r != nil && r.inProject() != "" && r.cleansWithCommand() {
+		return ". Its folder lies inside " + r.inProject() + ", where ajx starts no cleanup." + orByHand(r.move(), r.byHandWay())
 	}
 	return ""
+}
+
+// BeforeCleanup is the step that comes before the named cleanup of an attempt, which is refused
+// until then; "" when it runs at once.
+func BeforeCleanup(sp M, id string) string {
+	plan, _ := spec.RunPlan(sp, nil)
+	r := attemptOf(sp, append(plan, Unplanned(sp, util.S(util.Get(sp, "trial", "output_dir")))...), id)
+	if r == nil {
+		return ""
+	}
+	stages := strings.Split(cleanupStages(r.State), ",")
+	why := r.mustPutBack(stages)
+	if err := r.valuesProblem(stages); err != nil { // refused first
+		why = err.Error()
+	}
+	return strings.Replace(why, "its cleanup was not run", "its cleanup does not run now", 1)
+}
+
+// attemptOf is an attempt of this plan, to look at only; nil when it is not in it or cannot be read.
+func attemptOf(sp M, plan []spec.PlanItem, id string) *Run {
+	for _, it := range plan {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == id {
+			if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil {
+				return r
+			}
+		}
+	}
+	return nil
 }
 
 // owed says what these stages (none: a plain run) would run with commands of the trial, of an
@@ -178,7 +199,7 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
-	return why + "Put them back at their first place, then repeat this command:\n  " + backCommand(saved, home) + "\n" +
+	return why + "Put them back at their first place with this command, then try again:\n  " + backCommand(saved, home) + "\n" +
 		orByHand("ajx works there then, and leaves that folder to you.", byHand), asks, cleans
 }
 
