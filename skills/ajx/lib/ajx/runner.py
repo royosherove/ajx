@@ -3344,8 +3344,7 @@ class Run(held_sign_in.Holder):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
-            if self.done("prepare") and self.status("execute") not in TERMINAL and (
-                    self.state.get("root_asked") is True or not first_place.in_project(self)):   # there no worker starts any more
+            if self.done("prepare") and self.status("execute") not in TERMINAL and not first_place.in_project(self):   # there no worker starts any more
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             if left := self._strays():

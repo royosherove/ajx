@@ -75,7 +75,7 @@ def starts_here(spec, profile):
 def root_says(spec, stops_only=False):
     """Why no new attempt may start in trial.workspace_root, or else, without stops_only, the warning about it; ""."""
     root = os.path.realpath(spec["trial"]["workspace_root"])
-    place = _for_new(spec, root)
+    place = for_new(spec, root)
     reasons = place.stops or (() if stops_only else place.warns)
     if not reasons:
         return ""
@@ -94,12 +94,12 @@ def root_says(spec, stops_only=False):
 def free_root(spec):
     """A workspace root that a run can use, about which there is nothing to say; "" when none of the usual ones is."""
     for root in ("/tmp", "/var/tmp", os.path.join(os.environ.get("HOME") or "", "ajx-workspaces")):
-        if not any(_for_new(spec, os.path.realpath(root))) and _writable(root):
+        if not any(for_new(spec, os.path.realpath(root))) and _writable(root):
             return root
     return ""
 
 
-def _for_new(spec, root):
+def for_new(spec, root):
     """What a new attempt finds: with a compose file in the starting files docker compose looks no higher. Should the worker
     remove it, no check and no cleanup starts (place_inside)."""
     place, fixture = around(spec, root), spec["task"].get("fixture_dir")
@@ -109,11 +109,12 @@ def _for_new(spec, root):
 def place_inside(spec, profile, workspace, saved, asked):
     """What of the person's is around the workspace of an attempt that was made before; nothing when no command of the cell
     starts on this machine. asked: this ajx asked for its place before it began. Of what came later only a compose file
-    counts: a stack can be lost. None does when the workspace, or what was saved of it, has its own at the top."""
+    counts: a stack can be lost. None does when the workspace, or when that is gone what was saved of it,
+    has its own at the top."""
     if not starts_here(spec, profile):
         return Place()
     place = around(spec, os.path.realpath(os.path.dirname(workspace)))
-    own = compose_in(workspace) or saved and compose_in(saved)
+    own = compose_in(workspace if os.path.exists(workspace) else saved or workspace)
     return Place([a for a in place.stops if not (asked and not a.compose or own and a.compose)], () if asked else place.warns)
 
 

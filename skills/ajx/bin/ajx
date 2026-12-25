@@ -713,7 +713,7 @@ def _doctor_scratch(spec):
                 raise
             continue   # not a place for it, or not there yet
         try:
-            if spec["preflight"] and (inside := root_inside.around(spec, os.path.realpath(tmp.name)).project):
+            if spec["preflight"] and (inside := root_inside.for_new(spec, os.path.realpath(tmp.name)).project):
                 raise ValueError(f"a [[preflight]] would start inside {inside}")
             if cell:  # the answer is about the folder: one cell is enough
                 envcheck.environment_ctx(spec, cell, specmod.auth_for(spec, cell), specmod.runner_for(spec, cell), tmp.name)

@@ -557,7 +557,7 @@ func doctorScratch(sp util.M) (string, error) {
 		if tmp, err = filepath.Abs(tmp); err != nil { // TMPDIR may be relative
 			return "", err
 		}
-		if inside := spec.Around(sp, spec.Resolve(tmp)).Project(); inside != "" && len(util.List(sp["preflight"])) > 0 {
+		if inside := spec.ForNew(sp, spec.Resolve(tmp)).Project(); inside != "" && len(util.List(sp["preflight"])) > 0 {
 			refused = spec.Errorf("a [[preflight]] would start inside %s", inside)
 		} else if refused = environmentRefuses(sp, tmp); refused == nil {
 			return tmp, nil

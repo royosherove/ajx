@@ -91,7 +91,7 @@ func RootInside(sp M, cells ...M) string {
 // rootSays is the refusal of trial.workspace_root, or else, without stopsOnly, the warning about it.
 func rootSays(sp M, stopsOnly bool) string {
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
-	place := forNew(sp, root)
+	place := ForNew(sp, root)
 	all := place.stops
 	if len(all) == 0 && !stopsOnly {
 		all = place.warns
@@ -118,16 +118,16 @@ func rootSays(sp M, stopsOnly bool) string {
 // FreeRoot is a workspace root that a run can use, about which there is nothing to say; "" when none of the usual ones is.
 func FreeRoot(sp M) string {
 	for _, root := range []string{"/tmp", "/var/tmp", filepath.Join(util.Home(), "ajx-workspaces")} {
-		if place := forNew(sp, Resolve(root)); len(place.stops)+len(place.warns) == 0 && writable(root) {
+		if place := ForNew(sp, Resolve(root)); len(place.stops)+len(place.warns) == 0 && writable(root) {
 			return root
 		}
 	}
 	return ""
 }
 
-// forNew is what a new attempt finds: with a compose file in the starting files docker compose
+// ForNew is what a new attempt finds: with a compose file in the starting files docker compose
 // looks no higher. Should the worker remove it, no check and no cleanup starts (PlaceInside).
-func forNew(sp M, root string) Place {
+func ForNew(sp M, root string) Place {
 	place := Around(sp, root)
 	if fixture := util.S(util.Get(sp, "task", "fixture_dir")); fixture != "" && len(ComposeIn(fixture)) > 0 {
 		place.stops = slices.DeleteFunc(place.stops, func(a above) bool { return a.compose })
@@ -138,13 +138,16 @@ func forNew(sp M, root string) Place {
 // PlaceInside says what of the person's is around the workspace of an attempt that was made
 // before; nothing when no command of the cell starts on this machine. asked: this ajx asked for
 // its place before it began. Of what came later only a compose file counts: a stack can be lost.
-// None does when the workspace, or what was saved of it, has its own at the top.
+// None does when the workspace, or when that is gone what was saved of it, has its own at the top.
 func PlaceInside(sp, cell M, workspace, saved string, asked bool) Place {
 	if !StartsHere(sp, cell) {
 		return Place{}
 	}
 	place := Around(sp, Resolve(filepath.Dir(workspace)))
-	own := len(ComposeIn(workspace)) > 0 || saved != "" && len(ComposeIn(saved)) > 0
+	if _, err := os.Stat(workspace); err != nil {
+		workspace = saved
+	}
+	own := workspace != "" && len(ComposeIn(workspace)) > 0
 	place.stops = slices.DeleteFunc(place.stops, func(a above) bool { return asked && !a.compose || own && a.compose })
 	if asked {
 		place.warns = nil
