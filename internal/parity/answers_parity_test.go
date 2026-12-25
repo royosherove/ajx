@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -249,8 +250,12 @@ func TestParityANamedTeardownPromisesWhatACommandDoes(t *testing.T) {
 						return strings.Count(string(data), "x")
 					}
 					runDir := dir + "own/runs/a-r1/"
-					runCLI(t, "go", dir, "run", "trial.toml", "--no-synthesis", "--keep-workspace") // Python puts such an attempt away at once
-					if c.end == "error" {                                                           // what it did cannot be recorded
+					runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--keep-workspace")
+					state := util.ReadMap(runDir + "state.json")
+					state["workspace_kept"] = false // the person wants it no longer: a plain run puts it away
+					data, _ := json.Marshal(state)
+					put(t, runDir+"state.json", string(data))
+					if c.end == "error" { // what it did cannot be recorded
 						if err := os.Mkdir(runDir+"teardown.json", 0o755); err != nil {
 							t.Fatal(err)
 						}

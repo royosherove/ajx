@@ -1629,6 +1629,8 @@ def cmd_status(args):
                 elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
                     print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
                                 f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
+                elif st.get("workspace_kept") is True:
+                    print(f"  {d.name}: the worker's files stay in {files}, as asked with --keep-workspace")
                 elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
                     needs = needs if isinstance(needs, list) else ["teardown"]
                     print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
