@@ -326,6 +326,41 @@ def _without_here_documents(text):
     return "\n".join(out)
 
 
+_INTERPRETER = re.compile(r"python[\d.]*|node|nodejs|bun|perl|ruby|php", re.A)
+_ONE_WORD = re.compile(r"(?: -\S+)*(?: [^-\s]\S*)?(?: -\S+)*", re.A)
+
+
+def code_reader(words, placeholder, stdin=False):
+    """The program that reads the text of this placeholder as code, or "". It does where the word with the placeholder
+    is the code of a shell or an interpreter (`bash -lc "agent {prompt}"`), not where it is an argument behind the code.
+    stdin: the text also comes on standard input, and a bare `bash` runs that.
+    shortcut: a line inside another word (`env -S`, a script that evals its own arguments) is not looked into."""
+    words = [*map(str, words), *(["{prompt_file}"] if stdin else [])]
+    for i, word in enumerate(words):
+        for k in range(i if placeholder in word or word == "{prompt_file}" else 0):
+            name, tail = _name(words[k].removeprefix("--entrypoint=")), words[k + 1:i]
+            shell = name in SHELLS or _INTERPRETER.fullmatch(name)
+            if placeholder not in word:   # `bash {prompt_file}`: the file itself is what the shell runs
+                found = shell and name not in USER_SHELLS and _starts_shell(words[:i], k, True)
+            elif name in SSH:   # all its words are one line for a shell; /etc/ssh is a folder
+                found = (words[k] == name or words[k].endswith("bin/" + name)) and not re.search("[:=]", words[k]) and _runs(words, k)
+            else:   # the word can start with its option: `--command=agent {prompt}`
+                option = r"-\w*[eEr]|--eval" if name[:2] in ("no", "bu", "pe", "ru", "ph") and name != "runuser" else r"--command|-Command"
+                tail = ["-c" if re.fullmatch(option, w, re.A) else w for w in (*tail, *re.findall(r"^-[-\w]+", word, re.A))]
+                entry = words[k].startswith("--entrypoint=") or words[k - 1:k] == ["--entrypoint"]
+                if option != "--command|-Command" and (entry or k and words[k - 1][:1] == "-") and re.match(r"[A-Za-z_]\w*=", word, re.A):
+                    continue   # `docker run -u node -e TASK={prompt}`: a variable
+                if entry or name == "su":   # words of its own can stand before -c; behind the code are arguments
+                    first = next((j for j, w in enumerate(tail) if _CLUSTER_C.fullmatch(w)), None)
+                    found = shell and first is not None and all(w.startswith("-") for w in tail[first:])
+                else:
+                    found = shell and _awaits(name, tail) and (
+                        name not in ("runuser", "script") or _ONE_WORD.fullmatch(_text(tail)))   # a program behind these runs as it is
+            if found:
+                return name
+    return ""
+
+
 def _is_shell(word):
     return _name(word) in SHELLS and "=" not in word
 
