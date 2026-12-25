@@ -5,17 +5,17 @@ import os
 import socket
 from pathlib import Path
 
-from . import abandoned, first_place, inputfiles, older, render, runner, spec as specmod, util
+from . import abandoned, first_place, inputfiles, left_worker, older, render, runner, spec as specmod, util
 
 
-def cleanup_owed(out, state):
+def cleanup_owed(run_dir, state):
     """What a run that did not get to its end may have left: the trial has [[teardown]] commands with no recorded end,
-    or the attempt has a container. "" when neither. A pause (--stages prepare,execute) is no such run."""
+    or the attempt has a container, or that of an agent is still on record. "" when none. A pause (--stages prepare,execute) is no such run."""
     status = {name: (mark or {}).get("status") for name, mark in (state.get("stages") or {}).items()}
     # `wanted`: what the last run of this attempt set out to do; an older ajx did not say
     due = ("teardown", "release") if _in_trouble(state) else state.get("wanted") or ()
     try:
-        commands = (util.read_json(Path(out) / "matrix-plan.json", {}).get("task_inputs") or {}).get("teardown")
+        commands = (util.read_json(Path(run_dir).parent.parent / "matrix-plan.json", {}).get("task_inputs") or {}).get("teardown")
     except (OSError, ValueError, AttributeError):
         commands = None
     owed, teardown = [], status.get("teardown")
@@ -24,6 +24,8 @@ def cleanup_owed(out, state):
         owed.append("no finished teardown is on record")
     if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
+    if box := left_worker.container_left(run_dir):
+        owed.append(box[1])
     return ", and ".join(owed)
 
 
@@ -46,7 +48,18 @@ def cleanup_left(run_dir, state):
         return reason
     if older.setup_began(state, inputfiles._dict(older.read(out / "matrix-plan.json").get("task_inputs")), run_dir):
         state["setup_started"] = True
-    return "; ".join(filter(None, (cleanup_owed(out, state), abandoned.short(left) if abandoned.may_run(left) else "")))
+    return "; ".join(filter(None, (cleanup_owed(run_dir, state), abandoned.short(left) if abandoned.may_run(left) else "")))
+
+
+def container_left(run_dir, state):
+    """The words of left_worker.container_left, or of an environment's container that is not confirmed removed, once no ajx is at
+    work on the attempt; "" for nothing, for a copy, and for a container that is kept on purpose."""
+    kept = (state.get("environment_cleanup") or {}).get("status") == "deferred_teardown"
+    box = "" if kept else render.left_container(state, run_dir.name)
+    if not box and not (run_dir / "runner.container.json").is_file() or runner.copied_attempt(run_dir, state) \
+            or not abandoned.look(run_dir, state) and not _left_alone(run_dir.parent.parent, run_dir, state):
+        return ""
+    return (left_worker.container_left(run_dir) or ("", box))[1]
 
 
 def _left_alone(out, run_dir, state):

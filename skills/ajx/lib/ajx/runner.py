@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, image_user, inputfiles, older, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2245,6 +2245,7 @@ class Run(held_sign_in.Holder):
                 os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
+            self.state["link_copies"] = outside_links.link_copies(self.spec)
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2471,6 +2472,7 @@ class Run(held_sign_in.Holder):
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
+        self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -2595,6 +2597,11 @@ class Run(held_sign_in.Holder):
         if refusal:
             raise RuntimeError(refusal)
         leads_back = waysback.leads_back(self.spec, ctx["workspace"], "check")
+        if self.state.get("link_copies") and self.state.get("link_copies_before") is not None and self.state.get("link_copies_note") is None and os.path.exists(ctx["workspace"]):
+            # Once, before the first check: a check can change files, and the reports leave some out.
+            began = util.parse_ts(self.state["execute"]["started_at"]).timestamp() if (self.state.get("execute") or {}).get("started_at") else 0
+            self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"], began))
+            self.save()
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2629,7 +2636,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = self._judge(check, res, before, ctx)
+                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -3061,6 +3068,11 @@ class Run(held_sign_in.Holder):
                     self._worker_unconfirmed(str(exc))
                 if recovery:
                     self._stop_environment_worker(ex)
+                if (self.run_dir / "runner.container.json").exists():
+                    try:   # its docker client ended; the worker in the container has when docker says so
+                        self._stop_runner_worker()
+                    except RuntimeError as exc:
+                        self._worker_unconfirmed(str(exc))
                 if proven:
                     self.state.setdefault("worker_left_running", False)
                 self._worker_stopped(proven, util.ENDED if proven else
@@ -4216,7 +4228,7 @@ class Run(held_sign_in.Holder):
             # up for the checks, as in one run; teardown ends it. (Not when teardown was cut: a rerun does not
             # repeat that one.)
             pass
-        elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
+        elif self.status("execute") in TERMINAL and (not util.worker_settled(self.state) or (self.run_dir / "runner.container.json").exists()):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
             self._end_recorded_container()
 
@@ -4454,7 +4466,8 @@ class Run(held_sign_in.Holder):
                         try:
                             self._end_worker()
                         except ProcessRecoveryError as problem:
-                            unstopped = problem
+                            if not getattr(self.runner, "_unstopped", None):   # else each later stage asks docker again, or refuses
+                                unstopped = problem
                     raise
                 if stage == "verify" and self.state.pop("no_verdict", None):  # so say the digest and the pages
                     for late in ("normalize", "measure", "render"):
@@ -4624,7 +4637,7 @@ class Run(held_sign_in.Holder):
         """No cleanup of this attempt is open. A plain run still tries the [[teardown]] of an environment that could not be
         prepared."""
         untried = self.environment_profile and self.status("prepare") == "error" and not self.status("teardown") and self.spec["teardown"]
-        return (not untried and not leftover.cleanup_owed(self.out_dir, self.state)
+        return (not untried and not leftover.cleanup_owed(self.run_dir, self.state)
                 and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
                 and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
 
@@ -5051,7 +5064,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")

@@ -388,7 +388,11 @@ func readRun(d string) (runRow, []string, error) {
 		}
 	}
 	elsewhere := false // what its records name belongs to the folder it was copied from
-	if owed := runner.CleanupOwed(out, state); owed != "" && stopped {
+	owed := ""
+	if stopped { // else nothing is owed yet, and docker is not asked
+		owed = runner.CleanupOwed(d, state)
+	}
+	if owed != "" {
 		row.owed = copied == ""
 		how := ""
 		if held := runner.HeldNote(d); row.left == nil && held != "" {
@@ -801,7 +805,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 		confirmed := row.teardown == "ok" && row.stages["teardown"] == "done" &&
 			row.stages["execute"] != "running" &&
 			(row.stages["execute"] != "interrupted" || util.WorkerSettled(row.state))
-		if util.WorkerMayRun(row.state) {
+		if util.WorkerMayRun(row.state) || row.owed {
 			confirmed = false
 		}
 		if util.Truthy(row.state["environment"]) && util.Get(row.state, "environment_cleanup", "confirmed") != true {
