@@ -42,7 +42,7 @@ def warnings(spec, cell, fixed):
     if volumes := fixed()[1]:
         out.append(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
                    f'attempt another one, and keep yours: write name: "${{AJX_RUN_TOKEN:+${{COMPOSE_PROJECT_NAME}}_}}{volumes[0]}"{volumes[1]}. '
-                   "The same for each such volume. If a variable in the name gets another value than yours in [env], all is well")
+                   "The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well")
     if NAME in env or not fixture:
         return out
     folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []
@@ -62,8 +62,9 @@ _FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}
 _TOP_NAME, _TOP_INCLUDE = (re.compile(rf"""^["']?{key}["']?[ \t]*:""", re.M) for key in ("name", "include"))
 _TOP_SERVICES = re.compile(r"""^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])""", re.M)   # a list of services is of another tool
 _TOP_VOLUMES = re.compile(r"""^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*""", re.M)
-_OWN_VOLUME = re.compile(r"""(?:^|[\s{,"'])(?:external["']?[ \t]*:(?:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|[ \t\r]*(?:\n|\{[ \t]*name["']?[ \t]*:[^\n}]*))|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)""", re.A)
+_OWN_VOLUME = re.compile(r"""(?:^|[\s{,"'])(?:external["']?[ \t]*:(?:[ \t]*["']?(?:[Tt]rue\b|TRUE\b|yes\b|on\b|\$\{OWN_VOLUME)|[ \t\r]*(?:\n|\{[ \t]*name["']?[ \t]*:[^\n}]*))|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)""", re.A)
 _END_COMMENT = re.compile(r"[ \t]#[^\n]*")
+_IS_EXTERNAL = re.compile(r"""\bexternal["']?[ \t]*:""", re.A)
 _HAS_LABELS = re.compile(r"""(?:labels|driver_opts)["']?[ \t]*:""")
 _PLAIN_NAME = re.compile(r"""name["']?[ \t]*:[ \t]*["']?([\w.-]+)["']?[ \t\r]*$""", re.A | re.M)
 _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A)
@@ -93,13 +94,14 @@ def fixed_names(spec):
                             or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
                         found.append(rel + entry.name)
                     block = ("compose" in entry.name or _TOP_SERVICES.search(text)) and _TOP_VOLUMES.search(text)
-                    if own := [own for own in _OWN_VOLUME.findall(_END_COMMENT.sub("", block[0])) if NAME not in own] if block else []:
+                    block = _END_COMMENT.sub("", block[0]) if block else ""   # the half of the cure without a name is none
+                    if own := [own for own in _OWN_VOLUME.findall(block) if NAME not in own and not ("OWN_VOLUME" in own and NAME in block)]:
                         if not volumes:
-                            name = _PLAIN_NAME.search("\n".join(own)) if not _HAS_LABELS.search(block[0]) else None   # a name there is another one
+                            name = _PLAIN_NAME.search("\n".join(own)) if not _HAS_LABELS.search(block) else None   # a name there is another one
                             volumes.append(name[1] if name else "<its name, or its key if it has none>")
                             volumes.append("")
-                        if "external" in "".join(own):   # it stays that for the person: their `down -v` spares it
-                            volumes[1] = '. In place of external: true write external: ${OWN_VOLUME:-true}, and set OWN_VOLUME = "false" in [env]'
+                        if _IS_EXTERNAL.search("".join(own)):   # it stays that for the person: their `down -v` spares it
+                            volumes[1] = '. In place of its external: write external: "${OWN_VOLUME:-true}", and set OWN_VOLUME = "false" under [env] of trial.toml, not in .env'
                         volumes.append(rel + entry.name)
     if fixture:
         look(os.path.realpath(fixture), "", 0)

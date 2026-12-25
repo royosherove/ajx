@@ -416,9 +416,10 @@ removes what is left. A volume with a `name:` of its own in the compose file sta
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put
   `${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}` in front of its name, as in `name: "${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}shop_pgdata"`.
-  Only AJX sets `AJX_RUN_TOKEN`: your own stack keeps `shop_pgdata`, and each attempt gets another volume. A volume with
-  `external: true` stays external for you, so that your own `down -v` spares it as before: write `external: ${OWN_VOLUME:-true}` in place of
-  `external: true`, and set `OWN_VOLUME = "false"` in `[env]` of the trial. Without that line in `[env]` compose finds no such volume for an attempt
+  Only AJX sets `AJX_RUN_TOKEN`: your own stack keeps `shop_pgdata`, and each attempt gets another, empty volume. A volume with
+  `external: true` stays external for you, so that your own `down -v` spares it as before: write `external: "${OWN_VOLUME:-true}"` in place of
+  `external: true`, and set `OWN_VOLUME = "false"` under `[env]` of `trial.toml`. Not in your `.env`: compose reads that for your own stack too, and
+  your `down -v` could then delete the volume. A volume without a `name:` has its key as name: write that. When the line in `[env]` is missing, compose finds no such volume for an attempt
   and stops; yours is not touched. `sudo` without `-E` drops these variables: the attempt then works on your volume.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
