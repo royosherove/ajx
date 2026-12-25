@@ -255,10 +255,10 @@
   },
   {
    "name": "a git command is at work in the project",
-   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && git init -q -b main && git add . && git commit -qm i && touch .git/index.lock .git/HEAD.lock yarn.lock",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && git init -q -b main && git add . && git commit -qm i && touch .git/index.lock .git/HEAD.lock .git/objects/maintenance.lock yarn.lock",
    "setup": "true",
    "worker": "git add a && git commit -q --allow-empty -m w",
-   "check": "test -e yarn.lock && test \"$(git log -1 --format=%s)\" = w",
+   "check": "test -e yarn.lock && test ! -e .git/objects/maintenance.lock && test \"$(git log -1 --format=%s)\" = w",
    "warn": "",
    "note": "",
    "outcomes": [

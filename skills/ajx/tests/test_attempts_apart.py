@@ -221,7 +221,7 @@ class SafeGit(Folder):
         (self.tmp / "a.nb").write_text("one\n")
         git(base, "init", "-q")
         git(base, "add", "a.nb")
-        self.assertEqual(git(base, "-c", "user.email=a@example.com", "commit", "-qm", "x")[1], 0)
+        self.assertEqual(git(base, "-c", "user.email=a@example.com", "-c", "maintenance.auto=false", "commit", "-qm", "x")[1], 0)
         for key, value in (("filter.f.clean", program), ("filter.f.required", "true"), ("filter..clean", program), ("gpg.program", program), ("diff.d.textconv", program),
                            ("diff.external", program), ("diff.external.command", program), ("core.fsmonitor", program)):
             git(base, "config", key, str(value))

@@ -31,6 +31,7 @@ def synthetic_repository(directory, *, hooks=False):
     git("config", "user.name", "Synthetic Test")
     git("config", "user.email", "test@example.com")
     git("config", "ajx.gitleaksPath", SCANNER)
+    git("config", "maintenance.auto", "false")  # in the background it would write while the folder is removed
     shutil.copy(ROOT / ".gitleaks.toml", root / ".gitleaks.toml")
     (root / "notes.txt").write_text("Safe fixture.\n")
     git("add", ".")

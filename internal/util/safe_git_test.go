@@ -34,7 +34,7 @@ func TestSafeGitEnvStartsNothing(t *testing.T) {
 	}
 	run(base, "init", "-q")
 	run(base, "add", "a.nb")
-	if out, code := run(base, "-c", "user.email=a@example.com", "commit", "-qm", "x"); code != 0 {
+	if out, code := run(base, "-c", "user.email=a@example.com", "-c", "maintenance.auto=false", "commit", "-qm", "x"); code != 0 {
 		t.Fatal(out)
 	}
 	for _, s := range [][2]string{{"filter.f.clean", program}, {"filter.f.required", "true"}, {"filter..clean", program}, {"gpg.program", program}, {"diff.d.textconv", program},
