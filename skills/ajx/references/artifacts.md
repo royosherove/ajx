@@ -401,8 +401,10 @@ the attempt's first workspace folder: the name that compose takes there when not
 - A command can still drop the name: `sudo docker compose` (write `sudo -E`), `-p`, and a script or Makefile that sets its
   own. Where no name is fixed, compose then takes that of the workspace folder, and nothing of yours is in reach. Where one is
   fixed, `down -v` deletes the data of your own stack of that name. So `ajx validate`, `ajx doctor` and `ajx run` say before a
-  start where a name is fixed: a `name:` or `COMPOSE_PROJECT_NAME` in a compose file, `.env`, script or Makefile, a compose
-  file in a subfolder, or `-p`. They look three folders down, not in source code. A `container_name:` and a volume with a fixed `name:` are not changed either.
+  start where a name is fixed: a `name:` in a compose file, a value of `COMPOSE_PROJECT_NAME` in a file of settings, script or
+  Makefile, `-p`, and a compose file in a subfolder, which has the name of its folder. They look three folders down, in files up
+  to 256 KB, not in source code. A path in a command to a compose project outside the starting files is not looked at.
+  A `container_name:` and a volume with a fixed `name:` are not changed either.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.

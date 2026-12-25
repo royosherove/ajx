@@ -118,12 +118,16 @@ func warnings(text string) string {
 
 // TestParityFixedComposeName: a name that is fixed in the starting files or in a command is told, however a command would drop ajx's.
 func TestParityFixedComposeName(t *testing.T) {
-	const web, env = "services: {}\n", "COMPOSE_PROJECT_NAME=shop\n"
+	const web, env = "services: {web: {image: x}}\n", "COMPOSE_PROJECT_NAME=shop\n"
 	for _, c := range []struct{ file, text, teardown, more, told string }{
 		{"compose.yml", "name: shop\n" + web, "make down", "", "compose.yml"}, {"stack.yaml", web + "\"name\": shop\n", "true", "", "stack.yaml"},
 		{".env", env, "true", "", ".env"}, {"docker/.env.local", "export " + env, "true", "", "docker/.env.local"}, {"a/b/c/down.sh", env, "true", "", "a/b/c/down.sh"},
 		{"Makefile", "P ?= shop\ndown:\n\tdocker compose -f x.yml -p $(P) down\n", "make down", "", "Makefile"}, {"down", "docker compose -p ${COMPOSE_PROJECT_NAME:-shop} down\n", "true", "", "down"},
-		{"docker/compose.yml", web, "true", "", "docker/compose.yml"}, {"x", "", "docker compose --project-name shop down", "", "a command of the trial"},
+		{"docker/compose.yml", web, "true", "", "docker/compose.yml"}, {"x", "\n", "docker compose --project-name shop down", "", "a command of the trial"},
+		{"docker/compose.dev.yml", web, "true", "", "docker/compose.dev.yml"}, {"package.json", "{\"scripts\": {\"down\": \"docker compose -f a.yml --profile x -p shop down\"}}\n", "true", "", "package.json"},
+		{"Makefile", "C = docker-compose\nDOCKER_COMPOSE = docker compose\ndown:\n\t$(DOCKER_COMPOSE) $(FLAGS) \\\n\t  -p shop down\n", "true", "", "Makefile"},
+		{"run.sh", "docker compose \\\n" + strings.Repeat("  --verbose \\\n", 4000) + " up\ndocker compose " + strings.Repeat("--file c.yml ", 4000) + "up\n", "true", "", ""}, // no hang
+		{"azure.yaml", "name: shop\nservices:\n  web:\n    project: ./web\n", "sudo --preserve-env=COMPOSE_PROJECT_NAME docker compose down; unset COMPOSE_PROJECT_NAME", "", ""},
 		{"compose.yml", web, "sudo docker compose down -v", "", ""}, {".env", "# " + env + "PORT=1\n", "docker compose down", "", ""}, {"a/b/c/d/.env", env, "true", "", ""},
 		{"ci.yml", "name: shop\njobs: {}\n", "docker compose exec web mkdir -p /x; docker compose run -p 80:80 web", "", ""}, {"README.md", env, "echo $COMPOSE_PROJECT_NAME", "", ""},
 		{".env", env, "true", "[env]\nCOMPOSE_PROJECT_NAME = \"\"\n", ""}, {".env", env, "true", "[env]\nCOMPOSE_PROJECT_NAME = \"mine\"\n", ".env"},
@@ -135,7 +139,7 @@ func TestParityFixedComposeName(t *testing.T) {
 			for i, which := range []string{"py", "go"} {
 				r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
 				said[i] = strings.Join(regexp.MustCompile(`cell a: the name of a docker compose project is fixed in .*`).FindAllString(r.stdout+r.stderr, -1), "\n")
-				if c.told == "" && said[i] != "" || c.told != "" && !strings.Contains(said[i], "fixed in "+c.told+". ajx") || strings.Contains(said[i], "shop") {
+				if c.told == "" && said[i] != "" || c.told != "" && !strings.Contains(said[i], "fixed in "+c.told+". Every") || strings.Contains(said[i], "shop") {
 					t.Errorf("%s %v %+v: %q\n%s", which, args, c, said[i], r.stderr)
 				}
 			}

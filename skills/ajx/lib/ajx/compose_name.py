@@ -19,7 +19,7 @@ def own(spec, cell, env, workspace):
         env[NAME] = os.path.basename(str(workspace)).lower()
 
 
-def warnings(spec, cell):
+def warnings(spec, cell, fixed):
     """What the person's shell and several compose folders do to the trial."""
     env, out = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), []
     shell = {name: value for name, value in os.environ.items()
@@ -33,8 +33,8 @@ def warnings(spec, cell):
         out.append("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
                    "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
     fixture = spec["task"].get("fixture_dir")
-    if env.get(NAME) != "" and (fixes := _fixed_names(spec, fixture)):   # "": the person chose what is fixed
-        out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. ajx gives every command another name, but a command that drops "
+    if env.get(NAME) != "" and (fixes := fixed()):   # "": the person chose what is fixed
+        out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets another name, but a command that drops "
                    "that (sudo without -E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its "
                    "data. Write sudo -E, and set no name in the script. If no command does that, all is well")
     if NAME in env or not fixture:
@@ -50,15 +50,18 @@ def warnings(spec, cell):
     return out
 
 
-_SETTING_FILE = re.compile(r"^[^.]+\Z|\.env|\.(?:ya?ml|(?:ba|z|fi)?sh|mk|just|json|toml)\Z", re.A)
+_SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)\Z", re.A | re.I)
 _HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
-_FIXES = re.compile(r"""^["']?name["']?[ \t]*:(?s:.*)^["']?(?:services|include)["']?[ \t]*:|^["']?(?:services|include)["']?[ \t]*:(?s:.*)^["']?name["']?[ \t]*:|(?:^|[^\w$#{])COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME:?[-=]|\bcompose(?:[\s\\]+--?[a-z-]+(?:[=\s]\s*[^\s-]\S*)?)*?[\s\\]+(?:-p|--project-name)[\s=]""", re.A | re.M)
+_FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^- \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)
+_TOP_NAME, _TOP_INCLUDE, _TOP_SERVICES = (re.compile(rf"""^["']?{key}["']?[ \t]*:""", re.M) for key in ("name", "include", "services"))
+_OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A)
 
 
-def _fixed_names(spec, fixture):
+def fixed_names(spec):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
     spellings. shortcut: three folders down, no source code."""
+    fixture = spec["task"].get("fixture_dir")
     found, leave_out = [], specmod.fixture_leaves_out(spec) if fixture else None
 
     def look(folder, rel, depth):
@@ -67,13 +70,15 @@ def _fixed_names(spec, fixture):
         except OSError:
             return
         for entry in entries:
-            if entry.is_dir(follow_symlinks=False):
+            if entry.is_dir():   # also through a link, as the copy
                 if depth < 3 and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
                     look(entry.path, f"{rel}{entry.name}/", depth + 1)
             elif _SETTING_FILE.search(entry.name):
                 with contextlib.suppress(OSError):
-                    if entry.stat().st_size <= 1 << 16 and (_FIXES.search(_HASH_LINE.sub("", small_text(entry.path)))
-                                                            or rel and entry.path in root_inside.compose_in(folder)):
+                    text = _HASH_LINE.sub("", small_text(entry.path)) if entry.stat().st_size <= 1 << 18 else ""
+                    services = _TOP_SERVICES.search(text) and _OF_SERVICE.search(text)
+                    if text and (_FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder))
+                                 or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text))):
                         found.append(rel + entry.name)
     if fixture:
         look(os.path.realpath(fixture), "", 0)

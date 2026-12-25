@@ -263,6 +263,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	var order []string
 	cells := map[string][]string{}
 	beside := sync.OnceValue(func() string { return rootSays(sp, false) })
+	fixed := sync.OnceValue(func() []string { return fixedNames(sp) })
 	for _, c := range util.Maps(sp["cells"]) {
 		prefix, err := wrapperPrefix(sp, c)
 		if err != nil || !planned[util.Str(c["id"])] {
@@ -270,7 +271,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		}
 		texts := []string{openWorkspace(sp, c)}
 		if StartsHere(sp, c) {
-			texts = append(append(texts, beside()), composeWarnings(sp, c)...)
+			texts = append(append(texts, beside()), composeWarnings(sp, c, fixed)...)
 		}
 		if EnvironmentFor(sp, c) == nil {
 			texts = append(texts, deeperWorkspace(sp))
