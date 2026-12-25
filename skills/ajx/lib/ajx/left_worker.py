@@ -211,7 +211,7 @@ def container_left(run_dir):
         took, answered = time.monotonic() - began, said or "no such container" in problem.lower()
         if answered:
             _SAID[cid] = (began + 10 * took, said, problem)
-        _SPENT[docker] = _SPENT.get(docker, 0) + took
+        _SPENT[docker] = _SPENT.get(docker, 0) + (took if took > 1 else 0)   # quick answers add up on a page that stays open
         if not answered or _SPENT[docker] > 5:   # the other attempts do not wait for it as long again, each
             _SPENT[docker] = 0
             _SAID[docker] = (began + 6 * took, "", "")

@@ -255,7 +255,9 @@ func containerLeft(runDir string) (state, words string) {
 		}
 		spent, _ := dockersSpent.Load(docker)
 		all, _ := spent.(time.Duration)
-		all += took
+		if took > time.Second { // quick answers add up on a page that stays open
+			all += took
+		}
 		if a.until.IsZero() || all > 5*time.Second { // the other attempts do not wait for it as long again, each
 			all = 0
 			dockersSaid.Store(docker, dockerSaid{until: began.Add(6 * took)})
