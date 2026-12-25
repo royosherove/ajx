@@ -18,6 +18,7 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_t
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
+from .own_address import callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
                     own_codex_home)
 
@@ -53,6 +54,7 @@ class Codex(Harness):
         return codex_account(ctx)
 
     def _common(self, ctx):
+        key_stays(ctx, self)
         cell, args = ctx["cell"], []
         if cell.get("model"):
             args += ["--model", cell["model"]]
@@ -85,10 +87,7 @@ class Codex(Harness):
         sid = self.stage_state(ctx, "execute").get("session_id")
         if not sid:
             return None
-        from .generic import DockerRunner
-        apart = ctx.get("environment_profile") or isinstance(ctx.get("runner"), DockerRunner)   # the caller's own does not get there
-        drop = ("CODEX_API_KEY",) if apart else tuple(ctx.get("unset_env") or ())
-        if why := key_without_provider(ctx["cell"], ctx.get("auth"), ctx["env"], drop):
+        if why := key_without_provider(ctx["cell"], ctx.get("auth"), ctx["env"], callers_drop(ctx)):
             raise RuntimeError(why)   # an attempt from before ajx refused the trial
         # --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
         # So do --profile, --oss and --local-provider, which an auth profile's args can hold.

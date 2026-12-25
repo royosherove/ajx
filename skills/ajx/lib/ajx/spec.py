@@ -775,18 +775,45 @@ def missing_keys(spec, cell, stages=None):
     return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
 
 
-def _codex_key_problems(spec, cell):
+def _key_problems(spec, cell):
+    """(why a key of the worker or of the reporter would go to an address that is not its own, the settings files that
+    ajx cannot read)"""
     from .builtin.codex import Codex, key_without_provider
-    if not isinstance(harness_for(spec, cell["harness"]), Codex):
-        return []
-    try:
-        auth = auth_for(spec, cell)
-        env = worker_env(spec, cell, auth)
-    except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
-        return []
-    apart = environment_for(spec, cell) or runner_type(spec, cell) == "docker"   # the caller's own does not get there
-    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if apart else auth.unset())
-    return [why] if why else []
+    from .builtin.own_address import NO_CALLERS_KEY, key_elsewhere
+    reporter = {**(spec.get("reporter") or {}), "id": "reporter", "config": "clean"}   # reporter._reporter_ctx
+    out, unread = [], []
+    for who, item in (("", cell), ("reporter: ", reporter)):
+        try:
+            harness, auth = harness_for(spec, item["harness"]), auth_for(spec, item)
+            env, drop = auth_env(auth) if who else worker_env(spec, cell, auth), auth.unset()
+        except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
+            continue
+        if not who:
+            if environment_for(spec, cell) or runner_type(spec, cell) == "docker":   # the caller's own does not get there
+                drop = NO_CALLERS_KEY
+            if isinstance(harness, Codex) and (why := key_without_provider(cell, auth, env, drop)):
+                out.append(why)
+        why, file = key_elsewhere(item, harness, auth, env, drop)
+        why = reporter_key_problem(spec, item, auth) if who else why
+        out += [who + why] if why else []
+        unread += [file] if file else []
+    return out, unread
+
+
+def reporter_key_problem(spec, reporter, auth):
+    """Why no report call may start with this trial, also for a run whose worker is done; "" for none."""
+    from .builtin.claude_code import ClaudeCode
+    from .builtin.own_address import key_elsewhere, workers_key_elsewhere
+    harness = harness_for(spec, reporter["harness"])
+    why = key_elsewhere(reporter, harness, auth, auth_env(auth), auth.unset())[0]
+    for cell in spec["cells"] if isinstance(harness, ClaudeCode) and not why else ():
+        try:
+            if isinstance(harness_for(spec, cell["harness"]), ClaudeCode):
+                own = auth_for(spec, cell)
+                why = why or workers_key_elsewhere(reporter, auth, auth_env(auth), worker_env(spec, cell, own), own.unset())
+        except Exception:  # noqa: BLE001 - as above
+            continue
+    return why
 
 
 def setting_problems(spec, cell):
@@ -801,7 +828,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + _codex_key_problems(spec, cell))
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + _key_problems(spec, cell)[0])
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
@@ -1164,7 +1191,10 @@ def account_warnings(spec, plan):
         if name not in (spec.get("adapters") or {}) and _shipped(spec, name) and harness.can_resume and harness.takes and cell["args"]:
             auth = auth_for(spec, cell)
             lost.setdefault((auth.profile, auth.plugin_name), {})[cell["id"]] = None
-    return [f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
+    unread = dict.fromkeys(file for cell, _ in plan for file in _key_problems(spec, cell)[1])
+    return [f"ajx cannot read your own settings in {file}, so it cannot tell whether they name another address for the key of this trial"
+            for file in unread] + [
+            f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
             'the work went: a model, provider or account that they choose does not hold there. Write a model as model = "..." in the cell, and options '
             f'that choose a provider or an account as args = [...] in [auth.{profile}] (type = "{kind}"): each cell and reporter with that '
             "auth gets those" for (profile, kind), ids in lost.items()]

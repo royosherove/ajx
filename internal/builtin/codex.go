@@ -70,6 +70,9 @@ func (h *Codex) CleanEnvErr(ctx *plugin.Ctx) (map[string]string, error) { return
 func (h *Codex) CleanEnv(ctx *plugin.Ctx) map[string]string { return envOr(h.cleanEnv(ctx)) }
 
 func (h *Codex) commonArgs(ctx *plugin.Ctx) ([]string, error) {
+	if err := keyStays(ctx, h); err != nil {
+		return nil, err
+	}
 	var args []string
 	if m := cellStr(ctx, "model"); m != "" {
 		args = append(args, "--model", m)
@@ -134,11 +137,7 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if !util.Truthy(sidV) {
 		return nil, nil
 	}
-	drop := ctx.UnsetEnv
-	if _, docker := ctx.Runner.(*DockerRunner); docker || ctx.EnvironmentProfile != nil { // the caller's own does not get there
-		drop = []string{codexKey}
-	}
-	if why := KeyWithoutProvider(ctx.Cell, ctx.Auth, ctx.Env, drop); why != "" { // an attempt from before ajx refused the trial
+	if why := KeyWithoutProvider(ctx.Cell, ctx.Auth, ctx.Env, callersDrop(ctx)); why != "" { // an attempt from before ajx refused the trial
 		return nil, errors.New(why)
 	}
 	sid := util.Str(sidV)
