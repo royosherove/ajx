@@ -33,6 +33,11 @@ func CleanupOwed(runDir string, state M) string {
 	if len(commands) > 0 && started && !finished && due("teardown") {
 		owed = append(owed, "no finished teardown is on record")
 	}
+	for _, s := range util.Maps(state["still_running"]) {
+		if (!finished || util.Map(state["teardown"]) == nil) && util.Int(s["pid"], 0) == 0 { // a container (noteStray), else the ended cleanup names it
+			owed = append(owed, util.S(s["name"])+" may still run")
+		}
+	}
 	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
 		owed = append(owed, "its container "+name+" may still run")
 	}

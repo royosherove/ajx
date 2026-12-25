@@ -105,6 +105,9 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 			dropped = append(dropped, "cell "+util.Str(item.Cell["id"])+": "+problem)
 		}
 	}
+	if why, _ := spec.ReporterKeyProblem(sp, nil); why != "" {
+		dropped = append(dropped, why)
+	}
 	if len(dropped) > 0 {
 		return 2, spec.Errorf("%s", strings.Join(util.Uniq(dropped), "; "))
 	}

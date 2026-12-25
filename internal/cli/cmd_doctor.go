@@ -1145,6 +1145,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		probs = append(probs, pythonPluginProblems(sp, cell)...)
 		dropped, lateMounts := spec.SettingProblems(sp, cell), spec.MissingMounts(sp, cell)
+		if why, _ := spec.ReporterKeyProblem(sp, nil); why != "" {
+			dropped = append(dropped, why)
+		}
 		if len(util.List(sp["setup"]))+len(preflight) == 0 {
 			dropped, lateMounts = append(dropped, lateMounts...), nil
 		}

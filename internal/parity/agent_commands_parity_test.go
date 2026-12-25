@@ -29,6 +29,7 @@ run = "test -f made.txt"
 
 [reporter]
 harness = %q
+auth = %q
 
 [adapters.other]
 execute = ["other", "{prompt}"]
@@ -54,6 +55,7 @@ var runFolderRe = regexp.MustCompile(`(/ws/|AJX_RUN_TOKEN=\\")[0-9a-f]+(?:/[0-9a
 
 type agentCase struct {
 	bin, base, text, cells, reporter string
+	auth                             string // of the reporter; "" for its default
 	env                              []string
 }
 
@@ -87,7 +89,7 @@ func (c *agentCase) write(t *testing.T, which string) string {
 	}
 	trial := filepath.Join(dir, "trial.toml")
 	for path, text := range map[string]string{filepath.Join(dir, "task-prompt.md"): c.text,
-		trial: fmt.Sprintf(agentTrial, filepath.Join(dir, "ws"), c.reporter, c.cells)} {
+		trial: fmt.Sprintf(agentTrial, filepath.Join(dir, "ws"), c.reporter, c.auth, c.cells)} {
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -345,6 +347,73 @@ func TestParityAccountWithoutTheCellsArgs(t *testing.T) {
 					t.Errorf("%s: %s", harness, from)
 				}
 			}
+		}
+	}
+}
+
+// TestParityReportersKeyStaysWithItsAddress: both CLIs refuse with the same words
+// when the person's own settings send the reporter's key to another address.
+func TestParityReportersKeyStaysWithItsAddress(t *testing.T) {
+	c := newAgentCase(t)
+	own := filepath.Join(c.base, "own")
+	const corp = "model_provider = \"corp\"\n[model_providers.corp]\nbase_url = \"https://gateway.example/v1\"\n"
+	const claude, codex = ".claude/settings.json", ".codex/config.toml"
+	for i, x := range []struct {
+		agent, auth, file, text, cell, says string // says "-": nothing may be said
+	}{
+		{"codex", "openai-api", codex, corp + "env_key = \"OPENAI_API_KEY\"\n", "config = \"user\"\nauth = \"inherit\"\n", "reporter: model_provider in ~/.codex/config.toml"},
+		{"codex", "openai-api", codex, corp + "env_http_headers = { api-key = \"OPENAI_API_KEY\" }\n", "auth = \"openai-api\"\n", "cell c: model_provider in ~/.codex/config.toml"},
+		{"codex", "openai-api", codex, corp + "env_key = \"SAME_KEY\"\n", "config = \"user\"\n", "reporter: model_provider in"},
+		{"codex", "openai-api", codex, corp + "env_key = \"CORP_KEY\"\n", "config = \"user\"\n", "-"},
+		{"codex", "openai-api", codex, "\ufeffopenai_base_url = \"https://gateway.example/v1\"\r\n", "config = \"user\"\n", "reporter: openai_base_url in"},
+		{"codex", "openai-api", codex, "a = = 1", "config = \"user\"\n", "ajx cannot read your own settings in ~/.codex/config.toml"},
+		{"codex", "openai-api", codex, "profile = 3\nprofiles = 1\nmodel_provider = []\n", "config = \"user\"\n", "-"},
+		{"codex", "p", codex, "", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nargs = [\"--profile\", \"corp\"]\n", "reporter: the args of auth p name a profile"},
+		{"codex", "inherit", codex, "openai_base_url = \"https://gateway.example/v1\"\n", "config = \"user\"\n", "reporter: openai_base_url in"},
+		{"claude-code", "anthropic-api", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "config = \"user\"\n", "reporter: ANTHROPIC_BASE_URL in ~/.claude/settings.json"},
+		{"claude-code", "anthropic-api", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "another"}}`, "config = \"user\"\n", "-"},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "config = \"user\"\n", "-"},
+		{"claude-code", "claude-subscription", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "config = \"user\"\n", "-"},
+		{"claude-code", "anthropic-api", claude, `{"env": 3}`, "config = \"user\"\n", "-"},
+		{"claude-code", "anthropic-api", claude, `{"env"`, "config = \"user\"\n", "ajx cannot read your own settings in ~/.claude/settings.json"},
+		{"claude-code", "p", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "made-up\n"}}`, "config = \"user\"\n[auth.p]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${SAME_KEY}\" }\n", `as a copy of [auth.p] with ANTHROPIC_BASE_URL = "..." added to its env`},
+		{"claude-code", "p", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "config = \"user\"\n[auth.p]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${OTHER_KEY}\" }\n", "-"},
+		{"codex", "p", codex, corp + "env_key = \"OPENAI_API_KEY\"\n", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${OTHER_KEY}\" }\n", "-"},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "-"},
+		{"claude-code", "anthropic-api", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "made-up"}}`, "config = \"user\"\n", "reporter: ANTHROPIC_BASE_URL in"},
+		{"claude-code", "inherit", claude, `{"env": `, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "for the worker only"},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "-"},
+		{"codex", "p", codex, corp + "env_key = \"OTHER_KEY\"\nrequires_openai_auth = true\n", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${OTHER_KEY}\" }\n", "reporter: model_provider in"},
+		{"codex", "openai-api", codex, corp + "env_key = \"CODEX_API_KEY\"\n", "auth = \"inherit\"\n", `cell c: model_provider in ~/.codex/config.toml`},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "config = \"user\"\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"inherit\"\n", "for the worker only"},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "runner = { type = \"docker\", image = \"x\" }\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\", ANTHROPIC_API_KEY = \"of-the-trial\" }\nauth = \"inherit\"\n", "-"},
+		{"claude-code", "inherit", claude, "", "runner = { type = \"docker\", image = \"x\" }\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\", ANTHROPIC_AUTH_TOKEN = \"of-the-trial\" }\nauth = \"inherit\"\n", "-"},
+		{"claude-code", "inherit", claude, "", "runner = { type = \"docker\", image = \"x\" }\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\", ANTHROPIC_API_KEY = \"made-up\" }\nauth = \"inherit\"\n", "for the worker only"},
+		{"claude-code", "anthropic-api", claude, "", "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "for the worker only"},
+	} {
+		os.RemoveAll(own)
+		if err := os.MkdirAll(filepath.Join(own, filepath.Dir(x.file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(own, x.file), []byte(x.text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c.env = []string{"HOME=" + own, "OPENAI_API_KEY=made-up", "SAME_KEY=made-up", "OTHER_KEY=k-of-mine", "CODEX_API_KEY=made-up", "ANTHROPIC_API_KEY=made-up"}
+		c.reporter, c.auth = x.agent, x.auth
+		c.cells = fmt.Sprintf("[[cells]]\nid = \"c\"\nharness = %q\n%s", x.agent, x.cell)
+		py, gov := c.both(t, fmt.Sprint(i), "validate")
+		words := func(r agentRun) string {
+			var out []string
+			for _, line := range strings.Split(r.stdout+r.stderr, "\n") {
+				if strings.Contains(line, "trial file error") || strings.Contains(line, "own settings") {
+					out = append(out, strings.ReplaceAll(line, r.dir, "<DIR>"))
+				}
+			}
+			return strings.Join(out, "\n")
+		}
+		diff(t, fmt.Sprint(i), words(py), words(gov))
+		if got := words(gov); x.says == "-" && got != "" || x.says != "-" && !strings.Contains(got, x.says) || strings.Contains(got, "gateway.example") {
+			t.Errorf("%d: %q, want %q\n%s", i, got, x.says, gov.stdout+gov.stderr)
 		}
 	}
 }
