@@ -3479,7 +3479,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started, !!r.container_left])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3925,7 +3925,7 @@
       if (["running", "stopping"].includes(s.process.state)) return "The journey is written after the transcript is read.";
       const err = r.stages.find((x) => x.status === "error");
       return err ? `Not written: the run ended after an error in ${err.name}. The Live tab shows the error.`
-        : "Not written yet, and nothing is running. Resume on the Plan tab to write it.";
+        : `Not written yet${r.container_left ? "" : ", and nothing is running"}. Resume on the Plan tab to write it.`;
     }
 
     // ---------------------------------------------------------------- evidence links

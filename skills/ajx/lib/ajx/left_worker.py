@@ -183,6 +183,7 @@ def _docker(record, *args, wait=10):
 
 
 _SAID = {}   # container, or a docker that gave no answer -> (until when that counts, what it said, the problem)
+_SPENT = {}   # docker -> how long its answers took, together
 
 
 def container_left(run_dir):
@@ -210,7 +211,9 @@ def container_left(run_dir):
         took, answered = time.monotonic() - began, said or "no such container" in problem.lower()
         if answered:
             _SAID[cid] = (began + 10 * took, said, problem)
-        if not answered or took > 1:   # the other attempts do not wait for it as long again, each
+        _SPENT[docker] = _SPENT.get(docker, 0) + took
+        if not answered or _SPENT[docker] > 5:   # the other attempts do not wait for it as long again, each
+            _SPENT[docker] = 0
             _SAID[docker] = (began + 6 * took, "", "")
     missing, end = "no such container" in problem.lower(), f"`{docker} rm -f {cid[:12]}`"
     if said == "true":

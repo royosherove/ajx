@@ -219,7 +219,8 @@ type dockerSaid struct {
 	until         time.Time
 }
 
-var dockersSaid sync.Map // container, or a docker that gave no answer -> dockerSaid
+var dockersSaid sync.Map  // container, or a docker that gave no answer -> dockerSaid
+var dockersSpent sync.Map // docker -> how long its answers took, together
 
 // containerLeft is the docker runner's container that an attempt still has on
 // record: what it does (containerUp or util.WorkerNotCertain) and the words. "":
@@ -252,9 +253,14 @@ func containerLeft(runDir string) (state, words string) {
 			a.until = began.Add(10 * took)
 			dockersSaid.Store(l.Container.ID, a)
 		}
-		if a.until.IsZero() || took > time.Second { // the other attempts do not wait for it as long again, each
+		spent, _ := dockersSpent.Load(docker)
+		all, _ := spent.(time.Duration)
+		all += took
+		if a.until.IsZero() || all > 5*time.Second { // the other attempts do not wait for it as long again, each
+			all = 0
 			dockersSaid.Store(docker, dockerSaid{until: began.Add(6 * took)})
 		}
+		dockersSpent.Store(docker, all)
 	}
 	id := l.Container.ID[:12]
 	end := "`" + docker + " rm -f " + id + "`"
