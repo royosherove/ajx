@@ -805,7 +805,7 @@ def reporter_key_problem(spec, stages=None):
     except Exception:  # noqa: BLE001 - as above
         return "", ""
     why, unread = key_elsewhere(reporter, harness, auth, env, auth.unset())
-    for cell in spec["cells"] if isinstance(harness, ClaudeCode) and not why else ():
+    for cell in (spec.get("cells") or ()) if isinstance(harness, ClaudeCode) and not why else ():
         try:
             if isinstance(harness_for(spec, cell["harness"]), ClaudeCode):
                 own = auth_for(spec, cell)
