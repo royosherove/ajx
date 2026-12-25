@@ -95,6 +95,7 @@ var (
 	topVolumes  = regexp.MustCompile(`(?m)^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*`)
 	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)`)
 	endComment  = regexp.MustCompile(`[ \t]#[^\n]*`)
+	hasLabels   = regexp.MustCompile(`(?:labels|driver_opts)["']?[ \t]*:`)
 	volumeName  = regexp.MustCompile(`(?m)name["']?[ \t]*:[ \t]*["']?([\w.-]+)["']?[ \t\r]*$`)
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
@@ -127,7 +128,10 @@ func fixedNames(sp M) (found, volumes []string) {
 					own := slices.DeleteFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return strings.Contains(own, ComposeName) })
 					if len(own) > 0 {
 						if len(volumes) == 0 {
-							name := append(volumeName.FindStringSubmatch(strings.Join(own, "\n")), "", "<its name>")
+							name := append(volumeName.FindStringSubmatch(strings.Join(own, "\n")), "", "<its name, or its key if it has none>")
+							if hasLabels.MatchString(topVolumes.FindString(text)) { // a name there is another one
+								name = name[len(name)-2:]
+							}
 							volumes = append(volumes, name[1])
 						}
 						volumes = append(volumes, rel+e.Name())

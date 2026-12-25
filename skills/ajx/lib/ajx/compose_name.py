@@ -64,6 +64,7 @@ _TOP_SERVICES = re.compile(r"""^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(
 _TOP_VOLUMES = re.compile(r"""^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*""", re.M)
 _OWN_VOLUME = re.compile(r"""(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)""", re.A)
 _END_COMMENT = re.compile(r"[ \t]#[^\n]*")
+_HAS_LABELS = re.compile(r"""(?:labels|driver_opts)["']?[ \t]*:""")
 _PLAIN_NAME = re.compile(r"""name["']?[ \t]*:[ \t]*["']?([\w.-]+)["']?[ \t\r]*$""", re.A | re.M)
 _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A)
 
@@ -94,8 +95,8 @@ def fixed_names(spec):
                     block = ("compose" in entry.name or _TOP_SERVICES.search(text)) and _TOP_VOLUMES.search(text)
                     if own := [own for own in _OWN_VOLUME.findall(_END_COMMENT.sub("", block[0])) if NAME not in own] if block else []:
                         if not volumes:
-                            name = _PLAIN_NAME.search("\n".join(own))
-                            volumes.append(name[1] if name else "<its name>")
+                            name = _PLAIN_NAME.search("\n".join(own)) if not _HAS_LABELS.search(block[0]) else None   # a name there is another one
+                            volumes.append(name[1] if name else "<its name, or its key if it has none>")
                         volumes.append(rel + entry.name)
     if fixture:
         look(os.path.realpath(fixture), "", 0)
