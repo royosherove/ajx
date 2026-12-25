@@ -5,7 +5,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import held_sign_in, inputfiles, older, render, runner, util, worker_owner
+from . import held_sign_in, inputfiles, left_worker, older, render, runner, util, worker_owner
 
 
 ELSEWHERE = "elsewhere"  # the worker of a copy belongs to the folder it was copied from
@@ -34,18 +34,20 @@ def look(run_dir, state):
     if cleanup == "ran" and (state.get("teardown") or {}).get("status") in render.TEARDOWN_PROBLEMS:  # it ended, and not well
         cleanup = "cut"
     # a call of its reporting agent is on record, and nobody saw its end
-    call = (run_dir / "runner.container.json").is_file() or any(p.name != "execute.process.json" for p in run_dir.glob("*.process.json"))
+    call = bool(left_worker.container_left(run_dir)) or any(p.name != "execute.process.json" for p in run_dir.glob("*.process.json"))
     made = state.get("environment") if isinstance(state.get("environment"), dict) else {}
     box = made.get("backend") == "container" and (state.get("environment_cleanup") or {}).get("confirmed") is not True   # not confirmed removed
     if copied:  # nobody here is to be stopped or cleaned up after
         return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "call": call, "box": box, "copied": copied}
-    worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
+    worker, left = _worker(run_dir, state, stage) if status("execute") else ("not_started", [])
     return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup, "call": call, "box": box,
             "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
-def _worker(run_dir, state):
-    if isinstance(state.get("worker_cleanup"), (dict, type(None))) and util.worker_settled(state) or older.ended(run_dir):
+def _worker(run_dir, state, stage):
+    # a container on record is the worker's, or later that of the agent that tells the journey
+    boxed = stage not in ("narrate", "extract") and (run_dir / "runner.container.json").is_file()
+    if not boxed and isinstance(state.get("worker_cleanup"), (dict, type(None))) and (util.worker_settled(state) or (state.get("worker_cleanup") or {}).get("later_stage")) or older.ended(run_dir):
         return worker_owner.HAS_ENDED, []
     record = run_dir / "execute.process.json"
     worker, left = worker_owner.recorded_worker(record), worker_owner.worker_left(record)
@@ -56,6 +58,9 @@ def _worker(run_dir, state):
         left = []  # whose they are is not proven
     if state["stages"]["execute"].get("status") != "running" and not record.is_file():
         worker = worker_owner.HAS_ENDED  # it came back, and no launch is on record
+    if worker == worker_owner.HAS_ENDED and boxed:   # what ended is only its docker client: docker is asked
+        box = left_worker.container_left(run_dir)
+        return (worker_owner.HAS_ENDED if not box else worker_owner.RUNS if box[0] else worker_owner.NOT_CERTAIN), []
     if worker == worker_owner.HAS_ENDED and contained(run_dir, state):
         return worker_owner.NOT_CERTAIN, []  # only the client on this side has ended
     return worker, left

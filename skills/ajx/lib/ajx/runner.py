@@ -3066,6 +3066,11 @@ class Run(held_sign_in.Holder):
                     self._worker_unconfirmed(str(exc))
                 if recovery:
                     self._stop_environment_worker(ex)
+                if (self.run_dir / "runner.container.json").exists():
+                    try:   # its docker client ended; the worker in the container has when docker says so
+                        self._stop_runner_worker()
+                    except RuntimeError as exc:
+                        self._worker_unconfirmed(str(exc))
                 if proven:
                     self.state.setdefault("worker_left_running", False)
                 self._worker_stopped(proven, util.ENDED if proven else
@@ -4218,7 +4223,7 @@ class Run(held_sign_in.Holder):
             # up for the checks, as in one run; teardown ends it. (Not when teardown was cut: a rerun does not
             # repeat that one.)
             pass
-        elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
+        elif self.status("execute") in TERMINAL and (not util.worker_settled(self.state) or (self.run_dir / "runner.container.json").exists()):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
             self._end_recorded_container()
 
@@ -4456,7 +4461,8 @@ class Run(held_sign_in.Holder):
                         try:
                             self._end_worker()
                         except ProcessRecoveryError as problem:
-                            unstopped = problem
+                            if not getattr(self.runner, "_unstopped", None):   # else each later stage asks docker again, or refuses
+                                unstopped = problem
                     raise
                 if stage == "verify" and self.state.pop("no_verdict", None):  # so say the digest and the pages
                     for late in ("normalize", "measure", "render"):
@@ -4626,7 +4632,7 @@ class Run(held_sign_in.Holder):
         """No cleanup of this attempt is open. A plain run still tries the [[teardown]] of an environment that could not be
         prepared."""
         untried = self.environment_profile and self.status("prepare") == "error" and not self.status("teardown") and self.spec["teardown"]
-        return (not untried and not leftover.cleanup_owed(self.out_dir, self.state)
+        return (not untried and not leftover.cleanup_owed(self.run_dir, self.state)
                 and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
                 and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
 
