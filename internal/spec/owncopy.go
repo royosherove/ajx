@@ -127,6 +127,10 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.ownList(to); err != nil {
 				return err
 			}
+		} else if c.rest && !linked && e.Name() == ".pdm-python" {
+			if err := c.pdmPython(src, dst, to); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -224,6 +228,46 @@ func rewrite(path, text string) error {
 		return err
 	}
 	return os.Chmod(path, st.Mode().Perm())
+}
+
+// pdmPython points the Python that each pdm command works with at the
+// workspace's environment: also when the file names that by the place that a
+// link leads to, or by the one where it was before somebody copied the project.
+func (c ownCopy) pdmPython(src, dst, path string) error {
+	python := filepath.Clean(strings.TrimSpace(smallText(path)))
+	if !filepath.IsAbs(python) || strings.Contains(python, "\x00") {
+		return nil
+	}
+	if rel, ok := newPathMap([]string{c.fixture, c.typed}, c.workspace, nil).below(python); ok {
+		return rewrite(path, c.workspace+rel)
+	}
+	env := filepath.Dir(filepath.Dir(python))
+	for ; ; src, dst = filepath.Dir(src), filepath.Dir(dst) {
+		if name := sameVenv(src, env); name != "" && isVenv(filepath.Join(dst, name)) {
+			return rewrite(path, filepath.Join(dst, name, "bin", filepath.Base(python)))
+		}
+		if dst == c.workspace || src == c.linked {
+			return nil
+		}
+	}
+}
+
+// sameVenv is the name in folder of the Python environment env, or of the copy
+// of env that was made with the folder by hand; "" for none.
+func sameVenv(folder, env string) string {
+	names := []string{filepath.Base(env)}
+	entries, _ := os.ReadDir(folder)
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			names = append(names, e.Name())
+		}
+	}
+	for _, name := range names {
+		if path := filepath.Join(folder, name); name != "/" && isVenv(path) && (Resolve(env) == Resolve(path) || name == names[0] && venvMadeAt(path, name) == filepath.Dir(env)) {
+			return name
+		}
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------- git
@@ -702,13 +746,16 @@ func (c ownCopy) venv(src, dst string) error {
 		if e.Name() == "activate" {
 			for _, assign := range venvAssign.FindAllStringSubmatch(text, -1) {
 				if filepath.IsAbs(assign[2]) {
-					roots = append(roots, assign[2])
+					roots = append(roots, assign[2], strings.ReplaceAll(assign[2], `'"'"'`, "'"))
 				}
 			}
 		}
 		if m := venvProgram(text); m != nil && (Resolve(m[1]) == src || filepath.Clean(m[1]) == own) {
 			roots = append(roots, m[1])
 		}
+	}
+	for _, root := range roots { // as a shell takes it between '
+		roots = append(roots, strings.ReplaceAll(root, "'", `'"'"'`))
 	}
 	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
 	for i, root := range roots {

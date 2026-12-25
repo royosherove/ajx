@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import inputfiles, known_values, plugins, runner, spec as specmod  # noqa: E402
+from ajx import auth_lines, inputfiles, known_values, plugins, runner, spec as specmod  # noqa: E402
 from ajx.builtin.generic import HttpCheck  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -76,11 +76,34 @@ class KnownValuesTest(unittest.TestCase):
                      json.dumps(VALUE), html.escape(VALUE), VALUE.encode().hex(), base64.b64encode(VALUE.encode()).decode(),
                      base64.urlsafe_b64encode(VALUE.encode()).decode(), repr(VALUE), VALUE.replace("'", "'\\''")):
             self.assertIn(known_values.hide(f"a {text} b"), ("a <redacted> b", 'a "<redacted>" b', "a '<redacted>' b"), text)
-        self.assertEqual(known_values.hide(joined), "dXNlcjp<redacted>")
+        self.assertEqual(known_values.hide(joined), "dXNlcj<redacted>")
         for name, value in (("PIN", "4711ab"), ("TINY", "c4n"), ("FLAG", "1")):
             known_values.note(name, value)
         self.assertEqual(known_values.hide('--pin 4711ab x4711ab 4711abc "pin":"4711ab" --t=c4n c4n exit=1 1'),
                          '--pin <redacted> x4711ab 4711abc "pin":"<redacted>" --t=<redacted> c4n exit=1 1')
+
+    def test_a_value_in_wrapped_columned_or_doubled_base64_and_hex_is_hidden(self):
+        table = json.loads((Path(__file__).parent / "fixtures" / "coded-secrets.json").read_text())   # known_test.go reads it too
+        known_values.note("A_KEY", table["long"])
+        known_values.note("PIN", table["short"])
+        for value in (*table["others"], "-----BEGIN PRIVATE" + " KEY-----\nmade-up-0001-of-no-use\n-----END PRIVATE" + " KEY-----\n"):
+            known_values.note("B_KEY", value)
+        for case in table["cases"]:
+            self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
+
+    def test_a_password_with_an_at_sign_is_no_host_and_the_rest_of_the_address_stays(self):
+        password, rest = "P@" + "made0004.Up-of-no-use", "db.example" + ".org/acme/list.git"
+        known_values.note("A_URL", f"db://app:{password}@{rest}")
+        encoded = lambda text: base64.b64encode(text.encode()).decode()  # noqa: E731
+        self.assertEqual(known_values.hide(encoded(f"it is {password} now")), "aXQgaXMg<redacted>gbm93")
+        self.assertEqual(known_values.hide(encoded(f"see https://{rest} now")), encoded(f"see https://{rest} now"))
+
+    def test_the_scan_for_sign_in_errors_hides_a_line_once(self):
+        known_values.note("A_KEY", "CANARY-0001")
+        scan = auth_lines.AuthScan()
+        with mock.patch.object(known_values, "hide_line", side_effect=known_values.hide_line) as hidden:
+            scan.feed(b"CANARY-0001: authentication failed\n" * 3)
+        self.assertEqual((hidden.call_count, scan.lines()), (1, ["<redacted>: authentication failed"]))
 
     def test_a_value_cut_at_the_front_does_not_come_back(self):
         long = "CANARY" + "".join(f"{i:04x}" for i in range(280))

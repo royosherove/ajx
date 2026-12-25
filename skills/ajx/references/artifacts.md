@@ -55,6 +55,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `teardown.of_earlier` | The confirmed cleanup is from before the attempt was prepared again, and says nothing about what was made since |
+| `state.json` | `preflight_made` | A `[[preflight]]` that uses `$AJX_RUN_TOKEN` was started, and no `[[setup]]`: once its cleanup is confirmed the attempt can be prepared again |
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
 | `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
