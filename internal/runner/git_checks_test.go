@@ -65,9 +65,10 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown", "archive"}, false); err != nil {
-					if !strings.Contains(err.Error(), want) {
-						t.Error(err)
+				state, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown", "archive"}, false)
+				if why := util.S(util.Get(state, "stages", "prepare", "error")); err != nil || why != "" {
+					if err != nil || !strings.Contains(why, want) {
+						t.Error(err, why)
 					}
 					continue
 				}

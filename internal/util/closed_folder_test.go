@@ -22,7 +22,7 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		{0o755, false, 0o700},
 		{0o777 | fs.ModeSticky, false, 0o700},
 		{0o755, true, 0o711},
-		{0o750, false, 0o700},
+		{0o700, false, 0o755}, // the way to it is closed already
 		{0o775 | fs.ModeSetgid, false, 0o750},
 		{0o777 | fs.ModeSetgid, false, 0o700},
 	} {

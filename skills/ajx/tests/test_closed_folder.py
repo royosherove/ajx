@@ -26,11 +26,11 @@ class ClosedFolderTests(unittest.TestCase):
                 self.assertEqual(closed_folder.switches_user(text, "me", "prefix" in case), case["program"])
 
     def test_the_mode_follows_the_folder_around(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
             os.chmod(tmp, 0o755)
             root = Path(tmp) / "root"
             root.mkdir()
-            for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o750, False, 0o700),
+            for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o700, False, 0o755),
                                       (0o2775, False, 0o750), (0o2777, False, 0o700)):
                 with self.subTest(root=oct(mode), other=other):
                     root.chmod(mode)
