@@ -151,7 +151,8 @@ check imports what the worker wrote. One-file programs over 1 MB still name the
 user's folder. A link from one file or folder of the fixture to another
 (`node_modules/.bin`, a workspace package in `node_modules`) is the same link in
 the workspace; a link out of the fixture, or to a Python environment, becomes a
-copy. If AJX cannot make such a copy, the attempt
+copy. Two links to one place outside are two copies: `validate`, `doctor` and `run` warn of it, and when the copies differ
+after the worker, each check carries a note (in doubt; the verdict stands). If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
 has no repository, git finds none. `git push` still reaches the remote the repository
 names.
