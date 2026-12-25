@@ -331,7 +331,7 @@ class _OwnCopy:
                 continue
             texts[path] = text
             if name == "activate":
-                roots |= {value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+                roots |= {name for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value) for name in (value, value.replace("'\"'\"'", "'"))}
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
@@ -470,7 +470,7 @@ def same_venv(folder, env):
     """The name in folder of the Python environment env, or of the copy of env that was made with the folder by hand; "" for none."""
     for path in [os.path.join(folder, os.path.basename(env)), *filter(os.path.islink, paths_in(folder))]:
         name = os.path.basename(path)
-        if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or venv_made_at(path, name) == os.path.dirname(env)):
+        if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or name == os.path.basename(env) and venv_made_at(path, name) == os.path.dirname(env)):
             return name
     return ""
 

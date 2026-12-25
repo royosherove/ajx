@@ -73,7 +73,8 @@ var (
 
 	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/`)
-	pnpCure  = regexp.MustCompile(`(?m)\byarn(?:[@-]?[\d.]+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:[@-]?[\d.]+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)`)
+	pdmCure  = regexp.MustCompile(`\.pdm-python|\bpdm (?:use|venv)\b`)
+	pnpCure  = regexp.MustCompile(`(?m)\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)`)
 )
 
 const (
@@ -823,7 +824,7 @@ func (b *waysBack) pythons(sp M) {
 		}
 	}
 	python := filepath.Clean(strings.TrimSpace(smallText(filepath.Join(b.fixture, ".pdm-python"))))
-	if env := filepath.Dir(filepath.Dir(python)); len(shells) > 0 && filepath.IsAbs(python) && !own(env) && sameVenv(b.fixture, env) == "" {
+	if env := filepath.Dir(filepath.Dir(python)); len(shells) > 0 && filepath.IsAbs(python) && !own(env) && sameVenv(b.fixture, env) == "" && !pdmCure.MatchString(b.setup) {
 		look(env, "Python environment %s, which .pdm-python names for each pdm command,", "Give the project an environment of its own inside its folder (.venv) and install it there with pdm: the workspace then gets its own")
 	}
 	used := map[string]bool{}

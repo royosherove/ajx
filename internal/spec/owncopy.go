@@ -263,7 +263,7 @@ func sameVenv(folder, env string) string {
 		}
 	}
 	for _, name := range names {
-		if path := filepath.Join(folder, name); name != "/" && isVenv(path) && (Resolve(env) == Resolve(path) || venvMadeAt(path, name) == filepath.Dir(env)) {
+		if path := filepath.Join(folder, name); name != "/" && isVenv(path) && (Resolve(env) == Resolve(path) || name == names[0] && venvMadeAt(path, name) == filepath.Dir(env)) {
 			return name
 		}
 	}
@@ -746,7 +746,7 @@ func (c ownCopy) venv(src, dst string) error {
 		if e.Name() == "activate" {
 			for _, assign := range venvAssign.FindAllStringSubmatch(text, -1) {
 				if filepath.IsAbs(assign[2]) {
-					roots = append(roots, strings.ReplaceAll(assign[2], `'"'"'`, "'"))
+					roots = append(roots, assign[2], strings.ReplaceAll(assign[2], `'"'"'`, "'"))
 				}
 			}
 		}

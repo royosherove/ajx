@@ -36,7 +36,7 @@ RECORDS = (
 )
 # A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
-PNP_CURE = re.compile(r"""\byarn(?:[@-]?[\d.]+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:[@-]?[\d.]+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
+PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -451,7 +451,7 @@ class _WaysBack:
         named = [f"{venv}/bin/python3" for venv in paths_in(self.fixture) if is_venv(venv)]
         python = os.path.normpath(small_text(f"{self.fixture}/.pdm-python").strip())
         env = os.path.dirname(os.path.dirname(python))
-        if shells and os.path.isabs(python) and "\0" not in python and not own(env) and not same_venv(self.fixture, env):
+        if shells and os.path.isabs(python) and "\0" not in python and not own(env) and not same_venv(self.fixture, env) and not re.search(r"\.pdm-python|\bpdm (?:use|venv)\b", self.setup, re.A):
             look(env, "Python environment {}, which .pdm-python names for each pdm command,", "Give the project an environment of its own inside its folder (.venv) and install it there with pdm: the workspace then gets its own")
         used, later = set(), []   # later: after the active ones and those on the PATH, which every command has
 
