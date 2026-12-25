@@ -175,7 +175,7 @@
   },
   {
    "name": "a tracked link in a repository around the project",
-   "make": "mkdir -p proj/a lib && echo 1 > lib/f && ln -s \"$PWD/lib\" proj/a/full && git init -q && git add . && git commit -qm i",
+   "make": "mkdir -p repo/app/a lib && echo 1 > lib/f && ln -s repo/app proj && ln -s \"$PWD/lib\" proj/a/full && cd repo && git init -q && git add . && git commit -qm i",
    "setup": "true",
    "worker": "true",
    "check": "true",
