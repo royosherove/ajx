@@ -156,7 +156,7 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 	if why == preflightOpen && r.inProject() == "" {
-		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup; once that is confirmed, the same command starts it", r.RunID)
+		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made, then type %s", r.RunID, r.byHandWay())
 	} else if !r.cleanedUp() && !idle {
 		if r.inProject() != "" && r.cleansWithCommand() {
 			way = "Its cleanup is yours, for its folder lies inside " + r.inProject() + ": remove what the task made, then type " + r.byHandWay() + ". " + way
@@ -182,15 +182,15 @@ func (r *Run) whyNotStarted() string {
 		if !moved && (!r.cleanupBegan() || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) ||
 			!SetupMayHaveRun(r.Spec, r.State) && r.EnvironmentProfile == nil {
 			return ""
-		} else if r.State["preflight_made"] == true {
+		} else if r.EnvironmentProfile == nil && r.State["preflight_made"] == true {
 			return preflightOpen
 		}
 		return cleanedUpFirst
-	case r.State["preflight_made"] == true && r.setupStarted():
+	case r.EnvironmentProfile == nil && r.State["preflight_made"] == true && r.setupStarted():
 		return preflightOpen
 	case util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst && (r.setupStarted() || r.EnvironmentProfile != nil):
 		return cleanedUpFirst
-	case r.setupStarted(), prepare == "interrupted" && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State):
+	case r.setupStarted() && r.State["preflight_made"] != true, prepare == "interrupted" && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State):
 		return setup
 	case r.EnvironmentProfile != nil && prepare == "error":
 		return "the environment of an earlier run could not be prepared, and ajx makes it only once in one attempt"

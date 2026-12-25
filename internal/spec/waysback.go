@@ -1142,15 +1142,21 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 }
 
 // UsesRunToken: a command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN.
-// shortcut: what that file runs in turn is not read.
+// A path counts whatever variable stands before it. shortcut: what that file runs in turn is not read.
 func UsesRunToken(sp M, command, workspace string) bool {
 	const name = "AJX_RUN_TOKEN"
-	dir := filepath.Dir(util.S(sp["path"]))
-	command = strings.NewReplacer("${AJX_TRIAL_DIR}", dir, "$AJX_TRIAL_DIR", dir).Replace(command)
-	return strings.Contains(command, name) || slices.ContainsFunc(filesRun(workspace, command), func(file string) bool {
-		return strings.Contains(smallText(file), name)
+	trial := util.S(sp["path"])
+	dir := filepath.Dir(trial)
+	files := filesRun(workspace, strings.NewReplacer("${AJX_TRIAL_DIR}", dir, "$AJX_TRIAL_DIR", dir).Replace(command))
+	for _, path := range pathWord.FindAllString(variableOrQuote.ReplaceAllString(command, ""), -1) {
+		files = append(files, path, filepath.Join(dir, path), filepath.Join(workspace, path))
+	}
+	return strings.Contains(command, name) || slices.ContainsFunc(files, func(file string) bool {
+		return file != trial && filepath.IsAbs(file) && strings.Contains(smallText(file), name)
 	})
 }
+
+var variableOrQuote, pathWord = regexp.MustCompile(`["']|\$\{?\w+\}?`), regexp.MustCompile(`[\w./@%+-]+`)
 
 // filesRun are the files that a command runs, one step down: the makefile of make, what a shell or Python is given, and
 // programs named by their path.

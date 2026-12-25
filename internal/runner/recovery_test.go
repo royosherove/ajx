@@ -401,6 +401,7 @@ func TestAFailedPreflightIsCleanedUpUnderItsOwnToken(t *testing.T) {
 	for name, c := range map[string]struct{ preflight, runs string }{ // runs: the teardowns after each run
 		"it makes something":          {`touch "ROOT/made/$AJX_RUN_TOKEN"; test -f ROOT/ready`, "1 2"},
 		"a script of it does":         {`sh "$AJX_TRIAL_DIR/pre.sh"`, "1 2"},
+		"behind a variable":           {`D="$AJX_TRIAL_DIR"; sh "$D/pre.sh"`, "1 2"},
 		"an earlier one made it":      {"touch \"ROOT/made/$AJX_RUN_TOKEN\"'\n[[preflight]]\nrun = 'test -f ROOT/ready", "1 2"},
 		"it only looks":               {`test -f ROOT/ready`, "0 1"},
 		"its cleanup fails once":      {`touch "ROOT/made/$AJX_RUN_TOKEN"; test -f ROOT/ready || { touch ROOT/stuck; false; }`, "0 1 2"},

@@ -66,6 +66,7 @@ harness = "claude-code"
         make, look = 'touch "ROOT/made/$AJX_RUN_TOKEN"', "test ! -f ROOT/block"
         for name, (preflight, cleaned) in {   # the teardowns after each run
                 "it makes something": (f"{make}; {look}", [1, 2]), "a script of it does": ('sh "$AJX_TRIAL_DIR/pre.sh"', [1, 2]),
+                "behind a variable": ('D="$AJX_TRIAL_DIR"; sh "$D/pre.sh"', [1, 2]),
                 "an earlier one made it": (f"{make}'\n[[preflight]]\nrun = '{look}", [1, 2]), "it only looks": (look, [0, 1]),
                 "its cleanup fails once": (make + "; " + look + " || { touch ROOT/stuck; false; }", [0, 1, 2]),
                 "the one that makes is later": (f"{look}'\n[[preflight]]\nrun = '{make}", [0, 1])}.items():

@@ -4621,9 +4621,11 @@ class Run(held_sign_in.Holder):
             if (not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"])
                     or not setup_may_have_run(self.spec, self.state) and not self.environment_profile):
                 return ""
-            return PREFLIGHT_OPEN if self.state.get("preflight_made") else CLEANED_UP_FIRST
+            return PREFLIGHT_OPEN if self.state.get("preflight_made") and not self.environment_profile else CLEANED_UP_FIRST
         if began and self.state.get("preflight_made"):
-            return PREFLIGHT_OPEN
+            if not self.environment_profile:
+                return PREFLIGHT_OPEN
+            began = False
         if self.state["stages"]["prepare"].get("error") == CLEANED_UP_FIRST and (began or self.environment_profile):
             return CLEANED_UP_FIRST
         if began or prepare == "interrupted" and not self.environment_profile and setup_may_have_run(self.spec, self.state):
@@ -4661,8 +4663,8 @@ class Run(held_sign_in.Holder):
     def _preflight_owes(self, cmd, ctx):
         """A [[preflight]] that uses the run token can make what only the [[teardown]] of this attempt finds, and a new
         prepare gives it another token. So its cleanup is owed before it starts, as for [[setup]]. One that only looks
-        owes nothing. (A named environment is never made again, so its attempt keeps its token.)"""
-        if self.environment_profile or self.state.get("setup_started") or not self.spec["teardown"] \
+        owes nothing."""
+        if self.state.get("setup_started") or not self.spec["teardown"] \
                 or not waysback.uses_run_token(self.spec, cmd["run"], ctx["workspace"]):
             return
         self.state.pop("teardown", None)   # of an earlier prepare
@@ -4671,13 +4673,14 @@ class Run(held_sign_in.Holder):
         self.save()
 
     def _preflight_cleaned(self):
-        """What such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again."""
-        if not _preflight_gone(self.state) or self.status("execute"):
+        """What such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again. (Not one with a
+        named environment, which is made only once.)"""
+        if self.environment_profile or not _preflight_gone(self.state) or self.status("execute"):
             return
         self.state["setup_started"] = False
         self.state.pop("preflight_made")
         if not self.done("prepare"):
-            self.log(f"[{self.run_id}] what its [[preflight]] made is cleaned up; the next `ajx run` prepares this attempt again")
+            self.log(f"[{self.run_id}] the cleanup after its [[preflight]] is confirmed; the next `ajx run` prepares this attempt again")
         self.save()
 
     def _clean_up_unprepared(self, keep_workspace=False):

@@ -723,11 +723,16 @@ def _with_values(text, makefile, env, fixed):
 
 
 def uses_run_token(spec, command, workspace):
-    """A command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN. shortcut: what that file
-    runs in turn is not read."""
+    """A command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN. A path counts whatever
+    variable stands before it. shortcut: what that file runs in turn is not read."""
+    trial, folder, given = str(spec["path"]), os.path.dirname(str(spec["path"])), command
     for name in ("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR"):
-        command = command.replace(name, os.path.dirname(str(spec["path"])))
-    return any("AJX_RUN_TOKEN" in text for text in (command, *map(small_text, _files_run(str(workspace), command))))
+        given = given.replace(name, folder)
+    files = _files_run(str(workspace), given)
+    for path in re.findall(r"[\w./@%+-]+", re.sub(r"""["']|\$\{?\w+\}?""", "", command), re.ASCII):
+        files += [path, f"{folder}/{path}", f"{workspace}/{path}"]
+    return "AJX_RUN_TOKEN" in command or any(
+        "AJX_RUN_TOKEN" in small_text(file) for file in files if os.path.isabs(file) and os.path.normpath(file) != trial)
 
 
 def _files_run(root, command):

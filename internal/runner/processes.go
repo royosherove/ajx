@@ -172,8 +172,8 @@ func (r *Run) setupStarted() bool {
 // attempt finds, and a new prepare gives it another token. So its cleanup is owed before it starts, as for
 // [[setup]]. A [[preflight]] that only looks owes nothing.
 func (r *Run) preflightOwes(cmd M, workspace string) error {
-	if r.EnvironmentProfile != nil || r.setupStarted() || len(util.List(r.Spec["teardown"])) == 0 || !spec.UsesRunToken(r.Spec, util.S(cmd["run"]), workspace) {
-		return nil // a named environment is never made again, so its attempt keeps its token
+	if r.setupStarted() || len(util.List(r.Spec["teardown"])) == 0 || !spec.UsesRunToken(r.Spec, util.S(cmd["run"]), workspace) {
+		return nil
 	}
 	delete(r.State, "teardown") // of an earlier prepare
 	delete(r.stages(), "teardown")
@@ -182,14 +182,15 @@ func (r *Run) preflightOwes(cmd M, workspace string) error {
 }
 
 // preflightCleaned: what such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again.
+// (Not one with a named environment, which is made only once.)
 func (r *Run) preflightCleaned() error {
-	if !preflightGone(r.State) || r.Status("execute") != "" {
+	if r.EnvironmentProfile != nil || !preflightGone(r.State) || r.Status("execute") != "" {
 		return nil
 	}
 	r.State["setup_started"] = false
 	delete(r.State, "preflight_made")
 	if !r.done("prepare") {
-		r.Log(fmt.Sprintf("[%s] what its [[preflight]] made is cleaned up; the next `ajx run` prepares this attempt again", r.RunID))
+		r.Log(fmt.Sprintf("[%s] the cleanup after its [[preflight]] is confirmed; the next `ajx run` prepares this attempt again", r.RunID))
 	}
 	return r.save()
 }

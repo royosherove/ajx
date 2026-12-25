@@ -324,8 +324,8 @@ attempts older than a changed file or setting, or another `ajx` at work there. I
 would start no worker there: an attempt whose `[[setup]]` had begun and did not finish is never set up
 twice, nor is its named environment made twice (also when a `[[preflight]]` in it failed), so `doctor` is `NOT READY` and names the way on (a new `output_dir`, or that attempt's folder
 deleted once its cleanup is done), as `status` does. What a `[[preflight]]` made under `$AJX_RUN_TOKEN` is cleaned up first
-when it failed or was cut; after that the attempt starts as before. ajx sees the token in the text of the preflight and of a script or makefile that
-it runs, not deeper. With other attempts left to run it says so in one
+when it failed or was cut; after that the attempt starts as before (not one with a named environment). ajx sees the token in the text of the preflight
+and of a script or makefile that it names, for whatever that does with it, not deeper. With other attempts left to run it says so in one
 line and stays ready. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task

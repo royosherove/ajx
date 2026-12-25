@@ -103,6 +103,25 @@ func TestParityAnEnvironmentCleanedUpFirstStartsNoWorker(t *testing.T) {
 	}
 }
 
+// A named environment is made only once, so nothing of a preflight in it can wait for a later run.
+func TestParityAFailedPreflightInAnEnvironmentIsCleanedUp(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir, trial := orderTrial(t)
+		data, _ := os.ReadFile(trial)
+		text := strings.Replace(string(data), "[[preflight]]", "[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\nisolates_config = true\n[[preflight]]", 1)
+		text = strings.Replace(text, `run = "echo preflight`, `run = ": $AJX_RUN_TOKEN; false || ! echo preflight`, 1)
+		text = strings.Replace(text, "[adapters.quick]\n", "[adapters.quick]\nversion = [\"true\"]\n", 1) + "environment = \"dev\"\nauth = \"none\"\n"
+		os.WriteFile(trial, []byte(text), 0o644)
+		for range 2 {
+			res := runCLI(t, which, dir, "run", trial)
+			did, _ := os.ReadFile(filepath.Join(dir, "ws", "world", "did"))
+			if got := strings.Join(strings.Fields(string(did)), " "); got != "preflight teardown" || res.code != 1 {
+				t.Fatalf("%s: %s, exit %d\n%s", which, got, res.code, res.stdout+res.stderr)
+			}
+		}
+	}
+}
+
 // orderTrial is a trial whose commands each leave their name in ws/world/did.
 func orderTrial(t *testing.T) (dir, trial string) {
 	t.Helper()
