@@ -542,10 +542,11 @@ func doctorCodexSignIns(sp util.M, r *report) {
 
 // doctorScratch makes doctor's scratch folder: in TMPDIR, or in /tmp when an
 // environment profile refuses folders there (a system folder, a colon in the
-// name). A run makes them in trial.workspace_root, so TMPDIR is no fault.
+// name) or when a [[preflight]] would start inside a project of the person
+// (spec.RootInside). A run makes them in trial.workspace_root, so TMPDIR is no fault.
 func doctorScratch(sp util.M) (string, error) {
 	var refused error
-	for _, parent := range []string{"", "/tmp"} {
+	for _, parent := range []string{"", "/tmp", "/var/tmp"} {
 		tmp, err := os.MkdirTemp(parent, "ajx-doctor-")
 		if err != nil {
 			return "", err
@@ -553,7 +554,9 @@ func doctorScratch(sp util.M) (string, error) {
 		if tmp, err = filepath.Abs(tmp); err != nil { // TMPDIR may be relative
 			return "", err
 		}
-		if refused = environmentRefuses(sp, tmp); refused == nil {
+		if inside := spec.Around(sp, spec.Resolve(tmp)).Project(); inside != "" && len(util.List(sp["preflight"])) > 0 {
+			refused = spec.Errorf("a [[preflight]] would start inside %s", inside)
+		} else if refused = environmentRefuses(sp, tmp); refused == nil {
 			return tmp, nil
 		}
 		removeScratch(tmp)

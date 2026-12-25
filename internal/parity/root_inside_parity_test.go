@@ -37,7 +37,7 @@ func TestParityWorkspaceRootInTheProject(t *testing.T) {
 			if args[0] == "doctor" {
 				want = 1
 			}
-			if r.code != want || !strings.Contains(r.stdout+r.stderr, says) || !strings.Contains(r.stdout+r.stderr, `Set workspace_root = "/tmp"`) {
+			if r.code != want || !strings.Contains(r.stdout+r.stderr, says) || !strings.Contains(r.stdout+r.stderr, `set workspace_root = "/tmp"`) {
 				t.Errorf("%s %v: exit %d\n%s\n%s", which, args, r.code, r.stdout, r.stderr)
 			}
 			for _, name := range []string{"ws", "started", "own/runs"} {
@@ -168,6 +168,11 @@ func TestParityCIGoesOnInTheProject(t *testing.T) {
 func madeInTheProject(t *testing.T, dir string) {
 	t.Helper()
 	put(t, dir+".git/HEAD", "")
+	notAsked(t, dir)
+}
+
+func notAsked(t *testing.T, dir string) {
+	t.Helper()
 	file := dir + "own/runs/a-r1/state.json"
 	state := readJSON(file)
 	delete(state, "root_asked")
@@ -176,4 +181,74 @@ func madeInTheProject(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	put(t, file, string(data))
+}
+
+// TestParityComposeFileThatCameLater: a compose file appears above the workspace while the
+// worker is at work. No check and no cleanup starts below it, ajx names the file, and with
+// the file moved away the commands that ajx prints give the verdict and clean up. A compose
+// file in the workspace is the one that docker compose takes, so nothing waits then.
+func TestParityComposeFileThatCameLater(t *testing.T) {
+	const above = "echo x > out.txt; echo 'services: {}' > HERE/compose.yml"
+	for _, which := range []string{"py", "go"} {
+		for _, stages := range [][]string{{}, {"--keep-workspace"}} {
+			dir := printedTrial(t, above, "touch HERE/checked; test -s out.txt", "touch HERE/cleaned", "")
+			trial := dir + "trial.toml"
+			first := runCLI(t, which, dir, append([]string{"run", trial, "--no-synthesis"}, stages...)...)
+			if here(dir+"checked") || here(dir+"cleaned") || first.code != 1 || !strings.Contains(first.stdout, "Move "+dir+"compose.yml away") {
+				t.Errorf("%s %v: exit %d\n%s", which, stages, first.code, first.stdout+first.stderr)
+			}
+			if said := runCLI(t, which, dir, "status", trial).stdout; !strings.Contains(said, "Move "+dir+"compose.yml away") {
+				t.Errorf("%s %v: status: %s", which, stages, said)
+			}
+			_ = os.Remove(dir + "compose.yml")
+			args := []string{"run", trial, "--runs", "a-r1", "--stages", "verify,teardown,render"}
+			r := runCLI(t, which, dir, args...)
+			for _, line := range strings.Split(r.stderr, "\n") {
+				if strings.Contains(line, "mkdir -p") {
+					typed(t, which, dir, strings.TrimSpace(line))
+					r = runCLI(t, which, dir, args...)
+				}
+			}
+			if !here(dir+"checked") || !here(dir+"cleaned") || r.code == 2 || readJSON(dir + "own/runs/a-r1/verify.json")["outcome"] != "succeeded" {
+				t.Errorf("%s %v: with the file away: exit %d\n%s", which, stages, r.code, r.stdout+r.stderr)
+			}
+		}
+		dir := printedTrial(t, above+"; echo 'services: {}' > compose.yml", "touch HERE/checked", "touch HERE/cleaned", "")
+		if r := runCLI(t, which, dir, "run", dir+"trial.toml", "--no-synthesis"); !here(dir+"checked") || !here(dir+"cleaned") {
+			t.Errorf("%s: a compose file of its own: exit %d\n%s", which, r.code, r.stdout+r.stderr)
+		}
+	}
+}
+
+// TestParityLooseFilesStopNoOlderAttempt: an attempt of an older ajx below files that are no
+// project gets its cleanup where it is.
+func TestParityLooseFilesStopNoOlderAttempt(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "echo x > out.txt", "test -s out.txt", "! test -e HERE/block && touch HERE/cleaned", "")
+		put(t, dir+"block", "")
+		put(t, dir+"cv.pdf", "a paper\n")
+		runCLI(t, which, dir, "run", dir+"trial.toml", "--no-synthesis", "--keep-workspace")
+		_ = os.Remove(dir + "block")
+		notAsked(t, dir)
+		if r := runCLI(t, which, dir, "run", dir+"trial.toml", "--runs", "a-r1", "--stages", "teardown,render"); !here(dir+"cleaned") || r.code == 2 {
+			t.Errorf("%s: exit %d\n%s", which, r.code, r.stdout+r.stderr)
+		}
+	}
+}
+
+// TestParityDoctorRunsNoPreflightInTheProject: TMPDIR is a folder in the project, so doctor
+// makes its scratch folder elsewhere.
+func TestParityDoctorRunsNoPreflightInTheProject(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "echo x > out.txt", "test -s out.txt", "true", "[[preflight]]\nname = \"p\"\nrun = \"pwd -P > HERE/where\"\n")
+		put(t, dir+".git/HEAD", "")
+		if err := os.Mkdir(dir+"tmp", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", dir+"tmp")
+		r := runCLI(t, which, dir, "doctor", dir+"trial.toml")
+		if where, _ := os.ReadFile(dir + "where"); len(where) == 0 || strings.HasPrefix(string(where), dir) {
+			t.Errorf("%s: the preflight ran in %q\n%s", which, where, r.stdout+r.stderr)
+		}
+	}
 }

@@ -139,10 +139,10 @@ func preparedInside(sp M, plan []spec.PlanItem) (stops, warnings []string) {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
-		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) || state["root_asked"] == true {
+		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) {
 			continue
 		}
-		if text, stop := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); stop {
+		if text, stop := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace")), state["root_asked"] == true); stop {
 			stops = append(stops, text)
 		} else if text != "" {
 			warnings = append(warnings, text)

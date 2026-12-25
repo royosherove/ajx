@@ -1805,7 +1805,7 @@ func (r *Run) stageTeardown() error {
 		retry = "teardown,release,render,archive"
 	}
 	if r.cleanedByHand {
-		if !isTerminal(r.Status("execute")) && r.done("prepare") && r.inProject() == "" { // there no worker starts any more
+		if !isTerminal(r.Status("execute")) && r.done("prepare") && (r.State["root_asked"] == true || r.inProject() == "") { // there no worker starts any more
 			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
 		}
 		if err := r.ensureWorkerStopped(); err != nil {

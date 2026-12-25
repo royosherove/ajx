@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -55,7 +56,7 @@ class RootInsideTests(unittest.TestCase):
                 spec = specmod.load(folder / "trial.toml")
                 cell = spec["cells"][0]
                 return (specmod.root_problem(spec, [(cell, 1)]),
-                        root_inside.beside_files(spec) if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) else "")
+                        root_inside.root_says(spec) if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) else "")
         finally:
             os.chdir(before)
 
@@ -66,11 +67,12 @@ class RootInsideTests(unittest.TestCase):
                 top = Path(tmp).resolve()
                 refusal, warning = self.look(case, top)
                 if "refuse" in case:
-                    self.assertIn(f"or a folder outside {top / case['refuse']}. ", refusal)
+                    self.assertRegex(refusal, re.escape(f"set it to a folder outside {top / case['refuse']}") + r"(, or |\. )")
+                    self.assertIn(str(top / case.get("names", "")), refusal)
                 else:
                     self.assertEqual(refusal, "")
                     if "warn" in case:
-                        self.assertIn(f"{top / case['warn']}, which holds files", warning)
+                        self.assertIn(f"inside the folder of {top / case['warn']}: ", warning)
                     else:
                         self.assertEqual(warning, "")
 

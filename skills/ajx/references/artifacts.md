@@ -339,31 +339,42 @@ The worker, the checks and the cleanup start in a folder below
 `trial.workspace_root`. Many tools look for their project in the folders above:
 `docker compose down -v`, `npm run` or `cargo clean` in a workspace inside your
 project would find your own containers, scripts and files. So AJX starts no new
-attempt when `workspace_root`, with links followed, lies in one of these:
+attempt when `workspace_root`, with links followed, lies in one of these, or in any
+folder below:
 
 - the folder of the starting files (`task.fixture_dir`);
 - a git repository, also one that has nothing to do with the trial;
-- a folder around the trial or its starting files that holds other files. Hidden and
-  empty files, `.md`, `.txt`, `.log` and `.out` do not count.
+- a folder with a compose file (`compose.yaml`, `compose.yml`, `docker-compose.yml`,
+  `docker-compose.yaml`), `/tmp` and your home folder included;
+- a folder that holds the trial or its starting files and a project file
+  (`package.json`, `node_modules`, `pnpm-workspace.yaml`, `Cargo.toml`, `go.work`,
+  `go.mod`, `pyproject.toml`, `pytest.ini`, `justfile`, `Taskfile.yml`, `Rakefile`,
+  `Vagrantfile`, `Pulumi.yaml`).
 
 `ajx run`, `ajx ci` and `ajx validate` then end with exit code 2 before anything
-runs, `ajx doctor` says NOT READY, and all of them name the folder to leave. The
-default `/tmp` is always fine. When a container engine shares only your home
+runs, and `ajx doctor` says NOT READY. All of them name the file or the folder that is
+the reason, and a place that will do. When a container engine shares only your home
 folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
 
-- Your home folder is no project, also when it is a git repository. Files in it, in the
-  trial's own folder, or in another folder above
-  `workspace_root`, get a warning that names them: look whether one is a project file.
+- A project file gets only a warning when nothing of the trial is in its folder, when
+  the starting files have a file of that name, and in your home folder, `/tmp` and other
+  shared folders: `npm install` in a workspace without a `package.json` lands in the
+  folder of the one above. Any other file (a PDF, an archive, a script) means nothing.
+- Your home folder, a temporary folder and `/` may be git repositories.
 - With a container profile (`backend = "container"`) and no command with
   `location = "host"`, nothing starts in the workspace on this machine, so any
   `workspace_root` will do.
-- Attempts that an older AJX made in your project keep their folder. `ajx run` ends a
+- When a compose file appears above a workspace later, no check and no cleanup starts
+  there, unless the workspace has a compose file of its own at its top. AJX names the
+  file: move it away and run the same command again.
+- Attempts that an older AJX made in such a place keep their folder. `ajx run` ends a
   worker that was left and finishes the report, but starts no worker, check or cleanup
   there any more. When a cleanup is owed, it says so: remove yourself what the task made,
   then type the command it names (`--cleaned-by-hand`). A verdict needs a new
   `output_dir`. After you change `workspace_root`, new attempts start in the new place.
-- AJX cannot tell a project without git from a folder with loose files, so it stops for
-  both. It does not see a project whose only files are hidden.
+- `ajx doctor` and `ajx ci` try each `[[preflight]]` in a temporary folder. When `TMPDIR`
+  lies in such a place, they take `/tmp` or `/var/tmp`.
+- AJX does not see a project that has none of these files and no git repository.
 
 ## Decode captured process output
 

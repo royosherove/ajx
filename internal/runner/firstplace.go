@@ -26,18 +26,20 @@ func (r *Run) savedApart() bool {
 	return saved != "" && saved != util.S(r.paths()["workspace"])
 }
 
-// inProject is the person's project that the first place of the workspace lies in, ""
-// for none. No new attempt starts there (spec.RootInside), and none that asked so is
-// meant: files that came later are no reason. An older ajx made this one, and no command
-// of the trial starts there any more.
-func (r *Run) inProject() string {
+// around is what of the person's the first place of the workspace lies in. No new attempt
+// starts below what stops there (spec.RootInside), and no command of one that an older ajx
+// made. One of this ajx was asked before it began: there only a compose file that came later
+// counts.
+func (r *Run) around() spec.Place {
 	home := util.S(r.paths()["workspace"])
-	if r.copied || r.State["root_asked"] == true || home == "" {
-		return ""
+	if r.copied || home == "" {
+		return spec.Place{}
 	}
-	project, _ := spec.PlaceInside(r.Spec, r.Cell, home)
-	return project
+	own := len(spec.ComposeIn(home)) > 0 || r.savedApart() && len(spec.ComposeIn(util.S(r.archived()["workspace"]))) > 0
+	return spec.PlaceInside(r.Spec, r.Cell, home, r.State["root_asked"] == true, own)
 }
+
+func (r *Run) inProject() string { return r.around().Project() }
 
 // asksCommand: a check of these runs a command of the trial (or a plugin, which can).
 // first: the recorded checks, where one with a verdict is not asked again.
@@ -92,7 +94,7 @@ func LeftToPerson(sp M, id string) string {
 			continue
 		}
 		if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.inProject() != "" && r.cleansWithCommand() {
-			return ". Its folder lies inside your project, where ajx starts no command: remove yourself what the task made, and say so: " + r.byHandWay()
+			return ". Its folder lies inside " + r.inProject() + ", where ajx starts no cleanup." + r.move() + " Remove yourself what the task made, and say so: " + r.byHandWay()
 		}
 	}
 	return ""
@@ -112,6 +114,14 @@ func (r *Run) owed(stages []string) (asks, cleans bool) {
 	return asks, cleans
 }
 
+// move is the first way on, when nothing but files that can be moved stops the commands.
+func (r *Run) move() string {
+	if files := r.around().Movable(); files != "" {
+		return " Move " + files + " away and run the same command again, and it goes on. If it stays there:"
+	}
+	return ""
+}
+
 // putBack says why these stages (none: a plain run) must wait until the person has put the
 // files of the workspace back at their first place, and with which command; "": they need not.
 // asks, cleans: the checks wait, the cleanup waits.
@@ -121,10 +131,7 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 		return "", false, false
 	}
 	saved, home := util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])
-	project, files := r.inProject(), ""
-	if project == "" && !r.copied && home != "" {
-		_, files = spec.PlaceInside(r.Spec, r.Cell, home)
-	}
+	project, files := r.inProject(), r.around().Files()
 	if !r.copied && project == "" && r.atFirstPlace() {
 		return "", false, false
 	}
@@ -136,31 +143,33 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	}
 	why := r.RunID + ": " + what + ". The worker's files are in the reports now (" + saved + "), and a command that runs there can reach your own " +
 		"things: the folder has another name, and tools like docker compose or npm look in the folders above it. "
-	byHand := ""
+	byHand, verdict := "", ""
+	if asks {
+		verdict = " For a verdict use a new output_dir and another workspace_root."
+	}
 	if cleans {
-		byHand = ". Or remove yourself what the task made, and say so: " + r.byHandWay()
+		byHand = " Remove yourself what the task made, and say so: " + r.byHandWay()
 	}
 	if !r.savedApart() {
 		return r.RunID + ": " + what + ". The attempt has its folder (" + home + ") inside " + project + ", where a command can reach your own things: " +
-			"tools like docker compose or npm look in the folders above it. So ajx runs none there. For a verdict use a new output_dir, with a " +
-			"workspace_root outside your project" + byHand, asks, cleans
+			"tools like docker compose or npm look in the folders above it. So ajx runs none there." + r.move() + verdict + byHand, asks, cleans
 	}
 	if r.copied {
 		return why + "This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new " +
 			"output_dir. Only if this folder took its place: set \"place\" to \"here\" in " + r.StatePath + " and run again", asks, cleans
 	}
 	if home == "" || filepath.Dir(home) == home {
-		return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + byHand, asks, cleans
+		return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir." + byHand, asks, cleans
 	}
 	if project != "" {
-		return why + "Their first place (" + home + ") is inside " + project + ", so a command there can reach them too, and ajx runs none. For a " +
-			"verdict use a new output_dir, with a workspace_root outside your project" + byHand, asks, cleans
+		return why + "Their first place (" + home + ") is inside " + project + ", so a command there can reach them too, and ajx runs none." +
+			r.move() + verdict + byHand, asks, cleans
 	}
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
 	return why + "Put them back at their first place, then repeat this command:\n  " + backCommand(saved, home) + "\n" +
-		"ajx works there then, and leaves that folder to you" + byHand, asks, cleans
+		"ajx works there then, and leaves that folder to you." + byHand, asks, cleans
 }
 
 // backCommand puts the files back. It never writes into a folder that is there.
