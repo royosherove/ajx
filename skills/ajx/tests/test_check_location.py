@@ -84,6 +84,8 @@ class CheckLocationTest(unittest.TestCase):
         for case in SHARED["sides"]:
             with self.subTest(case):
                 checks = [{"name": "tests", "location": location} for location in case["locations"]]
+                if where := case.get("defined") or case.get("not_made"):
+                    checks.append({"name": "tests", "not_made": "not_made" in case, "definition": {"location": where}})
                 verify = {"checks": checks, "outcome": "failed", "passed": 0, "total": len(checks)}
                 state = {"environment": {"backend": case["backend"]}, "stages": {"verify": {"status": case.get("verify", "")}}}
                 self.assertEqual(envcheck.check_side(verify, state), case["said"])

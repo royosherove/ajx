@@ -1296,7 +1296,8 @@ def shared_home_notes(spec, plan):
 
 
 # Programs that say the same about the workspace, or about an address elsewhere, on this machine as in the container.
-_SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget".split())
+_SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget : false exit set".split())
+_OWN_TO_A_SIDE = re.compile(r"(?i)localhost|127\.0\.0\.1|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
 
 
 def check_place_notes(spec, plan):
@@ -1304,8 +1305,8 @@ def check_place_notes(spec, plan):
     [[setup]] prepares the project in a container: what it makes there (a .venv, a build folder) may not work here.
     shortcut: programs are known by name only; a check whose every program is in _SAME_ON_BOTH_SIDES is not named."""
     cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
-    checks = [repr(c["name"]) for c, written in zip(spec["verify"], spec["_verify_as_written"]) if c["type"] == "shell" and "location" not in written
-              and (local_ports(c["run"]) or any(p.words and p.words[0] not in _SAME_ON_BOTH_SIDES for p in erroroutput.command_parts(c["run"])))]
+    checks = [repr(str(c["name"])) for c, written in zip(spec["verify"], spec["_verify_as_written"]) if c["type"] == "shell" and "location" not in written
+              and (_OWN_TO_A_SIDE.search(c["run"]) or any(p.words and p.words[0] not in _SAME_ON_BOTH_SIDES for p in erroroutput.command_parts(c["run"])))]
     if not cells or not checks or not any(cmd["location"] == "environment" for cmd in spec["setup"]):
         return []
     return [f"on this machine, not in the container, run these checks: {', '.join(checks)}. But [[setup]] prepares the project in the "

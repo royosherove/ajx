@@ -1467,8 +1467,11 @@ func CheckNotes(verify, state M) (notes []string) {
 func CheckSide(verify, state M) string {
 	total, inside := 0, 0
 	for _, c := range util.Maps(verify["checks"]) {
+		if util.Truthy(c["not_made"]) {
+			continue
+		}
 		total++
-		if c["location"] == "environment" {
+		if util.Or(c["location"], util.Get(c, "definition", "location")) == "environment" {
 			inside++
 		}
 	}

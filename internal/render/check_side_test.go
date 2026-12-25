@@ -20,6 +20,8 @@ func TestTheSideOfTheChecksStandsBesideTheVerdictOfAContainer(t *testing.T) {
 			Backend      any
 			Locations    []any
 			Verify, Said string
+			Defined      string
+			NotMade      string `json:"not_made"`
 		}
 	}
 	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Sides) == 0 {
@@ -29,6 +31,9 @@ func TestTheSideOfTheChecksStandsBesideTheVerdictOfAContainer(t *testing.T) {
 		checks := []any{}
 		for _, location := range c.Locations {
 			checks = append(checks, M{"name": "tests", "location": location})
+		}
+		if c.Defined+c.NotMade != "" {
+			checks = append(checks, M{"name": "tests", "not_made": c.NotMade != "", "definition": M{"location": c.Defined + c.NotMade}})
 		}
 		verify := M{"checks": checks, "outcome": "failed", "passed": int64(0), "total": int64(len(checks))}
 		state := M{"environment": M{"backend": c.Backend}, "stages": M{"verify": M{"status": c.Verify}}}

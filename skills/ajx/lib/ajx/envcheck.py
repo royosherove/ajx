@@ -763,10 +763,10 @@ def check_notes(verify, state):
 def check_side(verify, state):
     """Where the checks of a run in a container ran, to stand beside its verdict: "" without a container, and while no
     verdict counts. The native CLI's envcheck.CheckSide is the same rule."""
-    checks = [c for c in verify.get("checks") or [] if isinstance(c, dict)] if isinstance(verify, dict) else []
+    checks = [c for c in verify.get("checks") or [] if isinstance(c, dict) and not c.get("not_made")] if isinstance(verify, dict) else []
     if ((state or {}).get("environment") or {}).get("backend") != "container" or not checks or was_cut(state):
         return ""
-    inside = sum(c.get("location") == "environment" for c in checks)
+    inside = sum((c.get("location") or (c.get("definition") or {}).get("location")) == "environment" for c in checks)
     if inside in (0, len(checks)):
         return "checked in the container" if inside else "checked on the machine that runs ajx, not in the container"
     return f"{inside} of {len(checks)} checks ran in the container, the others on the machine that runs ajx"
