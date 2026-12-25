@@ -821,14 +821,14 @@ func (b *waysBack) pythons(sp M) {
 					}
 					return valueOf(sh, name)
 				}
-				text, set := withValues(lineComment.ReplaceAllString(run, "$1"), get, nil)
+				text, set := withValues(lineComment.ReplaceAllString(run, "$1"), false, get, nil)
 				use(run, text, "a command of the trial", get)
 				for _, file := range filesRun(b.fixture, text) {
 					raw := lineComment.ReplaceAllString(smallText(file), "$1")
 					if len(raw) > 1<<18 || strings.Contains(raw, "\x00") || isVenv(filepath.Dir(filepath.Dir(file))) { // an environment's own programs name it
 						continue
 					}
-					text, _ := withValues(raw, get, set)
+					text, _ := withValues(raw, makeName.MatchString(file), get, set)
 					use(withoutPaths(raw), text, strings.TrimPrefix(file, b.fixture+"/")+", which a command of the trial runs,", get)
 				}
 			}
@@ -1058,7 +1058,7 @@ func namedPythons(command string) (out, pythons []string) {
 
 // withValues is text with each variable as its value: one that the text sets before, else what get says. fixed: what the
 // command that runs this file sets. Then what the text sets itself.
-func withValues(text string, get func(string) string, fixed map[string]string) (string, map[string]string) {
+func withValues(text string, makefile bool, get func(string) string, fixed map[string]string) (string, map[string]string) {
 	set, room := map[string]string{}, 1<<20 // a value can hold others many times over
 	fill := func(text string) string {
 		return varUse.ReplaceAllStringFunc(text, func(use string) string {
@@ -1081,9 +1081,15 @@ func withValues(text string, get func(string) string, fixed map[string]string) (
 		})
 	}
 	text = strings.ReplaceAll(text, "\\\n", " ")
-	for _, m := range varSet.FindAllStringSubmatch(text, -1) {
-		if _, ok := set[m[1]]; !otherVars[m[1]] && !(strings.Contains(m[2], "?") && (ok || get(m[1]) != "")) { // V ?= x
-			set[m[1]] = fill(unquoted.Replace(m[3]))
+	for _, line := range strings.Split(text, "\n") {
+		found := varSet.FindAllStringSubmatch(line, -1)
+		if m := makeSet.FindStringSubmatch(line); makefile && m != nil { // the whole line, with its blanks
+			found = [][]string{m}
+		}
+		for _, m := range found {
+			if _, ok := set[m[1]]; !otherVars[m[1]] && !(strings.Contains(m[2], "?") && (ok || get(m[1]) != "")) { // V ?= x
+				set[m[1]] = fill(unquoted.Replace(m[3]))
+			}
 		}
 	}
 	return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/"), set
@@ -1218,7 +1224,7 @@ func condaPlaces(name, home, path string) []string {
 }
 
 // atCommand is before a program in a command, not in a quoted text, which may be a hint only.
-const atCommand = `(?m)(?:^|[;&|({]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?`
+const atCommand = `(?m)(?:^|[;&|({` + "`" + `]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?`
 
 // otherVars are not looked up: ajx looks at some by itself, and some are another folder in the workspace.
 var otherVars = map[string]bool{"PATH": true, "VIRTUAL_ENV": true, "CONDA_PREFIX": true, "CONDA_DEFAULT_ENV": true, "UV_PROJECT_ENVIRONMENT": true, "PWD": true, "OLDPWD": true}
@@ -1229,12 +1235,14 @@ var (
 	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
 	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
 	varUse        = regexp.MustCompile(`\$?\$(?:([A-Za-z_]\w*)|\{(\w+)(?::?-([^{}]*))?\}|\((\w+)\))`)
-	varSet        = regexp.MustCompile(`(?m)(?:^|[\s;&("'])([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*((?:"[^"\n]*"|'[^'\n]*')?(?:\$\(\w+\)|\$\{[^{}\n]*\}|\\.|[^\s"'\\;&|()#])*)`)
+	varSet        = regexp.MustCompile(`(?m)(?:^|[\s;&("'])([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*((?:"[^"\n]*"|'[^'\n]*')?(?:\$\([^()\n]*\)|` + "`[^`\n]*`" + `|\$\{[^{}\n]*\}|\\.|[^\s"'\\;&|()#])*)`)
 	lineComment   = regexp.MustCompile(`(?m)^[ \t]*#(?:[^!\n].*)?$|[ \t]#[# \t].*$|\$\((?:info|warning|error)[ \t][^)\n]*\)|(^|[;&|{]|\b(?:then|else|do)[ \t])[ \t@2-]*(?:echo|printf|e?grep)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*`)
+	makeSet       = regexp.MustCompile(`^ *(?:(?:export|override)[ \t]+)?([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*(.*)$`)
+	makeName      = regexp.MustCompile(`(?i)(?:makefile|\.mk|\.make)$`)
 	commandWord   = regexp.MustCompile(`(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>` + "`" + `])*|(?:\\.|[^\s"'\\;&|()<>` + "`" + `])+|[;&|()\n]`)
 	runsFile      = regexp.MustCompile(`^(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)$`)
 	makeOption    = regexp.MustCompile(`(?m)^(-C|-f|--directory|--file|--makefile)[=\n]?(.+)$`)
-	condaLine     = regexp.MustCompile(`(?i)` + atCommand + `(?:conda|mamba)\w*["')}]*[ \t]([^\n;&|]*)`)
+	condaLine     = regexp.MustCompile(`(?i)` + atCommand + `(?:conda|mamba)\w*["')}` + "`" + `]*[ \t]([^\n;&|]*)`)
 	condaRun      = regexp.MustCompile(`(?:^|[ \t])run(?:[ \t]|$)`)
 	condaName     = regexp.MustCompile(`(?:^|[ \t])(?:-n|-p|--name|--prefix)[ \t=]+("[^"\n]*"|'[^'\n]*'|[^\s"'()<>` + "`" + `]+)`)
 	activated     = regexp.MustCompile(atCommand + `(?:[^\w.-]|^)activate["']?[ \t]+(?:-\S+[ \t]+)*("[^"\n]*"|'[^'\n]*'|[^-\s"';&|()<>` + "`" + `][^\s"';&|()<>` + "`" + `]*)`)

@@ -198,7 +198,7 @@ that a run can use (it is active, a program of it is on the `PATH`, `pip` instal
 user, `UV_PROJECT_ENVIRONMENT` names it, or a `[[setup]]` or `[[verify]]` command or the Makefile or script that
 it runs does: in full, with a variable, or as `conda run -n NAME` and `activate NAME` do), get a warning only: the way out is
 an environment of the project's own in the fixture. Not seen: what a login shell, `nox`, `tox`, `npm test`, a wrapper on the
-`PATH`, an included makefile or a script that a script starts turns on, and a path inside a program. After the attempts `run`, `status`, `results` and the report say when
+`PATH`, an included makefile, a script that a script starts or a list in a Python script turns on, a name that a script gets as an argument, and a path inside a program. After the attempts `run`, `status`, `results` and the report say when
 something changed in the fixture itself meanwhile (`project_folder` in `state.json`), whoever did it.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.

@@ -449,12 +449,12 @@ class _WaysBack:
                 for shell, _ in shells or [(os.environ, False)]:
                     env = {name: str(value) for name, value in shell.items() if name not in OTHER_VARS}
                     env["AJX_TRIAL_DIR"] = os.path.dirname(spec["path"])
-                    text, own_vars = _with_values(LINE_COMMENT.sub(r"\1", run), env, {})
+                    text, own_vars = _with_values(LINE_COMMENT.sub(r"\1", run), False, env, {})
                     use(run, text, "a command of the trial", env)
                     for file in _files_run(self.fixture, text):
                         raw = LINE_COMMENT.sub(r"\1", small_text(file))
                         if len(raw) <= 1 << 18 and "\0" not in raw and not is_venv(os.path.dirname(os.path.dirname(file))):   # an environment's own programs name it
-                            use(_without_paths(raw), _with_values(raw, env, own_vars)[0], f"{file.removeprefix(self.fixture + '/')}, which a command of the trial runs,", env)
+                            use(_without_paths(raw), _with_values(raw, MAKE_NAME.search(file), env, own_vars)[0], f"{file.removeprefix(self.fixture + '/')}, which a command of the trial runs,", env)
         instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
         read = set()
         for env, users in shells:
@@ -654,14 +654,16 @@ def _named_pythons(command):
 # Not looked up: ajx looks at some by itself, and some are another folder in the workspace.
 OTHER_VARS = ("PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "UV_PROJECT_ENVIRONMENT", "PWD", "OLDPWD")
 VAR_USE = re.compile(r"\$?\$(?:([A-Za-z_]\w*)|\{(\w+)(?::?-([^{}]*))?\}|\((\w+)\))", re.A)
-VAR_SET = re.compile(r"""(?:^|[\s;&("'])([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*((?:"[^"\n]*"|'[^'\n]*')?(?:\$\(\w+\)|\$\{[^{}\n]*\}|\\.|[^\s"'\\;&|()#])*)""", re.A | re.M)
+VAR_SET = re.compile(r"""(?:^|[\s;&("'])([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*((?:"[^"\n]*"|'[^'\n]*')?(?:\$\([^()\n]*\)|`[^`\n]*`|\$\{[^{}\n]*\}|\\.|[^\s"'\\;&|()#])*)""", re.A | re.M)
+MAKE_SET = re.compile(r" *(?:(?:export|override)[ \t]+)?([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*(.*)$", re.A)
+MAKE_NAME = re.compile(r"(?:makefile|\.mk|\.make)$", re.I)
 LINE_COMMENT = re.compile(r"""^[ \t]*#(?:[^!\n].*)?$|[ \t]#[# \t].*$|\$\((?:info|warning|error)[ \t][^)\n]*\)|(^|[;&|{]|\b(?:then|else|do)[ \t])[ \t@2-]*(?:echo|printf|e?grep)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*""", re.M | re.A)
 WORD = re.compile(r"""(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>`])*|(?:\\.|[^\s"'\\;&|()<>`])+|[;&|()\n]""", re.A)
 RUNS_FILE = re.compile(r"(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)\Z", re.A)
 MAKE_OPTION = re.compile(r"^(-C|-f|--directory|--file|--makefile)[=\n]?(.+)$", re.M)
 # Before a program in a command, not in a quoted text, which may be a hint only.
-AT_COMMAND = r"""(?:^|[;&|({]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?"""
-CONDA_LINE = re.compile(AT_COMMAND + r"""(?:conda|mamba)\w*["')}]*[ \t]([^\n;&|]*)""", re.A | re.I | re.M)
+AT_COMMAND = r"""(?:^|[;&|({`]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?"""
+CONDA_LINE = re.compile(AT_COMMAND + r"""(?:conda|mamba)\w*["')}`]*[ \t]([^\n;&|]*)""", re.A | re.I | re.M)
 CONDA_NAME = re.compile(r"""(?:^|[ \t])(?:-n|-p|--name|--prefix)[ \t=]+("[^"\n]*"|'[^'\n]*'|[^\s"'()<>`]+)""", re.A)
 ACTIVATED = re.compile(AT_COMMAND + r"""(?:[^\w.-]|^)activate["']?[ \t]+(?:-\S+[ \t]+)*("[^"\n]*"|'[^'\n]*'|[^-\s"';&|()<>`][^\s"';&|()<>`]*)""", re.A | re.M)
 
@@ -670,7 +672,7 @@ def _unquoted(text):
     return re.sub(r"""[\\"']""", "", text)
 
 
-def _with_values(text, env, fixed):
+def _with_values(text, makefile, env, fixed):
     """The text with each variable as its value: one that the text sets before, else what env says. fixed: what the command
     that runs this file sets. Then what the text sets itself."""
     own, room = {}, 1 << 20   # a value can hold others many times over
@@ -682,9 +684,11 @@ def _with_values(text, env, fixed):
         room -= len(os.fsencode(found))
         return use[0] if not found or room < 0 or use[0] in found else found
     text = text.replace("\\\n", " ")
-    for name, how, given in VAR_SET.findall(text):
-        if name not in OTHER_VARS and not ("?" in how and (name in own or env.get(name))):
-            own[name] = VAR_USE.sub(value, _unquoted(given))
+    for line in text.split("\n"):
+        whole = MAKE_SET.match(line) if makefile else None   # the whole line, with its blanks
+        for name, how, given in [whole.groups()] if whole else VAR_SET.findall(line):
+            if name not in OTHER_VARS and not ("?" in how and (name in own or env.get(name))):
+                own[name] = VAR_USE.sub(value, _unquoted(given))
     text = _without_paths(text)
     for _ in range(3):
         text = VAR_USE.sub(value, text)
