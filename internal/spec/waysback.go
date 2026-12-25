@@ -70,6 +70,10 @@ var (
 	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
+
+	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
+	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+[^"]*?)[^"/]*\.zip/`)
+	pnpCure  = regexp.MustCompile(`(?m)\byarn\S*[ \t](?:[^;&|\n]*[ \t])?(?:install|focus)\b|(?:^|[;&|(]|corepack[ \t])[ \t]*(?:\w+=\S*[ \t]+)*yarn(?:[ \t]+-\S+)*[ \t]*(?:$|[;&|)#])`)
 )
 
 const (
@@ -83,8 +87,8 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
-	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
-		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
+	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
+		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
 	// madeFiles are what CMake and configure write among the source when they build there.
 	madeFiles = regexp.MustCompile(`(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))$`)
 	// proseFiles are read by people, who do not follow a "cd ~/work/app" in them; an agent follows one in its instructions.
@@ -385,6 +389,9 @@ func (b *waysBack) build(dir, rel string) bool {
 			}
 		}
 	}
+	if b.texts && len(b.links) == 0 && !pnpCure.MatchString(b.setup) {
+		b.pnp(dir, rel)
+	}
 	for _, tool := range records {
 		raw := smallText(filepath.Join(dir, tool.file))
 		text := strings.ReplaceAll(raw, "\"\\\n\"", "") // configure cuts long lines
@@ -498,6 +505,26 @@ func (b *waysBack) build(dir, rel string) bool {
 			"A plain cp -r is not clean: it takes the old build along, and that still leads there")
 	}
 	return false
+}
+
+// pnp: Yarn's Plug'n'Play counts folders up from the project to its cache. Only a word, for Yarn alone knows its cache.
+func (b *waysBack) pnp(dir, rel string) {
+	for _, name := range []string{".pnp.cjs", ".pnp.data.json"} {
+		for _, m := range pnpPlace.FindAllStringSubmatch(smallText(filepath.Join(dir, name)), -1) {
+			if inside(Resolve(filepath.Join(dir, m[1])), b.fixture) {
+				continue
+			}
+			file, run := filepath.ToSlash(filepath.Join(rel, name)), "yarn install --immutable"
+			if strings.HasPrefix(rel, "-") { // no option
+				run = "cd " + util.ShellQuote("./"+rel) + " && " + run
+			} else if rel != "." {
+				run = "cd " + util.ShellQuote(rel) + " && " + run
+			}
+			b.found = append(b.found, StartingFile{File: file, Text: fmt.Sprintf("starting files: %s looks up packages outside your project, by counting folders "+
+				"up from it (%s). A copy lies in another place, and from there that can lead nowhere: yarn then fails, and right work reads as failed. Add a [[setup]] with run = %s", file, m[1], tomlText(run))})
+			return
+		}
+	}
 }
 
 // usedInFlags is the full path that a Makefile of an otherwise healthy configure gives to the compiler: one that it only

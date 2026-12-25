@@ -126,6 +126,17 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.ownList(to); err != nil {
 				return err
 			}
+		} else if c.rest && !linked && e.Name() == ".pdm-python" { // the Python that each pdm command works with
+			python, paths := strings.TrimSpace(smallText(to)), newPathMap([]string{c.fixture, c.typed}, c.workspace, nil)
+			venv := filepath.Join(src, filepath.Base(filepath.Dir(filepath.Dir(python))))
+			if made := venvMadeAt(venv, strings.TrimPrefix(venv, c.fixture+"/")); made != "" { // copied by hand: it still names that folder's
+				paths.folders = append(paths.folders, made)
+			}
+			if rel, ok := paths.below(python); ok {
+				if err := rewrite(to, c.workspace+rel); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

@@ -1437,9 +1437,10 @@ def fixture_problem(spec, copying=False):
 
 def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
-    inside the fixture or a link in it leads to them or into them, Python's caches, and dst, the copy's own
-    target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's target;
-    ignore is the function shutil.copytree calls."""
+    inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
+    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), and dst, the copy's
+    own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
     # person's choice and is copied whole. The shared folders are left out whole only where the fixture holds
@@ -1454,6 +1455,7 @@ def _fixture_rule(spec, fixture, dst=None):
     def left_out(real):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
+                or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):

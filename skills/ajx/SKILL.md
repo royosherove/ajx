@@ -124,7 +124,8 @@ each fresh workspace and follows links. It leaves out folders named
 `__pycache__` (Python rebuilds them), and what it writes itself, when that is
 inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
-named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); the
+named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
+its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the
 output folder of any other trial whose `trial.toml` is inside the fixture
 (known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
@@ -145,7 +146,7 @@ files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
 changes the user's. Worktrees of a copied clone that are outside the fixture are
 not in the copy's list. A Python environment in the fixture (`.venv`) gets its
 programs and `activate` pointed at the copy, and one that is on the user's
-`PATH` is the copy for the worker, the checks and doctor. A package installed in
+`PATH` is the copy for the worker, the checks and doctor; so is the one that `.pdm-python` names. A package installed in
 editable mode (`pip install -e .`, `uv sync`) comes from the workspace, so a
 check imports what the worker wrote. One-file programs over 1 MB still name the
 user's folder. A link from one file or folder of the fixture to another

@@ -471,6 +471,25 @@
     "my#proj"
    ],
    "work": "make -q && echo worker > include/a.h && make && grep worker obj/m.o && ! grep -q '@R@/my' obj/m.d && grep -q '@R@/my' obj/not.d"
+  },
+  {
+   "name": "Nx's record of the running daemon and the Python that pdm works with",
+   "make": "mkdir -p proj/.nx/workspace-data/d proj/src/d proj/sub proj/.venv/bin mine/bin && cd proj && echo x > src/d/a && echo x > .nx/workspace-data/a.db && echo '{\"processId\": 1}' > .nx/workspace-data/d/server-process.json && : > .venv/pyvenv.cfg && echo \"VIRTUAL_ENV='$PWD/.venv'\" > .venv/bin/activate && printf %s \"$PWD/.venv/bin/python\" > .pdm-python && printf %s @R@/mine/bin/python > sub/.pdm-python && ln -s proj ../named",
+   "fixture": "named",
+   "persons": [
+    "proj"
+   ],
+   "work": "test ! -e .nx/workspace-data/d && test -f .nx/workspace-data/a.db && test -f src/d/a && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat sub/.pdm-python)\" = @R@/mine/bin/python"
+  },
+  {
+   "name": "a pdm project copied by hand",
+   "make": "mkdir -p proj/.nx/workspace-data/d proj/src/d proj/sub proj/.venv/bin mine/bin && cd proj && echo x > src/d/a && echo x > .nx/workspace-data/a.db && echo '{\"processId\": 1}' > .nx/workspace-data/d/server-process.json && : > .venv/pyvenv.cfg && echo \"VIRTUAL_ENV='$PWD/.venv'\" > .venv/bin/activate && printf %s \"$PWD/.venv/bin/python\" > .pdm-python && printf %s @R@/mine/bin/python > sub/.pdm-python && cp -r ../proj ../second",
+   "fixture": "second",
+   "persons": [
+    "proj",
+    "second"
+   ],
+   "work": "test ! -e .nx/workspace-data/d && test -f .nx/workspace-data/a.db && test -f src/d/a && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat sub/.pdm-python)\" = @R@/mine/bin/python"
   }
  ]
 }

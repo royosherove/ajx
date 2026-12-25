@@ -85,6 +85,14 @@ class _OwnCopy:
                     todo.append((source, entry.path, self.linked))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
+                elif self.rest and entry.name == ".pdm-python":   # the Python that each pdm command works with
+                    python, paths = small_text(entry.path).strip(), ownvars.PathMap(self.typed, self.workspace, None)
+                    venv = os.path.join(src, os.path.basename(os.path.dirname(os.path.dirname(python))))
+                    if made := venv_made_at(venv, os.path.relpath(venv, self.fixture)):   # copied by hand: it still names that folder's
+                        paths.folders.append(made)
+                    rel = paths.below(python)
+                    if rel is not None:
+                        _rewrite(entry.path, self.workspace + rel)
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""
