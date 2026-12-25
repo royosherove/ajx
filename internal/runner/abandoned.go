@@ -63,18 +63,21 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 		return a
 	}
 	a.Box = util.Get(state, "environment", "backend") == "container" && !cleanupConfirmed(state)
-	a.Call = isFile(filepath.Join(runDir, "runner.container.json"))
+	up, _ := containerLeft(runDir)
+	a.Call = up != ""
 	for _, record := range util.GlobIn(runDir, "*.process.json") {
 		a.Call = a.Call || filepath.Base(record) != "execute.process.json"
 	}
 	if util.Truthy(util.Get(state, "stages", "execute", "status")) {
-		a.Worker, a.Left = attemptWorker(runDir, state)
+		a.Worker, a.Left = attemptWorker(runDir, stage, state)
 	}
 	return a
 }
 
-func attemptWorker(runDir string, state M) (string, []string) {
-	if util.WorkerSettled(state) || util.OlderWorkerEnded(runDir) {
+func attemptWorker(runDir, stage string, state M) (string, []string) {
+	// a container on record is the worker's, or later that of the agent that tells the journey
+	boxed := stage != "narrate" && stage != "extract" && isFile(filepath.Join(runDir, "runner.container.json"))
+	if !boxed && (util.WorkerSettled(state) || util.Get(state, "worker_cleanup", "later_stage") == true || util.OlderWorkerEnded(runDir)) {
 		return util.WorkerHasEnded, nil
 	}
 	record := filepath.Join(runDir, "execute.process.json")
@@ -89,6 +92,10 @@ func attemptWorker(runDir string, state M) (string, []string) {
 	}
 	if util.Get(state, "stages", "execute", "status") != "running" && !isFile(record) { // it came back, and no launch is on record
 		worker = util.WorkerHasEnded
+	}
+	if worker == util.WorkerHasEnded && boxed { // what ended is only its docker client: docker is asked
+		up, _ := containerLeft(runDir)
+		return map[string]string{"": worker, containerUp: util.WorkerRuns, util.WorkerNotCertain: up}[up], nil
 	}
 	if worker == util.WorkerHasEnded && contained(runDir, state) { // only the client on this side has ended
 		return util.WorkerNotCertain, nil

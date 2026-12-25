@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "3c59b2f29651fb828622979765a8ce0be701dfcb",
+  "sync_commit": "1052ac2201fc799f04ab6a29afc9950192b813d8",
   "checks": [
     {
       "id": "go",
@@ -473,7 +473,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "fe01e1342f3033191da5d0901a93cb616a4b8aeb9d9874534e0a1bd84a5b8bb0"
+      "sha256": "b109cfbf6e4f2806ba527f7722dd4ae2f2c13174738b18d3698e51cf60b9446b"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -518,7 +518,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.stageExecute",
-      "sha256": "cbd71b0ca4c232ea76eb077f625ab0b40bcbc491bd4dd321b63b25cf3f9290bf"
+      "sha256": "772207e74c9bc27e7227d55ca8ae902760bb80336bc3bfdca9eff9e908fb030e"
     },
     {
       "file": "internal/runner/processes.go",
@@ -593,7 +593,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "d2767db10debef7d2585cbb4102c11eaedc2afea9fa04ce5c01d408b44dec4f1"
+      "sha256": "163a8fe4d65b2c9768b4f83a84b64945868c771ba9286b757ea67cd1be80e3a3"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -623,7 +623,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._detect_interrupted",
-      "sha256": "b1dbd481cea9f9e4d7590f467fdc944340f2eea8cb76f2c87f645d6bdaefd8d2"
+      "sha256": "eba38cf457ed1c8a925e5b4d7b40d8951b2b26fbeb7e28c0b0e14869fad65365"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -638,12 +638,12 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._go",
-      "sha256": "1e329590e81fd3f7b46450fe03a7cf9fb79234858805a02af9daf833e5738d48"
+      "sha256": "e6d81f356ac238eedef7c806327d8c8e41bbc0c5b2023f6883d381d75c21e51e"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "c7d63de001f8a3cbdd3214a665c35cd1c820301b5f41d6363767298688782187"
+      "sha256": "e76c236d736438c30a988302c182418f3137086254133083e1db0c7ba5ed0ef3"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",

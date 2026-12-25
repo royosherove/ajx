@@ -28,7 +28,7 @@ from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
+from ..util import check_stop, child_env, context_shell, docker_place, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -399,6 +399,7 @@ class DockerRunner(Runner):
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
         self._launch_env = None  # the environment docker create ran with: the stop must reach the same daemon
         self._container = None   # the one this ajx made and has not removed: its record can go with the run folder
+        self._where = None       # which docker that is, as in its record
         self._unstopped = None   # an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 
     def wrap(self, argv, ctx, env):
@@ -472,7 +473,7 @@ class DockerRunner(Runner):
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
-            self._container = cid
+            self._container, self._where = cid, where
             record = Path(ctx["run_dir"]) / IMAGE_RECORD
             if not record.exists():   # the worker's: a later call in this folder (its own narration) may find another
                 # Asked of the container: `docker create` can have pulled another image than the name led to before.
@@ -594,7 +595,7 @@ class DockerRunner(Runner):
                     self._unstopped = {"confirmed": False, "container": cid, "reason":
                             f"the docker runner could not confirm that the worker's container {cid[:12]} is gone "
                             f"({last}); it may still be running: check `docker ps -a` and remove it with "
-                            f"`docker rm -f {cid[:12]}`"}
+                            f"`{docker_place(self._where or record.get('env'))[1]} rm -f {cid[:12]}`"}
                     return self._unstopped
                 time.sleep(0.2)
 

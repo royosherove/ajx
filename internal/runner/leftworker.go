@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -196,15 +197,13 @@ func (l LeftWorker) contained() bool {
 }
 
 // docker runs one docker command about the recorded container.
-func (l LeftWorker) docker(args ...string) (said, problem string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (l LeftWorker) docker(limit time.Duration, args ...string) (said, problem string) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", append(args, l.Container.ID)...)
 	cmd.Env = os.Environ()
-	for _, name := range []string{"DOCKER_HOST", "DOCKER_CONTEXT"} {
-		if value := l.Container.Env[name]; value != "" {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
+	if where, _ := util.DockerPlace(l.Container.Env); len(where) > 0 {
+		cmd.Env = util.EnvList(util.ChildEnv(where, []string{"DOCKER_HOST", "DOCKER_CONTEXT"}))
 	}
 	util.OwnGroup(cmd)
 	var out, errText strings.Builder
@@ -213,6 +212,70 @@ func (l LeftWorker) docker(args ...string) (said, problem string) {
 		return "", util.OrStr(util.Tail(strings.TrimSpace(errText.String()), 300), err.Error())
 	}
 	return strings.TrimSpace(out.String()), ""
+}
+
+type dockerSaid struct {
+	said, problem string
+	until         time.Time
+}
+
+var dockersSaid sync.Map  // container, or a docker that gave no answer -> dockerSaid
+var dockersSpent sync.Map // docker -> how long its answers took, together
+
+// containerLeft is the docker runner's container that an attempt still has on
+// record: what it does (containerUp or util.WorkerNotCertain) and the words. "":
+// there is none, or docker says that it has ended. ajx takes that record away only
+// when docker says that the container is gone, so no answer is no end, whatever
+// else the attempt's state says. It only looks.
+func containerLeft(runDir string) (state, words string) {
+	var l LeftWorker
+	path, _ := filepath.Abs(filepath.Join(runDir, "runner.container.json"))
+	if !isFile(path) {
+		return "", ""
+	}
+	forget := "`rm " + util.ShellQuote(path) + "`"
+	if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &l.Container) != nil || !l.contained() {
+		return util.WorkerNotCertain, "its container record cannot be read, so its container may still run: look for it with `docker ps -a`, remove it, then type " + forget
+	}
+	where, docker := util.DockerPlace(l.Container.Env)
+	a := dockerSaid{}
+	for _, key := range []string{docker, l.Container.ID} { // the page asks every second, and a docker that hangs takes long
+		if known, ok := dockersSaid.Load(key); ok && time.Now().Before(known.(dockerSaid).until) {
+			a = known.(dockerSaid)
+		}
+	}
+	missing := func() bool { return strings.Contains(strings.ToLower(a.problem), "no such container") }
+	if a.until.IsZero() {
+		began := time.Now()
+		a.said, a.problem = l.docker(3*time.Second, "container", "inspect", "--format", "{{.State.Running}}")
+		took := time.Since(began)
+		if a.said != "" || missing() {
+			a.until = began.Add(10 * took)
+			dockersSaid.Store(l.Container.ID, a)
+		}
+		spent, _ := dockersSpent.Load(docker)
+		all, _ := spent.(time.Duration)
+		if took > time.Second { // quick answers add up on a page that stays open
+			all += took
+		}
+		if a.until.IsZero() || all > 5*time.Second { // the other attempts do not wait for it as long again, each
+			all = 0
+			dockersSaid.Store(docker, dockerSaid{until: began.Add(6 * took)})
+		}
+		dockersSpent.Store(docker, all)
+	}
+	id := l.Container.ID[:12]
+	end := "`" + docker + " rm -f " + id + "`"
+	switch {
+	case a.said == "true":
+		return containerUp, "its container " + id + " still runs: end it with " + end
+	case a.said == "false", missing() && len(where) > 0:
+		return "", ""
+	case missing(): // of an older ajx
+		return util.WorkerNotCertain, "its container " + id + " is not in the docker that this shell names, and which docker made it is not on record: if it was this one, type " + forget
+	}
+	return util.WorkerNotCertain, "its container " + id + " may still run, for docker does not say that it ended: end it with " + end +
+		" once docker answers, or, if that docker is gone for good, type " + forget
 }
 
 func (l LeftWorker) state() string {
@@ -228,7 +291,7 @@ func (l LeftWorker) state() string {
 		return state
 	}
 	// Only the client on this side has ended. The id is Docker's own: it is never given twice.
-	said, problem := l.docker("container", "inspect", "--format", "{{.State.Running}}")
+	said, problem := l.docker(10*time.Second, "container", "inspect", "--format", "{{.State.Running}}")
 	switch {
 	case said == "false", strings.Contains(strings.ToLower(problem), "no such container"):
 		return util.WorkerHasEnded
@@ -325,7 +388,21 @@ func LeftProblem(sp M) (problem, call string) {
 // record's token: no process is signalled by its number.
 // every: also those that an attempt tells of.
 func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, failed int) {
-	return endLeft(allLeftWorkers(output, every, false, named), log)
+	ended, failed = endLeft(allLeftWorkers(output, every, false, named), log)
+	for _, path := range util.GlobIn(output, "runs/*/state.json") { // the copy in /tmp went with its docker client
+		runDir, state := filepath.Dir(path), util.ReadMap(path)
+		words := ContainerLeft(runDir, state)
+		if words == "" && contained(runDir, state) && CopiedAttempt(runDir, state) == "" {
+			if words = util.OlderWorker(state, runDir); words == "" && util.Get(state, "environment", "backend") == "container" && util.WorkerMayRun(state) {
+				words = "the end of its worker is not confirmed: `ajx status` names the command that ends it"
+			}
+		}
+		if every && words != "" {
+			failed++
+			log(filepath.Base(runDir) + ": " + words)
+		}
+	}
+	return ended, failed
 }
 
 // endLeftComparison ends the call of a killed report before another report or run
@@ -366,7 +443,7 @@ func endLeft(left []LeftWorker, log func(string)) (ended, failed int) {
 		}
 		var err error
 		if l.contained() { // first: the record keeps its id until it is gone
-			if _, problem := l.docker("rm", "-f", "-v"); problem != "" && !strings.Contains(strings.ToLower(problem), "no such container") {
+			if _, problem := l.docker(10*time.Second, "rm", "-f", "-v"); problem != "" && !strings.Contains(strings.ToLower(problem), "no such container") {
 				err = fmt.Errorf("docker did not remove its container %s: %s", l.Container.ID[:12], problem)
 			}
 		}

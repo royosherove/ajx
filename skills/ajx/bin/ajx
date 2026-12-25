@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -620,7 +620,7 @@ def cmd_doctor(args):
         for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)) + runner.prepared_inside(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
-        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan):
+        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec):
             print(f"    WARNING {warning}")
         for note in specmod.shared_home_notes(spec, plan):
             print(f"    NOTE {note}")
@@ -1209,7 +1209,7 @@ def _task_warnings(spec):
 
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
             + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
@@ -1522,7 +1522,7 @@ def cmd_status(args):
         stopped = left or _nobodys(out, d, st)   # asked of the state as it was read
         copied = runner.copied_attempt(d, st)
         older_worker = "" if copied else older.note(st, d, live=bool(runner.lock_problem(out)))
-        owed = leftover.cleanup_owed(out, st) if stopped and not older_worker else ""
+        owed = leftover.cleanup_owed(d, st) if stopped and not older_worker else ""
         elsewhere = bool(copied and owed)   # what its records name belongs to the folder it was copied from
         owed = "" if copied else owed
         marks, bad_before, said_before = [], bad, len(cleanup)

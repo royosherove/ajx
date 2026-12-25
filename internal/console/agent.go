@@ -193,6 +193,11 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			head += " " + text + "."
 		}
 	}
+	for _, r := range util.Maps(snap["runs"]) {
+		if box := util.S(r["container_left"]); box != "" {
+			head += " " + util.S(r["id"]) + ": " + box + "."
+		}
+	}
 	if left := util.S(output["left_call"]); left != "" {
 		head += " " + left
 	}

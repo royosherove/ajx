@@ -262,7 +262,7 @@ func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *
 				r.Status("teardown") == "done" {
 				t.Fatalf("stages %v cleanup %v", statuses(r.State), r.State["worker_cleanup"])
 			}
-			if text := strings.Join(logs, "\n"); !strings.Contains(text, "docker rm -f ") {
+			if text := strings.Join(logs, "\n"); !strings.Contains(text, "`docker --context here rm -f ") {
 				t.Fatalf("the person is not told how to remove it:\n%s", text)
 			}
 			if len(liveContainers(t, dir)) != 1 {

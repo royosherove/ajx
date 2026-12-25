@@ -17,15 +17,16 @@ import (
 func init() { render.CleanupLeft = cleanupLeft } // render cannot import this package
 
 // CleanupOwed says what a run that did not get to its end may have left: the trial
-// has [[teardown]] commands with no recorded end, or the attempt has a container.
+// has [[teardown]] commands with no recorded end, or the attempt has a container,
+// or that of an agent is still on record.
 // A pause (--stages prepare,execute) is no such run.
-func CleanupOwed(out string, state M) string {
+func CleanupOwed(runDir string, state M) string {
 	trouble := inTrouble(state)
 	due := func(stage string) bool { // `wanted`: what the last run of this attempt set out to do; an older ajx did not say
 		return trouble || util.Contains(util.Strings(state["wanted"]), stage)
 	}
 	var owed []string
-	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
+	commands := util.List(util.Get(util.ReadMap(filepath.Join(runDir, "..", "..", "matrix-plan.json")), "task_inputs", "teardown"))
 	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
 	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"]) || teardown != ""
 	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
@@ -34,6 +35,9 @@ func CleanupOwed(out string, state M) string {
 	}
 	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
 		owed = append(owed, "its container "+name+" may still run")
+	}
+	if _, box := containerLeft(runDir); box != "" {
+		owed = append(owed, box)
 	}
 	return strings.Join(owed, ", and ")
 }
@@ -73,13 +77,29 @@ func cleanupLeft(runDir string, state M) string {
 		state["setup_started"] = true
 	}
 	var said []string
-	if owed := CleanupOwed(out, state); owed != "" {
+	if owed := CleanupOwed(runDir, state); owed != "" {
 		said = append(said, owed)
 	}
 	if left.MayRun() {
 		said = append(said, left.Short())
 	}
 	return strings.Join(said, "; ")
+}
+
+// ContainerLeft is the words of containerLeft, or of an environment's container
+// that is not confirmed removed, once no ajx is at work on the attempt; "" for
+// nothing, for a copy, and for a container that is kept on purpose.
+func ContainerLeft(runDir string, state M) string {
+	box := ""
+	if util.Get(state, "environment_cleanup", "status") != "deferred_teardown" {
+		box = render.LeftContainer(state, filepath.Base(runDir))
+	}
+	if box == "" && !isFile(filepath.Join(runDir, "runner.container.json")) || CopiedAttempt(runDir, state) != "" ||
+		AbandonedAttempt(runDir, state) == nil && !leftAlone(filepath.Dir(filepath.Dir(runDir)), runDir, state) {
+		return ""
+	}
+	_, words := containerLeft(runDir)
+	return util.OrStr(words, box)
 }
 
 // leftAlone: no ajx is at work on this attempt. A run marks what it works on, so
@@ -196,7 +216,7 @@ func (r *Run) teardownOpen() bool {
 // [[teardown]] of an environment that could not be prepared.
 func (r *Run) cleanedUp() bool {
 	untried := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && r.Status("teardown") == "" && len(util.List(r.Spec["teardown"])) > 0
-	return !untried && CleanupOwed(r.OutDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
+	return !untried && CleanupOwed(r.RunDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
 		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 }
 

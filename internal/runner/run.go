@@ -931,6 +931,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
+		r.State["link_copies"] = spec.LinkCopies(r.Spec)
 	}
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
@@ -1365,6 +1366,7 @@ func (r *Run) stageExecute() error {
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	r.State["agent_folders"] = spec.AgentFolders(r.Spec, r.Cell)
+	r.State["link_copies_before"] = spec.LinkCopiesDiffer(ctx.Workspace, util.List(r.State["link_copies"]), time.Now())
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -1493,6 +1495,14 @@ func (r *Run) stageVerify() (err error) {
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
 	r.missesWorld(ctx)
+	if pairs := util.List(r.State["link_copies"]); len(pairs) > 0 && r.State["link_copies_before"] != nil && r.State["link_copies_note"] == nil && exists(ctx.Workspace) {
+		// Once, before the first check: a check can change files, and the reports leave some out.
+		began, _ := util.ParseTS(util.S(r.execState()["started_at"]))
+		r.State["link_copies_note"] = spec.LinkCopiesNote(util.MapOr(r.State["link_copies_before"]), spec.LinkCopiesDiffer(ctx.Workspace, pairs, began))
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1551,7 +1561,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
-			note = r.judge(check, res, before, ctx)
+			note = strings.TrimPrefix(strings.TrimSuffix(r.judge(check, res, before, ctx)+"; "+util.S(r.State["link_copies_note"]), "; "), "; ")
 		}
 		if r.interrupted() {
 			return util.ErrInterrupted

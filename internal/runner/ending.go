@@ -80,8 +80,10 @@ func container(path string, state M) (command string, agent bool) {
 		return render.RemoveContainer(util.MapOr(state["environment"])), agent
 	}
 	// The docker runner has one for each call of the agent, and removes the record with the container.
-	if id := util.S(util.ReadMap(filepath.Join(filepath.Dir(path), "runner.container.json"))["id"]); id != "" {
-		return "docker rm -f " + util.Clip(id, 12), true
+	record := util.ReadMap(filepath.Join(filepath.Dir(path), "runner.container.json"))
+	if id := util.S(record["id"]); id != "" {
+		_, docker := util.DockerPlace(map[string]string{"DOCKER_HOST": util.S(util.Get(record, "env", "DOCKER_HOST")), "DOCKER_CONTEXT": util.S(util.Get(record, "env", "DOCKER_CONTEXT"))})
+		return docker + " rm -f " + util.Clip(id, 12), true
 	}
 	return "", false
 }
