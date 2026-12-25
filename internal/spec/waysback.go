@@ -1081,8 +1081,9 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 			found = [][]string{m}
 		}
 		for _, m := range found {
-			if _, ok := set[m[1]]; !otherVars[m[1]] && !(strings.Contains(m[2], "?") && (ok || get(m[1]) != "")) { // V ?= x
-				set[m[1]] = fill(unquoted.Replace(m[3]))
+			// The first value stands: a later one is mostly another target's or branch's. V ?= x: only without a value.
+			if set[m[1]] == "" && !otherVars[m[1]] && !(strings.Contains(m[2], "?") && get(m[1]) != "") {
+				set[m[1]] = fill(fill(unquoted.Replace(m[3])))
 			}
 		}
 	}
@@ -1093,7 +1094,7 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 func withoutPaths(text string) string {
 	return varSet.ReplaceAllStringFunc(text, func(all string) string {
 		m := varSet.FindStringSubmatch(all)
-		if value := unquoted.Replace(m[3]); otherVars[m[1]] || value == "" || !strings.ContainsAny(value[:1], "/~$") {
+		if value := unquoted.Replace(m[3]); otherVars[m[1]] || value == "" || !strings.ContainsAny(value[:1], "/~$") || strings.Contains(value, " ") { // out=$(conda run ...)
 			return all
 		}
 		return "\n"

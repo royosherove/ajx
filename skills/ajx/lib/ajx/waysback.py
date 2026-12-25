@@ -687,8 +687,9 @@ def _with_values(text, makefile, env, fixed):
     for line in text.split("\n"):
         whole = MAKE_SET.match(line) if makefile else None   # the whole line, with its blanks
         for name, how, given in [whole.groups()] if whole else VAR_SET.findall(line):
-            if name not in OTHER_VARS and not ("?" in how and (name in own or env.get(name))):
-                own[name] = VAR_USE.sub(value, _unquoted(given))
+            # The first value stands: a later one is mostly another target's or branch's. V ?= x: only without a value.
+            if not own.get(name) and name not in OTHER_VARS and not ("?" in how and env.get(name)):
+                own[name] = VAR_USE.sub(value, VAR_USE.sub(value, _unquoted(given)))
     text = _without_paths(text)
     for _ in range(3):
         text = VAR_USE.sub(value, text)
@@ -697,7 +698,7 @@ def _with_values(text, makefile, env, fixed):
 
 def _without_paths(text):
     """The text without the lines that give a path to a variable: where it is used, its value stands."""
-    return VAR_SET.sub(lambda m: m[0] if m[1] in OTHER_VARS or _unquoted(m[3])[:1] not in tuple("/~$") else "\n", text)
+    return VAR_SET.sub(lambda m: m[0] if m[1] in OTHER_VARS or _unquoted(m[3])[:1] not in tuple("/~$") or " " in m[3] else "\n", text)
 
 
 def _files_run(root, command):
