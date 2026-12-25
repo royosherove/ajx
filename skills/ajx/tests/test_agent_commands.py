@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +17,8 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import render, spec as specmod  # noqa: E402
+from ajx import plugins, render, spec as specmod  # noqa: E402
+from ajx.builtin.codex import Codex  # noqa: E402
 
 PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
             "codex": "codex", "claude-code": "claude", "other": "other"}
@@ -183,6 +185,18 @@ harness = "{reporter}"
         kept = self.trial(cell.format("user", "", 'args = ["--profile", "corp"]'), name="kept")
         code, said = self.ajx("run", kept, "--no-synthesis", OPENAI_API_KEY="made-up")
         self.assertEqual((code, ["--profile" in call["argv"] for call in self.calls()[:2]]), (0, [True, True]), said)
+
+    def test_codex_resumes_in_an_environment_that_does_not_get_the_callers_key(self):
+        auth = plugins.get("auth", "inherit")({})
+        auth.profile = "me"
+        codex, ctx = Codex(), {"cell": {"id": "c", "args": ["--oss"], "config": "clean"}, "auth": auth, "env": {}, "config_dir": "x"}
+        with mock.patch.dict(os.environ, CODEX_API_KEY="made-up"), mock.patch.object(codex, "run", return_value={}) as run, \
+                mock.patch.object(codex, "stage_state", return_value={"session_id": "sid"}):
+            codex.narrate({**ctx, "environment_profile": {"backend": "local"}}, "tell")
+            self.assertEqual(run.call_count, 1)
+            with self.assertRaisesRegex(RuntimeError, "could go to another address"):
+                codex.narrate(ctx, "tell")
+            self.assertEqual(run.call_count, 1)
 
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'

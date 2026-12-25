@@ -145,7 +145,7 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		{"kiro-cli", cell("kiro-cli", M{"effort": "low", "args": []any{"--a"}}),
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--trust-all-tools", "--model", "m1", "--effort", "low", "--a", "the prompt"},
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--resume-id", "sid", "--trust-tools=", "--model", "m1", "tell"}, false, map[string]string{}},
-		{"kiro-cli", cell("kiro-cli", M{"_auth": []any{"--trust-all-tools", "--agent", "a"}, "permission_args": []any{"--trust-tools=fs_read"}}),
+		{"kiro-cli", cell("kiro-cli", M{"_auth": []any{"--trust-all-tools", "-a", "--agent", "a"}, "permission_args": []any{"--trust-tools=fs_read"}}),
 			[]string{"kiro-cli", "chat", "--no-interactive", "--output-format", "stream-json", "--trust-tools=fs_read", "--model", "m1", "--agent", "a", "the prompt"},
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--resume-id", "sid", "--trust-tools=", "--model", "m1", "--agent", "a", "tell"}, false, nil},
 		{"gemini-cli", cell("gemini-cli", nil),
@@ -198,6 +198,23 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		ctx.State = M{}
 		if np, _ := h.Narrate(ctx, "tell"); np != nil && c.harness != "claude-code" {
 			t.Fatal(c.harness, np)
+		}
+	}
+}
+
+func TestCodexResumesWithoutTheCallersKeyInAnEnvironment(t *testing.T) {
+	t.Setenv("CODEX_API_KEY", "made-up")
+	for _, boxed := range []bool{true, false} {
+		f, tmp := &fakeRun{}, t.TempDir()
+		f.install(t)
+		ctx := testCtx(t, tmp, M{"id": "c", "harness": "codex", "args": []any{"--oss"}}, M{"execute": M{"session_id": "sid"}}, filepath.Join(tmp, "cfg"))
+		ctx.Auth, _ = plugin.NewAuth("inherit", M{})
+		if boxed {
+			ctx.EnvironmentProfile = M{"backend": "local"}
+		}
+		_, err := harness(t, "codex").Narrate(ctx, "tell")
+		if (err == nil) != boxed || (len(f.argvs) == 1) != boxed {
+			t.Fatal(boxed, err, f.argvs)
 		}
 	}
 }

@@ -85,7 +85,8 @@ class Codex(Harness):
         sid = self.stage_state(ctx, "execute").get("session_id")
         if not sid:
             return None
-        if why := key_without_provider(ctx["cell"], ctx.get("auth"), ctx["env"], tuple(ctx.get("unset_env") or ())):
+        drop = ("CODEX_API_KEY",) if ctx.get("environment_profile") else tuple(ctx.get("unset_env") or ())   # the caller's own
+        if why := key_without_provider(ctx["cell"], ctx.get("auth"), ctx["env"], drop):
             raise RuntimeError(why)   # an attempt from before ajx refused the trial
         # --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
         # So do --profile, --oss and --local-provider, which an auth profile's args can hold.

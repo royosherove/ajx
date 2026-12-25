@@ -134,7 +134,11 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if !util.Truthy(sidV) {
 		return nil, nil
 	}
-	if why := KeyWithoutProvider(ctx.Cell, ctx.Auth, ctx.Env, ctx.UnsetEnv); why != "" { // an attempt from before ajx refused the trial
+	drop := ctx.UnsetEnv
+	if ctx.EnvironmentProfile != nil { // the caller's own does not get there
+		drop = []string{codexKey}
+	}
+	if why := KeyWithoutProvider(ctx.Cell, ctx.Auth, ctx.Env, drop); why != "" { // an attempt from before ajx refused the trial
 		return nil, errors.New(why)
 	}
 	sid := util.Str(sidV)
@@ -410,7 +414,7 @@ var openaiAddress = regexp.MustCompile(`^(?i:https://api\.openai\.com)(:443)?(/.
 
 // choosesProvider: an option of Codex that says where its calls go. A resumed
 // session keeps the provider's name at most (from 0.129.0), never its address.
-var choosesProvider = regexp.MustCompile(`^(--(profile|oss|local-provider)(=|$)|-p|(-c=?|--config=)?[\s\v\p{Z}]*(profile|openai_base_url|model_provider|(profiles|model_providers)[\s\v\p{Z}]*(\.[^=]*)?)[\s\v\p{Z}]*=)`)
+var choosesProvider = regexp.MustCompile(`^(--(profile|oss|local-provider)(=|$)|-p|(-c=?|--config=)?[\s\v\x{85}\p{Z}]*(profile|openai_base_url|model_provider|(profiles|model_providers)[\s\v\x{85}\p{Z}]*(\.[^=]*)?)[\s\v\x{85}\p{Z}]*=)`)
 
 // lostProvider is why a key may not go to the call that resumes the session:
 // only the worker gets these options, and one says where Codex sends its calls.

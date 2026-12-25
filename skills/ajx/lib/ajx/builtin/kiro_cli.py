@@ -15,7 +15,7 @@ def _restricted_auth_args(ctx):
         if flag == "--trust-tools":
             if not equals and i + 1 < len(args) and not args[i + 1].startswith("-"):
                 i += 1  # Remove the split-form tool list as well as its flag.
-        elif flag != "--trust-all-tools":
+        elif flag not in ("--trust-all-tools", "-a"):   # its short form
             restricted.append(args[i])
         i += 1
     return restricted

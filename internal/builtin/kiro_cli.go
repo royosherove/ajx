@@ -23,7 +23,7 @@ func restrictedAuthArgs(ctx *plugin.Ctx) []string {
 			if !equals && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++ // Remove the split-form tool list as well as its flag.
 			}
-		case flag != "--trust-all-tools":
+		case flag != "--trust-all-tools" && flag != "-a": // its short form
 			restricted = append(restricted, args[i])
 		}
 	}
