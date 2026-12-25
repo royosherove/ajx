@@ -263,6 +263,8 @@ harness = "{reporter}"
                 self.assertEqual(said.count("words of the task can run as commands"), 1 if words else 0, said)
                 self.assertIn(words, said)
             self.assertEqual((code, len(self.calls())), (0, 1), said)   # it is said, and the worker starts
+        for key in ("resume", "model_args", "clean_args"):
+            self.assertIn("words of the task can run as commands", Declarative("x", {"execute": ["x"], key: ["-c", "x {prompt}"]}).prompt_line())
 
     def test_a_narration_gives_a_shell_no_code(self):   # an attempt of an older ajx is not asked at the start
         line = ["bash", "-c", 'agent --session {session_id} "$1"', "agent", "{prompt}"]

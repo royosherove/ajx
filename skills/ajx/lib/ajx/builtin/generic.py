@@ -192,8 +192,8 @@ class Declarative(Harness):
     def prompt_line(self, args=()):
         """One line on a command in which a shell may read the task text, or ""."""
         for key in ("execute", "resume"):
-            words = self.conf.get(key)
-            kind, word = text_in_line([*(words if isinstance(words, list) else ()), *(args or ())]) or ("", "")
+            parts = [self.conf.get(k) for k in (key, "model_args", "effort_args", "clean_args", "no_tools_args")]
+            kind, word = text_in_line([w for part in (*parts, args) if isinstance(part, (list, tuple)) for w in part]) or ("", "")
             where = f"[adapters.{self.plugin_name}] {key}"
             if kind == "ssh":
                 return (f"{where} has {one_line(word, 60)} in front of the task text. When it runs ssh, a shell on the other side reads the text, and "
@@ -201,8 +201,9 @@ class Declarative(Harness):
                         "without {prompt}")
             if kind:
                 return (f"{where} has the task text and other words in one part ({one_line(word, 60)}). When a shell reads this part, words of the "
-                        'task can run as commands. "{prompt}" as a part of its own ends this line (a shell line reads it as "$1"), '
-                        'and so does the text on standard input (prompt_via = "stdin", without {prompt})')
+                        'task can run as commands. Safe then: the text on standard input (prompt_via = "stdin", without {prompt}), or '
+                        '["bash", "-c", "agent \\"$1\\"", "agent", "{prompt}"]. For an agent that only reads its arguments, "{prompt}" as a '
+                        "part of its own ends this line")
         return ""
 
     def _model(self, cell):

@@ -71,3 +71,12 @@ func TestNarrationGivesAShellNoCode(t *testing.T) {
 		}
 	}
 }
+
+func TestALineForTheTextInAnyListOfAnAdapter(t *testing.T) {
+	for _, key := range []string{"resume", "model_args", "clean_args"} {
+		h := NewDeclarative("x", M{"execute": []any{"x"}, key: []any{"-c", "x {prompt}"}}).(*Declarative)
+		if said := h.PromptLine(nil); !strings.Contains(said, "words of the task can run as commands") {
+			t.Errorf("%s: %q", key, said)
+		}
+	}
+}

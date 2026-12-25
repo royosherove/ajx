@@ -327,7 +327,6 @@ def _without_here_documents(text):
 
 
 _INTERPRETER = re.compile(r"python[\d.]*|node|nodejs|bun|perl|ruby|php", re.A)
-_SCRIPT_FILE = re.compile(r"\.(?:py|sh|[cm]?js|ts|pl|rb|php)\Z")
 # {prompt} alone, or as the value of one option or variable: `--prompt={prompt}`, `TASK={prompt}`
 _OWN_PART = re.compile(r"(?:-*\w[-\w.]*[=:]?|-*)\{prompt\}", re.A)
 _ONE_WORD = re.compile(r"(?: -\S+)*(?: [^-\s]\S*)?(?: -\S+)*", re.A)
@@ -355,8 +354,7 @@ def code_reader(words, placeholder, stdin=False):
                     continue   # `docker run -u node -e TASK={prompt}`: a variable
                 if entry or name == "su":   # words of its own can stand before -c; behind the code are arguments
                     first = next((j for j, w in enumerate(tail) if _CLUSTER_C.fullmatch(w)), None)
-                    found = shell and first is not None and all(w.startswith("-") for w in tail[first:]) and (
-                        first == 0 or not _SCRIPT_FILE.search(tail[first - 1]))   # `img agent.py -c {prompt}`
+                    found = shell and first is not None and all(w.startswith("-") for w in tail[first:])
                 else:
                     found = shell and _awaits(name, tail) and (
                         name not in ("runuser", "script") or _ONE_WORD.fullmatch(_text(tail)))   # a program behind these runs as it is

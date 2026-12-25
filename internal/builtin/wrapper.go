@@ -293,7 +293,6 @@ var (
 	evalOption   = regexp.MustCompile(`^(?:-\w*[eEr]|--eval)$`)
 	longCommand  = regexp.MustCompile(`^(?:--command|-Command)$`)
 	firstOption  = regexp.MustCompile(`^-[-\w]+`)
-	scriptFile   = regexp.MustCompile(`\.(?:py|sh|[cm]?js|ts|pl|rb|php)$`)
 	// {prompt} alone, or as the value of one option or variable: `--prompt={prompt}`, `TASK={prompt}`
 	ownPart = regexp.MustCompile(`^(?:-*\w[-\w.]*[=:]?|-*)\{prompt\}$`)
 )
@@ -337,8 +336,7 @@ func codeReader(words []string, placeholder string, stdin bool) string {
 				}
 				if entry || name == "su" { // words of its own can stand before -c; behind the code are arguments
 					first := slices.IndexFunc(tail, clusterC.MatchString)
-					found = first >= 0 && !slices.ContainsFunc(tail[first:], func(w string) bool { return !strings.HasPrefix(w, "-") }) &&
-						(first == 0 || !scriptFile.MatchString(tail[first-1])) // `img agent.py -c {prompt}`
+					found = first >= 0 && !slices.ContainsFunc(tail[first:], func(w string) bool { return !strings.HasPrefix(w, "-") })
 				} else { // a program behind these two runs as it is
 					found = awaits(name, tail) && (name != "runuser" && name != "script" || oneWord.MatchString(tailText(tail)))
 				}
