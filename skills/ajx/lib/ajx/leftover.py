@@ -52,11 +52,14 @@ def cleanup_left(run_dir, state):
 
 
 def container_left(run_dir, state):
-    """The words of left_worker.container_left once no ajx is at work on the attempt; "" for nothing, and for a copy."""
-    if not (run_dir / "runner.container.json").exists() or runner.copied_attempt(run_dir, state) \
+    """The words of left_worker.container_left, or of an environment's container that is not confirmed removed, once no ajx is at
+    work on the attempt; "" for nothing, for a copy, and for a container that is kept on purpose."""
+    kept = (state.get("environment_cleanup") or {}).get("status") == "deferred_teardown"
+    box = "" if kept else render.left_container(state, run_dir.name)
+    if not box and not (run_dir / "runner.container.json").is_file() or runner.copied_attempt(run_dir, state) \
             or not abandoned.look(run_dir, state) and not _left_alone(run_dir.parent.parent, run_dir, state):
         return ""
-    return (left_worker.container_left(run_dir) or ("", ""))[1]
+    return (left_worker.container_left(run_dir) or ("", box))[1]
 
 
 def _left_alone(out, run_dir, state):

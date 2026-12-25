@@ -202,7 +202,7 @@ func (l LeftWorker) docker(limit time.Duration, args ...string) (said, problem s
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", append(args, l.Container.ID)...)
 	cmd.Env = os.Environ()
-	if where, _ := l.place(); len(where) > 0 {
+	if where, _ := util.DockerPlace(l.Container.Env); len(where) > 0 {
 		cmd.Env = util.EnvList(util.ChildEnv(where, []string{"DOCKER_HOST", "DOCKER_CONTEXT"}))
 	}
 	util.OwnGroup(cmd)
@@ -212,22 +212,6 @@ func (l LeftWorker) docker(limit time.Duration, args ...string) (said, problem s
 		return "", util.OrStr(util.Tail(strings.TrimSpace(errText.String()), 300), err.Error())
 	}
 	return strings.TrimSpace(out.String()), ""
-}
-
-// place says which docker holds the container, also as the command that a person
-// types in any shell; no variables: not known.
-func (l LeftWorker) place() (where map[string]string, docker string) {
-	where, docker = map[string]string{}, "docker"
-	if name := l.Container.Env["DOCKER_CONTEXT"]; name != "" {
-		where["DOCKER_CONTEXT"], docker = name, "docker --context "+util.ShellQuote(name)
-		if name == "default" { // that one means DOCKER_HOST, where the shell has one
-			docker = "env -u DOCKER_HOST " + docker
-		}
-	}
-	if host := l.Container.Env["DOCKER_HOST"]; host != "" { // docker takes it before the other
-		where["DOCKER_HOST"], docker = host, "docker --host "+util.ShellQuote(host)
-	}
-	return where, docker
 }
 
 type dockerSaid struct {
@@ -244,30 +228,33 @@ var dockersSaid sync.Map // container, or a docker that gave no answer -> docker
 // else the attempt's state says. It only looks.
 func containerLeft(runDir string) (state, words string) {
 	var l LeftWorker
-	path := filepath.Join(runDir, "runner.container.json")
-	if _, err := os.Lstat(path); err != nil {
+	path, _ := filepath.Abs(filepath.Join(runDir, "runner.container.json"))
+	if !isFile(path) {
 		return "", ""
 	}
 	forget := "`rm " + util.ShellQuote(path) + "`"
 	if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &l.Container) != nil || !l.contained() {
 		return util.WorkerNotCertain, "its container record cannot be read, so its container may still run: look for it with `docker ps -a`, remove it, then type " + forget
 	}
-	where, docker := l.place()
+	where, docker := util.DockerPlace(l.Container.Env)
 	a := dockerSaid{}
-	for _, key := range []string{l.Container.ID, docker} { // the page asks every second, and a docker that hangs takes long
+	for _, key := range []string{docker, l.Container.ID} { // the page asks every second, and a docker that hangs takes long
 		if known, ok := dockersSaid.Load(key); ok && time.Now().Before(known.(dockerSaid).until) {
 			a = known.(dockerSaid)
 		}
 	}
 	missing := func() bool { return strings.Contains(strings.ToLower(a.problem), "no such container") }
 	if a.until.IsZero() {
-		began, key := time.Now(), l.Container.ID
+		began := time.Now()
 		a.said, a.problem = l.docker(3*time.Second, "container", "inspect", "--format", "{{.State.Running}}")
-		if a.said == "" && !missing() {
-			key = docker
+		took := time.Since(began)
+		if a.said != "" || missing() {
+			a.until = began.Add(10 * took)
+			dockersSaid.Store(l.Container.ID, a)
 		}
-		a.until = time.Now().Add(5 * time.Since(began))
-		dockersSaid.Store(key, a)
+		if a.until.IsZero() || took > time.Second { // the other attempts do not wait for it as long again, each
+			dockersSaid.Store(docker, dockerSaid{until: began.Add(6 * took)})
+		}
 	}
 	id := l.Container.ID[:12]
 	end := "`" + docker + " rm -f " + id + "`"
@@ -398,13 +385,11 @@ func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, 
 		runDir, state := filepath.Dir(path), util.ReadMap(path)
 		words := ContainerLeft(runDir, state)
 		if words == "" && contained(runDir, state) && CopiedAttempt(runDir, state) == "" {
-			if util.WorkerMayRun(state) {
+			if words = util.OlderWorker(state, runDir); words == "" && util.Get(state, "environment", "backend") == "container" && util.WorkerMayRun(state) {
 				words = "the end of its worker is not confirmed: `ajx status` names the command that ends it"
-			} else if util.Get(state, "environment_cleanup", "status") != "deferred_teardown" { // that one is kept on purpose, its worker has ended
-				words = render.LeftContainer(state, filepath.Base(runDir))
 			}
 		}
-		if every && words != "" && failed == 0 {
+		if every && words != "" {
 			failed++
 			log(filepath.Base(runDir) + ": " + words)
 		}

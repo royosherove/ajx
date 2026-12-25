@@ -646,7 +646,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		}
 	}
 	box := runner.ContainerLeft(d, st)
-	if box != "" { // it has no button of its own: every command for the attempt ends it first
+	if box != "" && len(envCleanup) == 0 { // it has no button of its own: every command for the attempt ends it first
 		if len(repair) == 0 || util.Get(repair[0], "stages") == "extract,measure,render" {
 			set := stopStages
 			if util.Get(marks, "teardown", "status") == "done" {

@@ -43,6 +43,7 @@ type DockerRunner struct {
 	plugin.RunnerBase
 	launchEnv map[string]string // the environment docker create ran with: the stop must reach the same daemon
 	container string            // the one this ajx made and has not removed: its record can go with the run folder
+	where     map[string]string // which docker that is, as in its record
 	unstopped M                 // an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 }
 
@@ -209,7 +210,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	if ctx.Pulled != nil {
 		ctx.Pulled()
 	}
-	where := M{} // which docker: the trial can name another one by the time the container is ended
+	where := map[string]string{} // which docker: the trial can name another one by the time the container is ended
 	for _, name := range dockerPlace {
 		if env[name] != "" {
 			where[name] = env[name]
@@ -242,7 +243,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
 		return nil, err
 	}
-	r.container = id
+	r.container, r.where = id, where
 	// The worker's: a later call in this folder (its own narration) may find another.
 	if record := filepath.Join(ctx.RunDir, ImageRecord); !pathExists(record) {
 		// Asked of the container: `docker create` can have pulled another image than the name led to before.
@@ -280,7 +281,7 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 		Env map[string]string `json:"env"`
 	}
 	if r.container != "" {
-		rec.ID, err = r.container, nil
+		rec.ID, rec.Env, err = r.container, r.where, nil
 	} else if err == nil {
 		err = json.Unmarshal(data, &rec)
 	}
@@ -317,9 +318,10 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 			last = errText
 		}
 		if time.Now().After(deadline) {
+			_, docker := util.DockerPlace(rec.Env)
 			r.unstopped = M{"confirmed": false, "container": rec.ID, "reason": fmt.Sprintf(
 				"the docker runner could not confirm that the worker's container %s is gone (%s); it may still be "+
-					"running: check `docker ps -a` and remove it with `docker rm -f %s`", rec.ID[:12], last, rec.ID[:12])}
+					"running: check `docker ps -a` and remove it with `%s rm -f %s`", rec.ID[:12], last, docker, rec.ID[:12])}
 			return r.unstopped
 		}
 		time.Sleep(200 * time.Millisecond)

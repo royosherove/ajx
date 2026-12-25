@@ -388,7 +388,11 @@ func readRun(d string) (runRow, []string, error) {
 		}
 	}
 	elsewhere := false // what its records name belongs to the folder it was copied from
-	if owed := runner.CleanupOwed(d, state); owed != "" && stopped {
+	owed := ""
+	if stopped { // else nothing is owed yet, and docker is not asked
+		owed = runner.CleanupOwed(d, state)
+	}
+	if owed != "" {
 		row.owed = copied == ""
 		how := ""
 		if held := runner.HeldNote(d); row.left == nil && held != "" {

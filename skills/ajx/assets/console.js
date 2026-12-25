@@ -3531,7 +3531,7 @@
     const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
     const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
     const names = gone.map((r) => r.id).join(", ");
-    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || worker || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || worker || dead.length || s.runs.some((r) => r.container_left) ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const pausedStop = p.paused && p.state === "stopping"; // Ctrl-Z in the middle of the cleanup
     const lines = p.log_tail || [];

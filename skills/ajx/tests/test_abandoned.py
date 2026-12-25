@@ -134,6 +134,26 @@ echo "$PROBLEM" >&2; exit 1
                     found = abandoned.look(run, state)
                     self.assertEqual((found["worker"], found["call"]), (ended, bool(words)))
 
+    def test_end_left_worker_names_each_container(self):  # the same in internal/runner/abandoned_test.go
+        began = {"started_at": "2026-01-02T10:00:00.000Z", "pid": 99999999, "process_record": "x"}
+        cut = {"stages": {"prepare": {"status": "done"}, "execute": {"status": "interrupted"}}, "execute": began}
+        box, unsure = {"backend": "container", "name": "ajx-box"}, {"status": "unconfirmed", "confirmed": False}
+        with tempfile.TemporaryDirectory() as temp:
+            for name, more in {
+                    "a-r1": {}, "b-r1": {"environment": box, "worker_cleanup": unsure},
+                    "c-r1": {"environment": box, "environment_cleanup": {"status": "failed", "confirmed": False}},
+                    "d-r1": {"environment": box, "environment_cleanup": {"status": "deferred_teardown", "confirmed": False}},
+                    "e-r1": {"execute": {"runner_stop": None}, "worker_cleanup": unsure}}.items():
+                run = Path(temp) / "runs" / name
+                run.mkdir(parents=True)
+                write_json(run / "state.json", {**cut, **more})
+                write_json(run / "environment.json", {"runner": {"type": "docker"}})
+            lines = []
+            self.assertEqual(left_worker.end(temp, None, lines.append), (0, 3), lines)
+            for line, want in zip(lines, ("a-r1: an older ajx started this worker in a docker container", "b-r1: the end of its worker is not confirmed",
+                                          "c-r1: container ajx-box is not confirmed removed"), strict=True):
+                self.assertTrue(line.startswith(want), line)
+
     def test_a_cut_check_takes_the_older_doubt_along(self):  # the same table as internal/envcheck/was_cut_test.go
         doubt = "2 check(s) hit credential errors; 1 check(s) in doubt; the worker reached the time limit"
         for status, outcome, words in (("done", "failed", doubt), ("running", "check_cut", ""),

@@ -1420,7 +1420,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
                                 "why": f"The ajx that ran this attempt is gone; {left['short']}, with no time limit."})
-    if box := leftover.container_left(d, st):   # it has no button of its own: every command for the attempt ends it first
+    if (box := leftover.container_left(d, st)) and not env_cleanup:   # it has no button of its own: every command for the attempt ends it first
         what = STOP_STAGES if (marks.get("teardown") or {}).get("status") != "done" else "release,render"
         if not recovery or recovery[0]["stages"] == "extract,measure,render":
             recovery.insert(0, {"stages": what, "label": STAGE_SETS[what], "command": f"ajx run <trial> --runs {rid} --stages {what}", "why": ""})

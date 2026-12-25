@@ -195,3 +195,39 @@ echo "$PROBLEM" >&2; exit 1
 		}
 	}
 }
+
+// Each attempt whose container may still run is named, also one of an older ajx
+// or of an environment profile. The same in skills/ajx/tests/test_abandoned.py.
+func TestEndLeftWorkerNamesEachContainer(t *testing.T) {
+	out := t.TempDir()
+	began := M{"started_at": "2026-01-02T10:00:00.000Z", "pid": 99999999, "process_record": "x"}
+	cut := M{"prepare": M{"status": "done"}, "execute": M{"status": "interrupted"}}
+	box := M{"backend": "container", "name": "ajx-box"}
+	unsure := M{"status": "unconfirmed", "confirmed": false}
+	for name, state := range map[string]M{
+		"a-r1": {"stages": cut, "execute": began},
+		"b-r1": {"stages": cut, "execute": began, "environment": box, "worker_cleanup": unsure},
+		"c-r1": {"stages": cut, "execute": began, "environment": box, "environment_cleanup": M{"status": "failed", "confirmed": false}},
+		"d-r1": {"stages": cut, "execute": began, "environment": box, "environment_cleanup": M{"status": "deferred_teardown", "confirmed": false}},
+		"e-r1": {"stages": cut, "execute": M{"runner_stop": nil}, "worker_cleanup": unsure},
+	} {
+		run := filepath.Join(out, "runs", name)
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteJSON(filepath.Join(run, "environment.json"), M{"runner": M{"type": "docker"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var said []string
+	_, failed := EndLeftWorkers(out, "", true, func(line string) { said = append(said, line) })
+	want := []string{"a-r1: an older ajx started this worker in a docker container", "b-r1: the end of its worker is not confirmed", "c-r1: container ajx-box is not confirmed removed"}
+	if failed != 3 || len(said) != 3 {
+		t.Fatalf("%d %q", failed, said)
+	}
+	for i := range want {
+		if !strings.HasPrefix(said[i], want[i]) {
+			t.Errorf("%q, want %q", said[i], want[i])
+		}
+	}
+}

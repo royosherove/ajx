@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -341,6 +342,16 @@ def _killpg(pid, sig):
 # group has ended, ajx names what else it saw, and the attempt goes on. The Go CLI has the same (internal/util/family.go).
 UNPROVEN = "stopped_unproven"
 ENDED = "the worker and every process it started have ended"
+
+
+def docker_place(env):
+    """Which docker the variables of a container record name ({}: not known), also as the command that a person types in any shell."""
+    env = {key: str(value) for key, value in (env if isinstance(env, dict) else {}).items() if key in ("DOCKER_HOST", "DOCKER_CONTEXT") and value}
+    if host := env.get("DOCKER_HOST"):   # docker takes it before the other
+        return env, f"docker --host {shlex.quote(host)}"
+    if name := env.get("DOCKER_CONTEXT"):   # "default" means DOCKER_HOST, where the shell has one
+        return env, f"{'env -u DOCKER_HOST ' if name == 'default' else ''}docker --context {shlex.quote(name)}"
+    return env, "docker"
 
 
 def worker_settled(state):

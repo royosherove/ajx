@@ -86,15 +86,20 @@ func cleanupLeft(runDir string, state M) string {
 	return strings.Join(said, "; ")
 }
 
-// ContainerLeft is the words of containerLeft once no ajx is at work on the
-// attempt; "" for nothing, and for a copy.
+// ContainerLeft is the words of containerLeft, or of an environment's container
+// that is not confirmed removed, once no ajx is at work on the attempt; "" for
+// nothing, for a copy, and for a container that is kept on purpose.
 func ContainerLeft(runDir string, state M) string {
-	if !isFile(filepath.Join(runDir, "runner.container.json")) || CopiedAttempt(runDir, state) != "" ||
+	box := ""
+	if util.Get(state, "environment_cleanup", "status") != "deferred_teardown" {
+		box = render.LeftContainer(state, filepath.Base(runDir))
+	}
+	if box == "" && !isFile(filepath.Join(runDir, "runner.container.json")) || CopiedAttempt(runDir, state) != "" ||
 		AbandonedAttempt(runDir, state) == nil && !leftAlone(filepath.Dir(filepath.Dir(runDir)), runDir, state) {
 		return ""
 	}
 	_, words := containerLeft(runDir)
-	return words
+	return util.OrStr(words, box)
 }
 
 // leftAlone: no ajx is at work on this attempt. A run marks what it works on, so

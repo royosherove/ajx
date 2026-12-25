@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import abandoned, leftover, older, render, reporter, runner, util, worker_owner
+from . import abandoned, leftover, older, reporter, runner, util, worker_owner
 
 
 COMPARISON = "the model call that compares the attempts"
@@ -170,15 +170,9 @@ def _container(record):
     return found["id"] if isinstance(found, dict) and re.fullmatch("[0-9a-f]{64}", str(found.get("id"))) else ""
 
 
-def _place(record):
-    """Which docker holds the recorded container; {}: not known."""
-    env = record["container"].get("env")
-    return {key: str(value) for key, value in (env if isinstance(env, dict) else {}).items() if key in ("DOCKER_HOST", "DOCKER_CONTEXT") and value}
-
-
 def _docker(record, *args, wait=10):
     """One docker command about the recorded container: (what it printed, why it failed)."""
-    env = _place(record)
+    env = util.docker_place(record["container"].get("env"))[0]
     here = {key: value for key, value in os.environ.items() if not env or key not in ("DOCKER_HOST", "DOCKER_CONTEXT")}
     try:
         done = subprocess.run(["docker", *args, _container(record)], env={**here, **env}, stdin=subprocess.DEVNULL,
@@ -195,8 +189,8 @@ def container_left(run_dir):
     """(whether it runs: True, or None when docker does not say; the words) of the docker runner's container that an attempt still
     has on record; None: there is none, or docker says that it has ended. ajx takes that record away only when docker says that the
     container is gone, so no answer is no end, whatever else the attempt's state says. It only looks."""
-    path = Path(run_dir) / "runner.container.json"
-    if not os.path.lexists(path):
+    path = Path(os.path.abspath(run_dir)) / "runner.container.json"
+    if not path.is_file():
         return None
     forget = f"`rm {shlex.quote(str(path))}`"
     try:
@@ -206,18 +200,18 @@ def container_left(run_dir):
     cid = _container(record)
     if not cid:
         return None, f"its container record cannot be read, so its container may still run: look for it with `docker ps -a`, remove it, then type {forget}"
-    where, docker = _place(record), "docker"
-    if name := where.get("DOCKER_CONTEXT"):   # "default" means DOCKER_HOST, where the shell has one
-        docker = f"{'env -u DOCKER_HOST ' if name == 'default' else ''}docker --context {shlex.quote(name)}"
-    if host := where.get("DOCKER_HOST"):   # docker takes it before the other
-        docker = f"docker --host {shlex.quote(host)}"
-    known = [answer for key in (cid, docker) if (answer := _SAID.get(key)) and time.monotonic() < answer[0]]
+    where, docker = util.docker_place(record["container"].get("env"))
+    known = [answer for key in (docker, cid) if (answer := _SAID.get(key)) and time.monotonic() < answer[0]]
     if known:   # the page asks every second, and a docker that hangs takes long
         _, said, problem = known[-1]
     else:
         began = time.monotonic()
         said, problem = _docker(record, "container", "inspect", "--format", "{{.State.Running}}", wait=3)
-        _SAID[cid if said or "no such container" in problem.lower() else docker] = (6 * time.monotonic() - 5 * began, said, problem)
+        took, answered = time.monotonic() - began, said or "no such container" in problem.lower()
+        if answered:
+            _SAID[cid] = (began + 10 * took, said, problem)
+        if not answered or took > 1:   # the other attempts do not wait for it as long again, each
+            _SAID[docker] = (began + 6 * took, "", "")
     missing, end = "no such container" in problem.lower(), f"`{docker} rm -f {cid[:12]}`"
     if said == "true":
         return True, f"its container {cid[:12]} still runs: end it with {end}"
@@ -307,12 +301,11 @@ def end(out, named, log, every=True):
         run_dir, state = path.parent, older.read(path)
         words = leftover.container_left(run_dir, state)
         if not words and abandoned.contained(run_dir, state) and not runner.copied_attempt(run_dir, state):
-            if util.worker_may_run(state):
+            words = older.worker(state, run_dir)
+            if not words and (state.get("environment") or {}).get("backend") == "container" and util.worker_may_run(state):
                 words = "the end of its worker is not confirmed: `ajx status` names the command that ends it"
-            elif (state.get("environment_cleanup") or {}).get("status") != "deferred_teardown":   # that one is kept on purpose, its worker has ended
-                words = render.left_container(state, run_dir.name)
-        if words and not failed:
-            failed = 1
+        if words:
+            failed += 1
             log(f"{run_dir.name}: {words}")
     return ended, failed
 

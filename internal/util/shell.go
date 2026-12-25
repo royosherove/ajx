@@ -25,3 +25,19 @@ func ShellJoin(argv []string) string {
 	}
 	return strings.Join(out, " ")
 }
+
+// DockerPlace says which docker the variables of a container record name, also as
+// the command that a person types in any shell; no variables: not known.
+func DockerPlace(env map[string]string) (where map[string]string, docker string) {
+	where, docker = map[string]string{}, "docker"
+	if name := env["DOCKER_CONTEXT"]; name != "" {
+		where["DOCKER_CONTEXT"], docker = name, "docker --context "+ShellQuote(name)
+		if name == "default" { // that one means DOCKER_HOST, where the shell has one
+			docker = "env -u DOCKER_HOST " + docker
+		}
+	}
+	if host := env["DOCKER_HOST"]; host != "" { // docker takes it before the other
+		where["DOCKER_HOST"], docker = host, "docker --host "+ShellQuote(host)
+	}
+	return where, docker
+}
