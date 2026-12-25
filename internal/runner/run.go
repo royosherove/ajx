@@ -2884,6 +2884,7 @@ func (r *Run) stageArchive() error {
 			return err
 		}
 	}
+	r.State["workspace_kept"] = false                                                  // see keeps
 	copied := util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")) // Codex can have renewed it
 	r.found = nil
 	if err := r.purgeCredentials(false); err != nil {

@@ -613,7 +613,7 @@ def cmd_doctor(args):
             stops = found.early or found.stops and not spec["setup"]  # no attempt of this trial would start its worker
             print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
             ok &= not stops
-        for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
+        for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)) + specmod.account_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
@@ -1234,7 +1234,7 @@ def _task_warnings(spec):
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
-            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
+            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan) + specmod.account_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
             + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
 
@@ -1413,6 +1413,7 @@ def _run(args):
     if not args.dry_run and not runner.cleanup_only(stages):
         planned = specmod.run_plan(spec, _cells(args))
         for warning in specmod.cell_warnings(spec, planned) + (
+                specmod.account_warnings(spec, planned) if not stages or "narrate" in stages else []) + (
                 specmod.shell_warnings(spec, planned) if not stages or {"prepare", "verify"} & set(stages) else []):
             log(f"WARNING {warning}")
     # given but empty names no attempt: refused, never the whole matrix
@@ -1475,7 +1476,7 @@ def cmd_status(args):
         print("No runs yet.")
     if not live and (problem := runner.lock_unusable(out) or runner.lock_unread(out)):
         print(f"{problem}.")
-    bad, cleanup, states, redo, waiting = int(bool(left_alone)), [], [], False, 0
+    bad, cleanup, first, states, redo, waiting = int(bool(left_alone)), [], [], [], False, 0
     try:
         inputs = (read_json(out / "matrix-plan.json", {}) or {}).get("task_inputs") or {}
     except (OSError, ValueError, AttributeError):
@@ -1565,7 +1566,10 @@ def cmd_status(args):
                                    + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else ""))
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
-                    redo = redo or not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    redo = redo or again
+                    if again and (step := leftover.before_cleanup(trial, d.name)):   # the command below is refused before this
+                        first.append(step)
             marks.append(mark)
             # a stage that was cut, the worker's too: the attempt is not a whole one, also when a rerun finished the rest
             bad += v in ("error", "interrupted") or s == "teardown" and mark in TEARDOWN_MARKS.values()
@@ -1625,6 +1629,8 @@ def cmd_status(args):
                 elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
                     print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
                                 f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
+                elif st.get("workspace_kept") is True:
+                    print(f"  {d.name}: the worker's files stay in {files}, as asked with --keep-workspace")
                 elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
                     needs = needs if isinstance(needs, list) else ["teardown"]
                     print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
@@ -1654,6 +1660,8 @@ def cmd_status(args):
         print(line)
     for line in cleanup:
         print(named(f"CLEANUP NOT CONFIRMED {line}"))
+    for line in first:
+        print(named(f"First: {line}"))
     if cleanup and not redo and len(cleanup) == waiting:
         pass  # each line says what to do
     elif cleanup and not redo:

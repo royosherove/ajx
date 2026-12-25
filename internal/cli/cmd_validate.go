@@ -76,7 +76,7 @@ func taskWarnings(sp util.M) []string {
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
 	warnings := append(append(append(taskWarnings(sp), spec.StartingFileWarnings(sp)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...), runner.PreparedInside(sp, plan)...)
 	warnings = append(append(warnings, spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
-	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), spec.CellWarnings(sp, plan)...)
+	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), append(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan)...)...)
 	warnings = append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
 	return append(append(warnings, spec.PortWarnings(sp, plan)...), spec.ShellWarnings(sp, plan)...)
 }

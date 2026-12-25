@@ -592,6 +592,25 @@ def note_typed(spec, env):
             note_url(check.get("url"))
 
 
+def _note_proxy(name, address):
+    """The sign-in of a proxy's address, whole and in the pieces that / ? # @ : make of it: curl repeats an address
+    that it cannot read, or the piece that it took for the host. A long user name can be a token."""
+    address = address.strip()
+    address = address.partition("://")[2] if "://" in address else address
+    if "@" in address:
+        address = address.rpartition("@")[0]
+    elif re.search(r"^(\[.*|[^:]*|[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#,].*))$", address):   # no sign-in; else "user:password" stands where the host belongs
+        return
+    user, _, password = address.partition(":")
+    found = [(name + "_PASSWORD", password)]
+    if not password or len(user.encode(errors="surrogateescape")) >= 16:
+        found.append((name, user))
+    for key, part in found:
+        for value in (part, *re.split("[/?#@:]", part)):
+            known_values.note(key, value)
+            known_values.note(key, urllib.parse.unquote(value))
+
+
 def note_secrets(spec):
     """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
     what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
@@ -601,6 +620,8 @@ def note_secrets(spec):
     for name, value in os.environ.items():
         if known_values.names_a_secret(name) and env_name_matches(name, known):
             known_values.note(name, value, known_values.LONG)
+        if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
+            _note_proxy(name, value)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
         note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
         try:
@@ -680,6 +701,8 @@ def auth_for(spec, cell, override=None):
         auth.codex = isinstance(harness, Codex)
         auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
+        if any(one["id"] == cell["id"] for one in spec["cells"]):   # not the reporter
+            auth.cell_args = (*(cell.get("args") or ()), *(cell.get("permission_args") or ()))
         auth.keeps_back = lambda: _keeps_back(spec, cell)
         auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
@@ -773,6 +796,20 @@ def missing_keys(spec, cell, stages=None):
     return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
 
 
+def _codex_key_problems(spec, cell):
+    from .builtin.codex import Codex, key_without_provider
+    if not isinstance(harness_for(spec, cell["harness"]), Codex):
+        return []
+    try:
+        auth = auth_for(spec, cell)
+        env = worker_env(spec, cell, auth)
+    except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
+        return []
+    apart = environment_for(spec, cell) or runner_type(spec, cell) == "docker"   # the caller's own does not get there
+    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if apart else auth.unset())
+    return [why] if why else []
+
+
 def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
@@ -785,7 +822,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()))
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + _codex_key_problems(spec, cell))
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
@@ -892,7 +929,7 @@ def _token_warning(spec, cell):
 
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
-    leave the workspace, and workspaces that stay open to other users, each with its cells."""
+    leave the workspace, adapters in which a shell may read the task text, and workspaces that stay open to other users, each with its cells."""
     from . import compose_name
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
@@ -903,7 +940,8 @@ def runner_warnings(spec, plan):
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
-        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
+        line = harness_for(spec, c["harness"]).prompt_line(c["args"]) if c["harness"] in (spec.get("adapters") or {}) else ""
+        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), line,
                                    *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
@@ -1070,6 +1108,8 @@ def cell_problem(spec, cell):
                 f"({example}), or remove the key")
     asked = getattr(harness_for(spec, name), "prompt_argument", None)
     problem = asked and asked(spec["task"]["prompt_text"], cell["args"])
+    if problem and problem[0] == "code":
+        return problem[1]
     if problem and problem[0] == "long":
         return f'{problem[1]}; set prompt_via = "stdin" or use {{prompt_file}} in [adapters.{name}]'
     return ""
@@ -1134,6 +1174,21 @@ def cell_warnings(spec, plan):
             out.append(f"{named([c['id'] for c in group])} start the same command{why}: a difference between their "
                        "results is chance, not a setting")
     return out
+
+
+def account_warnings(spec, plan):
+    """Cells whose args reach the worker and not the call that resumes its session for its own account of the work. An
+    [adapters.*] agent passes them on, copilot-cli has no such call, and of a plugin ajx cannot tell."""
+    lost = {}
+    for cell, _ in plan:
+        name, harness = cell["harness"], harness_for(spec, cell["harness"])
+        if name not in (spec.get("adapters") or {}) and _shipped(spec, name) and harness.can_resume and harness.takes and cell["args"]:
+            auth = auth_for(spec, cell)
+            lost.setdefault((auth.profile, auth.plugin_name), {})[cell["id"]] = None
+    return [f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
+            'the work went: a model, provider or account that they choose does not hold there. Write a model as model = "..." in the cell, and options '
+            f'that choose a provider or an account as args = [...] in [auth.{profile}] (type = "{kind}"): each cell and reporter with that '
+            "auth gets those" for (profile, kind), ids in lost.items()]
 
 
 def check_warnings(spec):

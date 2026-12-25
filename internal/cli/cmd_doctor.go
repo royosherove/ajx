@@ -361,7 +361,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["check_warnings"] = strs(unreachable)
-		settings := spec.CellWarnings(sp, plan)
+		settings := append(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan)...)
 		for _, w := range settings {
 			r.line("    WARNING %s", w)
 		}

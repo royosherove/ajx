@@ -152,6 +152,31 @@
    "outcome": "succeeded"
   },
   {
+   "name": "a tracked link in a folder bin that is no Python environment, and one that only HEAD has",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && mkdir bin && ln -s \"${PWD%/proj}/lib\" bin/python-lib && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git rm -q --cached l && rm l",
+   "setup": "true",
+   "worker": "git reset -q --hard && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "git tracks the link bin/python-lib with a full path (",
+    "Your folder does not have it now"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a link on a branch beside a branch whose commit is lost",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && git checkout -q -b other && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git checkout -q main && git rev-parse HEAD | tr 0-9a-f 1-9a-f0 > .git/refs/heads/bad",
+   "setup": "true",
+   "worker": "git checkout -q other && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "It is on the branch other: "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
    "name": "a link with a full path on a remote branch only",
    "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git update-ref refs/remotes/origin/far HEAD && git reset -q --hard HEAD~1",
    "setup": "true",

@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -100,10 +101,10 @@ class _OwnCopy:
                 _replace_by_link(path, text)
         for top in self.repos if self.links else ():
             # No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
-            named = ask_git(top, "", "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$").split("\0")
+            named = ask_git(top, None, "", "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$").split("\0")
             off = [arg for name in named if name for arg in ("-c", name + ("=false" if name.endswith(".required") else "="))]
-            ask_git(top, "", "-c", f"core.hooksPath={os.devnull}", *off, "update-index", "-q", "--refresh")
-            if lock := ask_git(top, "", "rev-parse", "--git-path", "index.lock").strip():   # it took too long
+            ask_git(top, None, "", "-c", f"core.hooksPath={os.devnull}", *off, "update-index", "-q", "--refresh")
+            if lock := ask_git(top, None, "", "rev-parse", "--git-path", "index.lock").strip():   # it took too long
                 with suppress(OSError):
                     os.remove(_resolve_from(top, lock))
 
@@ -193,6 +194,8 @@ class _OwnCopy:
             def change(key, value):
                 if key == "bare":
                     return "false" if moved and value.lower() != "false" else None
+                if key == "hookspath" and (m := _QUOTED.match(value)):
+                    value = m[1] or m[2] or ""   # what stands behind it is a comment
                 value = value.strip('"')
                 if key == "hookspath":
                     if value.startswith("~/"):
@@ -201,11 +204,15 @@ class _OwnCopy:
                         return None
                     for place in (os.path.normpath(value), os.path.realpath(value)):  # it, or the way to it, may be a link
                         if _inside(place, src):
-                            return dst + place[len(src):]
+                            return _quoted_path(dst + place[len(src):])
                         if _inside(place, self.fixture):
-                            return self.workspace + place[len(self.fixture):]
+                            return _quoted_path(self.workspace + place[len(self.fixture):])
                         if top := _checkout_of(place, src):   # the main checkout, seen from a worktree
-                            return os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
+                            own = os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
+                            if not os.path.isdir(own) and os.path.isdir(place):
+                                # Not in this checkout: the hooks still run, from a copy that git does not list.
+                                _hooks_folder(place, own, place[len(top):], os.path.join(dst, "info", "exclude"))
+                            return _quoted_path(own)
                     return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
                 if not moved:
@@ -384,12 +391,13 @@ def _unsafe(repository):
                            f"{exc}") from exc
 
 
-def ask_git(top, given, *args):
-    """What a git command prints in the repository at top. In the person's it only reads. It fetches nothing for a partial clone."""
+def ask_git(top, until, given, *args):
+    """What a git command prints in the repository at top, given up at `until` (None: in 20 seconds). In the person's it only reads. It fetches nothing for a partial clone."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
+    env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}
     try:
-        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top,
-                                          env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}, input=given.encode(), capture_output=True, timeout=20).stdout)
+        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given.encode(), capture_output=True,
+                                          timeout=20 if until is None else max(0, until - time.monotonic())).stdout)
     except subprocess.TimeoutExpired as slow:
         return os.fsdecode(slow.stdout or b"")
     except OSError:
@@ -496,9 +504,28 @@ def is_venv(folder):
 
 
 _SECTION = re.compile(r"^\ufeff?[ \t]*\[([^\]\n]*)\]", re.M)
+_QUOTED = re.compile(r'(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?\Z', re.S)
 _INCLUDE = re.compile(r'^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$', re.I | re.M)
 _CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
                    re.I | re.M | re.A)
+
+
+def _quoted_path(path):
+    return f'"{path}"' if "#" in path or ";" in path else path
+
+
+def _hooks_folder(place, own, name, exclude):
+    """Copies the hooks folder place to own and names it (name, in the repository) in exclude. Without what the person cannot
+    read, and without a link to a folder around it. What fails here stops no attempt: a hook does not run then."""
+    def leave_out(rel):
+        path = os.path.join(place, rel)
+        return _inside(os.path.realpath(place), os.path.realpath(path)) or not os.access(path, os.R_OK)
+    with suppress(OSError):
+        _copy_into(place, own, leave_out)
+    with suppress(OSError):
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        Path(exclude).touch()
+        _rewrite(exclude, _read(exclude) + f"\n{name}/\n")
 
 
 def _git_common(gitdir):
@@ -511,7 +538,7 @@ def _checkout_of(place, src):
     top = place
     while top != os.path.dirname(top):
         repo = os.path.join(top, ".git")
-        if os.path.isfile(repo):
+        if os.path.isfile(repo) and os.access(repo, os.R_OK):
             repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
         if os.path.isdir(repo):
             return top if _git_common(os.path.realpath(repo)) == _git_common(src) else ""

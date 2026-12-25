@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -49,6 +51,9 @@ func (c ownCopy) of(sp M, workspace string) error {
 	return c.settled()
 }
 
+// soon is when a git command in a workspace is given up.
+func soon() time.Time { return time.Now().Add(20 * time.Second) }
+
 // settled is done when every link is in its place. A link gets the text it has in the
 // starting files where that leads to the same thing, and git's index the times
 // of the copied files: else git calls untouched files changed.
@@ -68,7 +73,7 @@ func (c ownCopy) settled() error {
 		if c.links {
 			args := []string{"-c", "core.hooksPath=" + os.DevNull}
 			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
-			for _, name := range strings.Split(askGit(top, "", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|required)$`), "\x00") {
+			for _, name := range strings.Split(askGit(top, soon(), "", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|required)$`), "\x00") {
 				if strings.HasSuffix(name, ".required") {
 					name += "=false"
 				} else if name != "" {
@@ -78,8 +83,8 @@ func (c ownCopy) settled() error {
 					args = append(args, "-c", name)
 				}
 			}
-			askGit(top, "", append(args, "update-index", "-q", "--refresh")...)
-			if lock := strings.TrimSpace(askGit(top, "", "rev-parse", "--git-path", "index.lock")); lock != "" { // it took too long
+			askGit(top, soon(), "", append(args, "update-index", "-q", "--refresh")...)
+			if lock := strings.TrimSpace(askGit(top, soon(), "", "rev-parse", "--git-path", "index.lock")); lock != "" { // it took too long
 				_ = os.Remove(resolveFrom(top, lock))
 			}
 		}
@@ -432,9 +437,17 @@ func copyRepo(common, gitdir, base, file string, leaveOut func(rel string) bool)
 
 var (
 	gitSection = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*\[([^\]\n]*)\]`)
+	gitQuoted  = regexp.MustCompile(`(?s)^(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?$`)
 	gitInclude = regexp.MustCompile(`(?im)^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$`)
 	gitCore    = regexp.MustCompile(`(?im)^(\x{FEFF}?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
 )
+
+func quotedPath(path string) string {
+	if strings.ContainsAny(path, "#;") {
+		return `"` + path + `"`
+	}
+	return path
+}
 
 // settleCore gives core.worktree, core.bare and core.hooksPath in the text of a git config the
 // values that change returns; "" leaves one as it is.
@@ -483,6 +496,11 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 				}
 				return ""
 			}
+			if key == "hookspath" { // what stands behind it is a comment
+				if m := gitQuoted.FindStringSubmatch(value); m != nil {
+					value = m[1] + m[2]
+				}
+			}
 			value = strings.Trim(value, `"`)
 			place := filepath.Clean(value)
 			if key == "hookspath" {
@@ -494,15 +512,19 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 				}
 				for _, place := range []string{place, Resolve(place)} { // the folder, or the way to it, may be a link
 					if inside(place, src) {
-						return filepath.Join(dst, strings.TrimPrefix(place, src))
+						return quotedPath(filepath.Join(dst, strings.TrimPrefix(place, src)))
 					} else if inside(place, c.fixture) {
-						return filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))
+						return quotedPath(filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture)))
 					} else if top := checkoutOf(place, src); top != "" { // the main checkout, seen from a worktree
 						files := ".."
 						if moved {
 							files = worktree
 						}
-						return filepath.Join(dst, files, strings.TrimPrefix(place, top))
+						own := filepath.Join(dst, files, strings.TrimPrefix(place, top))
+						if !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
+							hooksFolder(place, own, strings.TrimPrefix(place, top), filepath.Join(dst, "info", "exclude"))
+						}
+						return quotedPath(own)
 					}
 				}
 				return ""
@@ -573,6 +595,20 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 		return rewrite(path, settled)
 	}
 	return nil
+}
+
+// hooksFolder copies the hooks folder place to own and names it (rel, in the repository) in exclude. Without what the person
+// cannot read, and without a link to a folder around it. What fails here stops no attempt: a hook does not run then.
+func hooksFolder(place, own, rel, exclude string) {
+	_ = copyInto(place, own, "", func(rel string) bool {
+		path := filepath.Join(place, rel)
+		return inside(Resolve(place), Resolve(path)) || syscall.Access(path, 4) != nil
+	})
+	text, _ := os.ReadFile(exclude)
+	line := string(text) + "\n" + rel + "/\n"
+	if rewrite(exclude, line) != nil && os.MkdirAll(filepath.Dir(exclude), 0o755) == nil {
+		_ = os.WriteFile(exclude, []byte(line), 0o644)
+	}
 }
 
 // copyInto adds the files below src/rel to dst/rel. leaveOut takes a path below
