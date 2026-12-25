@@ -188,7 +188,7 @@ def scratch_workspace(spec, tmp):
 
 def own_compose(spec, cell, env):
     """compose_name.own for doctor. The name is the same each time: a preflight finds what it left."""
-    compose_name.own(spec, cell, env, "ajx-doctor-" + hashlib.sha256(os.path.realpath(spec["path"]).encode()).hexdigest()[:8])
+    compose_name.own(spec, cell, env, "ajx-doctor-" + hashlib.sha256(os.path.realpath(spec.get("path") or ".").encode()).hexdigest()[:8])
 
 
 def placeholder_ctx(spec, cell, auth, runner, tmp):
