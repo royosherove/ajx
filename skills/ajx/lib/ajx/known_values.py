@@ -110,7 +110,8 @@ def _compiled():
             _ready = (order(found), order(v for v in _values if len(v) < LONG),
                       order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
                              if len(part.strip()) >= 4}),
-                      _probes(as_bytes({f for v in _values if len(v) >= LONG for f in forms(v, coded=False)})),
+                      _probes(as_bytes({f for v in _values if len(v) >= LONG
+                                         for part in {p for p in _PUBLIC.split(v) if len(p) >= LONG} or {v} for f in forms(part, coded=False)})),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}))   # "=x" stands in many a decoded byte
         return _ready
 
@@ -137,6 +138,10 @@ def _words(text, short):
                 yield at, end
 
 
+# What many values begin with, or hold, and what is no secret: harmless base64 holds it too.
+_PUBLIC = re.compile(r"-----[A-Z0-9 ]+-----|^[a-z][a-z0-9+.-]*://(?:[^/@:]+(?::[0-9]+)?/)?|^eyJ[A-Za-z0-9_-]+\.")
+
+
 def _probes(values):
     """Every fourth place of the values: {the 4 characters there: [(value, place)]}"""
     out = {}
@@ -147,70 +152,96 @@ def _probes(values):
 
 
 def _pieces(text, probes):
-    """Where 12 or more characters in a row of a value stand (7 at an end of the text, which can be cut there)."""
-    found = {}
-    for probe in sorted(probes.keys() & {text[i:i + 4] for i in range(len(text) - 3)}):
-        for value, i in probes[probe]:
-            seen = found.setdefault(value, [])
-            for at in _places(text, probe):
-                if any(a <= at and at + 4 <= b for a, b in seen):
-                    continue
-                a, b, left, right = at, at + 4, i, i + 4
-                while a and left and text[a - 1] == value[left - 1]:
-                    a, left = a - 1, left - 1
-                while b < len(text) and right < len(value) and text[b] == value[right]:
-                    b, right = b + 1, right + 1
-                if b - a >= min(len(value), 12) or b - a >= 7 and (a < 3 or b > len(text) - 4):
-                    seen.append((a, b))
-    return [span for seen in found.values() for span in seen]
+    """Where 12 or more characters in a row of a value stand, or 7 at an end of the text that cuts the value."""
+    found, seen = [], {}
+    there = probes.keys() & {text[i:i + 4] for i in range(len(text) - 3)}
+    for value, i in sorted(pair for probe in there for pair in probes[probe]):
+        covered = seen.setdefault(value, bytearray(len(text)))
+        for at in _places(text, value[i:i + 4]):
+            if covered[at] and covered[at + 3]:
+                continue
+            a, b, left, right = at, at + 4, i, i + 4
+            while a and left and text[a - 1] == value[left - 1]:
+                a, left = a - 1, left - 1
+            while b < len(text) and right < len(value) and text[b] == value[right]:
+                b, right = b + 1, right + 1
+            if b - a >= min(len(value), 12) or b - a >= 7 and (a < 3 and left or b > len(text) - 4 and right < len(value)):
+                covered[a:b] = b"\1" * (b - a)
+                found.append((a, b))
+    return found
 
 
-# What stands between the pieces of one base64 or hex text: a line break written as "\\n", the columns of xxd, od and
-# hexdump (offset and characters), and what a log puts in front of each line.
+# What stands between the pieces of one base64 or hex text: a line break written as "\\n", the columns of xxd, od, hexdump,
+# curl --trace and the like (offset and characters), and what a log puts in front of each line or behind it.
 _NOISE = re.compile(r"<redacted>|\\[nrt]")
-_BEFORE_DUMP = r"(?:.{0,80}?[^0-9a-z\n])?"
-_DUMP = re.compile(r"(?mi)^((?:" + _BEFORE_DUMP + r"[0-9a-f]{6,16}[ \t])?[ \t]*)([0-9a-f]{2,64}(?:[ \t]+[0-9a-f]{2,64})*)([ \t]+[|>].*|[ \t\r]*)$"
-                   r"|^((?:" + _BEFORE_DUMP + r"[0-9a-f]{6,16}:)?[ \t]*)([0-9a-f]{2,64}(?: [0-9a-f]{2,64})*)(  .*)$")
-_LAST = re.compile(r"(?m)^(.*[^A-Za-z0-9+/_\n-])([A-Za-z0-9+/_-]+[^A-Za-z0-9+/_\n-]*)$")
-_BASE64 = re.compile(r"[A-Za-z0-9+/_-]+")
+_OFFSET = r"(?:.{0,200}?[^0-9a-z\n])??(?:0x)?[0-9a-f]{4,16}"
+_DUMPS = (re.compile(r"(?mi)^((?:" + _OFFSET + r"[ \t])?[ \t]*)([0-9a-f]{2,64}(?:[ \t]+[0-9a-f]{2,64})*)([ \t]+[|>].*|[ \t\r]*)$"),
+          re.compile(r"(?mi)^((?:" + _OFFSET + r":)?[ \t]*)([0-9a-f]{2,64}(?: [0-9a-f]{2,64})*)(  .*)$"),
+          re.compile(r"(?mi)^(" + _OFFSET + r"(?::|[ \t]-)?[ \t]+)((?:[0-9a-f]{2}[ \t-]{1,2}){1,16})(.*)$"))
+_BASE64, _BASE64_END = re.compile(r"[A-Za-z0-9+/_-]+"), re.compile(r"[A-Za-z0-9+/_-]+=*")
 _HEX = re.compile(r"(?ai)\b(?:0?x)?([0-9a-f]+)\b|([0-9a-f]{8,})")
-_HEX_GAP = re.compile(r"(?a)[\s:,x\\]*")
+_NUMBER = range(4, 17, 2)   # the digits of a number of two to eight bytes
+_HEX_GAP = re.compile(r"(?a)[\s:,x\\-]*")
+
+
+def _column(text):
+    """`text` with one piece of base64 of each line: the longest that the lines around it do not have too, or for a short
+    rest the one below the piece before."""
+    out, column, sign, found = [], 0, "", []
+    for line in text.split("\n"):
+        before, sign = sign, line[:1]
+        if sign == before and sign in ("+", "-"):   # git diff
+            line = " " + line[1:]
+        found.append((line, {(m.start(), m[0]) for m in _BASE64_END.finditer(line)}))
+    for i, (line, pieces) in enumerate(found):
+        around = (found[i - 1][1] if i else set()) | (found[i + 1][1] if i + 1 < len(found) else set())
+        own = sorted(pieces - around) or [(0, "")]
+        a, piece = max(own, key=lambda m: len(m[1]))
+        if len(piece) < 16:
+            a, piece = next((m for m in own if m[0] == column), (a, piece))
+        column = a
+        out.append(" " * a + piece + " " * (len(line) - a - len(piece)))
+    return "\n".join(out)
 
 
 def _coded(text, probes, short, layers=2):
     """Where `text` holds a value in base64 or hex, or in that again. All pieces are decoded as one text, from each place
     where a group can begin, so it does not matter what stands before them and where the lines break."""
     blank = _NOISE.sub(lambda m: " \n" if m[0] == "\\n" else " " * len(m[0]), text)
-    dump = _DUMP.sub(lambda m: " " * len(m[1] or m[4] or "") + (m[2] or m[5]) + " " * len(m[3] or m[6] or ""), blank)
+    dumps = {pattern.sub(lambda m: " " * len(m[1]) + m[2] + " " * len(m[3]), blank) for pattern in _DUMPS} - {blank}
     in_dump = False
-    for view in {blank, dump, _LAST.sub(lambda m: " " * len(m[1]) + m[2], blank)}:
-        for pattern, fill, groups in (_BASE64, "A", ((4, 3),)), (_HEX, "0", ((2, 1), (4, 2))):
+    for view in {blank, *dumps, _column(_NOISE.sub(lambda m: " " * len(m[0]), text)) if "\n" in text else blank}:
+        # characters of a group, and its bytes; od -x, hexdump and xxd -e print the bytes of a number the other way round
+        for pattern, fill, size, count, turned in (_BASE64, "A", 4, 3, False), (_HEX, "0", 2, 1, False), (_HEX, "0", 2, 1, True):
             found = [m.span(m.lastindex or 0) for m in pattern.finditer(view)]
-            for gap in {"", fill * 4 if short else ""}:   # a short value has to be a word: once with a gap between the pieces
+            longest, whole = (max((b - a for a, b in found), default=0), sum(b - a for a, b in found))
+            for gap in {"", fill * 4 if short and longest > 5 or short and size == 2 else ""} if whole > 5 else ():   # a short value has to be a word: once with a gap between the pieces
                 stream, starts, end = "", [], 0
                 for a, b in found:
                     if stream and not (fill == "0" and _HEX_GAP.fullmatch(view, end, a)):
                         stream += gap
                     starts.append(len(stream))
-                    stream, end = stream + view[a:b], b
-                for size, count in groups if len(stream) >= 6 else ():   # characters of a group, and its bytes
-                    for skip in range(size):
-                        part = stream[skip:] + fill * (-(len(stream) - skip) % size)
-                        data = base64.b64decode(part, "-_") if fill == "A" else bytes.fromhex(part)
-                        if count == 2:   # od -x and hexdump print the bytes of a number the other way round
-                            data = b"".join(data[i:i + 2][::-1] for i in range(0, len(data), 2))
-                        data = data.decode("latin-1")
-                        for a, b in (*_pieces(data, probes), *_words(data, short), *(_coded(data, probes, short, 1) if layers > 1 else ())):
-                            if count == 2:
-                                a, b = a // 2 * 2, (b + 1) // 2 * 2
-                            ends = []   # the first and the last character that hold a bit of it
-                            for at in (a * size // count + skip, (b * size - 1) // count + skip):
-                                i = bisect.bisect_right(starts, at) - 1
-                                ends.append(min(found[i][0] + at - starts[i], found[i][1] - 1))
-                            first, last = ends[0], ends[1] + 1
-                            line = (view + "\n").index("\n", last)
-                            yield first, line if view[last:line] != blank[last:line] else last   # with the column of characters
-                            in_dump = in_dump or view == dump != blank
+                    piece, end = view[a:b], b
+                    if turned and len(piece) in _NUMBER:
+                        piece = "".join(piece[i:i + 2] for i in range(len(piece) - 2, -1, -2))
+                    stream += piece
+                for skip in range(size):
+                    part = stream[skip:] + fill * (-(len(stream) - skip) % size)
+                    data = (base64.b64decode(part, "-_") if fill == "A" else bytes.fromhex(part)).decode("latin-1")
+                    for a, b in (*_pieces(data, probes), *_words(data, short), *(_coded(data, probes, short, 1) if layers > 1 else ())):
+                        ends = []   # the first and the last character that hold a bit of it
+                        for at in (a * size // count + skip, (b * size - 1) // count + skip):
+                            i = bisect.bisect_right(starts, at) - 1
+                            start, stop = found[i]
+                            if turned and stop - start in _NUMBER:
+                                ends.append(stop - 1 if ends else start)
+                            else:
+                                ends.append(min(start + at - starts[i], stop - 1))
+                        first, last = ends[0], ends[1] + 1
+                        if view in dumps:   # with the column of characters
+                            in_dump, line = True, view.find("\n", last) % (len(view) + 1)   # none: the end
+                            last = line if view[last:line] != blank[last:line] else last
+                        yield first, last
     if in_dump:   # that column in a first line without its beginning
         yield from _pieces(text, probes)
 

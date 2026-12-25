@@ -203,19 +203,15 @@ func (s *AuthScan) add(line []byte) {
 	if len(s.lines) >= authKept || !holdsOne(line, authPhrases) {
 		return
 	}
-	text, fresh := ansiCodes.ReplaceAllString(toValidUTF8(string(line)), ""), false
-	for _, found := range AuthErrorLines(text) {
-		if !s.seen[found] && !(s.passed >= 5 && PassedTest.MatchString(found)) {
-			if s.seen == nil {
-				s.seen = map[string]bool{}
-			}
-			s.seen[found], fresh = true, true
+	for _, found := range AuthErrorLines(ansiCodes.ReplaceAllString(toValidUTF8(string(line)), "")) {
+		if s.seen[found] || s.passed >= 5 && PassedTest.MatchString(found) {
+			continue // to hide takes its time: once for a line, and only what is kept of it
 		}
-	}
-	if !fresh { // to hide takes its time: once for a line
-		return
-	}
-	for _, found := range AuthErrorLines(HideLine(text)) {
+		if s.seen == nil {
+			s.seen = map[string]bool{}
+		}
+		s.seen[found] = true
+		found = HideLine(found)
 		if !Contains(s.lines, found) && !(PassedTest.MatchString(found) && s.passed >= 5) {
 			if PassedTest.MatchString(found) {
 				s.passed++ // a long list of them must not fill the place of an error

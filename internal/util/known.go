@@ -47,7 +47,7 @@ var known struct {
 	forms  []string
 	short  []string
 	lines  []string // of the values that have more than one
-	plain  []string // the forms of the long values that are no base64 or hex
+	plain  []string // the forms of the long values that are no base64 or hex, without what is public
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -232,8 +232,10 @@ func knownSecrets() (forms, short, plain []string) {
 			for _, f := range secretForms(v, true) {
 				long[f] = true
 			}
-			for _, f := range secretForms(v, false) {
-				plain[f] = true
+			for _, part := range ownParts(v) {
+				for _, f := range secretForms(part, false) {
+					plain[f] = true
+				}
 			}
 		}
 		lines := map[string]bool{}
@@ -294,14 +296,31 @@ func words(text string, short []string) (found []span) {
 	return found
 }
 
-// pieces tells where 12 or more characters in a row of a value stand (7 at an
-// end of the text, which can be cut there).
-func pieces(text string, values []string) (all []span) {
+// publicPart is what many values begin with, or hold, and what is no secret:
+// harmless base64 holds it too.
+var publicPart = regexp.MustCompile(`-----[A-Z0-9 ]+-----|^[a-z][a-z0-9+.-]*://(?:[^/@:]+(?::[0-9]+)?/)?|^eyJ[A-Za-z0-9_-]+\.`)
+
+// ownParts is value without what is public in it.
+func ownParts(value string) (out []string) {
+	for _, part := range publicPart.Split(value, -1) {
+		if RuneLen(part) >= LongSecret {
+			out = append(out, part)
+		}
+	}
+	if out == nil {
+		out = []string{value}
+	}
+	return out
+}
+
+// pieces tells where 12 or more characters in a row of a value stand, or 7 at an
+// end of the text that cuts the value.
+func pieces(text string, values []string) (found []span) {
 	for _, value := range values {
-		var found []span
+		var covered []bool
 		for i := 0; i+4 <= len(value); i += 4 {
 			for at := range places(text, value[i:i+4]) {
-				if slices.ContainsFunc(found, func(f span) bool { return f[0] <= at && at+4 <= f[1] }) {
+				if covered != nil && covered[at] && covered[at+3] {
 					continue
 				}
 				a, b, left, right := at, at+4, i, i+4
@@ -311,29 +330,41 @@ func pieces(text string, values []string) (all []span) {
 				for b < len(text) && right < len(value) && text[b] == value[right] {
 					b, right = b+1, right+1
 				}
-				if b-a >= min(len(value), 12) || b-a >= 7 && (a < 3 || b > len(text)-4) {
+				if b-a >= min(len(value), 12) || b-a >= 7 && (a < 3 && left > 0 || b > len(text)-4 && right < len(value)) {
+					if covered == nil {
+						covered = make([]bool, len(text))
+					}
+					for i := a; i < b; i++ {
+						covered[i] = true
+					}
 					found = append(found, span{a, b})
 				}
 			}
 		}
-		all = append(all, found...)
 	}
-	return all
+	return found
 }
 
 // What stands between the pieces of one base64 or hex text: a line break written
-// as "\n", the columns of xxd, od and hexdump (offset and characters), and what a
-// log puts in front of each line.
+// as "\n", the columns of xxd, od, hexdump, curl --trace and the like (offset and
+// characters), and what a log puts in front of each line or behind it.
+const dumpOffset = `(?:.{0,200}?[^0-9a-z\n])??(?:0x)?[0-9a-f]{4,16}`
+
 var (
-	codeDump = regexp.MustCompile(`(?mi)^((?:(?:.{0,80}?[^0-9a-z\n])?[0-9a-f]{6,16}[ \t])?[ \t]*)[0-9a-f]{2,64}(?:[ \t]+[0-9a-f]{2,64})*([ \t]+[|>].*|[ \t\r]*)$` +
-		`|^((?:(?:.{0,80}?[^0-9a-z\n])?[0-9a-f]{6,16}:)?[ \t]*)[0-9a-f]{2,64}(?: [0-9a-f]{2,64})*(  .*)$`)
-	codeLast   = regexp.MustCompile(`(?m)^(.*[^A-Za-z0-9+/_\n-])[A-Za-z0-9+/_-]+[^A-Za-z0-9+/_\n-]*$`)
-	codeBase64 = regexp.MustCompile(`([A-Za-z0-9+/_-]+)`)
-	codeHex    = regexp.MustCompile(`(?i)\b(?:0?x)?([0-9a-f]+)\b|([0-9a-f]{8,})`)
-	codeHexGap = regexp.MustCompile(`^[\s:,x\\]*$`)
+	codeDumps = []*regexp.Regexp{
+		regexp.MustCompile(`(?mi)^((?:` + dumpOffset + `[ \t])?[ \t]*)[0-9a-f]{2,64}(?:[ \t]+[0-9a-f]{2,64})*([ \t]+[|>].*|[ \t\r]*)$`),
+		regexp.MustCompile(`(?mi)^((?:` + dumpOffset + `:)?[ \t]*)[0-9a-f]{2,64}(?: [0-9a-f]{2,64})*(  .*)$`),
+		regexp.MustCompile(`(?mi)^(` + dumpOffset + `(?::|[ \t]-)?[ \t]+)(?:[0-9a-f]{2}[ \t-]{1,2}){1,16}(.*)$`)}
+	codeBase64    = regexp.MustCompile(`([A-Za-z0-9+/_-]+)`)
+	codeBase64End = regexp.MustCompile(`[A-Za-z0-9+/_-]+=*`)
+	codeHex       = regexp.MustCompile(`(?i)\b(?:0?x)?([0-9a-f]+)\b|([0-9a-f]{8,})`)
+	codeHexGap    = regexp.MustCompile(`^[\s:,x\\-]*$`)
 )
 
-var codeNoise = strings.NewReplacer(Redacted, strings.Repeat(" ", len(Redacted)), `\n`, " \n", `\r`, "  ", `\t`, "  ")
+var (
+	codeNoise = strings.NewReplacer(Redacted, strings.Repeat(" ", len(Redacted)), `\n`, "  ", `\r`, "  ", `\t`, "  ")
+	codeLines = strings.NewReplacer(Redacted, strings.Repeat(" ", len(Redacted)), `\n`, " \n", `\r`, "  ", `\t`, "  ")
+)
 
 // blanked is text with spaces for each group of pattern.
 func blanked(text string, pattern *regexp.Regexp) string {
@@ -348,68 +379,131 @@ func blanked(text string, pattern *regexp.Regexp) string {
 	return string(out)
 }
 
+// column is text with one piece of base64 of each line: the longest that the
+// lines around it do not have too, or for a short rest the one below the piece
+// before.
+func column(text string) string {
+	lines, below, sign := strings.Split(text, "\n"), 0, ""
+	found := make([][][]int, len(lines)+2) // of line n: n+1
+	for n, line := range lines {
+		before := sign
+		sign = line[:min(1, len(line))]
+		if sign == before && (sign == "+" || sign == "-") { // git diff
+			lines[n] = " " + line[1:]
+		}
+		found[n+1] = codeBase64End.FindAllStringIndex(lines[n], -1)
+	}
+	whole := slices.Clone(lines)
+	for n, line := range whole {
+		best, under := []int{0, 0}, []int(nil)
+		for _, m := range found[n+1] {
+			if slices.ContainsFunc([]int{n - 1, n + 1}, func(other int) bool {
+				i, there := slices.BinarySearchFunc(found[other+1], m, slices.Compare)
+				return there && whole[other][found[other+1][i][0]:m[1]] == line[m[0]:m[1]]
+			}) {
+				continue
+			}
+			if m[1]-m[0] > best[1]-best[0] {
+				best = m
+			}
+			if m[0] == below {
+				under = m
+			}
+		}
+		if best[1]-best[0] < 16 && under != nil {
+			best = under
+		}
+		below = best[0]
+		lines[n] = strings.Repeat(" ", best[0]) + line[best[0]:best[1]] + strings.Repeat(" ", len(line)-best[1])
+	}
+	return strings.Join(lines, "\n")
+}
+
+// codings are the ways to read a text; turned: od -x, hexdump and xxd -e print
+// the bytes of a number, of two to eight bytes, the other way round.
+var codings = []struct {
+	pattern     *regexp.Regexp
+	fill        string
+	size, count int // characters of a group, and its bytes
+	turned      bool
+}{{codeBase64, "A", 4, 3, false}, {codeHex, "0", 2, 1, false}, {codeHex, "0", 2, 1, true}}
+
 // coded tells where text holds a value in base64 or hex, or in that again. All
 // pieces are decoded as one text, from each place where a group can begin, so it
 // does not matter what stands before them and where the lines break.
 func coded(text string, long, short []string, layers int) (spans []span) {
-	blank := codeNoise.Replace(text)
-	dump, inDump := blanked(blank, codeDump), false
-	for view := range map[string]bool{blank: true, dump: true, blanked(blank, codeLast): true} {
-		for _, kind := range []struct {
-			pattern     *regexp.Regexp
-			fill        string
-			size, count int // characters of a group, and its bytes
-		}{{codeBase64, "A", 4, 3}, {codeHex, "0", 2, 1}, {codeHex, "0", 4, 2}} {
-			found := kind.pattern.FindAllStringSubmatchIndex(view, -1)
+	blank, inDump := codeLines.Replace(text), false
+	views := map[string]bool{blank: false} // true: a dump
+	if strings.Contains(text, "\n") {
+		views[column(codeNoise.Replace(text))] = false
+	}
+	for _, pattern := range codeDumps {
+		if dump := blanked(blank, pattern); dump != blank {
+			views[dump] = true
+		}
+	}
+	for view, dump := range views {
+		for _, kind := range codings {
+			var found []span
+			longest, whole := 0, 0
+			for _, m := range kind.pattern.FindAllStringSubmatchIndex(view, -1) {
+				a, b := max(m[2], m[len(m)-2]), max(m[3], m[len(m)-1])
+				found, longest, whole = append(found, span{a, b}), max(longest, b-a), whole+b-a
+			}
+			turned := func(f span) bool { n := f[1] - f[0]; return kind.turned && n >= 4 && n <= 16 && n%2 == 0 }
 			for _, gap := range []string{"", strings.Repeat(kind.fill, 4)} { // a short value has to be a word: once with a gap between the pieces
-				if gap != "" && len(short) == 0 {
+				if whole < 6 || gap != "" && (len(short) == 0 || longest < 6 && kind.size == 4) {
 					continue
 				}
-				var stream strings.Builder
-				var from, to, starts []int
-				for i, m := range found {
-					a, b := max(m[2], m[len(m)-2]), max(m[3], m[len(m)-1])
-					if i > 0 && !(kind.fill == "0" && codeHexGap.MatchString(view[to[i-1]:a])) {
-						stream.WriteString(gap)
+				var stream []byte
+				var starts []int
+				for i, f := range found {
+					if i > 0 && !(kind.size == 2 && codeHexGap.MatchString(view[found[i-1][1]:f[0]])) {
+						stream = append(stream, gap...)
 					}
-					from, to, starts = append(from, a), append(to, b), append(starts, stream.Len())
-					stream.WriteString(view[a:b])
+					starts = append(starts, len(stream))
+					if turned(f) {
+						for at := f[1] - 2; at >= f[0]; at -= 2 {
+							stream = append(stream, view[at:at+2]...)
+						}
+					} else {
+						stream = append(stream, view[f[0]:f[1]]...)
+					}
 				}
-				for skip := 0; skip < kind.size && stream.Len() >= 6; skip++ {
-					part := stream.String()[skip:]
+				for skip := range kind.size {
+					part := string(stream[skip:])
 					part += strings.Repeat(kind.fill, (kind.size-len(part)%kind.size)%kind.size)
 					var data []byte
-					if kind.fill == "A" {
+					if kind.size == 4 {
 						data, _ = base64.StdEncoding.DecodeString(strings.NewReplacer("-", "+", "_", "/").Replace(part))
 					} else {
 						data, _ = hex.DecodeString(part)
-					}
-					for i := 0; kind.count == 2 && i < len(data); i += 2 { // od -x and hexdump print the bytes of a number the other way round
-						data[i], data[i+1] = data[i+1], data[i]
 					}
 					inside := append(pieces(string(data), long), words(string(data), short)...)
 					if layers > 1 {
 						inside = append(inside, coded(string(data), long, short, layers-1)...)
 					}
+					place := func(at, end int) int { // end: 0 for the first, 1 for the last character of a value
+						i := sort.SearchInts(starts, at+1) - 1
+						if turned(found[i]) {
+							return found[i][end] - end
+						}
+						return min(found[i][0]+at-starts[i], found[i][1]-1)
+					}
 					for _, in := range inside {
-						if kind.count == 2 {
-							in = span{in[0] / 2 * 2, (in[1] + 1) / 2 * 2}
-						}
-						place := func(at int) int {
-							i := sort.SearchInts(starts, at+1) - 1
-							return min(from[i]+at-starts[i], to[i]-1)
-						}
-						// the first and the last character that hold a bit of it
-						first, last := place(in[0]*kind.size/kind.count+skip), place((in[1]*kind.size-1)/kind.count+skip)+1
-						line := len(text)
-						if i := strings.IndexByte(view[last:], '\n'); i >= 0 {
-							line = last + i
-						}
-						if view[last:line] != blank[last:line] { // the column of characters
-							last = line
+						// the characters that hold a bit of it
+						first, last := place(in[0]*kind.size/kind.count+skip, 0), place((in[1]*kind.size-1)/kind.count+skip, 1)+1
+						if dump {
+							inDump = true
+							line := len(text)
+							if i := strings.IndexByte(view[last:], '\n'); i >= 0 {
+								line = last + i
+							}
+							if view[last:line] != blank[last:line] { // the column of characters
+								last = line
+							}
 						}
 						spans = append(spans, span{first, last})
-						inDump = inDump || view == dump && dump != blank
 					}
 				}
 			}
