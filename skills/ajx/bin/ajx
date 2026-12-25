@@ -740,7 +740,7 @@ def _removed_after(scratch):
     finally:
         try:
             scratch.cleanup()
-        except OSError:
+        except (OSError, RecursionError):   # the second: an early Python 3.11
             shutil.rmtree(scratch.name, ignore_errors=True)   # cleanup ends at the first one
         if os.path.lexists(scratch.name):
             print(f"    WARNING doctor's temporary folder {scratch.name} stays: a part of it cannot be removed, most likely files that a container of a "

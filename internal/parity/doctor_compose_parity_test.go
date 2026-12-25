@@ -76,6 +76,7 @@ func TestParityDoctorDoesNotWaitForASilentDockerInEachCell(t *testing.T) {
 	}{
 		{"a program", "test -e x || ls", 3, 1, false},
 		{"only looks", "command -v sh >/dev/null 2>&1 && test -n x", 0, 0, false},
+		{"a hidden command", `test a \>& ls`, 3, 1, false},
 		{"back for the last cell", `echo up >> HERE/stack; [ "$N" != 2 ] || touch HERE/back`, 3, 1, false},
 	} {
 		for _, which := range []string{"py", "go"} {
@@ -90,7 +91,7 @@ func TestParityDoctorDoesNotWaitForASilentDockerInEachCell(t *testing.T) {
 			}
 			put(t, dir+"trial.toml", string(text)+"[[preflight]]\nname = \"p\"\nrun = '"+strings.ReplaceAll(c.run, "HERE/", dir)+"'\n")
 			put(t, dir+"fake/docker", strings.ReplaceAll("#!/bin/sh\n[ \"$1\" != ps ] || echo ps >> HERE/calls\n[ -e HERE/back ] || exec sleep 60\n"+
-				"case \"$1\" in ps) [ ! -e HERE/stack ] || echo c1 ;; rm) rm HERE/stack ;; esac\n", "HERE/", dir))
+				"sleep 0.3; case \"$1\" in ps) [ ! -e HERE/stack ] || echo c1 ;; rm) rm HERE/stack ;; esac\n", "HERE/", dir))
 			if err := os.Chmod(dir+"fake/docker", 0o755); err != nil {
 				t.Fatal(err)
 			}

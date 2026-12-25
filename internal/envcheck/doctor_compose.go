@@ -45,15 +45,15 @@ var saysDocker = regexp.MustCompile(`\b(docker|compose)\b`)
 
 // Commands that start no program of the trial, so no stack: only then docker is not asked. Any other one can
 // start compose without a word of it: a script, a Makefile, a tool of the person's.
-const look = "\\s*(?:true|(?:test|\\[|command -v) (?:[^;&|<`(\\n]|>&)*)\\s*"
+const look = "\\s*(?:true|(?:test|\\[|command -v) (?:[^;&|<`(\\\\\\n]|>&)*)\\s*"
 
 var onlyLooks = regexp.MustCompile("^" + look + "(?:&&" + look + ")*$")
 
 // RemoveCompose removes the docker compose stack that these preflight commands left in doctor's own project: it
 // would hold the ports that the run needs. run runs a command where they ran; cut: a stop or a time limit ended
 // one. It says what is wrong when that did not work; left: docker still has containers of it.
-// silenced: docker did not answer this doctor in time. It gets one second from then on: enough for another docker,
-// or one that is back.
+// silenced: docker did not answer this doctor in time. From then on it is asked in full only when it
+// answers one question in a second: it can be another docker, or one that is back.
 func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M, silenced *bool) (problem string, left bool) {
 	if !slices.ContainsFunc(commands, func(cmd M) bool { return !onlyLooks.MatchString(util.S(cmd["run"])) }) {
 		return "", false
@@ -71,11 +71,13 @@ func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M, silenc
 		says = says || saysDocker.MatchString(util.S(cmd["run"])) // shortcut: a script behind a command is not read
 		if where := util.S(cmd["location"]); !asked[where] {
 			asked[where] = true
-			limit := 10
+			var rec M
 			if *silenced {
-				limit = 1
+				rec = script("docker ps -q", 1, where)
 			}
-			rec := script(first, limit, where)
+			if !util.Truthy(rec["timed_out"]) {
+				rec = script(first, 10, where)
+			}
 			if util.Truthy(rec["timed_out"]) {
 				late, *silenced = late || !*silenced, true
 				continue

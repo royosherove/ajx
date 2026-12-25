@@ -39,13 +39,14 @@ ask && exit 0
 
 # Commands that start no program of the trial, so no stack: only then docker is not asked. Any other one can start compose
 # without a word of it: a script, a Makefile, a tool of the person's.
-_LOOK = r"\s*(?:true|(?:test|\[|command -v) (?:[^;&|<`(\n]|>&)*)\s*"
+_LOOK = r"\s*(?:true|(?:test|\[|command -v) (?:[^;&|<`(\\\n]|>&)*)\s*"
 _LOOKS = re.compile(f"{_LOOK}(?:&&{_LOOK})*", re.A)
 
 
 def remove(commands, tmp, cut, run, silences):
     """run runs a command where these preflight commands ran; cut: a stop or a time limit ended one. silences: when docker
-    did not answer this doctor in time. It gets one second from then on: enough for another docker, or one that is back.
+    did not answer this doctor in time. From then on it is asked in full only when it answers one
+    question in a second: it can be another docker, or one that is back.
     Returns (what is wrong when that did not work, whether docker still has containers of it)."""
     if all(_LOOKS.fullmatch(cmd["run"]) for cmd in commands):
         return "", False
@@ -58,7 +59,7 @@ def remove(commands, tmp, cut, run, silences):
     left = used = silent = late = False
     with noted_stops():   # a further Ctrl-C does not cut the removal
         for where in dict.fromkeys(cmd.get("location") for cmd in commands):
-            code = script(first, 1 if silences else 10, where)
+            code = "late" if silences and script("docker ps -q", 1, where) == "late" else script(first, 10, where)
             silent = silent or code not in (0, 1, "late")
             if code == "late":
                 late = late or not silences
