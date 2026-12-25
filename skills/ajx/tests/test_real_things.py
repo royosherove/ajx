@@ -27,7 +27,7 @@ class RealThingsTests(unittest.TestCase):
                 (root / "proj").mkdir()
                 for name, text in case.get("files", {}).items():
                     (root / "proj" / name).parent.mkdir(parents=True, exist_ok=True)
-                    (root / "proj" / name).write_text(text.replace("{at}", "@"))
+                    (root / "proj" / name).write_text(text.replace("@P@", str(root / "proj")).replace("{at}", "@"))
                 env = {name: "" for name in os.environ if any(re.search(v["name"], name) for v in real_things.LIST["variables"])}
                 env.update({name: value.replace("@P@", str(root / "proj")).replace("{at}", "@") for name, value in case.get("env", {}).items()})
                 commands = lambda key, location: [{"type": "shell", "run": run, "location": location} for run in case.get(key, [])]  # noqa: E731

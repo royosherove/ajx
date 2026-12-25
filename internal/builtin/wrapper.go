@@ -287,6 +287,88 @@ func programName(word string) string {
 
 func isShell(word string) bool { return shellNames[programName(word)] && !strings.Contains(word, "=") }
 
+var (
+	interpreters = regexp.MustCompile(`^(?:python[\d.]*|(node|nodejs|bun|perl|ruby|php))$`)
+	oneWord      = regexp.MustCompile(`^(?: -\S+)*(?: [^-\s]\S*)?(?: -\S+)*$`)
+	evalOption   = regexp.MustCompile(`^(?:-\w*[eEr]|--eval)$`)
+	longCommand  = regexp.MustCompile(`^(?:--command|-Command)$`)
+	firstOption  = regexp.MustCompile(`^-[-\w]+`)
+	// {prompt} alone, or as the value of one option or variable: `--prompt={prompt}`, `TASK={prompt}`
+	ownPart = regexp.MustCompile(`^(?:-*\w[-\w.]*[=:]?|-*)\{prompt\}$`)
+)
+
+// codeReader is the program that reads the text of this placeholder as code,
+// or "". It does where the word with the placeholder is the code of a shell or
+// an interpreter (`bash -lc "agent {prompt}"`), not where it is an argument
+// behind the code. stdin: the text also comes on standard input, and a bare
+// `bash` runs that.
+// shortcut: a line inside another word (`env -S`, a script that evals its own
+// arguments) is not looked into.
+func codeReader(words []string, placeholder string, stdin bool) string {
+	if stdin {
+		words = append(slices.Clone(words), "{prompt_file}")
+	}
+	for i, word := range words {
+		text := strings.Contains(word, placeholder)
+		for k := 0; k < i && (text || word == "{prompt_file}"); k++ {
+			bare, entry := strings.CutPrefix(words[k], "--entrypoint=")
+			name, found := programName(bare), false
+			language := interpreters.FindStringSubmatch(name)
+			if shell := shellNames[name] || language != nil; !text { // `bash {prompt_file}`: the file itself is what the shell runs
+				starts, sure := startsShell(words[:i], k, true)
+				found = shell && !userShells[name] && starts && sure
+			} else if sshPrograms[name] { // all its words are one line for a shell; /etc/ssh is a folder
+				found = (words[k] == name || strings.HasSuffix(words[k], "bin/"+name)) && !strings.ContainsAny(words[k], ":=") && runsWord(words, k)
+			} else if shell { // the word can start with its option: `--command=agent {prompt}`
+				tail, option := slices.Clone(words[k+1:i]), longCommand
+				if start := firstOption.FindString(word); start != "" {
+					tail = append(tail, start)
+				}
+				if language != nil && language[1] != "" {
+					option = evalOption
+				}
+				for j := range tail {
+					tail[j] = option.ReplaceAllLiteralString(tail[j], "-c")
+				}
+				entry = entry || k > 0 && words[k-1] == "--entrypoint"
+				if option == evalOption && (entry || k > 0 && strings.HasPrefix(words[k-1], "-")) && assignment.MatchString(word) {
+					continue // `docker run -u node -e TASK={prompt}`: a variable
+				}
+				if entry || name == "su" { // words of its own can stand before -c; behind the code are arguments
+					first := slices.IndexFunc(tail, clusterC.MatchString)
+					found = first >= 0 && !slices.ContainsFunc(tail[first:], func(w string) bool { return !strings.HasPrefix(w, "-") })
+				} else { // a program behind these two runs as it is
+					found = awaits(name, tail) && (name != "runuser" && name != "script" || oneWord.MatchString(tailText(tail)))
+				}
+			}
+			if found {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// textInLine is what to say of a command that codeReader lets pass and that
+// can still lead to a shell: kind "ssh" and that word, "line" and the word that
+// holds other text around {prompt}, or "". No list of programs: whatever runs
+// the word, it is said.
+func textInLine(words []string) (kind, word string) {
+	far := ""
+	for _, word := range words {
+		if own := ownPart.MatchString(word); strings.Contains(word, "{prompt}") && (far != "" || !own) {
+			if far != "" {
+				return "ssh", far
+			}
+			return "line", word
+		}
+		if far == "" && sshPrograms[programName(word)] && !strings.ContainsAny(word, ":=") {
+			far = word
+		}
+	}
+	return "", ""
+}
+
 func tailText(tail []string) string {
 	text := ""
 	for _, w := range tail {

@@ -6,7 +6,8 @@ kiro-cli     clap; stdin is the prompt only with --no-interactive and no prompt 
 gemini       yargs, `prompt` with nargs 1; stdin goes before -p (google-gemini/gemini-cli, config.ts and gemini.tsx)
 cursor-agent commander, `[prompt...]`; stdin without a prompt argument
 copilot      commander, `-p <text>`; piped input is ignored beside -p (docs.github.com, run Copilot CLI programmatically)
-codex        clap; --sandbox belongs to exec, not to resume (openai/codex, codex-rs/exec/src/cli.rs)
+codex        clap; --sandbox and --profile belong to exec, not to resume (openai/codex, codex-rs/exec/src/cli.rs)
+claude       commander; an empty value is one too
 other        an own tool: one positional prompt, --file
 STANDIN_REC names the record; STANDIN_CALLS makes kiro-cli report that many tool calls; STANDIN_FAIL a program
 that fails every reporter call.
@@ -17,14 +18,16 @@ import sys
 
 NAME, ARGS = os.path.basename(sys.argv[0]), sys.argv[1:]
 VALUES = {
+    "claude": {"--output-format", "--model", "--session-id", "--permission-mode", "--resume", "--tools", "--settings", "--json-schema"},
     "kiro-cli": {"--output-format", "--model", "--effort", "--resume-id", "--agent"},
-    "gemini": {"--output-format", "--model", "-p", "--prompt", "--resume", "--approval-mode"},
-    "cursor-agent": {"--output-format", "--model", "--resume"},
+    "gemini": {"--output-format", "--model", "-p", "--prompt", "--resume", "--approval-mode", "--extensions"},
+    "cursor-agent": {"--output-format", "--model", "--resume", "--endpoint"},
     "copilot": {"-p", "--prompt", "--model"},
-    "codex": {"--cd", "--model", "-c", "--output-last-message", "--output-schema", "--sandbox"},
+    "codex": {"--cd", "--model", "-c", "--output-last-message", "--output-schema", "--sandbox", "--profile"},
     "other": {"--file", "--model"},
 }
 FLAGS = {
+    "claude": {"-p", "--verbose", "--fork-session", "--safe-mode", "--strict-mcp-config"},
     "kiro-cli": {"--trust-all-tools", "--no-interactive"},
     "gemini": {"--yolo"},
     "cursor-agent": {"-p", "--force"},
@@ -33,7 +36,7 @@ FLAGS = {
               "--dangerously-bypass-approvals-and-sandbox"},
     "other": set(),
 }
-ANY_VALUE = {"copilot"}   # commander: an option with a required value takes the next word, whatever it is
+ANY_VALUE = {"copilot", "claude"}   # commander: an option with a required value takes the next word, whatever it is
 
 
 def usage(text):
@@ -56,7 +59,7 @@ def parse(name, args):
         if flag == "--trust-tools" and name == "kiro-cli" and equals:
             pass
         elif flag in VALUES[name]:
-            if flag == "--sandbox" and "resume" in words:
+            if flag in ("--sandbox", "--profile") and "resume" in words:
                 usage(f"unexpected argument '{flag}' found")
             if not equals:
                 if i >= len(args) or args[i].startswith("-") and name not in ANY_VALUE:
@@ -132,6 +135,9 @@ elif NAME == "gemini":
     emit(type="init", session_id="s-1", model="m")
     emit(type="message", role="assistant", content=text)
     emit(type="result", status="success", stats={"output_tokens": 1})
+elif NAME == "claude":
+    emit(type="system", subtype="init", session_id="s-1")
+    emit(type="result", subtype="success", is_error=False, result=text, session_id="s-1", structured_output=json.loads(text) if reports else None)
 elif NAME == "cursor-agent":
     emit(type="system", subtype="init", session_id="s-1")
     emit(type="result", subtype="success", result=text, session_id="s-1")
