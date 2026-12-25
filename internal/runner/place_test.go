@@ -63,7 +63,7 @@ func matrixError(t *testing.T, path string, o MatrixOpts) error {
 // putBackAsPrinted runs the command that ajx names instead of running an owed command of the trial in the reports.
 func putBackAsPrinted(t *testing.T, err error) {
 	t.Helper()
-	wantRefusal(t, err, "mkdir -p -m 700 ")
+	wantRefusal(t, err, "mkdir -m 700 ")
 	for _, line := range strings.Split(err.Error(), "\n") {
 		if strings.HasPrefix(line, "  ") {
 			if said, err := exec.Command("/bin/sh", "-c", line).CombinedOutput(); err != nil {

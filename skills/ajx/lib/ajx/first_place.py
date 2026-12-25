@@ -137,12 +137,14 @@ def put_back(run, stages):
         return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none.") + _or_by_hand(_move(run) + verdict, by_hand), asks, cleans
     if files:
         why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
-    return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home)}\n"
+    return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home, (run.state.get('paths') or {}).get('workspace_parent') or '')}\n"
             + _or_by_hand("ajx works there then, and leaves that folder to you.", by_hand)), asks, cleans
 
 
-def back_command(saved, home):
-    """Puts the files back. It never writes into a folder that is there."""
+def back_command(saved, home, parent=""):
+    """Puts the files back, closed to other users of the machine from the first moment to the last. It never writes into a
+    folder that is there: another user can have made it. parent: the folder of ajx that keeps others out, "" when there is
+    none (see Run._make_workspace_parent)."""
     quote, first = shlex.quote, ""
     if os.path.islink(home):   # by an older ajx that was killed
         first = f"rm {quote(home)} && "
@@ -151,10 +153,17 @@ def back_command(saved, home):
         while os.path.lexists(f"{home}.old-{n}"):
             n += 1
         first = f"mv {quote(home)} {quote(f'{home}.old-{n}')} && "
-    first += f"mkdir -p -m 700 {quote(os.path.dirname(home))} && mkdir {quote(home)}"
+    above, folder = "", os.path.dirname(home)
+    while folder != os.path.dirname(folder) and not (closed_folder.own(folder) if folder == parent else os.path.exists(folder)):
+        above = f"mkdir -m {'700' if folder == parent else '755'} {quote(folder)} && {above}"
+        folder = os.path.dirname(folder)
+    first += f"{above}mkdir -m 700 {quote(home)}"
     if not os.path.isdir(saved):
         return first
-    return f"{first} && {'' if _readable(saved) else 'sudo '}cp -a {quote(saved)}/. {quote(home)}/"
+    sudo = "" if _readable(saved) else "sudo "
+    if not parent and closed_folder.admits(os.path.dirname(home))[1] and os.stat(saved).st_mode & 0o077:   # cp gives its mode to the new folder
+        first += f" && {sudo}chmod go-rwx {quote(saved)}"
+    return f"{first} && {sudo}cp -a {quote(saved)}/. {quote(home)}/"
 
 
 def _readable(folder):

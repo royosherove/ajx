@@ -48,7 +48,7 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 func putBack(t *testing.T, said string) (done bool) {
 	t.Helper()
 	for _, line := range strings.Split(said, "\n") {
-		if strings.HasPrefix(line, "  ") && strings.Contains(line, "mkdir -p -m 700 ") {
+		if strings.HasPrefix(line, "  ") && strings.Contains(line, "mkdir -m 700 ") {
 			if out, err := exec.Command("/bin/sh", "-c", line).CombinedOutput(); err != nil {
 				t.Fatalf("%s: %v\n%s", line, err, out)
 			}
@@ -465,7 +465,7 @@ func TestParityNoOwedCommandRunsInTheReports(t *testing.T) {
 				if c.teardown == "" { // a plain run does all but the checks
 					want, untouched = 1, !here(dir+"own/runs/a-r1/verify.json")
 				}
-				if code != want || goCode != want || !untouched || !strings.Contains(py, "mkdir -p -m 700 ") || !strings.Contains(gov, "mkdir -p -m 700 ") {
+				if code != want || goCode != want || !untouched || !strings.Contains(py, "mkdir -m 700 ") || !strings.Contains(gov, "mkdir -m 700 ") {
 					t.Fatalf("%d %d\n%s\n%s", code, goCode, py, gov)
 				}
 				said, _ := outputWith(t, order[1], dir, "A=b", args...)
