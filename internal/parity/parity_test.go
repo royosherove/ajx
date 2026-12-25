@@ -124,7 +124,9 @@ func runCLI(t *testing.T, which, dir string, args ...string) result {
 var (
 	clockRe = regexp.MustCompile(`\[\d\d:\d\d:\d\d\]`)
 	isoRe   = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?`)
-	hhmmRe  = regexp.MustCompile(`\b\d\d:\d\d:\d\d\b`)
+	// The folder of an attempt has a random name, in the command that puts its files back.
+	attemptRe = regexp.MustCompile(`/[0-9a-f]{10}\b`)
+	hhmmRe    = regexp.MustCompile(`\b\d\d:\d\d:\d\d\b`)
 )
 
 // norm replaces per-CLI directories and clock times.
@@ -138,6 +140,7 @@ func norm(s string, dirs map[string]string) string {
 		s = strings.ReplaceAll(s, k, dirs[k])
 	}
 	s = clockRe.ReplaceAllString(s, "[T]")
+	s = attemptRe.ReplaceAllString(s, "/<ATTEMPT>")
 	return s
 }
 
@@ -1950,7 +1953,7 @@ harness = "quick"
 		if st.code != 1 || !strings.Contains(st.stdout, notice) {
 			t.Errorf("%s status: exit %d\n%s", which, st.code, st.stdout)
 		}
-		status[which] = fmt.Sprintf("exit %d\n", st.code) + strings.ReplaceAll(st.stdout, dir, "DIR")
+		status[which] = fmt.Sprintf("exit %d\n", st.code) + attemptRe.ReplaceAllString(strings.ReplaceAll(st.stdout, dir, "DIR"), "/<ATTEMPT>")
 		if td := readJSON(filepath.Join(runDir, "run.json"))["teardown"].(map[string]any); td["status"] != "unfinished" {
 			t.Errorf("%s run.json teardown %v", which, td)
 		}

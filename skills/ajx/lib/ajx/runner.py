@@ -1693,6 +1693,7 @@ def copied_attempt(run_dir, state):
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
+    _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
     first_place = ""  # where the person put an archived workspace back: see first_place.use
@@ -3983,10 +3984,10 @@ class Run(held_sign_in.Holder):
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
-        self.state["workspace_kept"] = False   # see _keeps
         copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
         self._found = None
         self._purge_credentials()
+        self.state["workspace_kept"] = False   # see _keeps
         older_tried = self.state.setdefault("archive_tried", False)   # see _take_over_older
 
         def holds(target, src):
@@ -4357,7 +4358,7 @@ class Run(held_sign_in.Holder):
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
         first_place.use(self, stages)
-        keep_workspace = self._keeps(stages, keep_workspace)
+        self._keeping = keep_workspace = self._keeps(stages, keep_workspace)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
@@ -4529,12 +4530,15 @@ class Run(held_sign_in.Holder):
                 self.save()   # perhaps no stage is left whose mark would do it
         if asked or not keep:
             return keep
+        held = held_sign_in.note_of(self.run_dir)
         at = (self.state.get("paths") or {}).get("workspace")
         if at and os.path.exists(at) and (not stages or "archive" in stages):
             way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
             if not stages and not self._skip("prepare") and not self._setup_cut():
                 way = "The attempt is prepared again, in a new folder"
+            elif held:
+                way = f"First do what {held} says"
             self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
         return True
 

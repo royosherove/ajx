@@ -73,6 +73,7 @@ type Run struct {
 	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
+	keeping         bool               // the folders stay where they are in this run: see keeps
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
@@ -2875,12 +2876,12 @@ func (r *Run) stageArchive() error {
 			return err
 		}
 	}
-	r.State["workspace_kept"] = false                                                  // see keeps
 	copied := util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")) // Codex can have renewed it
 	r.found = nil
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
+	r.State["workspace_kept"] = false // see keeps
 	if _, known := r.State["archive_tried"]; !known {
 		r.State["archive_tried"] = false // see takeOverOlder
 	}
