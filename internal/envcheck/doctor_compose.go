@@ -2,6 +2,7 @@ package envcheck
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/spec"
@@ -42,26 +43,48 @@ ask && exit 0
 
 var saysDocker = regexp.MustCompile(`\b(docker|compose)\b`)
 
+// Commands that start no program of the trial, so no stack: only then docker is not asked. Any other one can
+// start compose without a word of it: a script, a Makefile, a tool of the person's.
+const look = "\\s*(?:true|(?:test|\\[|command -v) (?:[^;&|<`(\\\\\\n]|>&)*)\\s*"
+
+var onlyLooks = regexp.MustCompile("^" + look + "(?:&&" + look + ")*$")
+
 // RemoveCompose removes the docker compose stack that these preflight commands left in doctor's own project: it
 // would hold the ports that the run needs. run runs a command where they ran; cut: a stop or a time limit ended
 // one. It says what is wrong when that did not work; left: docker still has containers of it.
-func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M) (problem string, left bool) {
+// silenced: docker did not answer this doctor in time. From then on it is asked in full only when it
+// answers one question in a second: it can be another docker, or one that is back.
+func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M, silenced *bool) (problem string, left bool) {
+	if !slices.ContainsFunc(commands, func(cmd M) bool { return !onlyLooks.MatchString(util.S(cmd["run"])) }) {
+		return "", false
+	}
 	first := `ask && [ -z "$i" ]`
 	if cut {
 		first = "ask; exit 1"
 	}
-	script := func(text string, limit int, where any) any {
+	script := func(text string, limit int, where any) M {
 		text = strings.ReplaceAll(askCompose+text, "OURS", DoctorProject(tmp))
-		return run(M{"run": text, "timeout": limit, "location": where})["exit_code"]
+		return run(M{"run": text, "timeout": limit, "location": where})
 	}
-	says, silent, used, asked := false, false, false, map[string]bool{}
+	says, silent, late, used, asked := false, false, false, false, map[string]bool{}
 	for _, cmd := range commands {
 		says = says || saysDocker.MatchString(util.S(cmd["run"])) // shortcut: a script behind a command is not read
 		if where := util.S(cmd["location"]); !asked[where] {
 			asked[where] = true
-			code, ended := util.Num(script(first, 10, where))
+			var rec M
+			if *silenced {
+				rec = script("docker ps -q", 1, where)
+			}
+			if !util.Truthy(rec["timed_out"]) {
+				rec = script(first, 10, where)
+			}
+			if util.Truthy(rec["timed_out"]) {
+				late, *silenced = late || !*silenced, true
+				continue
+			}
+			code, ended := util.Num(rec["exit_code"])
 			if silent = silent || !ended || code > 1; code == 1 {
-				code, ended = util.Num(script(removeCompose, 120, where))
+				code, ended = util.Num(script(removeCompose, 120, where)["exit_code"])
 				left, used = left || !ended || code == 1 || code == 3, used || code == 2
 			}
 		}
@@ -71,6 +94,8 @@ func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M) (probl
 		problem = "docker still has the docker compose stack of a [[preflight]], and the run may need its ports. Remove it: "
 	case used:
 		problem = "docker still has a network or volume of the docker compose stack of a [[preflight]], because something else uses it. When that has ended, type "
+	case late:
+		problem = "docker did not answer in 10 seconds. If a [[preflight]] started a docker compose stack, it may be left. When docker answers, type "
 	case silent && says:
 		problem = "docker did not answer, so a docker compose stack of a [[preflight]] may be left. When docker answers, type "
 	default:

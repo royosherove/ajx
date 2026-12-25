@@ -391,7 +391,14 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			cellsOK, err = doctorCells(sp, tmp, r, offline)
 		}
 		if tmp != "" {
-			removeScratch(tmp)
+			if !removeScratch(tmp) {
+				text := "doctor's temporary folder " + tmp + " stays: a part of it cannot be removed, most likely files that a container of a " +
+					"[[preflight]] wrote as root. It can hold copies of your starting files. Remove it: `sudo rm -rf " + util.ShellQuote(tmp) + "`"
+				r.doc["temporary_folder_left"] = tmp
+				if r.line("    WARNING %s", text); r.ctx.Err() != nil {
+					fmt.Fprintln(Stderr, "ajx: "+text) // r.line says nothing after a stop
+				}
+			}
 		}
 		if err != nil {
 			return 1, err
@@ -591,10 +598,11 @@ func environmentRefuses(sp util.M, tmp string) error {
 }
 
 // removeScratch removes doctor's own scratch folder, also what a command left
-// read-only in the fresh home it was given (a Go module cache does that).
-func removeScratch(dir string) {
+// read-only in the fresh home it was given (a Go module cache does that). False:
+// a part stays, such as files of root from a container of a [[preflight]].
+func removeScratch(dir string) bool {
 	if os.RemoveAll(dir) == nil {
-		return
+		return true
 	}
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
 		if d != nil && d.IsDir() { // never through a link
@@ -602,7 +610,7 @@ func removeScratch(dir string) {
 		}
 		return nil
 	})
-	_ = os.RemoveAll(dir)
+	return os.RemoveAll(dir) == nil
 }
 
 func why(res util.M) string {
@@ -1548,6 +1556,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	if identCmd == "" && len(preflight) == 0 {
 		return ok, nil
 	}
+	silenced := false
 	for _, key := range groupOrder {
 		if ctx.Err() != nil {
 			return false, util.ErrInterrupted
@@ -1636,7 +1645,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		recs, err := envcheck.RunPreflight(ctx, here, ws, g.env, envcheck.PreflightOpts{Executor: run(ctx)})
 		cut := err != nil || slices.ContainsFunc(recs, func(rec util.M) bool { return util.Truthy(rec["timed_out"]) })
-		problem, left := envcheck.RemoveCompose(here, tmp, cut, run(context.Background())) // also after a stop
+		problem, left := envcheck.RemoveCompose(here, tmp, cut, run(context.Background()), &silenced) // also after a stop
 		spec.NotePreflights(sp, from, util.Now())
 		if problem != "" && ctx.Err() != nil {
 			fmt.Fprintln(Stderr, "ajx: "+problem) // r.line says nothing after a stop

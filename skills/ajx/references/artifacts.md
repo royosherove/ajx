@@ -394,6 +394,10 @@ the attempt's first workspace folder: the name that compose takes there when not
 After them it removes the containers, networks, volumes and images of that project, so that the run finds its ports free.
 It does the same when a preflight failed, and after Ctrl-C. When docker still has a container of it, doctor is `NOT READY`. It prints the command that
 removes what is left. A volume with a `name:` of its own in the compose file stays, for your data can be in it. A stack under a name that the trial sets, and what `docker run` starts, stay as they are.
+A docker that does not answer costs doctor 10 seconds once, then one second for each further group of cells, and it says so. Docker is not asked when every `[[preflight]]` is only `test`, `[` or `command -v`.
+
+A container that runs as root can write files into doctor's temporary folder that only root can remove (`./pgdata` of a database). They do not change the answer:
+doctor names the folder, which can hold copies of your starting files, and prints the command that removes it.
 
 - A name that the trial sets (`[env]`, a cell's `env`, `[auth]`) stays. Attempts then share that project, with your own of that name too.
 - Containers are named after the project. A check that asks for `shop-db-1` finds yours, or none:
