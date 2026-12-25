@@ -141,11 +141,14 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		{"codex", cell("codex", M{"effort": "high"}),
 			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--cd", tmp, "--model", "m1", "-c", "model_reasoning_effort=high",
 				"--dangerously-bypass-approvals-and-sandbox", "-"},
-			[]string{"codex", "exec", "--sandbox", "read-only", "resume", "sid", "--json", "--skip-git-repo-check", "--model", "m1",
-				"-c", "model_reasoning_effort=high", "-"}, true, map[string]string{"CODEX_HOME": filepath.Join(tmp, "cfg")}},
+			[]string{"codex", "exec", "--model", "m1", "-c", "model_reasoning_effort=high",
+				"--sandbox", "read-only", "resume", "sid", "--json", "--skip-git-repo-check", "-"}, true, map[string]string{"CODEX_HOME": filepath.Join(tmp, "cfg")}},
 		{"kiro-cli", cell("kiro-cli", M{"effort": "low", "args": []any{"--a"}}),
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--trust-all-tools", "--model", "m1", "--effort", "low", "--a", "the prompt"},
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--resume-id", "sid", "--trust-tools=", "--model", "m1", "tell"}, false, map[string]string{}},
+		{"kiro-cli", cell("kiro-cli", M{"_auth": []any{"--trust-all-tools", "-a", "--agent", "a"}, "permission_args": []any{"--trust-tools=fs_read"}}),
+			[]string{"kiro-cli", "chat", "--no-interactive", "--output-format", "stream-json", "--trust-tools=fs_read", "--model", "m1", "--agent", "a", "the prompt"},
+			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--resume-id", "sid", "--trust-tools=", "--model", "m1", "--agent", "a", "tell"}, false, nil},
 		{"gemini-cli", cell("gemini-cli", nil),
 			[]string{"gemini", "--output-format", "stream-json", "--model", "m1", "--yolo", "-p", "the prompt"},
 			[]string{"gemini", "--output-format", "stream-json", "--resume", "sid", "--approval-mode", "default", "--model", "m1", "-p", "tell"}, false, nil},
@@ -159,6 +162,9 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		f.argvs, f.opts = nil, nil
 		ctx := testCtx(t, tmp, c.cell, state, filepath.Join(tmp, "cfg"))
 		ctx.PromptText = "the prompt"
+		if args := c.cell["_auth"]; args != nil {
+			ctx.Auth, _ = plugin.NewAuth("inherit", M{"args": args})
+		}
 		h := harness(t, c.harness)
 		proc, err := h.Execute(ctx)
 		if err != nil {
@@ -193,6 +199,23 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		ctx.State = M{}
 		if np, _ := h.Narrate(ctx, "tell"); np != nil && c.harness != "claude-code" {
 			t.Fatal(c.harness, np)
+		}
+	}
+}
+
+func TestCodexResumesWithoutTheCallersKeyInAnEnvironment(t *testing.T) {
+	t.Setenv("CODEX_API_KEY", "made-up")
+	for _, boxed := range []bool{true, false} {
+		f, tmp := &fakeRun{}, t.TempDir()
+		f.install(t)
+		ctx := testCtx(t, tmp, M{"id": "c", "harness": "codex", "args": []any{"--oss"}}, M{"execute": M{"session_id": "sid"}}, filepath.Join(tmp, "cfg"))
+		ctx.Auth, _ = plugin.NewAuth("inherit", M{})
+		if boxed {
+			ctx.EnvironmentProfile = M{"backend": "local"}
+		}
+		_, err := harness(t, "codex").Narrate(ctx, "tell")
+		if (err == nil) != boxed || (len(f.argvs) == 1) != boxed {
+			t.Fatal(boxed, err, f.argvs)
 		}
 	}
 }
@@ -626,5 +649,31 @@ func TestHTTPCheckProxySignIn(t *testing.T) {
 			}
 		}
 		os.Unsetenv("http_proxy")
+
+func TestAKeyDoesNotGoWithoutTheProviderOfTheCellsArgs(t *testing.T) {
+	for _, c := range []struct {
+		own, stops bool
+		args       []string
+	}{
+		{true, true, []string{"--profile", "corp"}}, {true, true, []string{"--profile=corp"}}, {false, true, []string{"-pcorp"}},
+		{true, true, []string{"-p", "corp"}}, {true, true, []string{"--oss"}}, {true, true, []string{"--local-provider", "ollama"}},
+		{true, true, []string{"-c", `model_provider="corp"`}}, {true, true, []string{"-c", " model_provider = corp"}},
+		{true, true, []string{`-cmodel_provider="corp"`}}, {true, true, []string{"-c=model_provider=corp"}},
+		{true, true, []string{"--config", "profile=corp"}}, {true, true, []string{"--config=openai_base_url=https://gateway.example"}},
+		{true, true, []string{"-c", "model_providers.corp.env_key=K"}}, {true, true, []string{"-c", "model_providers={}"}},
+		{true, true, []string{"-c", "profiles.x.model_provider=corp"}}, {true, true, []string{"-c", "\u00a0model_provider\v=corp"}},
+		{true, true, []string{"--ignore-user-config"}}, {false, false, []string{"--ignore-user-config"}},
+		{true, false, nil}, {true, false, []string{"-m", "profile-model"}}, {true, false, []string{"-c", "model=model_provider"}},
+		{true, false, []string{"-c", `model_reasoning_effort="low"`}}, {true, false, []string{"--add-dir", "/x/model_provider"}},
+	} {
+		auth, err := plugin.NewAuth("openai-api", M{"env": M{"OPENAI_API_KEY": "made-up"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := auth.(*OpenAIAPI)
+		a.Codex, a.OwnFolder, a.Profile, a.CellArgs = true, c.own, "corp", c.args
+		if why, keys := a.Refusal(), a.ForAgent(nil, nil); strings.Contains(why, "in [auth.corp]") != c.stops || (len(keys) == 0) != c.stops {
+			t.Errorf("%q: %q, %d variables", c.args, why, len(keys))
+		}
 	}
 }

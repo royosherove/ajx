@@ -99,7 +99,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, called: map[string][]string{}}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -993,6 +993,9 @@ func (b *waysBack) projectNames(rel string) []string {
 		}
 	}
 	names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
+	if b.called == nil {
+		b.called = map[string][]string{}
+	}
 	b.called[rel] = names
 	return names
 }
