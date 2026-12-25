@@ -619,6 +619,34 @@ func TestCleanEnvChecker(t *testing.T) {
 	}
 }
 
+func TestAKeyDoesNotGoWithoutTheProviderOfTheCellsArgs(t *testing.T) {
+	for _, c := range []struct {
+		own, stops bool
+		args       []string
+	}{
+		{true, true, []string{"--profile", "corp"}}, {true, true, []string{"--profile=corp"}}, {false, true, []string{"-pcorp"}},
+		{true, true, []string{"-p", "corp"}}, {true, true, []string{"--oss"}}, {true, true, []string{"--local-provider", "ollama"}},
+		{true, true, []string{"-c", `model_provider="corp"`}}, {true, true, []string{"-c", " model_provider = corp"}},
+		{true, true, []string{`-cmodel_provider="corp"`}}, {true, true, []string{"-c=model_provider=corp"}},
+		{true, true, []string{"--config", "profile=corp"}}, {true, true, []string{"--config=openai_base_url=https://gateway.example"}},
+		{true, true, []string{"-c", "model_providers.corp.env_key=K"}}, {true, true, []string{"-c", "model_providers={}"}},
+		{true, true, []string{"-c", "profiles.x.model_provider=corp"}}, {true, true, []string{"-c", "\u00a0model_provider\v=corp"}},
+		{true, true, []string{"--ignore-user-config"}}, {false, false, []string{"--ignore-user-config"}},
+		{true, false, nil}, {true, false, []string{"-m", "profile-model"}}, {true, false, []string{"-c", "model=model_provider"}},
+		{true, false, []string{"-c", `model_reasoning_effort="low"`}}, {true, false, []string{"--add-dir", "/x/model_provider"}},
+	} {
+		auth, err := plugin.NewAuth("openai-api", M{"env": M{"OPENAI_API_KEY": "made-up"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := auth.(*OpenAIAPI)
+		a.Codex, a.OwnFolder, a.Profile, a.CellArgs = true, c.own, "corp", c.args
+		if why, keys := a.Refusal(), a.ForAgent(nil, nil); strings.Contains(why, "in [auth.corp]") != c.stops || (len(keys) == 0) != c.stops {
+			t.Errorf("%q: %q, %d variables", c.args, why, len(keys))
+		}
+	}
+}
+
 // A proxy whose address is right works with its sign-in, as before; one that
 // cannot be read is named by its variable, and no piece of it is shown.
 func TestHTTPCheckProxySignIn(t *testing.T) {
@@ -649,31 +677,5 @@ func TestHTTPCheckProxySignIn(t *testing.T) {
 			}
 		}
 		os.Unsetenv("http_proxy")
-
-func TestAKeyDoesNotGoWithoutTheProviderOfTheCellsArgs(t *testing.T) {
-	for _, c := range []struct {
-		own, stops bool
-		args       []string
-	}{
-		{true, true, []string{"--profile", "corp"}}, {true, true, []string{"--profile=corp"}}, {false, true, []string{"-pcorp"}},
-		{true, true, []string{"-p", "corp"}}, {true, true, []string{"--oss"}}, {true, true, []string{"--local-provider", "ollama"}},
-		{true, true, []string{"-c", `model_provider="corp"`}}, {true, true, []string{"-c", " model_provider = corp"}},
-		{true, true, []string{`-cmodel_provider="corp"`}}, {true, true, []string{"-c=model_provider=corp"}},
-		{true, true, []string{"--config", "profile=corp"}}, {true, true, []string{"--config=openai_base_url=https://gateway.example"}},
-		{true, true, []string{"-c", "model_providers.corp.env_key=K"}}, {true, true, []string{"-c", "model_providers={}"}},
-		{true, true, []string{"-c", "profiles.x.model_provider=corp"}}, {true, true, []string{"-c", "\u00a0model_provider\v=corp"}},
-		{true, true, []string{"--ignore-user-config"}}, {false, false, []string{"--ignore-user-config"}},
-		{true, false, nil}, {true, false, []string{"-m", "profile-model"}}, {true, false, []string{"-c", "model=model_provider"}},
-		{true, false, []string{"-c", `model_reasoning_effort="low"`}}, {true, false, []string{"--add-dir", "/x/model_provider"}},
-	} {
-		auth, err := plugin.NewAuth("openai-api", M{"env": M{"OPENAI_API_KEY": "made-up"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := auth.(*OpenAIAPI)
-		a.Codex, a.OwnFolder, a.Profile, a.CellArgs = true, c.own, "corp", c.args
-		if why, keys := a.Refusal(), a.ForAgent(nil, nil); strings.Contains(why, "in [auth.corp]") != c.stops || (len(keys) == 0) != c.stops {
-			t.Errorf("%q: %q, %d variables", c.args, why, len(keys))
-		}
 	}
 }
