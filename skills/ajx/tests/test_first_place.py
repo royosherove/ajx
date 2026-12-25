@@ -3,6 +3,7 @@ place. (Go: internal/runner/firstplace_test.go; both CLIs side by side: internal
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: E402
-from ajx import first_place, runner, spec as specmod  # noqa: E402
+from ajx import closed_folder, first_place, runner, spec as specmod  # noqa: E402
 
 TRIAL = """[trial]
 id = "t"
@@ -63,7 +64,7 @@ class FirstPlaceTests(unittest.TestCase):
             self.assertFalse((self.saved / "dump.sql").exists())
         self.assertEqual((self.root / "ran").read_text().split("\n")[:-1], [str(self.home)] * 2)
         (self.home / "dump.sql").unlink()   # a cleaner of temporary folders
-        with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run.*\n  mv .*old-1.* && mkdir -p"):
+        with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run.*\n  mv .*old-1.* && mkdir -m 700 "):
             self.go(["teardown"])
 
     def test_with_the_saved_files_gone_the_folder_serves_only_the_cleanup(self):
@@ -118,6 +119,50 @@ class FirstPlaceTests(unittest.TestCase):
             path.chmod(0)
             self.assertIn(" && sudo cp -a ", first_place.back_command(str(self.saved), str(self.home)))
             path.chmod(mode)
+
+    def test_the_new_folder_is_closed_all_the_time_and_never_somebody_elses(self):
+        top, cp = self.root / "x", shutil.which("cp")
+        (top / "spies").mkdir(parents=True)
+        self.root.chmod(0o755)
+        spy = top / "spies/cp"
+        spy.write_text(f"#!/bin/sh\nfor to; do :; done\nls -ld \"$to\" > '{top}/during'\nexec {cp} \"$@\"\n")
+        spy.chmod(0o700)
+        nothing = lambda root: None   # noqa: E731
+        for name, mode, inside, before, after, stops in (   # before the line is made, and between that and its use
+                ("a profile", 0o700, False, nothing, nothing, False),
+                ("an older ajx", 0o755, False, nothing, nothing, False),
+                ("a closed parent", 0o755, True, nothing, nothing, False),
+                ("the parent is there", 0o700, True, lambda root: (root / "p").mkdir(0o700), nothing, False),
+                ("no root", 0o700, True, lambda root: root.rmdir(), nothing, False),
+                ("a parent in between", 0o700, True, nothing, lambda root: (root / "p").mkdir(), True),
+                ("a parent of others", 0o700, True, lambda root: (root / "p").symlink_to(top), nothing, True),
+                ("the place in between", 0o700, False, nothing, lambda root: (root / "w s").mkdir(), True),
+                ("a root in between", 0o700, False, lambda root: root.rmdir(), lambda root: root.mkdir(), True)):
+            with self.subTest(name):
+                root, saved = top / name / "root", top / name / "it's saved"
+                parent = root / "p" if inside else root
+                home = parent / "w s"
+                root.mkdir(parents=True)
+                (saved / "open").mkdir(parents=True)
+                (saved / "open/.env").write_text("x")
+                for path, bits in ((root, 0o755), (saved / "open/.env", 0o664), (saved / "open", 0o775), (saved, mode)):
+                    path.chmod(bits)
+                before(root)
+                line = first_place.back_command(str(saved), str(home), str(parent) if inside else "")
+                after(root)
+                (top / "during").unlink(missing_ok=True)
+                done = subprocess.run(["/bin/sh", "-c", "umask 0; " + line], capture_output=True, text=True,
+                                      env={**os.environ, "PATH": f"{top}/spies:{os.environ['PATH']}"})
+                if stops:
+                    self.assertTrue(done.returncode and not (home / "open").exists() and not (top / "during").exists(), line)
+                    continue
+                self.assertEqual(done.returncode, 0, line + done.stderr)
+                self.assertTrue((top / "during").read_text().startswith("drwx------"), line)
+                # in a folder that others cannot get to, a container of another user can need the mode
+                want = 0o700 if not inside and closed_folder.admits(str(root))[1] else mode
+                for path, bits in ((home, want), (saved, mode), (home / "open", 0o775),
+                                   (home / "open/.env", 0o664), (parent, 0o700 if inside else 0o755)):
+                    self.assertEqual(oct(path.stat().st_mode & 0o777), oct(bits), f"{path}: {line}")
 
 
 if __name__ == "__main__":

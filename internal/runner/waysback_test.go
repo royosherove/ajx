@@ -135,7 +135,7 @@ func TestATeardownThatNothingOwesOrThatLeadsBackStartsNoCommand(t *testing.T) {
 					})
 				}
 				state, err := newRun(t, sp, nil).Go(context.Background(), strings.Split(stages, ","), false)
-				if err != nil && strings.Contains(err.Error(), "mkdir -p -m 700 ") {
+				if err != nil && strings.Contains(err.Error(), "mkdir -m 700 ") {
 					putBackAsPrinted(t, err)
 					state, _ = newRun(t, sp, nil).Go(context.Background(), strings.Split(stages, ","), false)
 				}

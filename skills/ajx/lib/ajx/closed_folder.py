@@ -57,16 +57,24 @@ def mode_in(root, other_user):
     return 0o700
 
 
+def own(path):
+    """A real folder of the caller is there, no link to one."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+
+
 def make(path, mode):
     """Make path with that mode, whatever the umask. One that is there already must be ours."""
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
-    info = os.lstat(path)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+    if not own(path):
         raise OSError(f"{path} is there already and is not a folder of yours")
-    os.chmod(path, mode | info.st_mode & stat.S_ISGID)
+    os.chmod(path, mode | os.lstat(path).st_mode & stat.S_ISGID)
 
 
 def switches_user(text, me, prefix):

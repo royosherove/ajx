@@ -80,7 +80,7 @@ func Describe(dir string) string {
 // askExisting asks what to do when o's folder already holds a trial. Nothing
 // there is replaced without that answer (or --force).
 func askExisting(o *Options, x IO, run func(...huh.Field) error) error {
-	accessible := x.Accessible || os.Getenv("ACCESSIBLE") != ""
+	accessible := x.lineBased()
 	for {
 		dir, err := ResolvePath(o.Dir)
 		if err != nil {

@@ -204,7 +204,7 @@ class CodexChatGPT(Auth):
 
     def problems(self):
         src = self.sign_in_source()
-        return [] if src.exists() else [f"no codex login found at {src} (run `codex login`)"]
+        return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
 
 
 _OPENAI_ITSELF = re.compile(r"(?i:https://api\.openai\.com)(:443)?(/.*)?")
