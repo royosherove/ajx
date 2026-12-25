@@ -153,9 +153,17 @@ execute = ["bash", "-lc", "agent \"$1\"", "agent", "{prompt}"]
 
 Write `\"$@\"` in place of `\"$1\"` when `model_args`, `effort_args` or a cell's
 `args` must reach the agent too. The same holds for `resume`, for the code of
-`python3 -c` or `node -e`, and for the words behind `ssh`. AJX knows the usual
-forms, not every one: keep the text out of any code yourself. For an agent on
+`python3 -c` or `node -e`, and for the words behind `ssh`. For an agent on
 another machine use `[runner] type = "wrapper"`.
+
+AJX cannot know every program that hands a line to a shell. When `{prompt}` stands
+in one part with other words, as in `"Do this: {prompt}"`, or anywhere behind a word
+`ssh`, `validate`, `doctor`, `run` and `ci` say so in one line and go on. For
+`["sg", "docker", "-c", "agent {prompt}"]` the line is right: give the text on
+standard input. For an agent that only reads its arguments it is harmless, and ends
+when `"{prompt}"` is a part of its own, with the other words in the task file.
+No line is no proof: a program that joins its arguments for a shell, as in
+`["watch", "agent", "{prompt}"]`, runs words of the text too.
 
 The reporter stays fixed from its first result on. While every call of it
 failed, you can change `[reporter]` and make the analysis again in the same
