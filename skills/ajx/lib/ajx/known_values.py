@@ -8,7 +8,9 @@ them. The register belongs to the process and is never written anywhere.
 internal/util/known.go is the same code."""
 
 import base64
+import bisect
 import html
+import itertools
 import json
 import os
 import re
@@ -27,7 +29,7 @@ SENSITIVE_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENT
                    "HEADER", "PRIVATE", "CERT")
 
 LONG = 8      # hidden wherever it stands; a shorter value only as a word of its own
-_BEFORE, _AFTER = " \t\r\n\"'`=:,;([{<>&@", " \t\r\n\"'`,;)]}<>&@\\"
+_BEFORE, _AFTER = "\0 \t\r\n\"'`=:,;([{<>&@", "\0 \t\r\n\"'`,;)]}<>&@\\"
 _lock = threading.Lock()
 _values = set()
 _ready = None   # what _compiled answers, made when first needed
@@ -68,23 +70,27 @@ def note(name, value, least=1):
             _ready = None
 
 
-def forms(value):
-    """The ways in which programs commonly print `value`, itself included."""
+def forms(value, coded=True):
+    """The ways in which programs commonly print `value`, itself included; without `coded` those that can stand in base64
+    or hex: of a file or an address only itself and as JSON."""
     raw = value.encode("utf-8", "surrogateescape")
-    quoted = urllib.parse.quote(raw, safe="")
-    out = {value, quoted, re.sub("%..", lambda m: m.group().lower(), quoted), quoted.replace("%20", "+"),
-           # Python, JavaScript, Go, JavaScript for a whole url
-           *(urllib.parse.quote(raw, safe=safe) for safe in ("/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"))}
+    out = {value} | {line.strip() for line in value.splitlines() if len(line.strip()) >= 16}   # a key file, line by line
     for text in (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]):
-        out |= {text, text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")}
+        out |= {text, text.replace("/", "\\/"), text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")}
+    if not coded and re.search(r"[\n\"]|://", value):
+        return {f for f in out if len(f) >= LONG}
+    quoted = urllib.parse.quote(raw, safe="")
+    out |= {quoted, re.sub("%..", lambda m: m.group().lower(), quoted), quoted.replace("%20", "+"),
+            # Python, JavaScript, Go, JavaScript for a whole url
+            *(urllib.parse.quote(raw, safe=safe) for safe in ("/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"))}
     for double, single in (("&quot;", "&#x27;"), ("&#34;", "&#39;"), ('"', "'")):
         out.add(html.escape(value, quote=False).replace('"', double).replace("'", single))
     out |= {value.replace("'", "'\\''"), value.replace("'", "'\"'\"'"), re.sub(r'([$"`\\])', r"\\\1", value),
             re.sub(r"([^A-Za-z0-9_@%+=:,./-])", r"\\\1", value), re.sub(r"""([\s!"$&'()*,;<>?\[\\\]^`{|}])""", r"\\\1", value),
             repr(value)[1:-1]}
-    out |= {raw.hex(), raw.hex().upper()}
-    out |= {line.strip() for line in value.splitlines() if len(line.strip()) >= 16}   # a key file, line by line
-    for encode in (base64.standard_b64encode, base64.urlsafe_b64encode):
+    if coded:
+        out |= {raw.hex(), raw.hex().upper()}
+    for encode in (base64.standard_b64encode, base64.urlsafe_b64encode) if coded else ():
         for whole in (encode(raw).decode(), encode(raw + b"\n").decode()):
             out |= {whole, whole.rstrip("=")}
             for width in (64, 76):   # openssl and base64 break the line
@@ -97,40 +103,194 @@ def forms(value):
 
 
 def _compiled():
-    """(pattern of the long values' forms, the short values, these forms, the lines of values that have several)"""
+    """(the forms of the long values, the short values, the lines of values that have several, the _probes of the long
+    values and the short ones as they stand in decoded bytes)"""
     global _ready
     with _lock:
         if _ready is None:
             found = {f for v in _values if len(v) >= LONG for f in forms(v)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
-            _ready = (re.compile("|".join(map(re.escape, order(found)))) if found else None,
-                      order(v for v in _values if len(v) < LONG), found,
+            as_bytes = lambda items: [v.encode("utf-8", "surrogateescape").decode("latin-1") for v in order(items)]  # noqa: E731
+            _ready = (order(found), order(v for v in _values if len(v) < LONG),
                       order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
-                             if len(part.strip()) >= 4}))
+                             if len(part.strip()) >= 4}),
+                      _probes(as_bytes({f for v in _values if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)})),
+                      as_bytes({v for v in _values if 4 <= len(v) < LONG}))   # "=x" stands in many a decoded byte
         return _ready
 
 
-def hide(text):
-    """`text` without the noted values.
+def _places(text, part):
+    at = -1
+    while (at := text.find(part, at + 1)) >= 0:
+        yield at
+
+
+def _words(text, short):
+    """Where a short value stands as a word of its own.
 
     shortcut: a value under 8 characters goes only where it is a word of its own, and one under 4 only after
     "=" and when it is not a number: hiding "1" everywhere would leave nothing to read. Upgrade if short secrets
     inside longer words matter."""
-    if not isinstance(text, str) or not text:
-        return text
-    pattern, short = _compiled()[:2]
-    if pattern:
-        text = pattern.sub(REDACTED, text)
     for value in short:
         if len(value) < 4 and value.isdecimal():
             continue
-        before, at = "=" if len(value) < 4 else _BEFORE, 0
-        while (at := text.find(value, at)) >= 0:
+        before = "=" if len(value) < 4 else _BEFORE
+        for at in _places(text, value):
             end = at + len(value)
             if (text[at - 1] in before if at else len(value) >= 4) and (end == len(text) or text[end] in _AFTER):
-                text, end = text[:at] + REDACTED + text[end:], at + len(REDACTED)
-            at = end
-    return text
+                yield at, end
+
+
+# What many values hold and what is no secret: harmless base64 holds it too. The BEGIN line and what each RSA key begins
+# with, the header of a JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme, a host with a path of
+# small letters. A part of a host with a digit or a capital and more than 12 characters can be a secret, and so can what
+# stands before an "@".
+_HOST = r"(?:(?:[A-Za-z0-9-]{1,12}|[a-z-]{1,30}[0-9]{0,3})\.){1,9}[A-Za-z]{2,11}(?::[0-9]{1,5})?(?:\\?/[a-z_.-]{1,30}){0,9}/?"
+_PUBLIC = [re.compile(part, re.A) for part in (
+    r"(-----(?:BEGIN|END)(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\."
+    r"|^sk-ant-[a-z]+[0-9]+-|(?:^|\n)[A-Za-z_]{1,40}=|service_account|googleapis\.com|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}"
+    r"|[\s,{\\]{0,40}\"(?:[A-Za-z_.-]|x509){1,40}\\?\"[\s\\]{0,9}:[\s\\]{0,9}\"?|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2})",
+    r"(?:\\?/|%2[Ff]){2}(" + _HOST + r")(?:[^A-Za-z0-9@.-]|$)", r"(?:/|%2[Ff])[^\s\";]{0,400}((?:@|%40)" + _HOST + r")(?:[^A-Za-z0-9@.-]|$)")]
+# The sign-in of an address, or its password; a password in a JSON file. Looked for on their own too.
+_SIGN_IN = (re.compile(r"(?s)^[a-z][a-z0-9+.-]*://(?:[^:/@\s]*:)?(.{8,})@[^@]*$"),
+            re.compile(r"(?i)(?:pass|secret|token|key)[a-z_]{0,20}\"\s{0,9}:\s{0,9}\"([^\"\\]{8,200})\"", re.A))
+
+
+def _probes(values):
+    """(the values, each with how many of its characters before a place are no space and not public; every fourth place of them:
+    {the 4 characters there: [(which value, place)]}, of the same 4 the first eight)"""
+    known, out = [], {}
+    for value in sorted(values):
+        counts = [c != " " for c in value]
+        for m in (m for pattern in _PUBLIC for m in pattern.finditer(value)):
+            counts[m.start(1):m.end(1)] = [False] * len(m[1])
+        counts, seen = [0, *itertools.accumulate(counts)], {}
+        if counts[-1] < 4:
+            continue
+        public = counts[-1] < LONG   # nothing much else in it: only the whole of it is looked for
+        for i in range(0, len(value) - 3, 4):
+            four = value[i:i + 4]
+            seen[four] = seen.get(four, 0) + 1
+            if seen[four] <= 8 and (public or counts[i] < counts[i + 4]):
+                out.setdefault(four, []).append((len(known), i))
+        known.append((value, counts))
+    return known, out
+
+
+def _pieces(text, probes):
+    """Where a whole value stands, or 12 or more characters in a row of one, or 7 at an end of the text that cuts it. Spaces
+    and what is public do not count."""
+    (known, places), found, seen = probes, [], {}
+    there = places.keys() & {text[i:i + 4] for i in range(len(text) - 3)}
+    for at, which, i in sorted((at, *place) for four in there for at in _places(text, four) for place in places[four]):
+        covered = seen.setdefault(which, bytearray(len(text)))
+        if covered[at] and covered[at + 3]:
+            continue
+        (value, counts), a, b, left, right = known[which], at, at + 4, i, i + 4
+        while a and left and text[a - 1] == value[left - 1]:
+            a, left = a - 1, left - 1
+        while b < len(text) and right < len(value) and text[b] == value[right]:
+            b, right = b + 1, right + 1
+        size = counts[right] - counts[left]
+        if b - a == len(value) or size >= 12 or size >= 7 and (a < 3 and left or b > len(text) - 4 and right < len(value)):
+            covered[a:b] = b"\1" * (b - a)
+            found.append((a, b))
+    return found
+
+
+# What stands between the pieces of one base64 or hex text: a line break written as "\\n", the columns of xxd, od, hexdump,
+# curl --trace and the like (offset and characters), and what a log puts in front of each line or behind it.
+_NOISE = re.compile(r"<redacted>|\\[nrt]")
+_OFFSET = r"(?:.{0,200}?[^0-9a-z\n])??(?:0x)?[0-9a-f]{4,16}"
+_DUMPS = (re.compile(r"(?mi)^((?:" + _OFFSET + r"[ \t])?[ \t]*)([0-9a-f]{2,64}(?:[ \t]+[0-9a-f]{2,64})*)([ \t]+[|>].*|[ \t\r]*)$"),
+          re.compile(r"(?mi)^((?:" + _OFFSET + r":)?[ \t]*)([0-9a-f]{2,64}(?: [0-9a-f]{2,64})*)(  .*)$"),
+          re.compile(r"(?mi)^(" + _OFFSET + r"(?::|[ \t]-)?[ \t]+)((?:[0-9a-f]{2}[ \t-]{1,2}){1,16})(.*)$"))
+_BASE64, _BASE64_END = re.compile(r"[A-Za-z0-9+/_-]+"), re.compile(r"[A-Za-z0-9+/_-]+=*")
+_HEX = re.compile(r"(?ai)\b(?:0?x)?([0-9a-f]+)\b|([0-9a-f]{8,})")
+_NUMBER = range(4, 17, 2)   # the digits of a number of two to eight bytes
+_HEX_GAP = re.compile(r"(?a)[\s:,x\\-]*")
+
+
+def _column(text):
+    """`text` with one piece of base64 of each line: the longest that the lines around it do not have too, or for a short
+    rest the one below the piece before."""
+    out, column, sign, found = [], 0, "", []
+    for line in text.split("\n"):
+        before, sign = sign, line[:1]
+        if sign in ("+", "-") and before in ("+", "-", " "):   # git diff
+            line = " " + line[1:]
+        found.append((line, {(m.start(), m[0]) for m in _BASE64_END.finditer(line)}))
+    for i, (line, pieces) in enumerate(found):
+        around = (found[i - 1][1] if i else set()) | (found[i + 1][1] if i + 1 < len(found) else set())
+        own = sorted(pieces - around) or [(0, "")]
+        a, piece = max(own, key=lambda m: len(m[1]))
+        if len(piece) < 16:
+            a, piece = next((m for m in own if m[0] == column), (a, piece))
+        column = a
+        out.append(" " * a + piece + " " * (len(line) - a - len(piece)))
+    return "\n".join(out)
+
+
+def _coded(text, probes, short, layers=2):
+    """Where `text` holds a value in base64 or hex, or in that again. All pieces are decoded as one text, from each place
+    where a group can begin, so it does not matter what stands before them and where the lines break."""
+    blank = _NOISE.sub(lambda m: " \n" if m[0] == "\\n" else " " * len(m[0]), text)
+    dumps = {pattern.sub(lambda m: " " * len(m[1]) + m[2] + " " * len(m[3]), blank) for pattern in _DUMPS} - {blank}
+    in_dump = False
+    for view in {blank, *dumps, _column(_NOISE.sub(lambda m: " " * len(m[0]), text)) if "\n" in text else blank}:
+        # characters of a group, and its bytes; od -x, hexdump and xxd -e print the bytes of a number the other way round
+        for pattern, fill, size, count, turned in (_BASE64, "A", 4, 3, False), (_HEX, "0", 2, 1, False), (_HEX, "0", 2, 1, True):
+            found = [m.span(m.lastindex or 0) for m in pattern.finditer(view)]
+            longest, whole = (max((b - a for a, b in found), default=0), sum(b - a for a, b in found))
+            # A short value has to be a word: also with a gap between the pieces, and between those of a row of hex.
+            for gap, rows in (("", True), (fill * 4, True), (fill * 4, False))[:3 if short and size == 2 else 2 if short and longest > 5 else 1] if whole > 5 else ():
+                stream, starts, end = "", [], 0
+                for a, b in found:
+                    if stream and not (rows and fill == "0" and _HEX_GAP.fullmatch(view, end, a)):
+                        stream += gap
+                    starts.append(len(stream))
+                    piece, end = view[a:b], b
+                    if turned and len(piece) in _NUMBER:
+                        piece = "".join(piece[i:i + 2] for i in range(len(piece) - 2, -1, -2))
+                    stream += piece
+                for skip in range(size):
+                    part = stream[skip:] + fill * (-(len(stream) - skip) % size)
+                    data = (base64.b64decode(part, "-_") if fill == "A" else bytes.fromhex(part)).decode("latin-1")
+                    for a, b in (*_pieces(data, probes), *_words(data, short), *(_coded(data, probes, short, 1) if layers > 1 else ())):
+                        ends = []   # the first and the last character that hold a bit of it
+                        for at in (a * size // count + skip, (b * size - 1) // count + skip):
+                            i = bisect.bisect_right(starts, at) - 1
+                            start, stop = found[i]
+                            if turned and stop - start in _NUMBER:
+                                ends.append(stop - 1 if ends else start)
+                            else:
+                                ends.append(min(start + at - starts[i], stop - 1))
+                        first, last = ends[0], ends[1] + 1
+                        if view in dumps:   # with the column of characters
+                            in_dump, line = True, view.find("\n", last) % (len(view) + 1)   # none: the end
+                            last = line if view[last:line] != blank[last:line] else last
+                        yield first, last
+    if in_dump:   # that column in a first line without its beginning
+        yield from _pieces(text, probes)
+
+
+def _without(text, spans):
+    """`text` with REDACTED for the spans; those that overlap go as one."""
+    out, end = "", 0
+    for a, b in sorted(spans):
+        if a >= end:
+            out += text[end:a] + REDACTED
+        end = max(end, b)
+    return out + text[end:]
+
+
+def hide(text):
+    """`text` without the noted values."""
+    if not isinstance(text, str) or not text or not _values:
+        return text
+    found, short, _, probes, plain_short = _compiled()
+    text = _without(text, [*_coded(text, probes, plain_short), *((at, at + len(form)) for form in found for at in _places(text, form))])
+    return _without(text, _words(text, short))
 
 
 def hide_tail(text, keep):
@@ -141,7 +301,7 @@ def hide_tail(text, keep):
     if cut:
         start = len(text) - len(text.lstrip("\ufffd"))   # a character that was cut
         head, most = text[start:start + 4], 0
-        for form in _compiled()[2] if len(head) == 4 else ():
+        for form in _compiled()[0] if len(head) == 4 else ():
             at = form.find(head, 1)
             while at > 0:
                 if text.startswith(form[at:], start):
@@ -152,25 +312,30 @@ def hide_tail(text, keep):
     return hide(text)
 
 
-def hide_cut(text):
-    """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
+def _without_end(text):
+    """`text` without the part of a value at its end."""
     body = text.rstrip("\ufffd")   # a character that was cut
     first = len(body)
-    for form in _compiled()[2]:
+    for form in _compiled()[0]:
         at = body.find(form[:4], max(0, len(body) - len(form)))
         while 0 <= at < first:
             if form.startswith(body[at:]):
                 first = at
             at = body.find(form[:4], at + 1)
-    return hide(body[:first] + REDACTED if first < len(body) else text)
+    return body[:first] + REDACTED if first < len(body) else text
+
+
+def hide_cut(text):
+    """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
+    return hide(_without_end(text))
 
 
 def hide_line(line):
     """`hide` for one line of an output, or a piece of a long one: it can begin and end inside a value, or be one
     line of a value that has several."""
-    line = hide_cut(line)
+    line = _without_end(line)
     line = hide_tail(line, len(line)) if line else line
-    for part in _compiled()[3]:
+    for part in _compiled()[2]:
         line = line.replace(part, REDACTED)
     return line
 
