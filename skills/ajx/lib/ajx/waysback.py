@@ -396,10 +396,7 @@ class _WaysBack:
             had.add(real)
             made = _installs(venv)
             at = imported(next(filter(self.among, _editable_places(venv) + site_links(venv) + [root for _, root in made]), ""))
-            if not at:
-                name, root = next((i for i in made if self.copy_of(*i)), ("", ""))
-                return root, name
-            return at, ""
+            return (at, "") if at else next(((root, name) for name, root in made if self.copy_of(name, root)), ("", ""))
 
         def look(venv, who, cure):
             at, copied = leads(venv)
@@ -485,8 +482,13 @@ class _WaysBack:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
         for call in later:
             look(*call)
-        known = [venv for venv in places if not within(venv) and (to := leads(venv))[0]
-                 and not (to[1] and _inside(os.path.realpath(venv), os.path.realpath(to[0])))]   # not what an attempt made in its own copy
+        known = []
+        for venv in places:
+            at, copied = leads(venv)
+            if copied and _inside(os.path.realpath(os.path.dirname(venv)), os.path.realpath(at)):
+                had.discard(os.path.realpath(venv))   # an attempt made it in its own copy; a link can still give it a name
+            elif at and not within(venv):
+                known.append(venv)
         if known:
             more = f" and {len(known) - 5} more" if len(known) > 5 else ""
             self.found.append(StartingFile(known[0], (

@@ -840,7 +840,6 @@ func (b *waysBack) pythons(sp M) {
 			places = append(places, knownPlaces(b.fixture, func(name string) string { return valueOf(sh, name) })...)
 		}
 	}
-	places = util.Uniq(places)
 	for _, venv := range places {
 		if isDir(filepath.Join(venv, "conda-meta")) && isFile(filepath.Join(venv, "bin/python3")) { // it looks where pip installs for the user, too
 			named = append(named, filepath.Join(venv, "bin/python3"))
@@ -890,19 +889,19 @@ func (b *waysBack) pythons(sp M) {
 		look()
 	}
 	var known []string
-	for _, venv := range places {
-		if !within(venv) {
-			if at, copied := leads(venv); at != "" && (copied == "" || !inside(Resolve(venv), Resolve(at))) { // not what an attempt made in its own copy
-				known = append(known, venv)
-			}
+	for _, venv := range util.Uniq(places) {
+		if at, copied := leads(venv); copied != "" && inside(Resolve(filepath.Dir(venv)), Resolve(at)) { // an attempt made it in its own copy; a link can still give it a name
+			delete(had, Resolve(venv))
+		} else if at != "" && !within(venv) {
+			known = append(known, venv)
 		}
 	}
 	if len(known) > 0 {
-		first, all := known[0], strings.Join(known, ", ")
+		all := strings.Join(known[:min(len(known), 5)], ", ")
 		if len(known) > 5 {
-			all = fmt.Sprintf("%s and %d more", strings.Join(known[:5], ", "), len(known)-5)
+			all += fmt.Sprintf(" and %d more", len(known)-5)
 		}
-		b.found = append(b.found, StartingFile{File: first, Text: fmt.Sprintf("your project (or another copy of it, or one of the same name) is installed in editable mode (pip install -e) "+
+		b.found = append(b.found, StartingFile{File: known[0], Text: fmt.Sprintf("your project (or another copy of it, or one of the same name) is installed in editable mode (pip install -e) "+
 			"in Python environments outside it: %s. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. If none is used, all is well. "+
 			"Else install your project in an environment inside the project folder and give its path (.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own", all)})
 	}
@@ -1240,8 +1239,7 @@ func knownPlaces(project string, value func(string) string) (out []string) {
 			out = append(append(out, filepath.Join("/", dir, name)), under(filepath.Join("/", dir, name))...)
 		}
 	}
-	out = append(out, under(value("WORKON_HOME"))...)
-	return slices.DeleteFunc(out, func(venv string) bool { return !filepath.IsAbs(venv) })
+	return slices.DeleteFunc(append(out, under(value("WORKON_HOME"))...), func(venv string) bool { return !filepath.IsAbs(venv) })
 }
 
 // otherVars are not looked up: ajx looks at some by itself, and some are another folder in the workspace.
