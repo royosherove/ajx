@@ -269,7 +269,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 			continue
 		}
 		texts := []string{openWorkspace(sp, c)}
-		if startsHere(sp, c) {
+		if StartsHere(sp, c) {
 			texts = append(texts, beside())
 		}
 		if EnvironmentFor(sp, c) == nil {

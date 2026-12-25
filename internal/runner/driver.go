@@ -462,6 +462,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
 		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
 	}
+	if r.waiting["teardown"] && r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") { // the folder stays until the person said that the cleanup is done
+		err := r.purgeCredentials(false)
+		r.Log(r.waits)
+		return r.State, err
+	}
 	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" {
 		// As with failed preparation, release before archiving and purging credentials.
 		// Retry unconfirmed cleanup against the same paths, even with --stages prepare.
@@ -478,11 +483,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, nil
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
-		if r.waiting["teardown"] { // the folder stays until the person said that the cleanup is done
-			err := r.purgeCredentials(false)
-			r.Log(r.waits)
-			return r.State, err
-		}
 		err := r.cleanupFailedPrepare(keepWorkspace)
 		if err == nil {
 			r.logNotStarted(stages)

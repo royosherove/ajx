@@ -65,7 +65,7 @@ def left_to_person(run):
     """The way on for the owed cleanup of an attempt whose folder lies in the person's project, as it follows "cleanup not
     confirmed"; "" for every other attempt."""
     return (". Its folder lies inside your project, where ajx starts no command: remove yourself what the task made, and say so: "
-            + by_hand_way(run)) if in_project(run) else ""
+            + by_hand_way(run)) if in_project(run) and cleans_with_command(run) else ""
 
 
 def cleans_with_command(run):

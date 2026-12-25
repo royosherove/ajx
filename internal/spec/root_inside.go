@@ -29,7 +29,7 @@ const finds = ": a tool that the worker, a check or the cleanup starts there (do
 // RootInside is why no new attempt of these cells may start: trial.workspace_root
 // lies in the person's project; "" when it does not.
 func RootInside(sp M, cells ...M) string {
-	if !slices.ContainsFunc(cells, func(cell M) bool { return startsHere(sp, cell) }) {
+	if !slices.ContainsFunc(cells, func(cell M) bool { return StartsHere(sp, cell) }) {
 		return ""
 	}
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
@@ -65,7 +65,7 @@ func besideFiles(sp M) string {
 // was made before: a project, or folders with files; both "" for nothing, and when no command
 // of the cell starts on this machine.
 func PlaceInside(sp, cell M, workspace string) (project, files string) {
-	if !startsHere(sp, cell) {
+	if !StartsHere(sp, cell) {
 		return "", ""
 	}
 	project, _, files = around(sp, Resolve(filepath.Dir(workspace)))
@@ -91,9 +91,9 @@ func PreparedInside(sp, cell M, id, workspace string) (text string, stops bool) 
 		"there one? Then set a new trial.output_dir", id, workspace, files, finds), false
 }
 
-// startsHere reports whether a command of the cell starts in the workspace on
+// StartsHere reports whether a command of the cell starts in the workspace on
 // this machine. In a container nothing of the person's is above the workspace.
-func startsHere(sp, cell M) bool {
+func StartsHere(sp, cell M) bool {
 	if util.S(EnvironmentFor(sp, cell)["backend"]) != "container" {
 		return true
 	}

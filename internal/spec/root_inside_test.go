@@ -91,7 +91,7 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 				t.Fatal(err)
 			}
 			cell := util.Maps(sp["cells"])[0]
-			if !startsHere(sp, cell) {
+			if !StartsHere(sp, cell) {
 				if c.Refuse != "" || c.Warn != "" || RootInside(sp, cell) != "" {
 					t.Error("a cell that starts nothing here was asked, or the case is wrong")
 				}

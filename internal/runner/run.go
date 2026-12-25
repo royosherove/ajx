@@ -886,7 +886,7 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "first_place")
-	r.firstPlace, r.State["root_asked"] = "", true
+	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")

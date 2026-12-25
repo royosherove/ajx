@@ -91,7 +91,7 @@ func LeftToPerson(sp M, id string) string {
 		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) != id {
 			continue
 		}
-		if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.inProject() != "" {
+		if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.inProject() != "" && r.cleansWithCommand() {
 			return ". Its folder lies inside your project, where ajx starts no command: remove yourself what the task made, and say so: " + r.byHandWay()
 		}
 	}

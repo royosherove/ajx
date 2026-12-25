@@ -105,7 +105,7 @@ def why_not_started(spec, cell, rep, changed=False):
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
     if not changed and not idle and not run.cleaned_up():
-        if first_place.in_project(run):
+        if first_place.in_project(run) and first_place.cleans_with_command(run):
             way = ("Its cleanup is yours, for its folder lies inside your project: remove what the task made, then type "
                    f"{first_place.by_hand_way(run)}. {way}")
         else:

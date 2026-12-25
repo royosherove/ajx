@@ -2216,7 +2216,8 @@ class Run(held_sign_in.Holder):
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state.pop("first_place", None)
-        self.first_place, self.state["root_asked"] = "", True
+        self.first_place = ""
+        self.state["root_asked"] = root_inside.starts_here(self.spec, self.environment_profile)   # nobody asks for a container
         self.state.pop("workspace_mode", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
