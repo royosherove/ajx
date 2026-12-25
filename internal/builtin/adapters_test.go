@@ -145,6 +145,9 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		{"kiro-cli", cell("kiro-cli", M{"effort": "low", "args": []any{"--a"}}),
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--trust-all-tools", "--model", "m1", "--effort", "low", "--a", "the prompt"},
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--resume-id", "sid", "--trust-tools=", "--model", "m1", "tell"}, false, map[string]string{}},
+		{"kiro-cli", cell("kiro-cli", M{"_auth": []any{"--trust-all-tools", "--agent", "a"}, "permission_args": []any{"--trust-tools=fs_read"}}),
+			[]string{"kiro-cli", "chat", "--no-interactive", "--output-format", "stream-json", "--trust-tools=fs_read", "--model", "m1", "--agent", "a", "the prompt"},
+			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--resume-id", "sid", "--trust-tools=", "--model", "m1", "--agent", "a", "tell"}, false, nil},
 		{"gemini-cli", cell("gemini-cli", nil),
 			[]string{"gemini", "--output-format", "stream-json", "--model", "m1", "--yolo", "-p", "the prompt"},
 			[]string{"gemini", "--output-format", "stream-json", "--resume", "sid", "--approval-mode", "default", "--model", "m1", "-p", "tell"}, false, nil},
@@ -158,6 +161,9 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		f.argvs, f.opts = nil, nil
 		ctx := testCtx(t, tmp, c.cell, state, filepath.Join(tmp, "cfg"))
 		ctx.PromptText = "the prompt"
+		if args := c.cell["_auth"]; args != nil {
+			ctx.Auth, _ = plugin.NewAuth("inherit", M{"args": args})
+		}
 		h := harness(t, c.harness)
 		proc, err := h.Execute(ctx)
 		if err != nil {
@@ -606,6 +612,7 @@ func TestAKeyDoesNotGoWithoutTheProviderOfTheCellsArgs(t *testing.T) {
 		{true, true, []string{`-cmodel_provider="corp"`}}, {true, true, []string{"-c=model_provider=corp"}},
 		{true, true, []string{"--config", "profile=corp"}}, {true, true, []string{"--config=openai_base_url=https://gateway.example"}},
 		{true, true, []string{"-c", "model_providers.corp.env_key=K"}}, {true, true, []string{"-c", "model_providers={}"}},
+		{true, true, []string{"-c", "profiles.x.model_provider=corp"}}, {true, true, []string{"-c", "\u00a0model_provider\v=corp"}},
 		{true, true, []string{"--ignore-user-config"}}, {false, false, []string{"--ignore-user-config"}},
 		{true, false, nil}, {true, false, []string{"-m", "profile-model"}}, {true, false, []string{"-c", "model=model_provider"}},
 		{true, false, []string{"-c", `model_reasoning_effort="low"`}}, {true, false, []string{"--add-dir", "/x/model_provider"}},

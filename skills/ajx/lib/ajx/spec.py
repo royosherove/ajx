@@ -775,6 +775,19 @@ def missing_keys(spec, cell, stages=None):
     return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
 
 
+def _codex_key_problems(spec, cell):
+    from .builtin.codex import Codex, key_without_provider
+    if not isinstance(harness_for(spec, cell["harness"]), Codex):
+        return []
+    try:
+        auth = auth_for(spec, cell)
+        env = worker_env(spec, cell, auth)
+    except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
+        return []
+    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if environment_for(spec, cell) else auth.unset())   # the caller's own
+    return [why] if why else []
+
+
 def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
@@ -787,7 +800,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()))
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + _codex_key_problems(spec, cell))
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}

@@ -12,7 +12,7 @@ import (
 )
 
 // restrictedAuthArgs keeps provider/model options without granting tools
-// during reporting.
+// during reporting, nor beside the worker's own permissions.
 func restrictedAuthArgs(ctx *plugin.Ctx) []string {
 	args := plugin.AuthArgs(ctx)
 	var restricted []string
@@ -75,7 +75,11 @@ func (h *KiroCli) Execute(ctx *plugin.Ctx) (M, error) {
 	if e := cellStr(ctx, "effort"); e != "" {
 		argv = append(argv, "--effort", e)
 	}
-	argv = append(argv, plugin.AuthArgs(ctx)...)
+	if configuration(ctx) {
+		argv = append(argv, plugin.AuthArgs(ctx)...)
+	} else { // the cell says what the worker may do
+		argv = append(argv, restrictedAuthArgs(ctx)...)
+	}
 	extra, err := launchArgs(ctx, h)
 	if err != nil {
 		return nil, err

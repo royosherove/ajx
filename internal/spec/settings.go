@@ -61,6 +61,19 @@ func SettingProblems(sp, cell M) []string {
 	}
 	out = append(out, util.Strings(sp["_misspelt_tables"])...)
 	out = append(out, openaiProblems(sp, cell, nil, (*builtin.OpenAIAPI).Refusal)...)
+	if h, err := HarnessFor(sp, util.S(cell["harness"])); err == nil {
+		if _, codex := h.(*builtin.Codex); codex {
+			if auth, err := AuthFor(sp, cell, ""); err == nil {
+				drop := auth.Unset()
+				if EnvironmentFor(sp, cell) != nil { // the caller's own does not get there
+					drop = []string{"CODEX_API_KEY"}
+				}
+				if why := builtin.KeyWithoutProvider(cell, auth, WorkerEnv(sp, cell, auth), drop); why != "" {
+					out = append(out, why)
+				}
+			}
+		}
+	}
 	sort.Strings(out)
 	if EnvironmentFor(sp, cell) != nil {
 		return out

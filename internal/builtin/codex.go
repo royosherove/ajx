@@ -134,6 +134,9 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if !util.Truthy(sidV) {
 		return nil, nil
 	}
+	if why := KeyWithoutProvider(ctx.Cell, ctx.Auth, ctx.Env, ctx.UnsetEnv); why != "" { // an attempt from before ajx refused the trial
+		return nil, errors.New(why)
+	}
 	sid := util.Str(sidV)
 	// --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
 	// So do --profile, --oss and --local-provider, which an auth profile's args can hold.
@@ -407,7 +410,33 @@ var openaiAddress = regexp.MustCompile(`^(?i:https://api\.openai\.com)(:443)?(/.
 
 // choosesProvider: an option of Codex that says where its calls go. A resumed
 // session keeps the provider's name at most (from 0.129.0), never its address.
-var choosesProvider = regexp.MustCompile(`^(--(profile|oss|local-provider)(=|$)|-p|(-c=?|--config=)?\s*(profile|openai_base_url|model_provider|model_providers\s*(\.[^=]*)?)\s*=)`)
+var choosesProvider = regexp.MustCompile(`^(--(profile|oss|local-provider)(=|$)|-p|(-c=?|--config=)?[\s\v\p{Z}]*(profile|openai_base_url|model_provider|(profiles|model_providers)[\s\v\p{Z}]*(\.[^=]*)?)[\s\v\p{Z}]*=)`)
+
+// lostProvider is why a key may not go to the call that resumes the session:
+// only the worker gets these options, and one says where Codex sends its calls.
+func lostProvider(args []string, ownFolder bool, profile, typ string) string {
+	if !slices.ContainsFunc(args, func(arg string) bool {
+		return choosesProvider.MatchString(arg) || ownFolder && arg == "--ignore-user-config"
+	}) {
+		return ""
+	}
+	return "the cell's own options choose where Codex sends its calls, and the call in which the agent tells how the work went does not get " +
+		"them: the key of auth " + profile + " could go to another address. Move them to args = [...] in [auth." + profile + `] (type = "` + typ + `")`
+}
+
+// KeyWithoutProvider is lostProvider for the other auth types: Codex takes a
+// CODEX_API_KEY of the trial or the caller before any other sign-in.
+func KeyWithoutProvider(cell M, auth plugin.Auth, env map[string]string, drop []string) string {
+	key, named := env[codexKey]
+	if !named && !util.Dropped(codexKey, drop) {
+		key = os.Getenv(codexKey)
+	}
+	if _, own := auth.(*OpenAIAPI); own || auth == nil || strings.TrimSpace(key) == "" { // route says it for openai-api
+		return ""
+	}
+	return lostProvider(append(util.Strings(cell["args"]), util.Strings(cell["permission_args"])...),
+		util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]), auth.Base().Profile, auth.Name())
+}
 
 var plainAddress = regexp.MustCompile(`^(?i:https?)://[!#-;=A-Z\[\]_a-z~]+$`) // no user, query or quote
 
@@ -436,11 +465,8 @@ func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why 
 		why = openaiBase + " is named but empty, so ajx does not know where the key may go: write the address, " + openaiItself
 	case a.Unsure != "":
 		why = a.Unsure
-	case a.Codex && slices.ContainsFunc(a.CellArgs, func(arg string) bool {
-		return choosesProvider.MatchString(arg) || a.OwnFolder && arg == "--ignore-user-config"
-	}):
-		why = "the cell's own options choose where Codex sends its calls, and the call in which the agent tells how the work went does not get " +
-			"them: the key of auth " + a.Profile + " could go to another address. Move them to args = [...] in [auth." + a.Profile + `] (type = "openai-api")`
+	case a.Codex && lostProvider(a.CellArgs, a.OwnFolder, a.Profile, a.Name()) != "":
+		why = lostProvider(a.CellArgs, a.OwnFolder, a.Profile, a.Name())
 	case base != "" && !plainAddress.MatchString(base):
 		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
 	case base != "" && a.Codex && !openaiAddress.MatchString(base) && (a.OwnFolder || a.KeepsBack != ""):

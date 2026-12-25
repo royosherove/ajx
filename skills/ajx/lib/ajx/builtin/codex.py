@@ -85,6 +85,8 @@ class Codex(Harness):
         sid = self.stage_state(ctx, "execute").get("session_id")
         if not sid:
             return None
+        if why := key_without_provider(ctx["cell"], ctx.get("auth"), ctx["env"], tuple(ctx.get("unset_env") or ())):
+            raise RuntimeError(why)   # an attempt from before ajx refused the trial
         # --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
         # So do --profile, --oss and --local-provider, which an auth profile's args can hold.
         argv = [launch_binary(ctx, self), "exec", "--sandbox", "read-only", *self._common(ctx), "resume", sid,
@@ -205,7 +207,28 @@ _OPENAI_ITSELF = re.compile(r"(?i:https://api\.openai\.com)(:443)?(/.*)?")
 # An option of Codex that says where its calls go. A resumed session keeps the provider's name at most (from 0.129.0),
 # never its address.
 _CHOOSES_PROVIDER = re.compile(r"(--(profile|oss|local-provider)(=|\Z)|-p|(-c=?|--config=)?\s*(profile|openai_base_url|model_provider|"
-                               r"model_providers\s*(\.[^=]*)?)\s*=)")
+                               r"(profiles|model_providers)\s*(\.[^=]*)?)\s*=)")
+
+
+def _lost_provider(args, own_folder, auth):
+    """Why a key may not go to the call that resumes the session: only the worker gets these options, and one says where
+    Codex sends its calls."""
+    if not any(_CHOOSES_PROVIDER.match(arg) or own_folder and arg == "--ignore-user-config" for arg in args):
+        return ""
+    return ("the cell's own options choose where Codex sends its calls, and the call in which the agent tells how the work went does "
+            f"not get them: the key of auth {auth.profile} could go to another address. Move them to args = [...] in "
+            f'[auth.{auth.profile}] (type = "{auth.plugin_name}")')
+
+
+def key_without_provider(cell, auth, env, drop):
+    """_lost_provider for the other auth types: Codex takes a CODEX_API_KEY of the trial or the caller before any other sign-in."""
+    key = env.get("CODEX_API_KEY", "" if env_name_matches("CODEX_API_KEY", drop) else os.environ.get("CODEX_API_KEY", ""))
+    if auth is None or isinstance(auth, OpenAIApi) or not str(key).strip():   # _route says it for openai-api
+        return ""
+    return _lost_provider([*(cell.get("args") or ()), *(cell.get("permission_args") or ())],
+                          cell.get("config") == "user" and not cell.get("agent_configuration"), auth)
+
+
 _PLAIN_ADDRESS = re.compile(r"(?i:https?)://[!#-;=A-Z\[\]_a-z~]+")  # no user, query or quote
 
 
@@ -280,10 +303,8 @@ class OpenAIApi(Auth):
                    "or https://api.openai.com/v1 for OpenAI itself")
         elif unsure := self.unsure():
             why = unsure
-        elif self.codex and any(_CHOOSES_PROVIDER.match(arg) or self.own_folder and arg == "--ignore-user-config" for arg in self.cell_args):
-            why = ("the cell's own options choose where Codex sends its calls, and the call in which the agent tells how the work went does "
-                   f"not get them: the key of auth {self.profile} could go to another address. Move them to args = [...] in "
-                   f'[auth.{self.profile}] (type = "openai-api")')
+        elif self.codex and (lost := _lost_provider(self.cell_args, self.own_folder, self)):
+            why = lost
         elif base and not _PLAIN_ADDRESS.fullmatch(base):
             why = ("OPENAI_BASE_URL is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's "
                    "command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type "

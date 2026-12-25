@@ -54,7 +54,7 @@ class KiroCli(Harness):
             argv += ["--model", cell["model"]]
         if cell.get("effort"):
             argv += ["--effort", cell["effort"]]
-        argv += auth_args(ctx)
+        argv += auth_args(ctx) if configuration(ctx) else _restricted_auth_args(ctx)   # the cell says what the worker may do
         argv, stdin = _with_prompt(argv + list(cell.get("args") or []) + launch_args(ctx, self), ctx["prompt_text"],
                                    headless=cell.get("permission_args") is not None)
         proc = self.run(launch_context(ctx), argv, "execute", stdin_data=stdin, extra_env=self.clean_env(ctx))
