@@ -919,6 +919,31 @@ class HttpCheck(Check):
                 new.add_unredirected_header("Authorization", signin)
             return new
 
+    class _ProxyUnread(Exception):
+        """Names the variable only: urllib's own errors repeat the address, its password too."""
+
+        def __init__(self, variable):
+            super().__init__(f"the proxy address in {variable} cannot be read; write it as "
+                             "http://user:password@host:port, and percent-encode each character of the user name and "
+                             "password that is not a letter, a digit or one of - . _ ~")
+
+    class _Proxy(urllib.request.ProxyHandler):
+        def proxy_open(self, req, proxy, type):
+            target = req.host
+            try:
+                answer = super().proxy_open(req, proxy, type)
+                if req.host != target:
+                    http.client.HTTPConnection(req.host)  # reads the port
+                    if not req.host:
+                        raise ValueError("no host")
+                return answer
+            except (ValueError, http.client.InvalidURL, urllib.error.URLError) as exc:
+                if isinstance(exc, urllib.error.HTTPError) or isinstance(getattr(exc, "reason", ""), Exception):  # it was read
+                    raise
+                raise HttpCheck._ProxyUnread(max((name for name, value in os.environ.items()  # the lowercase one wins
+                                                  if value == proxy and name.lower() == f"{type}_proxy"),
+                                                 default=f"{type}_proxy")) from None
+
     @staticmethod
     def _request(url):
         """A Request, with the sign-in that the url may hold."""
@@ -938,6 +963,8 @@ class HttpCheck(Check):
     def _why(url, exc):
         """What went wrong. The error's own text can repeat any piece of the url, cut at any place, so for a url
         with a variable it is not used."""
+        if isinstance(exc, HttpCheck._ProxyUnread):
+            return str(exc)
         if not env_refs(url):
             return f"{type(exc).__name__}: {exc}"
         cause = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
@@ -971,11 +998,11 @@ class HttpCheck(Check):
                 return super().do_open(Connection, req, **kwargs)
 
         handlers = [type("Http", (Seen, urllib.request.HTTPHandler), {}), type("Https", (Seen, urllib.request.HTTPSHandler), {})]
-        proxies = [urllib.request.ProxyHandler({})] if isolated else []
+        proxies = urllib.request.ProxyHandler({}) if isolated else self._Proxy()
         pattern = check.get("expect_body")
         try:
             request = self._request(resolve(check["url"]))
-            open_url = urllib.request.build_opener(*handlers, self._SameHost(), *proxies).open
+            open_url = urllib.request.build_opener(*handlers, self._SameHost(), proxies).open
         except Exception as exc:  # noqa: BLE001
             status, broke = None, exc
         else:

@@ -167,6 +167,23 @@ class HostHttpVerificationTest(unittest.TestCase):
         self.assertEqual(len(proxy_calls), 1)
         self.assertEqual(origin_calls, [("GET", "/result"), ("GET", "/result")])
 
+    def test_a_proxy_that_cannot_be_read_is_named_by_its_variable(self):
+        proxy, calls = self.server(b"ok")
+        host = proxy.removeprefix("http://")
+        for address, read in ((f"http://ann:zed^/#%qy@{host}", True), (f"ann:zed%5Eqy@{host}", True), (f"http:/ann:zedqy@{host}", False),
+                              ("http://ann:zedqy", False), ("http://ann:zedqy@", False), (f"zed://qy@{host}", False),
+                              (f"http://ann:x@zed:qy/w@{host}", False)):
+            for name in ("HTTP_PROXY", "http_proxy"):
+                with self.subTest(address=address, name=name), mock.patch.dict(
+                        os.environ, {"HTTP_PROXY": address, **({name: address})}, clear=True):
+                    result = HttpCheck().run({"url": "http://app.example.test/", "timeout": 5}, {})
+                    self.assertEqual(result["passed"], read, result)
+                    if not read:
+                        self.assertTrue(result["detail"].startswith(
+                            f"request failed: the proxy address in {name} cannot be read; "), result["detail"])
+                        self.assertNotRegex(result["detail"], "zed|qy|ann:")
+        self.assertEqual(len(calls), 4)
+
     def test_explicit_environment_https_failure_does_not_contact_ambient_proxy(self):
         origin, _ = self.server(b"plain-http-only")
         proxy, proxy_calls = self.server(b"proxy-proof")

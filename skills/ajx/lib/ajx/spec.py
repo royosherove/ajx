@@ -601,6 +601,10 @@ def note_secrets(spec):
     for name, value in os.environ.items():
         if known_values.names_a_secret(name) and env_name_matches(name, known):
             known_values.note(name, value, known_values.LONG)
+        # The password in a proxy's address, or the user name when it stands alone: curl repeats an address that it cannot read.
+        if name.lower().endswith("_proxy") and (sign_in := re.match(r"(?:.*?://)?(?:[^:]*:)?(.+?):?@[^@]*$", value)):
+            known_values.note(name, sign_in[1])
+            known_values.note(name, urllib.parse.unquote(sign_in[1]))
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
         note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
         try:

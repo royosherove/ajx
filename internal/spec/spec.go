@@ -1539,6 +1539,10 @@ func noteTyped(spec M, env map[string]string) {
 	}
 }
 
+// proxySignIn finds the password in a proxy's address, or the user name when it
+// stands alone: curl repeats an address that it cannot read.
+var proxySignIn = regexp.MustCompile(`^(?:.*?://)?(?:[^:]*:)?(.+?):?@[^@]*$`)
+
 // NoteSecrets comes before the first command: one cell's command can print what
 // another cell or the reporter signs in with, and what the caller's shell has
 // for the sign-ins that ajx knows.
@@ -1552,6 +1556,9 @@ func NoteSecrets(spec M) {
 	for name, value := range util.Environ() {
 		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
 			util.NoteSecret(name, value, util.LongSecret)
+		}
+		if signIn := proxySignIn.FindStringSubmatch(value); signIn != nil && strings.HasSuffix(strings.ToLower(name), "_proxy") {
+			util.NoteURLSecret(name, signIn[1])
 		}
 	}
 	reporter := util.Copy(util.MapOr(spec["reporter"]))
