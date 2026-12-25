@@ -119,7 +119,7 @@ def why_not_started(spec, cell, rep, changed=False):
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
     if not changed and not idle and not run.cleaned_up():
         if first_place.in_project(run) and first_place.cleans_with_command(run):
-            way = ("Its cleanup is yours, for its folder lies inside your project: remove what the task made, then type "
+            way = (f"Its cleanup is yours, for its folder lies inside {first_place.in_project(run)}: remove what the task made, then type "
                    f"{first_place.by_hand_way(run)}. {way}")
         else:
             way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"

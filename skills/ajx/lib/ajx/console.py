@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -4397,13 +4397,14 @@ def copy_demo(dest, force=False):
     shutil.copytree(DEMO_DIR, dest, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "ajx-reports", STATE_DIR))
     # The copy keeps its attempts' workspaces inside itself, so a run killed halfway leaves no folder
-    # in the system's temporary folder. Not in the person's project, where no new attempt may start (root_inside).
+    # in the system's temporary folder. Where no new attempt may start (root_inside), it takes a place that will do.
     trial = dest / "trial.toml"
     spec, problem = load(trial)
+    workspaces = str(dest / DEMO_WORKSPACES)
     if not problem:
-        spec["trial"]["workspace_root"] = str(dest / DEMO_WORKSPACES)
+        spec["trial"]["workspace_root"] = workspaces
         if specmod.root_problem(spec, specmod.run_plan(spec)):
-            return trial
-    trial.write_text(set_value(trial.read_text(encoding="utf-8"), "trial", "workspace_root", str(dest / DEMO_WORKSPACES)),
+            workspaces = root_inside.free_root(spec) or "/tmp"
+    trial.write_text(set_value(trial.read_text(encoding="utf-8"), "trial", "workspace_root", workspaces),
                      encoding="utf-8")
     return trial

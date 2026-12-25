@@ -1096,8 +1096,8 @@ A cleanup that is confirmed is not run again from the reports, unless the trial 
 `[[preflight]]` ran again since.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
 `file_exists` or `http` check runs no command, so it is asked without this. When the first
-place lies inside your project itself (an attempt of an older ajx: no new one starts there), ajx names no command to put the files back
-and runs nothing there. For a cleanup there is the other way as well:
+place lies inside your project itself (an attempt of an older ajx: no new one starts there) or below a compose file, ajx names no
+command to put the files back and runs nothing there. For a cleanup there is the other way as well:
 remove what the task made yourself, and repeat the command with `--cleaned-by-hand`.
 
 After such a cleanup ajx asks docker, and only asks: does it still have containers, networks or volumes of the project that

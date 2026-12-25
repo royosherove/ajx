@@ -1743,18 +1743,18 @@ func CopyDemo(dest string, force bool) (string, error) {
 		return "", err
 	}
 	// The copy keeps its attempts' workspaces inside itself, so a run killed
-	// halfway leaves no folder in the system's temporary folder. Not in the
-	// person's project, where no new attempt may start (spec.RootInside).
+	// halfway leaves no folder in the system's temporary folder. Where no new
+	// attempt may start (spec.RootInside), it takes a place that will do.
 	trial := filepath.Join(dest, "trial.toml")
 	data, err := os.ReadFile(trial)
 	if err != nil {
 		return "", err
 	}
 	workspaces := filepath.Join(dest, demoWorkspaces)
-	if sp, problem := load(trial); problem == "" { // in a project of the person the copy keeps the shared folder
+	if sp, problem := load(trial); problem == "" {
 		util.MapOr(sp["trial"])["workspace_root"] = workspaces
 		if spec.RootInside(sp, util.Maps(sp["cells"])...) != "" {
-			return trial, nil
+			workspaces = util.OrStr(spec.FreeRoot(sp), "/tmp")
 		}
 	}
 	text, err := SetValue(string(data), "trial", "workspace_root", workspaces, 0)

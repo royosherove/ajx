@@ -894,7 +894,7 @@ def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, and workspaces that stay open to other users, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
-    beside = functools.cache(lambda: root_inside.beside_files(spec))   # one look for all cells
+    beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
         if c["id"] not in planned:
@@ -908,7 +908,7 @@ def runner_warnings(spec, plan):
 
 def root_problem(spec, plan):
     """Why no new attempt of these cells may start: trial.workspace_root lies in the person's project (root_inside)."""
-    return root_inside.problem(spec) if any(root_inside.starts_here(spec, environment_for(spec, c)) for c, _ in plan) else ""
+    return root_inside.root_says(spec, stops_only=True) if any(root_inside.starts_here(spec, environment_for(spec, c)) for c, _ in plan) else ""
 
 
 def environment_for(spec, cell):

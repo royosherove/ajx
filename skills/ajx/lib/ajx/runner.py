@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2168,6 +2168,8 @@ class Run(held_sign_in.Holder):
             raise specmod.SpecError("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
         if not self.environment_profile and self.runner.name == "local" and not self.harness.available():
             raise RuntimeError(f"harness binary {self.harness.binary!r} not found on PATH")
+        if inside := specmod.root_problem(self.spec, [(self.cell, 1)]):   # it can have come while other attempts ran
+            raise specmod.SpecError(inside)
         root = Path(self.spec["trial"]["workspace_root"])
         util.agent_folders(root, [])
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
@@ -2241,6 +2243,7 @@ class Run(held_sign_in.Holder):
                 os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
+            self.state["link_copies"] = outside_links.link_copies(self.spec)
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2467,6 +2470,7 @@ class Run(held_sign_in.Holder):
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
+        self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -2591,6 +2595,11 @@ class Run(held_sign_in.Holder):
         if refusal:
             raise RuntimeError(refusal)
         leads_back = waysback.leads_back(self.spec, ctx["workspace"], "check")
+        if self.state.get("link_copies") and self.state.get("link_copies_before") is not None and self.state.get("link_copies_note") is None and os.path.exists(ctx["workspace"]):
+            # Once, before the first check: a check can change files, and the reports leave some out.
+            began = util.parse_ts(self.state["execute"]["started_at"]).timestamp() if (self.state.get("execute") or {}).get("started_at") else 0
+            self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"], began))
+            self.save()
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2625,7 +2634,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = self._judge(check, res, before, ctx)
+                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -4776,9 +4785,13 @@ def _has_begun(spec, state, prepare, execute):
 
 
 def _stages_of(spec, run_id):
-    """The saved state of an attempt, and how far its stages prepare, execute and archive are."""
+    """The saved state of an attempt, with the [[setup]] that an older ajx did not note, and how far its stages prepare,
+    execute and archive are."""
+    folder = Path(spec["trial"]["output_dir"]) / "runs" / run_id
     try:
-        state = read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}) or {}
+        state = read_json(folder / "state.json", {}) or {}
+        if older.setup_began(state, spec, folder):
+            state["setup_started"] = True
         return state, *((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute", "archive"))
     except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
         return {}, None, None, None
@@ -4791,9 +4804,9 @@ def _prepared_inside(spec, plan):
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
-        if prepare == "done" and state.get("root_asked") is not True and not _has_begun(spec, state, prepare, execute):
+        if prepare == "done" and not _has_begun(spec, state, prepare, execute):
             text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
-                                                     str((state.get("paths") or {}).get("workspace") or ""))
+                                                     str((state.get("paths") or {}).get("workspace") or ""), state.get("root_asked") is True)
             if text:
                 (stops if stop else warnings).append(text)
     return stops, warnings
@@ -4839,12 +4852,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     found, begins = [], False
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
-        state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
-        try:
-            state = read_json(state, {}) or {}
-            prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
-        except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
-            state, prepare, execute = {}, None, None
+        state, prepare, execute, _ = _stages_of(spec, attempt)
         if _has_begun(spec, state, prepare, execute) or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
@@ -5051,7 +5059,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")

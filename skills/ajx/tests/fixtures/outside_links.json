@@ -1,0 +1,209 @@
+{
+ "comment": "Used by the Go and the Python suite: links of the starting files to one place outside the project. `warn`: what each warning holds, in order. `note`: what the note on the check holds, \"\" for no note.",
+ "cases": [
+  {
+   "name": "two links to one folder and the worker changes one copy",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "true",
+   "worker": "echo 2 > a/l/f",
+   "check": "grep 2 b/l/f",
+   "warn": [
+    "/lib): a/l, b/l. Each gets its own copy"
+   ],
+   "note": "a/l and b/l in f)",
+   "outcome": "failed"
+  },
+  {
+   "name": "two links and the worker only reads",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "true",
+   "worker": "cat a/l/f > seen",
+   "check": "test -e seen",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "caches and what the setup did do not count",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "echo 1 > a/l/made",
+   "worker": "mkdir a/l/__pycache__ && echo x > a/l/__pycache__/f.pyc",
+   "check": "true",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "the worker changes again what the setup changed",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "echo 22 > a/l/f",
+   "worker": "echo 333 > a/l/f",
+   "check": "true",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "a/l and b/l in f)",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "one place inside the other",
+   "make": "mkdir -p proj/a proj/b lib/in && echo 1 > lib/in/f && ln -s ../../lib proj/b/l && ln -s ../../lib/in proj/a/in",
+   "setup": "true",
+   "worker": "rm a/in/f",
+   "check": "test ! -e b/l/in/f",
+   "warn": [
+    "/lib): b/l, a/in. "
+   ],
+   "note": "b/l/in and a/in in f)",
+   "outcome": "failed"
+  },
+  {
+   "name": "one file under four names and a space",
+   "make": "mkdir -p proj && echo 1 > set.json && for n in a b c 'd e'; do ln -s ../set.json \"proj/$n\"; done",
+   "setup": "true",
+   "worker": "echo 2 > a",
+   "check": "grep 2 'd e'",
+   "warn": [
+    "/set.json): a, b, c, 1 more. "
+   ],
+   "note": "a and b; a and c; a and d e)",
+   "outcome": "failed"
+  },
+  {
+   "name": "the worker takes one of the links' copies away",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "true",
+   "worker": "rm -r a/l",
+   "check": "test -e b/l/f",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "a/l and b/l)",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "one link only",
+   "make": "mkdir -p proj/a lib/s && echo 1 > lib/f && ln -s f lib/g && ln -s ../../lib proj/a/l && ln -s a/l proj/again",
+   "setup": "true",
+   "worker": "echo 2 > a/l/f",
+   "check": "grep 2 again/f",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "two Python environments of one Python",
+   "make": "echo x > py && chmod +x py && for e in one two; do mkdir -p proj/$e/bin && echo home=/ > proj/$e/pyvenv.cfg && ln -s ../../../py proj/$e/bin/python; done",
+   "setup": "true",
+   "worker": "echo x > one/n",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "links that git tracks with a full path and with a relative one",
+   "make": "mkdir -p proj/a lib other && echo 1 > lib/f && echo 1 > other/f && cd proj && ln -s \"$PWD/../lib\" a/full && ln -s ../../other a/rel && git init -q && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "git reset -q --hard && echo done > out",
+   "check": "test -e out",
+   "warn": [
+    "git tracks the link a/full with a full path ("
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a link with a full path that git does not track",
+   "make": "mkdir -p proj/a lib && echo 1 > lib/f && cd proj && ln -s \"$PWD/../lib\" a/full && echo full > .gitignore && git init -q && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "the place is in the project as the warning says",
+   "make": "mkdir -p proj/a proj/b proj/lib && echo 1 > proj/lib/f && ln -s ../lib proj/a/l && ln -s ../lib proj/b/l",
+   "setup": "true",
+   "worker": "echo 2 > a/l/f",
+   "check": "grep 2 b/l/f",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "two links to one Python environment",
+   "make": "mkdir -p proj/a proj/b env/lib && echo home=/ > env/pyvenv.cfg && ln -s ../../env proj/a/.venv && ln -s ../../env proj/b/.venv",
+   "setup": "true",
+   "worker": "mkdir a/.venv/lib/__pycache__ && echo x > a/.venv/lib/__pycache__/m.pyc",
+   "check": "true",
+   "warn": [
+    "is not seen through the other."
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "another word of the same size at the same time",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "true",
+   "worker": "echo 2 > a/l/f && touch -r b/l/f a/l/f",
+   "check": "true",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "a/l and b/l in f)",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "caches in a folder that the setup made in one copy",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "mkdir a/l/node_modules && echo 1 > a/l/node_modules/i.js",
+   "worker": "mkdir -p a/l/node_modules/.vite a/l/node_modules/.cache && echo 1 > a/l/node_modules/.vite/x && echo 1 > a/l/.coverage",
+   "check": "true",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a tracked link in a repository around the project",
+   "make": "mkdir -p repo/app/a lib && echo 1 > lib/f && ln -s repo/app proj && ln -s \"$PWD/lib\" proj/a/full && cd repo && git init -q && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "tracked links to a file that nobody may write and into the project",
+   "make": "mkdir -p proj/a proj/lib && echo 1 > proj/lib/f && echo 1 > shut && chmod 444 shut && cd proj && ln -s \"${PWD%/proj}/shut\" a/shut && ln -s \"$PWD/lib\" a/in && git init -q && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "git tracks the link a/in with a full path ("
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a package outside that links back to a link of the project",
+   "make": "mkdir -p proj/n react lib/n && echo 1 > react/i && echo 1 > lib/i && ln -s ../../react proj/n/react && ln -s ../../lib proj/n/lib && ln -s ../../proj/n/react lib/n/react",
+   "setup": "true",
+   "worker": "echo 2 > n/react/i",
+   "check": "grep 2 n/lib/n/react/i",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  }
+ ]
+}
