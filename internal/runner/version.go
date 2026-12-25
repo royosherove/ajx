@@ -191,7 +191,7 @@ func metIn(sp M) met {
 			}
 		}
 		// Only a setup or a worker can install a product.
-		stages, setup := util.MapOr(a.State["stages"]), util.Truthy(a.State["setup_started"])
+		stages, setup := util.MapOr(a.State["stages"]), util.Truthy(a.State["setup_started"]) && a.State["preflight_made"] != true
 		if _, executed := stages["execute"]; (executed || setup) && util.S(record["product_version_after"]) == "" {
 			m.cutVersions[id] = true
 		}
