@@ -1541,7 +1541,7 @@ func noteTyped(spec M, env map[string]string) {
 
 // onlyHost is a proxy's address without a sign-in; one without "@" that is not
 // so has "user:password" where the host belongs.
-var onlyHost = regexp.MustCompile(`^(\[.*|[^:]*|[0-9a-fA-F:.]+|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#].*))$`)
+var onlyHost = regexp.MustCompile(`^(\[.*|[^:]*|[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#,].*))$`)
 
 // noteProxy notes the sign-in of a proxy's address, whole and in the pieces
 // that / ? # @ : make of it: curl repeats an address that it cannot read, or
@@ -1557,14 +1557,14 @@ func noteProxy(name, address string) {
 		return
 	}
 	user, password, _ := strings.Cut(address, ":")
-	util.NoteURLSecret(name+"_PASSWORD", password)
-	pieces := password
-	if password == "" || len(user) >= 16 {
-		util.NoteURLSecret(name, user)
-		pieces += "/" + user
+	note := func(name, part string) {
+		for _, piece := range append(strings.FieldsFunc(part, func(r rune) bool { return strings.ContainsRune("/?#@:", r) }), part) {
+			util.NoteURLSecret(name, piece)
+		}
 	}
-	for _, piece := range strings.FieldsFunc(pieces, func(r rune) bool { return strings.ContainsRune("/?#@:", r) }) {
-		util.NoteURLSecret(name+"_PASSWORD", piece)
+	note(name+"_PASSWORD", password)
+	if password == "" || len(user) >= 16 {
+		note(name, user)
 	}
 }
 
@@ -1582,7 +1582,7 @@ func NoteSecrets(spec M) {
 		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
 			util.NoteSecret(name, value, util.LongSecret)
 		}
-		if strings.HasSuffix(strings.ToLower(name), "_proxy") && !strings.EqualFold(name, "no_proxy") {
+		if util.Contains([]string{"http_proxy", "https_proxy", "ftp_proxy", "all_proxy"}, strings.ToLower(name)) {
 			noteProxy(name, value)
 		}
 	}

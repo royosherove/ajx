@@ -599,16 +599,16 @@ def _note_proxy(name, address):
     address = address.partition("://")[2] if "://" in address else address
     if "@" in address:
         address = address.rpartition("@")[0]
-    elif re.search(r"^(\[.*|[^:]*|[0-9a-fA-F:.]+|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#].*))$", address):   # no sign-in; else "user:password" stands where the host belongs
+    elif re.search(r"^(\[.*|[^:]*|[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#,].*))$", address):   # no sign-in; else "user:password" stands where the host belongs
         return
     user, _, password = address.partition(":")
     found = [(name + "_PASSWORD", password)]
     if not password or len(user.encode(errors="surrogateescape")) >= 16:
         found.append((name, user))
-    found += [(name + "_PASSWORD", piece) for _, part in found[:] for piece in re.split("[/?#@:]", part)]
-    for key, value in found:
-        known_values.note(key, value)
-        known_values.note(key, urllib.parse.unquote(value))
+    for key, part in found:
+        for value in (part, *re.split("[/?#@:]", part)):
+            known_values.note(key, value)
+            known_values.note(key, urllib.parse.unquote(value))
 
 
 def note_secrets(spec):
@@ -620,7 +620,7 @@ def note_secrets(spec):
     for name, value in os.environ.items():
         if known_values.names_a_secret(name) and env_name_matches(name, known):
             known_values.note(name, value, known_values.LONG)
-        if name.lower().endswith("_proxy") and name.lower() != "no_proxy":
+        if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
         note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
