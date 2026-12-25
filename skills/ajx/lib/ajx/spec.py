@@ -1086,6 +1086,8 @@ def cell_problem(spec, cell):
                 f"({example}), or remove the key")
     asked = getattr(harness_for(spec, name), "prompt_argument", None)
     problem = asked and asked(spec["task"]["prompt_text"], cell["args"])
+    if problem and problem[0] == "code":
+        return problem[1]
     if problem and problem[0] == "long":
         return f'{problem[1]}; set prompt_via = "stdin" or use {{prompt_file}} in [adapters.{name}]'
     return ""

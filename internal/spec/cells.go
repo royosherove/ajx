@@ -146,7 +146,9 @@ func cellProblem(sp, cell M) error {
 		return Errorf("cell %s: %s does not take %s, so the worker would get full approval; for %s set %s "+
 			"(%s), or remove the key", id, name, key, name, other, example)
 	}
-	if kind, problem := promptArgument(sp, cell); kind == "long" {
+	if kind, problem := promptArgument(sp, cell); kind == "code" {
+		return Errorf("cell %s: %s", id, problem)
+	} else if kind == "long" {
 		return Errorf(`cell %s: %s; set prompt_via = "stdin" or use {prompt_file} in [adapters.%s]`, id, problem, name)
 	}
 	return nil

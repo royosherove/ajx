@@ -3,6 +3,7 @@ package builtin
 // Harness-agnostic plugins: inherit/env auth, declarative harness, runners, checks.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -226,6 +227,9 @@ type Declarative struct {
 	Conf M
 }
 
+// notInert finds a sign in a session id that a shell can read as its own.
+var notInert = regexp.MustCompile(`[^\w.:@%+=,/-]`)
+
 func newDeclarative(name string, conf M) plugin.Harness {
 	conf = util.MapOr(conf)
 	h := &Declarative{Conf: conf}
@@ -254,11 +258,16 @@ func newDeclarative(name string, conf M) plugin.Harness {
 }
 
 // PromptArgument is what can go wrong with this task text as an argument:
-// kind "option" or "long" and the words, or "".
+// kind "code", "option" or "long" and the words, or "".
 // shortcut: only Linux's limit for one argument is known here; macOS counts all
 // arguments together, and a text over that limit fails there when the worker
 // starts.
 func (h *Declarative) PromptArgument(text string, args []string) (kind, problem string) {
+	for _, key := range []string{"execute", "resume"} {
+		if problem := h.codeProblem(key, args); problem != "" {
+			return "code", problem
+		}
+	}
 	words := append(slices.Clone(util.Strings(h.Conf["execute"])), args...)
 	for i, arg := range words {
 		if !strings.Contains(arg, "{prompt}") {
@@ -275,6 +284,23 @@ func (h *Declarative) PromptArgument(text string, args []string) (kind, problem 
 		}
 	}
 	return "", ""
+}
+
+// codeProblem is why the task text would run as commands in this command of
+// the adapter, or "".
+func (h *Declarative) codeProblem(key string, args []string) string {
+	reader := codeReader(append(slices.Clone(util.Strings(h.Conf[key])), args...), "{prompt}", util.S(h.Conf["prompt_via"]) == "stdin")
+	if reader == "" {
+		return ""
+	}
+	own := ""
+	if posixShells[reader] {
+		own = `pass the text as an argument of its own, as in ["` + reader + `", "-c", "agent \"$1\"", "agent", "{prompt}"], or `
+	} else if reader == "script" { // its agent has a terminal, not standard input
+		own = `pass the text as a variable, with env = { TASK = "{prompt}" } and \"$TASK\" in the line, or `
+	}
+	return fmt.Sprintf(`%s reads the task text in [adapters.%s] %s as code, so words of the text can run as commands; `+
+		`%sgive it to the agent on standard input (prompt_via = "stdin", without {prompt})`, reader, h.Name(), key, own)
 }
 
 // model is the cell's model where it reaches the command.
@@ -393,6 +419,15 @@ func (h *Declarative) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	sid := ctx.StageState("execute")["session_id"]
 	if !(util.Truthy(h.Conf["resume"]) && util.Truthy(sid)) {
 		return nil, nil
+	}
+	args := cellList(ctx, "args")
+	problem := h.codeProblem("resume", args) // an attempt of an older ajx is not asked at the start
+	if problem == "" && notInert.MatchString(util.Str(sid)) &&
+		codeReader(append(slices.Clone(util.Strings(h.Conf["resume"])), args...), "{session_id}", false) != "" {
+		problem = "the session id that session_id_regex found has signs that a shell in [adapters." + h.Name() + "] resume reads as its own"
+	}
+	if problem != "" {
+		return nil, errors.New(problem)
 	}
 	values := h.values(ctx, prompt, util.Str(sid), true)
 	argv := h.argv(ctx, util.Strings(h.Conf["resume"]), values, util.Strings(h.Conf["no_tools_args"]))

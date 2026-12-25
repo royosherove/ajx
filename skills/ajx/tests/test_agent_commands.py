@@ -19,6 +19,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 from ajx import plugins, render, spec as specmod  # noqa: E402
 from ajx.builtin.codex import Codex  # noqa: E402
+from ajx.builtin.generic import Declarative  # noqa: E402
 
 PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
             "codex": "codex", "claude-code": "claude", "other": "other"}
@@ -288,6 +289,50 @@ harness = "{reporter}"
         self.calls()
         self.ajx("run", path, "--no-synthesis")
         self.assertEqual(self.calls()[0]["prompt"], BULLETS)
+
+    def test_the_task_text_is_no_code_of_a_shell(self):   # Go reads the same cases: internal/builtin/code_reader_test.go
+        for case in json.loads((ROOT / "tests" / "fixtures" / "code-reader.json").read_text()):
+            with self.subTest(**case):
+                conf = {"execute": case["execute"], **({"prompt_via": "stdin"} if case.get("stdin") else {})}
+                kind, said = Declarative("x", conf).prompt_argument("some text", case.get("args")) or ("", "")
+                self.assertEqual((kind, said.split(" ")[0]), ("code", case["reader"]) if case["reader"] else ("", ""))
+
+    def test_a_task_text_in_a_shell_line_stops_every_start(self):
+        task = "Say `touch RAN` and $(touch RAN) and ' \" ;\n"
+        line = '["bash", "-c", "other \\"{prompt}\\""]'
+        right = '["bash", "-c", "other \\"$1\\"", "agent", "{prompt}"]'
+        for name, execute, resume, key in (("a", line, right, "execute"), ("b", right, line, "resume")):
+            trial = self.trial('[[cells]]\nid = "c"\nharness = "other"\n', task, name=name)
+            text = trial.read_text()
+            trial.write_text(text.replace('["other", "{prompt}"]', f"{execute}\nresume = {resume}"))
+            for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial]):
+                code, said = self.ajx(*args)
+                self.assertEqual(code, 2, said)
+                self.assertIn(f"cell c: bash reads the task text in [adapters.other] {key} as code", said)
+                self.assertIn('as in ["bash", "-c", "agent \\"$1\\"", "agent", "{prompt}"]', said)
+            self.assertEqual(self.calls(), [])
+            specmod.load(trial, cleanup_only=True)   # what is finished stays readable
+            specmod.load(trial, starts=False)
+            trial.write_text(text.replace('["other", "{prompt}"]', right))
+            code, said = self.ajx("run", trial, "--stages", "prepare,execute")
+            self.assertEqual((code, self.calls()[0]["prompt"]), (0, task), said)
+            self.assertEqual(list(self.root.rglob("RAN")), [])
+
+    def test_a_narration_gives_a_shell_no_code(self):   # an attempt of an older ajx is not asked at the start
+        line = ["bash", "-c", 'agent --session {session_id} "$1"', "agent", "{prompt}"]
+        for resume, sid, starts in ((["bash", "-c", 'agent "{prompt}"'], "abcdef12", 0), (line, "a`id`", 0),
+                                    (line, "abc-12_3", 1), (["agent", "{session_id}", "{prompt}"], "a`id`", 1)):
+            with self.subTest(resume=resume, sid=sid):
+                agent, ran = Declarative("x", {"execute": ["x"], "resume": resume}), []
+                agent.stage_state = lambda ctx, stage, sid=sid: {"session_id": sid}
+                agent.run = lambda ctx, argv, *a, **k: ran.append(argv) or {}
+                agent.safe_argv = lambda ctx, argv, **k: argv
+                ctx = {"cell": {"args": [], "config": "user"}, "run_dir": self.root, "workspace": self.root, "config_dir": ""}
+                if starts:
+                    agent.narrate(ctx, "say `id`")
+                else:
+                    self.assertRaises(ValueError, agent.narrate, ctx, "say `id`")
+                self.assertEqual(len(ran), starts)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux limits one argument")
     def test_a_text_too_long_for_a_declared_agent_is_refused_before_the_run(self):
