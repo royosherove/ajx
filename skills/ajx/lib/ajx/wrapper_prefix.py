@@ -327,6 +327,9 @@ def _without_here_documents(text):
 
 
 _INTERPRETER = re.compile(r"python[\d.]*|node|nodejs|bun|perl|ruby|php", re.A)
+_SCRIPT_FILE = re.compile(r"\.(?:py|sh|[cm]?js|ts|pl|rb|php)\Z")
+# {prompt} alone, or as the value of one option or variable: `--prompt={prompt}`, `TASK={prompt}`
+_OWN_PART = re.compile(r"(?:-*\w[-\w.]*[=:]?|-*)\{prompt\}", re.A)
 _ONE_WORD = re.compile(r"(?: -\S+)*(?: [^-\s]\S*)?(?: -\S+)*", re.A)
 
 
@@ -352,13 +355,26 @@ def code_reader(words, placeholder, stdin=False):
                     continue   # `docker run -u node -e TASK={prompt}`: a variable
                 if entry or name == "su":   # words of its own can stand before -c; behind the code are arguments
                     first = next((j for j, w in enumerate(tail) if _CLUSTER_C.fullmatch(w)), None)
-                    found = shell and first is not None and all(w.startswith("-") for w in tail[first:])
+                    found = shell and first is not None and all(w.startswith("-") for w in tail[first:]) and (
+                        first == 0 or not _SCRIPT_FILE.search(tail[first - 1]))   # `img agent.py -c {prompt}`
                 else:
                     found = shell and _awaits(name, tail) and (
                         name not in ("runuser", "script") or _ONE_WORD.fullmatch(_text(tail)))   # a program behind these runs as it is
             if found:
                 return name
     return ""
+
+
+def text_in_line(words):
+    """What to say of a command that code_reader lets pass and that can still lead to a shell: ("ssh", the word), ("line",
+    the word that holds other text around {prompt}), or None. No list of programs: whatever runs the word, it is said."""
+    words = [*map(str, words)]
+    for i, word in enumerate(words):
+        if "{prompt}" in word:
+            far = next((w for w in words[:i] if _name(w) in SSH and not re.search("[:=]", w)), None)
+            if far or not _OWN_PART.fullmatch(word):
+                return ("ssh", far) if far else ("line", word)
+    return None
 
 
 def _is_shell(word):

@@ -22,11 +22,19 @@ func TestTaskTextIsNoCodeOfAShell(t *testing.T) {
 		Args    []string
 		Stdin   bool
 		Reader  string
+		Line    *string
 	}
 	if err := json.Unmarshal(data, &cases); err != nil || len(cases) < 60 {
 		t.Fatal(err, len(cases))
 	}
 	for _, c := range cases {
+		if c.Line != nil { // not stopped, but said before the start
+			words := append(util.Strings(c.Execute), c.Args...)
+			if kind, _ := textInLine(words); kind != *c.Line {
+				t.Errorf("%q: says %q, want %q", words, kind, *c.Line)
+			}
+			continue
+		}
 		conf := M{"execute": c.Execute}
 		if c.Stdin {
 			conf["prompt_via"] = "stdin"

@@ -892,7 +892,7 @@ def _token_warning(spec, cell):
 
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
-    leave the workspace, and workspaces that stay open to other users, each with its cells."""
+    leave the workspace, adapters in which a shell may read the task text, and workspaces that stay open to other users, each with its cells."""
     from . import compose_name
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
@@ -903,7 +903,8 @@ def runner_warnings(spec, plan):
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
-        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
+        line = harness_for(spec, c["harness"]).prompt_line(c["args"]) if c["harness"] in (spec.get("adapters") or {}) else ""
+        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), line,
                                    *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])

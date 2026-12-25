@@ -18,6 +18,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 from ajx import render, spec as specmod  # noqa: E402
 from ajx.builtin.generic import Declarative  # noqa: E402
+from ajx.wrapper_prefix import text_in_line  # noqa: E402
 
 PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
             "codex": "codex", "other": "other"}
@@ -222,6 +223,9 @@ harness = "{reporter}"
     def test_the_task_text_is_no_code_of_a_shell(self):   # Go reads the same cases: internal/builtin/code_reader_test.go
         for case in json.loads((ROOT / "tests" / "fixtures" / "code-reader.json").read_text()):
             with self.subTest(**case):
+                if "line" in case:   # not stopped, but said before the start
+                    self.assertEqual((text_in_line([*case["execute"], *case.get("args", [])]) or [""])[0], case["line"])
+                    continue
                 conf = {"execute": case["execute"], **({"prompt_via": "stdin"} if case.get("stdin") else {})}
                 kind, said = Declarative("x", conf).prompt_argument("some text", case.get("args")) or ("", "")
                 self.assertEqual((kind, said.split(" ")[0]), ("code", case["reader"]) if case["reader"] else ("", ""))
@@ -246,6 +250,19 @@ harness = "{reporter}"
             code, said = self.ajx("run", trial, "--stages", "prepare,execute")
             self.assertEqual((code, self.calls()[0]["prompt"]), (0, task), said)
             self.assertEqual(list(self.root.rglob("RAN")), [])
+
+    def test_a_line_before_the_start_for_a_text_a_shell_may_read(self):
+        cells = '[[cells]]\nid = "c"\nharness = "other"\n'
+        one, far = "WARNING cell c: [adapters.other] execute has the task text and other words in one part", "has ssh in front of the task text"
+        for name, execute, words in (("a", '["other", "Do this: {prompt}"]', one), ("b", '["env", "other", "ssh", "{prompt}"]', far),
+                                     ("c", '["other", "{prompt}"]', "")):
+            trial = self.trial(cells, name=name)
+            trial.write_text(trial.read_text().replace('["other", "{prompt}"]', execute))
+            for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial, "--stages", "prepare,execute"]):
+                code, said = self.ajx(*args)
+                self.assertEqual(said.count("words of the task can run as commands"), 1 if words else 0, said)
+                self.assertIn(words, said)
+            self.assertEqual((code, len(self.calls())), (0, 1), said)   # it is said, and the worker starts
 
     def test_a_narration_gives_a_shell_no_code(self):   # an attempt of an older ajx is not asked at the start
         line = ["bash", "-c", 'agent --session {session_id} "$1"', "agent", "{prompt}"]
