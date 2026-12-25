@@ -673,27 +673,31 @@ def _unquoted(text):
 
 
 def _with_values(text, makefile, env, fixed):
-    """The text with each variable as its value: one that the text sets before, else what env says. fixed: what the command
-    that runs this file sets. Then what the text sets itself."""
+    """The text with each variable as its value: one that the text sets, else what env says; fixed: what the command that
+    runs this file sets. A text that sets one twice (for another system, for another target) comes with the first values, and
+    again with the last. Then what the text sets itself."""
     own, room = {}, 1 << 20   # a value can hold others many times over
 
     def value(use):
         nonlocal room
         name = use[1] or use[2] or use[4]
-        found = fixed.get(name, own.get(name, env.get(name, ""))) or use[3] or ""
+        found = fixed.get(name) or own.get(name) or env.get(name) or use[3] or ""
         room -= len(os.fsencode(found))
         return use[0] if not found or room < 0 or use[0] in found else found
     text = text.replace("\\\n", " ")
-    for line in text.split("\n"):
-        whole = MAKE_SET.match(line) if makefile else None   # the whole line, with its blanks
-        for name, how, given in [whole.groups()] if whole else VAR_SET.findall(line):
-            # The first value stands: a later one is mostly another target's or branch's. V ?= x: only without a value.
-            if not own.get(name) and name not in OTHER_VARS and not ("?" in how and env.get(name)):
-                own[name] = VAR_USE.sub(value, VAR_USE.sub(value, _unquoted(given)))
-    text = _without_paths(text)
-    for _ in range(3):
-        text = VAR_USE.sub(value, text)
-    return re.sub(r"""(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/""", lambda m: f"{m[1]}{os.environ.get('HOME', '')}/", text, flags=re.A), own
+    out = []
+    for last in (True, False):
+        own = {}
+        for line in text.split("\n"):
+            whole = MAKE_SET.match(line) if makefile else None   # the whole line, with its blanks
+            for name, how, given in [whole.groups()] if whole else VAR_SET.findall(line):
+                if given and name not in OTHER_VARS and (last or not own.get(name)) and not ("?" in how and (own.get(name) or env.get(name))):
+                    own[name] = VAR_USE.sub(value, VAR_USE.sub(value, _unquoted(given)))
+        filled = _without_paths(text)
+        for _ in range(3):
+            filled = VAR_USE.sub(value, filled)
+        out.insert(0, re.sub(r"""(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/""", lambda m: f"{m[1]}{os.environ.get('HOME', '')}/", filled, flags=re.A))
+    return "\n".join(dict.fromkeys(out)), own
 
 
 def _without_paths(text):

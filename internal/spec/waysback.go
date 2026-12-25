@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1050,24 +1051,17 @@ func namedPythons(command string) (out, pythons []string) {
 	return out, pythons
 }
 
-// withValues is text with each variable as its value: one that the text sets before, else what get says. fixed: what the
-// command that runs this file sets. Then what the text sets itself.
+// withValues is text with each variable as its value: one that the text sets, else what get says; fixed: what the command
+// that runs this file sets. A text that sets one twice (for another system, for another target) comes with the first
+// values, and again with the last. Then what the text sets itself.
 func withValues(text string, makefile bool, get func(string) string, fixed map[string]string) (string, map[string]string) {
-	set, room := map[string]string{}, 1<<20 // a value can hold others many times over
+	var set map[string]string
+	room := 1 << 20 // a value can hold others many times over
 	fill := func(text string) string {
 		return varUse.ReplaceAllStringFunc(text, func(use string) string {
 			m := varUse.FindStringSubmatch(use)
 			name := m[1] + m[2] + m[4]
-			value, ok := fixed[name]
-			if !ok {
-				value, ok = set[name]
-			}
-			if !ok {
-				value = get(name)
-			}
-			if value == "" {
-				value = m[3]
-			}
+			value := cmp.Or(fixed[name], set[name], get(name), m[3])
 			if room -= len(value); value == "" || room < 0 || strings.Contains(value, use) {
 				return use
 			}
@@ -1075,19 +1069,27 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 		})
 	}
 	text = strings.ReplaceAll(text, "\\\n", " ")
-	for _, line := range strings.Split(text, "\n") {
-		found := varSet.FindAllStringSubmatch(line, -1)
-		if m := makeSet.FindStringSubmatch(line); makefile && m != nil { // the whole line, with its blanks
-			found = [][]string{m}
-		}
-		for _, m := range found {
-			// The first value stands: a later one is mostly another target's or branch's. V ?= x: only without a value.
-			if set[m[1]] == "" && !otherVars[m[1]] && !(strings.Contains(m[2], "?") && get(m[1]) != "") {
-				set[m[1]] = fill(fill(unquoted.Replace(m[3])))
+	pass := func(last bool) string {
+		set = map[string]string{}
+		for _, line := range strings.Split(text, "\n") {
+			found := varSet.FindAllStringSubmatch(line, -1)
+			if m := makeSet.FindStringSubmatch(line); makefile && m != nil { // the whole line, with its blanks
+				found = [][]string{m}
+			}
+			for _, m := range found {
+				had := set[m[1]] != ""
+				if m[3] != "" && !otherVars[m[1]] && (last || !had) && !(strings.Contains(m[2], "?") && (had || get(m[1]) != "")) { // V ?= x
+					set[m[1]] = fill(fill(unquoted.Replace(m[3])))
+				}
 			}
 		}
+		return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/")
 	}
-	return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/"), set
+	with := pass(true)
+	if first := pass(false); first != with {
+		with = first + "\n" + with
+	}
+	return with, set
 }
 
 // withoutPaths is text without the lines that give a path to a variable: where it is used, its value stands.
