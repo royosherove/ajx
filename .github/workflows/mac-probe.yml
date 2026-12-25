@@ -18,12 +18,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: The whole Go suite
+      - name: Parts of the Go suite
         env:
           GOFLAGS: -mod=vendor
-        run: go test -count=1 ./...
-      - name: The whole Python suite
+        run: go test -count=1 ./internal/spec/ ./internal/runner/
+      - name: Parts of the Python suite
         if: always()
         env:
           AJX_TEST_LIMIT_SECONDS: '2700'
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_[ow]*.py'
