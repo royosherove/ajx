@@ -570,7 +570,7 @@ harness = "fake"
             self.assertIn("7 (deploy)", render.credential_limitations({}, {}, record, "redo")[0])
             code, out = _run_cli(["status", str(tmp / "trial.toml")])
             self.assertEqual(code, 1)
-            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped may still run and can still make things: 7 (deploy)", out)
             by_hand = runner.Run(spec, spec["cells"][0], 1, logs.append)
             by_hand.cleaned_by_hand = True
             by_hand.go(["teardown"])
@@ -582,6 +582,18 @@ harness = "fake"
                 other.go(["teardown"])
                 self.assertEqual((other.state["teardown"]["status"], other.state["teardown"]["owed"]), ("failed", ["true"]))
             again = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            again.go()
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+            self.assertNotIn("still_running", again.state)
+
+    def test_a_cut_docker_run_is_told_until_the_cleanup_is_repeated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = self._setup_trial(Path(tmp), "exit 3", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.ctx()["stray"]({"pid": 0, "id": "", "name": "a container of `docker run`"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["a container of `docker run`"]))
+            again = runner.Run(spec, spec["cells"][0], 1, [].append)   # the person looked
             again.go()
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertNotIn("still_running", again.state)

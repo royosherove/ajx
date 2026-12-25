@@ -208,7 +208,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
-			Container: containerOf(ctx.Runner, fullArgv, fullEnv)})
+			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: ctx.Stray})
 	if call != "" {
 		util.EndCall(call, ctx.Say)
 		if proc != nil && proc["process_record"] != nil { // of the owner, which is over

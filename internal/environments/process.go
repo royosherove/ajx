@@ -154,7 +154,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	// for the worker and the checks.
 	var strays []util.Stray
 	if result["exit_code"] == nil {
-		strays = util.EndSession(cmd.Process.Pid)
+		strays = util.EndCommand(cmd)
 	} else {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}

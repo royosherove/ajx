@@ -3,9 +3,11 @@ package util
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,7 +28,7 @@ import (
 // at, so the signal cannot reach another one that got its number later.
 // Elsewhere it is looked at just before the signal.
 
-// Stray is a process of a stopped command that ajx could not end.
+// Stray is a process of a stopped command that ajx could not end; without a number: what cutDocker says.
 type Stray struct {
 	PID  int
 	ID   string // with the pid the same process, "" when not known
@@ -191,7 +193,24 @@ func askSession(session int) {
 // EndSession ends at once every process of the command that led `session`: a
 // child of ajx whose pid that is. It returns those it could not end.
 func EndSession(session int) (left []Stray) {
+	left, _ = endSession(session, nil)
+	return left
+}
+
+// EndCommand is EndSession for a command of the trial: it also gives the container that may
+// outlive a docker client in there.
+func EndCommand(cmd *exec.Cmd) []Stray { return endCommand(cmd.Process.Pid, cmd.Env) }
+
+func endCommand(session int, env []string) []Stray {
+	left, cut := endSession(session, func(pids []int) []Stray { return cutDocker(pids, env) })
+	return append(left, cut...)
+}
+
+func endSession(session int, look func([]int) []Stray) (left, cut []Stray) {
 	members, refused := sessionMembers(session, true)
+	if look != nil {
+		cut = look(append(slices.Collect(maps.Keys(members)), refused...))
+	}
 	for _, m := range members {
 		_ = m.send(syscall.SIGKILL)
 	}
@@ -213,5 +232,5 @@ func EndSession(session int) (left []Stray) {
 			left = append(left, s)
 		}
 	}
-	return left
+	return left, cut
 }

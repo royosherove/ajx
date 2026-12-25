@@ -881,7 +881,7 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted, stray):
         # This kills the Docker client only; the runner separately stops container workers.
         # One in a group of its own stays then: a server that `timeout` or `setsid` runs for the worker and the checks.
         if result["exit_code"] is None:
-            for one in end_session(proc.pid):
+            for one in end_session(proc.pid, stray, env):
                 if stray:
                     stray(one)
         else:

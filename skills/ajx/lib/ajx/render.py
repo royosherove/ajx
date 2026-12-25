@@ -333,7 +333,7 @@ def teardown_gone(record):
 def _teardown_words(status, teardown):
     more = []
     if left := teardown.get("still_running"):
-        more.append(f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, then run the teardown again")
+        more.append(f"a command that ajx stopped may still run and can still make things: {', '.join(left)}; end it, then run the teardown again")
     if teardown.get("left_behind"):
         more.append(teardown["left_behind"])
     alone = more and status == "failed" and not teardown.get("failed")

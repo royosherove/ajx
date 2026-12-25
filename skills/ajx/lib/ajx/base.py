@@ -361,7 +361,8 @@ class Harness:
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
-                                 record=record, container=_container_of(ctx["runner"], full_argv, full_env))
+                                 record=record, container=_container_of(ctx["runner"], full_argv, full_env),
+                                 stray=ctx.get("stray"))
             if call:
                 end_call(call, ctx)
                 if proc.pop("process_record", None):   # of the owner, which is over

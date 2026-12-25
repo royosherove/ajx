@@ -3,6 +3,7 @@ package util
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -33,7 +34,7 @@ func StartGroup(cmd *exec.Cmd) (*Leftover, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	l := &Leftover{pid: cmd.Process.Pid}
+	l := &Leftover{pid: cmd.Process.Pid, env: cmd.Env}
 	ending.groups[l] = true
 	return l, nil
 }
@@ -79,7 +80,11 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	for _, l := range groups {
 		l.killSession()
 	}
+	var cut []Stray
 	for path, answer := range left {
+		if rec, err := readLaunch(path); err == nil && rec.PID > 1 && !rec.Stopped {
+			cut = append(cut, cutDocker(below(rec.PID), nil)...)
+		}
 		go func() { answer <- workerLeft(path, StopRecordedProcess(path)) }()
 	}
 	return func(limit time.Duration) (said []string) {
@@ -93,6 +98,12 @@ func EndNow() (wait func(limit time.Duration) []string) {
 			if len(left) > 0 {
 				said = append(said, "a command may still run: end it with `kill -9 "+strings.Join(left, " ")+"`")
 			}
+		}
+		for _, l := range groups {
+			cut = append(cut, l.cut...)
+		}
+		for _, s := range cut {
+			said = append(said, s.Name+" may still run")
 		}
 		for path, answer := range left {
 			var text string
@@ -127,6 +138,9 @@ func (l *Leftover) killSession() (left []string) {
 		return nil
 	}
 	members, refused := sessionMembers(l.pid, true)
+	if l.cut == nil {
+		l.cut = cutDocker(append(slices.Collect(maps.Keys(members)), refused...), l.env)
+	}
 	for pid, m := range members {
 		_ = m.send(syscall.SIGKILL)
 		m.release()
