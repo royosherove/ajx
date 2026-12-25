@@ -575,9 +575,10 @@ def _note_named(auth):
     for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
         for ref in env_refs(raw):
             known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
-    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
-    for name in listed:
-        if name in auth.required_env or known_values.names_a_secret(name):
+    required, others = ([n for names in lists if isinstance(names, (tuple, list)) for n in names]
+                        for lists in ((auth.required_env, conf.get("required_env")), (auth.model_env,)))
+    for name in required + others:
+        if name in required or known_values.names_a_secret(name):
             known_values.note(name, os.environ.get(name))
     return typed
 

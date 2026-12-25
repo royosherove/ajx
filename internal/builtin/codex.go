@@ -371,11 +371,11 @@ func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
 }
 
 func (a *CodexChatGPT) Problems(env map[string]string) []string {
-	src := a.SignInSource()
-	if _, err := os.Stat(src); err == nil {
-		return nil
+	src, out := a.SignInSource(), a.Missing(util.MergeEnv(util.Environ(), a.Env()))
+	if _, err := os.Stat(src); err != nil {
+		out = append(out, fmt.Sprintf("no codex login found at %s (run `codex login`)", src))
 	}
-	return []string{fmt.Sprintf("no codex login found at %s (run `codex login`)", src)}
+	return out
 }
 
 // geteuid and chown are replaced in tests.

@@ -1100,8 +1100,14 @@ anything runs (exit code 2) and names one command that puts the files back at th
 needs no such command, new attempts and the report included, and names the command at its end.)
 
 ```
-mkdir -p -m 700 <workspace_root>/<folder> && mkdir <first place> && cp -a <run folder>/workspace/. <first place>/
+mkdir -m 700 <workspace_root>/<folder> && mkdir -m 700 <first place> && cp -a <run folder>/workspace/. <first place>/
 ```
+
+The copy is closed to other users of the machine from its first moment to its last; the rights inside it are the saved ones. Each
+`mkdir` stops at a folder that is there already, so nothing is copied into one that somebody else made in between. (The line names
+only the folders that are missing. When the saved folder is open and no closed folder is above the first place, as in an attempt of
+an older ajx, it copies with `find`, so that the new folder stays closed. A command that works there as another user, such as
+`docker run -u`, then needs a `chmod` of yours first.)
 
 Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself
