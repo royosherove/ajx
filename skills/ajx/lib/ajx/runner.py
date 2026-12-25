@@ -3968,7 +3968,6 @@ class Run(held_sign_in.Holder):
             self._purge_credentials()
             raise RuntimeError("setup may have changed resources and teardown is not confirmed; "
                                "retaining original paths for cleanup")
-        self.state["workspace_kept"] = False   # see _keeps
         paths = self.state.get("paths", {})
         moved = dict(self.state.get("archived") or {})
         # A confirmed release is durable; archiving no longer needs the backend to be available.
@@ -3984,6 +3983,7 @@ class Run(held_sign_in.Holder):
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
+        self.state["workspace_kept"] = False   # see _keeps
         copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
         self._found = None
         self._purge_credentials()
@@ -4515,18 +4515,22 @@ class Run(held_sign_in.Holder):
             killed = self.status("prepare") == "interrupted" and not self.state.get("interruption_cleanup")   # nobody worked there
             noted = bool(self.status("prepare")) and not killed and not self.status("archive")
             why = "an older ajx did not note whether you asked to keep it"
-        if known or asked or not noted:
+        if self.status("archive") == "running":   # a kill cut it as it began: it was ordered, or nobody had the wish
+            noted = False
+            self.state["stages"]["archive"]["status"] = "interrupted"   # a wish from now on counts again
+        ordered = "archive" in stages and "teardown" not in stages and "release" not in stages
+        if known or asked or ordered or not noted:   # an order can be refused, and then leaves a mark at the archive
             self.state["workspace_kept"] = asked or noted
         if asked and not noted and self.status("prepare"):
             with suppress(OSError):   # _last_save tries again
                 self.save()   # perhaps no stage is left whose mark would do it
-        if asked or not noted or "archive" in stages and "teardown" not in stages and "release" not in stages:
+        if asked or not noted or ordered:
             return asked
         at = (self.state.get("paths") or {}).get("workspace")
         if at and os.path.exists(at) and (not stages or "archive" in stages):
             way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
-            if not self._skip("prepare") and not self._setup_cut():
+            if not stages and not self._skip("prepare") and not self._setup_cut():
                 way = "The attempt is prepared again, in a new folder"
             self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
         return True

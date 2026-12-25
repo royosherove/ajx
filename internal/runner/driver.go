@@ -676,20 +676,25 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 		killed := r.Status("prepare") == "interrupted" && r.State["interruption_cleanup"] == nil
 		noted, why = r.Status("prepare") != "" && !killed && r.Status("archive") == "", "an older ajx did not note whether you asked to keep it"
 	}
-	if known || asked || !noted {
+	if r.Status("archive") == "running" { // a kill cut it as it began: it was ordered, or nobody had the wish
+		noted = false
+		util.MapOr(r.stages()["archive"])["status"] = "interrupted" // a wish from now on counts again
+	}
+	names := util.Contains(stages, "archive")
+	ordered := names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release")
+	if known || asked || ordered || !noted { // an order can be refused, and then leaves a mark at the archive
 		r.State["workspace_kept"] = asked || noted
 	}
 	if asked && !noted && r.Status("prepare") != "" {
 		_ = r.save() // perhaps no stage is left whose mark would do it; lastSave tries again
 	}
-	names := util.Contains(stages, "archive")
-	if asked || !noted || names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release") {
+	if asked || !noted || ordered {
 		return asked
 	}
 	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
 		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
 			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)
-		if !r.skip("prepare") {
+		if len(stages) == 0 && !r.skip("prepare") {
 			way = "The attempt is prepared again, in a new folder"
 		}
 		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. %s", r.RunID, at, why, way))

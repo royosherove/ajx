@@ -119,3 +119,32 @@ func TestAKeptWorkspaceOfAFailedPreparationStays(t *testing.T) {
 		t.Fatal("the attempt did not go on, or the wish is lost")
 	}
 }
+
+// An ordered archive that waits for the teardown does not end the wish; one that a kill cut is finished by a plain run.
+func TestAnOrderedArchiveThatDidNotEnd(t *testing.T) {
+	trial, out, _, block := namedStagesTrial(t, true)
+	text, _ := os.ReadFile(trial)
+	os.WriteFile(trial, []byte(strings.Replace(string(text), "[reporter]\n", "[[teardown]]\nrun = \"test ! -f "+block+".down\"\n[reporter]\n", 1)), 0o644)
+	os.WriteFile(block+".down", nil, 0o644)
+	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+	path := filepath.Join(out, "runs", "a-r1", "state.json")
+	state := readJSONFile(t, path)
+	delete(state, "workspace_kept") // as an older ajx leaves it
+	data, _ := json.Marshal(state)
+	os.WriteFile(path, data, 0o644)
+	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1", "--stages", "archive,render")
+	os.Remove(block + ".down")
+	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1", "--stages", "teardown,release,render,archive")
+	state = readJSONFile(t, path)
+	workspace := state["paths"].(map[string]any)["workspace"].(string)
+	if _, err := os.Stat(workspace); err != nil || state["workspace_kept"] != true {
+		t.Fatalf("the owed cleanup took the workspace: %v", err)
+	}
+	state["stages"].(map[string]any)["archive"] = map[string]any{"status": "running", "at": "2026-01-01T00:00:00Z"}
+	data, _ = json.Marshal(state)
+	os.WriteFile(path, data, 0o644)
+	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1")
+	if stageStatus(t, out, "a-r1", "archive") != "done" {
+		t.Fatalf("archive: %v", stageStatus(t, out, "a-r1", "archive"))
+	}
+}

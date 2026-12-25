@@ -161,6 +161,27 @@ harness = "claude-code"
         self.run_cli("--no-synthesis", "--runs", "a-r1")
         self.assertEqual((mine.exists(), self.status("a-r1", "render"), self.status("a-r1", "archive")), (True, "done", None))
 
+    def test_an_ordered_archive_that_did_not_end(self):
+        """One that waits for the teardown does not end the wish; one that a kill cut is finished by a plain run."""
+        self.make(profile=True)
+        down = self.tmp / "down"
+        self.trial.write_text(self.trial.read_text().replace("[reporter]\n", f'[[teardown]]\nrun = "test ! -f {down}"\n[reporter]\n', 1))
+        down.touch()
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+        file = self.out / "runs" / "a-r1" / "state.json"
+        state = read_json(file)
+        del state["workspace_kept"]   # as an older ajx leaves it
+        file.write_text(json.dumps(state))
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "archive,render")
+        down.unlink()
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "teardown,release,render,archive")
+        state = read_json(file)
+        self.assertEqual((Path(state["paths"]["workspace"]).exists(), state["workspace_kept"]), (True, True))
+        state["stages"]["archive"] = {"status": "running", "at": "2026-01-01T00:00:00Z"}
+        file.write_text(json.dumps(state))
+        self.run_cli("--no-synthesis", "--runs", "a-r1")
+        self.assertEqual(self.status("a-r1", "archive"), "done")
+
     def test_a_wish_to_keep_is_noted_when_no_stage_is_left(self):
         self.make()
         self.run_cli("--no-synthesis", "--runs", "a-r1,b-r1", "--stages",
