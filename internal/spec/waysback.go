@@ -109,9 +109,11 @@ func startingFiles(sp M, texts bool) []StartingFile {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
 	for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(fixture)}) {
-		for _, home := range util.Uniq([]string{filepath.Clean(os.Getenv("HOME")), Resolve(os.Getenv("HOME"))}) {
+		for _, home := range util.Uniq([]string{filepath.Clean(os.Getenv("HOME")), Resolve(util.OrStr(os.Getenv("HOME"), "/"))}) {
 			if texts && len(home) > 1 && person != home && inside(person, home) {
-				b.fromHome = append(b.fromHome, person[len(home):])
+				for _, name := range []string{"~", "$HOME", "${HOME}", "$(HOME)", `~"`, `$HOME"`, `${HOME}"`, `$(HOME)"`} { // "$HOME"/work/app
+					b.fromHome = append(b.fromHome, name+person[len(home):])
+				}
 			}
 		}
 	}
@@ -602,25 +604,20 @@ func (b *waysBack) names(path, rel, own string) {
 		text = strings.ReplaceAll(text, "$ ", " ") // as ninja writes a space in a name
 	}
 	folders := util.Uniq([]string{b.fixture, filepath.Clean(b.typed)})
-	full := len(folders)
 	if own == "" && (!proseFiles.MatchString(rel) || agentFiles.MatchString(rel)) {
 		folders = append(folders, b.fromHome...)
 	}
-	for i, folder := range folders {
-		home := ""
-		if i >= full {
-			home = `(?:~|\$HOME|\$\{HOME\}|\$\(HOME\))"?`
-		}
+	for _, folder := range folders {
 		if folder == "/" || !strings.Contains(text, folder) || strings.Contains(text, "\x00") {
 			continue
 		}
 		// shortcut: only a path that is written out in the file; one put together from variables is not seen.
-		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + home + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
+		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
 			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) {
 				continue
 			}
-			if !source || m[1] != "" || home != "" {
+			if !source || m[1] != "" || !filepath.IsAbs(folder) {
 				if b.texts && !b.toolMade(path, rel, text) {
 					b.naming = append(b.naming, [2]string{rel, strings.ReplaceAll(m[2], `"`, "")})
 				}
@@ -904,7 +901,10 @@ func (b *waysBack) pythons(sp M) {
 				continue
 			}
 			read[bin] = true
-			programs = append(programs, b.programs(bin)...)
+			if real := "\x00" + Resolve(bin); !read[real] { // else on the PATH under two names
+				read[real] = true
+				programs = append(programs, b.programs(bin)...)
+			}
 			for i, venv := range pythonsOf(bin) {
 				if i == 0 && own(venv) { // behind a link in bin lies the person's own, also when the workspace has a copy
 					continue
