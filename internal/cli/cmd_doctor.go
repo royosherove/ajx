@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1520,7 +1521,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned, false)
 		} else {
 			env := spec.WorkerEnv(sp, cell, auth)
-			envcheck.OwnCompose(sp, cell, env)
+			spec.OwnCompose(sp, cell, env, envcheck.DoctorProject(tmp))
 			spec.OwnEnv(sp, ws, env, true, auth.Unset())
 			addGroup(envcheck.CommandEnv(env, auth.Unset(), "doctor", sp), cell, ti, nil, false, false, elsewhere)
 		}
@@ -1604,7 +1605,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		}
 		from := util.Now()
-		here, opts := preflight, envcheck.PreflightOpts{}
+		here := preflight
 		after, lates := "", map[int]string{} // host preflights that a run starts after one in the container
 		if g.ctx != nil {
 			if g.container {
@@ -1621,16 +1622,33 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 					}
 				}
 			}
-			opts.Executor = func(cmd util.M) util.M {
+		}
+		run := func(ctx context.Context) func(util.M) util.M {
+			return func(cmd util.M) util.M {
 				limit := util.Int(cmd["timeout"], 600)
-				if inside(cmd) {
+				if g.ctx == nil || inside(cmd) {
 					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: g.env})
 				}
-				return plugin.ContextShell(util.Str(cmd["run"]), g.ctx, limit, "host")
+				at := g.ctx.Clone()
+				at.Go = ctx
+				return plugin.ContextShell(util.Str(cmd["run"]), at, limit, "host")
 			}
 		}
-		recs, err := envcheck.RunPreflight(ctx, here, ws, g.env, opts)
+		recs, err := envcheck.RunPreflight(ctx, here, ws, g.env, envcheck.PreflightOpts{Executor: run(ctx)})
+		cut := err != nil || slices.ContainsFunc(recs, func(rec util.M) bool { return util.Truthy(rec["timed_out"]) })
+		problem, left := envcheck.RemoveCompose(here, tmp, cut, run(context.Background())) // also after a stop
 		spec.NotePreflights(sp, from, util.Now())
+		if problem != "" && ctx.Err() != nil {
+			fmt.Fprintln(Stderr, "ajx: "+problem) // r.line says nothing after a stop
+		} else if left {
+			r.line("    FAILED docker compose: %s", problem)
+			ok = false
+		} else if problem != "" {
+			r.line("    WARNING %s", problem)
+		}
+		if problem != "" {
+			gdoc["warnings"] = append(util.List(gdoc["warnings"]), problem)
+		}
 		if err != nil {
 			return false, err
 		}
