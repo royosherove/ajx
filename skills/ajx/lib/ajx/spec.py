@@ -680,6 +680,8 @@ def auth_for(spec, cell, override=None):
         auth.codex = isinstance(harness, Codex)
         auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
+        if any(one["id"] == cell["id"] for one in spec["cells"]):   # not the reporter
+            auth.cell_args = (*(cell.get("args") or ()), *(cell.get("permission_args") or ()))
         auth.keeps_back = lambda: _keeps_back(spec, cell)
         auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
@@ -1134,6 +1136,21 @@ def cell_warnings(spec, plan):
             out.append(f"{named([c['id'] for c in group])} start the same command{why}: a difference between their "
                        "results is chance, not a setting")
     return out
+
+
+def account_warnings(spec, plan):
+    """Cells whose args reach the worker and not the call that resumes its session for its own account of the work. An
+    [adapters.*] agent passes them on, copilot-cli has no such call, and of a plugin ajx cannot tell."""
+    lost = {}
+    for cell, _ in plan:
+        name, harness = cell["harness"], harness_for(spec, cell["harness"])
+        if name not in (spec.get("adapters") or {}) and _shipped(spec, name) and harness.can_resume and harness.takes and cell["args"]:
+            auth = auth_for(spec, cell)
+            lost.setdefault((auth.profile, auth.plugin_name), {})[cell["id"]] = None
+    return [f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
+            'the work went, so that call can use another model, provider or account. Write a model as model = "..." in the cell, and options '
+            f'that choose a provider or an account as args = [...] in [auth.{profile}] (type = "{kind}"): each cell and reporter with that '
+            "auth gets those" for (profile, kind), ids in lost.items()]
 
 
 def check_warnings(spec):

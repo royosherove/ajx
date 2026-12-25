@@ -84,6 +84,8 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 		{name: "an own command and an address of the profile", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
 			more: "[adapters.own]\nexecute = [\"codex\", \"exec\", \"{prompt}\"]\n", cell: "[[cells]]\nid = \"d\"\nharness = \"own\"\nauth = \"a\"\n", doctor: -1, never: "d"},
 		{name: "an address among the cell's args", version: "180", cell: "args = [\"-c\", \"openai_base_url=https://gateway.example/v1\"]\n", doctor: 1, says: "the trial names an address that an OpenAI key can be for (OPENAI_BASE_URL"},
+		{name: "a provider among the cell's args", version: "180", cell: "config = \"user\"\nargs = [\"-c\", \"model_provider=corp\"]\n", doctor: 1, says: "the key of auth a could go to another address. Move them to args = [...] in [auth.a] (type = \"openai-api\")"},
+		{name: "a provider among the profile's args", version: "180", cell: "config = \"user\"\n", auth: profile + "args = [\"-c\", \"model_provider=corp\"]\n", who: "openai at openai.com"},
 		{name: "a cell and its profile name two", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://api.openai.com/v1\" }", 1),
 			cell: "env = { OPENAI_BASE_URL = \"https://gateway.example/v1\" }\n", doctor: 1, says: "the trial names one OPENAI_BASE_URL for this agent, and auth a another"},
 		{name: "one for all and another in the cell", version: "180", more: "[env]\nOPENAI_BASE_URL = \"https://api.openai.com/v1\"\n",

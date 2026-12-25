@@ -75,9 +75,7 @@ func (h *KiroCli) Execute(ctx *plugin.Ctx) (M, error) {
 	if e := cellStr(ctx, "effort"); e != "" {
 		argv = append(argv, "--effort", e)
 	}
-	if configuration(ctx) {
-		argv = append(argv, plugin.AuthArgs(ctx)...)
-	}
+	argv = append(argv, plugin.AuthArgs(ctx)...)
 	extra, err := launchArgs(ctx, h)
 	if err != nil {
 		return nil, err
@@ -115,9 +113,7 @@ func (h *KiroCli) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if m := cellStr(ctx, "model"); m != "" {
 		argv = append(argv, "--model", m)
 	}
-	if configuration(ctx) {
-		argv = append(argv, restrictedAuthArgs(ctx)...)
-	}
+	argv = append(argv, restrictedAuthArgs(ctx)...)
 	extra, err := launchArgs(ctx, h)
 	if err != nil {
 		return nil, err

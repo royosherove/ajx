@@ -136,13 +136,13 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	}
 	sid := util.Str(sidV)
 	// --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
-	argv := []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only", "resume", sid,
-		"--json", "--skip-git-repo-check"}
+	// So do --profile, --oss and --local-provider, which an auth profile's args can hold.
+	argv := []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only"}
 	common, err := h.commonArgs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	argv = append(append(argv, common...), "-")
+	argv = append(append(argv, common...), "resume", sid, "--json", "--skip-git-repo-check", "-")
 	env, err := h.cleanEnv(ctx)
 	if err != nil {
 		return nil, err
@@ -398,11 +398,16 @@ type OpenAIAPI struct {
 	KeepsBack string              // the program in runner.prefix that may not pass the key on, though the address on the command line gets there
 	OwnFolder bool                // the cell runs in the person's own Codex folder
 	Unsure    string              // an address is named where ajx cannot follow it
+	CellArgs  []string            // the options that only the worker gets, not the call that resumes its session
 }
 
 const openaiKey, openaiBase, codexKey = "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"
 
 var openaiAddress = regexp.MustCompile(`^(?i:https://api\.openai\.com)(:443)?(/.*)?$`)
+
+// choosesProvider: an option of Codex that says where its calls go. A resumed
+// session keeps the provider's name at most (from 0.129.0), never its address.
+var choosesProvider = regexp.MustCompile(`^(--(profile|oss|local-provider)(=|$)|-p|(-c=?|--config=)?\s*(profile|openai_base_url|model_provider|model_providers\s*(\.[^=]*)?)\s*=)`)
 
 var plainAddress = regexp.MustCompile(`^(?i:https?)://[!#-;=A-Z\[\]_a-z~]+$`) // no user, query or quote
 
@@ -431,6 +436,11 @@ func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why 
 		why = openaiBase + " is named but empty, so ajx does not know where the key may go: write the address, " + openaiItself
 	case a.Unsure != "":
 		why = a.Unsure
+	case a.Codex && slices.ContainsFunc(a.CellArgs, func(arg string) bool {
+		return choosesProvider.MatchString(arg) || a.OwnFolder && arg == "--ignore-user-config"
+	}):
+		why = "the cell's own options choose where Codex sends its calls, and the call in which the agent tells how the work went does not get " +
+			"them: the key of auth " + a.Profile + " could go to another address. Move them to args = [...] in [auth." + a.Profile + `] (type = "openai-api")`
 	case base != "" && !plainAddress.MatchString(base):
 		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
 	case base != "" && a.Codex && !openaiAddress.MatchString(base) && (a.OwnFolder || a.KeepsBack != ""):

@@ -19,7 +19,7 @@ import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 from ajx import render, spec as specmod  # noqa: E402
 
 PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
-            "codex": "codex", "other": "other"}
+            "codex": "codex", "claude-code": "claude", "other": "other"}
 OTHER = '[adapters.other]\nexecute = ["other", "{prompt}"]\nversion = ["other", "--version"]\n'
 BULLETS = "- Create made.txt\n- Then stop\n"
 FRONT = "---\ntitle: a task\n---\nCreate made.txt\n"
@@ -128,6 +128,56 @@ harness = "{reporter}"
         code, said = self.ajx("run", trial, "--no-synthesis")
         self.assertEqual((code, len(self.calls())), (0, 3), said)
         self.assertIn("self-narrated", self.state(trial, "c-r1")["journey_provenance"])
+
+    def test_what_the_account_goes_without_is_said_and_the_way_out_reaches_it(self):
+        cell = '[[cells]]\nid = "c"\nharness = "{}"\nauth = "me"\n{}\n[auth.me]\ntype = "inherit"\n{}\n'
+        said_so = "cell c: args go to the worker only"
+        for name, option in (("claude-code", "--settings"), ("codex", "--profile"), ("kiro-cli", "--agent"),
+                             ("gemini-cli", "--extensions"), ("cursor-agent", "--endpoint")):
+            args = f'args = ["{option}", "corp"]'
+            with self.subTest(agent=name):
+                trial = self.trial(cell.format(name, args, ""), name=f"{name}-lost")
+                for command in ("validate", "doctor", "run"):
+                    said = self.ajx(command, trial, *(["--no-synthesis"] if command == "run" else []))[1]
+                    self.assertEqual(said.count(said_so), 1, (command, said))
+                    self.assertIn('args = [...] in [auth.me] (type = "inherit")', said)
+                self.assertEqual([option in call["argv"] for call in self.calls()[:2]], [True, False])
+                self.assertNotIn(said_so, self.ajx("run", trial, "--stages", "extract")[1])
+                self.calls()
+                trial = self.trial(cell.format(name, 'model = "small"', args), name=f"{name}-kept")
+                self.assertNotIn(said_so, self.ajx("validate", trial)[1])
+                said = self.ajx("run", trial, "--no-synthesis")[1]
+                self.assertNotIn(said_so, said)
+                for call in self.calls()[:2]:
+                    at = call["argv"].index(option)
+                    self.assertEqual((call["argv"][at + 1], "small" in call["argv"]), ("corp", True), call["argv"])
+                self.assertIn("self-narrated", self.state(trial, "c-r1")["journey_provenance"], said)
+        for name in ("copilot-cli", "other"):   # no such call; an adapter's own table says what it gets
+            trial = self.trial(cell.format(name, 'args = ["--model", "small"]', ""), name=name)
+            self.assertNotIn(said_so, self.ajx("validate", trial)[1])
+
+    def test_a_key_never_goes_to_another_address_than_the_workers(self):
+        cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "corp"\nconfig = "{}"\n{}\n[auth.corp]\ntype = "openai-api"\n{}\n'
+        choose = "the cell's own options choose where Codex sends its calls"
+        for config, args, stopped in (
+                ("user", ["--profile", "corp"], True), ("clean", ["-pcorp"], True), ("user", ["--oss"], True),
+                ("user", ["--local-provider=ollama"], True), ("user", ["-c", 'model_provider="corp"'], True),
+                ("user", ['-cmodel_provider="corp"'], True), ("user", ["--config=profile=corp"], True),
+                ("user", ["-c", "model_providers = {}"], True), ("user", ["--ignore-user-config"], True),
+                ("clean", ["--ignore-user-config"], False), ("user", ["-m", "profile-model"], False),
+                ("user", ["-c", 'model_reasoning_effort="low"'], False), ("user", ["--add-dir", "/x/model_provider"], False)):
+            with self.subTest(config=config, args=args):
+                trial = self.trial(cell.format(config, f"args = {json.dumps(args)}", ""))
+                for command in ("validate", "run"):
+                    code, said = self.ajx(command, trial, OPENAI_API_KEY="made-up")
+                    self.assertEqual((choose in said, code == 0 or not stopped), (stopped, not stopped), said)
+                self.assertEqual(self.calls() == [], stopped)
+                shutil.rmtree(trial.parent / "out", ignore_errors=True)
+        limits = self.trial(cell.format("user", 'permission_args = ["--profile", "corp"]', ""))
+        self.assertIn(choose, self.ajx("validate", limits)[1])
+        kept = self.trial(cell.format("user", "", 'args = ["--profile", "corp"]'), name="kept")
+        code, said = self.ajx("run", kept, "--no-synthesis", OPENAI_API_KEY="made-up")
+        self.assertEqual((code, ["--profile" in call["argv"] for call in self.calls()[:2]]), (0, [True, True]), said)
 
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'
