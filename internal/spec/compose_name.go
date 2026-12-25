@@ -61,8 +61,8 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string)) (o
 		}
 	}
 	if _, volumes := fixedNames(); len(volumes) > 0 {
-		out = append(out, "a docker volume has a name of its own in "+strings.Join(volumes[1:min(4, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
-			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\", without `external: true`, and so for each such volume. If a variable in the name gets another value than yours in [env], all is well")
+		out = append(out, "a docker volume has a name of its own in "+strings.Join(volumes[2:min(5, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
+			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\""+volumes[1]+". The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well")
 	}
 	if _, set := env[ComposeName]; set || fixture == "" {
 		return out
@@ -93,8 +93,9 @@ var (
 	topInclude  = regexp.MustCompile(`(?m)^["']?include["']?[ \t]*:`)
 	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])`) // a list of services is of another tool
 	topVolumes  = regexp.MustCompile(`(?m)^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*`)
-	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)`)
+	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:(?:[ \t]*["']?(?:[Tt]rue\b|TRUE\b|yes\b|on\b|\$\{OWN_VOLUME)|[ \t\r]*(?:\n|\{[ \t]*name["']?[ \t]*:[^\n}]*))|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)`)
 	endComment  = regexp.MustCompile(`[ \t]#[^\n]*`)
+	isExternal  = regexp.MustCompile(`\bexternal["']?[ \t]*:`)
 	hasLabels   = regexp.MustCompile(`(?:labels|driver_opts)["']?[ \t]*:`)
 	volumeName  = regexp.MustCompile(`(?m)name["']?[ \t]*:[ \t]*["']?([\w.-]+)["']?[ \t\r]*$`)
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
@@ -102,7 +103,7 @@ var (
 
 // fixedNames are the places that give a compose project a name of their own: files of settings and scripts, a compose file in a
 // subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
-// volumes: the name of a volume that is the same for every project, then the compose files with such a one.
+// volumes: the name of a volume that is the same for every project, more for an external one, then the compose files with such a one.
 // shortcut: three folders down, no source code.
 func fixedNames(sp M) (found, volumes []string) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
@@ -125,14 +126,20 @@ func fixedNames(sp M) (found, volumes []string) {
 					found = append(found, rel+e.Name())
 				}
 				if topServices.MatchString(text) || strings.Contains(e.Name(), "compose") {
-					own := slices.DeleteFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return strings.Contains(own, ComposeName) })
+					block := endComment.ReplaceAllString(topVolumes.FindString(text), "")
+					own := slices.DeleteFunc(ownVolume.FindAllString(block, -1), func(own string) bool { // the half of the cure without a name is none
+						return strings.Contains(own, ComposeName) || strings.Contains(own, "OWN_VOLUME") && strings.Contains(block, ComposeName)
+					})
 					if len(own) > 0 {
 						if len(volumes) == 0 {
 							name := append(volumeName.FindStringSubmatch(strings.Join(own, "\n")), "", "<its name, or its key if it has none>")
-							if hasLabels.MatchString(topVolumes.FindString(text)) { // a name there is another one
+							if hasLabels.MatchString(block) { // a name there is another one
 								name = name[len(name)-2:]
 							}
-							volumes = append(volumes, name[1])
+							volumes = append(volumes, name[1], "")
+						}
+						if isExternal.MatchString(strings.Join(own, "")) { // it stays that for the person: their `down -v` spares it
+							volumes[1] = `. In place of its external: write external: "${OWN_VOLUME:-true}", and set OWN_VOLUME = "false" under [env] of trial.toml, not in .env`
 						}
 						volumes = append(volumes, rel+e.Name())
 					}
