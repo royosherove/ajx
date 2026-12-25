@@ -87,7 +87,7 @@ var (
 	fixesName   = regexp.MustCompile(`(?m)(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^- \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)`)
 	topName     = regexp.MustCompile(`(?m)^["']?name["']?[ \t]*:`)
 	topInclude  = regexp.MustCompile(`(?m)^["']?include["']?[ \t]*:`)
-	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:`)
+	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])`) // a list of services is of another tool
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
 
