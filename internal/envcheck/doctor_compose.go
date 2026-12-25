@@ -14,46 +14,65 @@ func DoctorProject(tmp string) string {
 	return "ajx-doctor-" + util.Sha256Bytes([]byte(spec.Resolve(tmp)))[:8]
 }
 
-// By label, not with `docker compose down`: that reads compose files and wants their variables. An image goes
-// only when compose named it after the project. A trial that sets the name itself is left alone. SETTLED: after
-// a cut command docker can still be at work on its last request. (Python: doctor_compose.py.)
-const removeCompose = `[ "$COMPOSE_PROJECT_NAME" = OURS ] && command -v docker >/dev/null || exit 0
+// By label, not with `docker compose down`: that reads compose files and wants their variables. Each
+// container of compose says whether it is a oneoff; one that only inherits the project from its image does
+// not. An image goes only when compose named it after the project. A trial that sets the name itself is
+// left alone. SETTLED: after a cut command docker can still be at work on its last request. (Python:
+// doctor_compose.py.)
+const (
+	askCompose = `[ "$COMPOSE_PROJECT_NAME" = OURS ] && command -v docker >/dev/null || exit 0
 of=label=com.docker.compose.project=OURS
 ask() {
-  c=$(docker ps -aq --filter $of --filter label=com.docker.compose.container-number) && n=$(docker network ls -q --filter $of) &&
+  c=$(docker ps -aq --filter $of --filter label=com.docker.compose.oneoff) && n=$(docker network ls -q --filter $of) &&
   v=$(docker volume ls -q --filter $of) && i=$(docker image ls --filter 'reference=OURS-*' --format '{{.Repository}}:{{.Tag}}') || exit 3
-  [ -z "$c$n$v$i" ]
+  [ -z "$c$n$v" ]
 }
-for try in 1 2 3; do
-  ask && SETTLED && exit 0
+`
+	removeCompose = `for try in 1 2 3; do
+  ask && SETTLED && break
   [ -z "$c" ] || docker rm -fv $c
   [ -z "$n" ] || docker network rm $n
   [ -z "$v" ] || docker volume rm $v
-  [ -z "$i" ] || docker image rm $i
 done
-ask`
+[ -z "$i" ] || docker image rm $i
+ask && exit 0
+[ -z "$c" ] && exit 2 || exit 1`
+)
 
 var saysDocker = regexp.MustCompile(`\b(docker|compose)\b`)
 
 // RemoveCompose removes the docker compose stack that these preflight commands left in doctor's own project: it
 // would hold the ports that the run needs. run runs a command where they ran; cut: a stop or a time limit ended
-// one. It says what is wrong when that did not work; left: docker still has some of it.
+// one. It says what is wrong when that did not work; left: docker still has containers of it.
 func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M) (problem string, left bool) {
-	settled, says, silent, asked := map[bool]string{true: "sleep 2 && ask", false: "true"}[cut], false, false, map[string]bool{}
+	first, settled := `ask && [ -z "$i" ]`, "true"
+	if cut {
+		first, settled = "ask; exit 1", "sleep 2 && ask"
+	}
+	script := func(text string, limit int, where any) any {
+		text = strings.NewReplacer("OURS", DoctorProject(tmp), "SETTLED", settled).Replace(askCompose + text)
+		return run(M{"run": text, "timeout": limit, "location": where})["exit_code"]
+	}
+	says, silent, used, asked := false, false, false, map[string]bool{}
 	for _, cmd := range commands {
-		says = says || saysDocker.MatchString(util.S(cmd["run"]))
+		says = says || saysDocker.MatchString(util.S(cmd["run"])) // shortcut: a script behind a command is not read
 		if where := util.S(cmd["location"]); !asked[where] {
 			asked[where] = true
-			script := strings.NewReplacer("OURS", DoctorProject(tmp), "SETTLED", settled).Replace(removeCompose)
-			code, ended := util.Num(run(M{"run": script, "timeout": 20, "location": where})["exit_code"])
-			left, silent = left || code == 1, silent || !ended || code > 1
+			code, ended := util.Num(script(first, 10, where))
+			if silent = silent || !ended || code > 1; code == 1 {
+				code, ended = util.Num(script(removeCompose, 120, where))
+				left, used = left || !ended || code == 1 || code == 3, used || code == 2
+			}
 		}
 	}
-	if left {
+	switch {
+	case left:
 		problem = "docker still has the docker compose stack of a [[preflight]], and the run may need its ports. Remove it: "
-	} else if silent && says {
+	case used:
+		problem = "docker still has a network or volume of the docker compose stack of a [[preflight]], because something else uses it. When that has ended, type "
+	case silent && says:
 		problem = "docker did not answer, so a docker compose stack of a [[preflight]] may be left. When docker answers, type "
-	} else {
+	default:
 		return "", false
 	}
 	return problem + "`docker compose -p " + DoctorProject(tmp) + " down -v`", left

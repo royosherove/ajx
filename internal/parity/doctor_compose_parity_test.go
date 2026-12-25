@@ -14,7 +14,8 @@ func TestParityDoctorLeavesNoComposeStack(t *testing.T) {
 echo "$*" >> HERE/calls
 case "$1 $2" in
 "compose up") echo "$COMPOSE_PROJECT_NAME" > HERE/stack ;;
-"ps -aq") ! grep -q x HERE/silent || exit 1; case "$*" in *"compose.project=$(cat HERE/stack 2>/dev/null || echo none) "*) echo c1 ;; esac ;;
+"ps -aq") ! grep -q x HERE/silent || exit 1; case "$*" in *"compose.project=$(cat HERE/stack 2>/dev/null || echo none) "*oneoff) echo c1 ;; esac ;;
+"network ls") ! grep -q x HERE/used || echo n1 ;;
 "rm -fv") ! grep -q x HERE/stuck || exit 1; [ "$3" = c1 ] && rm HERE/stack ;;
 esac
 `
@@ -30,6 +31,8 @@ esac
 		{"the trial sets the name", up, "[env]\nCOMPOSE_PROJECT_NAME = \"mine\"\n", "", "0", "", true},
 		{"docker keeps it", up, "", "stuck", "1", "FAILED docker compose: docker still has the docker compose stack of a [[preflight]], and the run may need its ports. " +
 			"Remove it: `docker compose -p NAME down -v`", true},
+		{"something else uses the network", up, "", "used", "0", "WARNING docker still has a network or volume of the docker compose stack of a [[preflight]], " +
+			"because something else uses it. When that has ended, type `docker compose -p NAME down -v`", false},
 		{"docker is silent", up, "", "silent", "0", "WARNING docker did not answer, so a docker compose stack of a [[preflight]] may be left. " +
 			"When docker answers, type `docker compose -p NAME down -v`", true},
 		{"docker is silent, no compose", "true", "", "silent", "0", "", false},
@@ -43,6 +46,7 @@ esac
 			}
 			put(t, dir+"silent", "")
 			put(t, dir+"stuck", "")
+			put(t, dir+"used", "")
 			if c.file != "" {
 				put(t, dir+c.file, "x\n")
 			}
