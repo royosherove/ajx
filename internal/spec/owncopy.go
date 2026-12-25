@@ -746,7 +746,7 @@ func (c ownCopy) venv(src, dst string) error {
 		if e.Name() == "activate" {
 			for _, assign := range venvAssign.FindAllStringSubmatch(text, -1) {
 				if filepath.IsAbs(assign[2]) {
-					roots = append(roots, assign[2])
+					roots = append(roots, strings.ReplaceAll(assign[2], `'"'"'`, "'"))
 				}
 			}
 		}

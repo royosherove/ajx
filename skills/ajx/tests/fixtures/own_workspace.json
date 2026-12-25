@@ -502,6 +502,15 @@
     "far"
    ],
    "work": "test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat pkg/.pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat q/.pdm-python)\" = \"$PWD/q/env/bin/python\" && test \"$(cat lib/.pdm-python)\" = \"$PWD/lib/.venv/bin/python\""
+  },
+  {
+   "name": "an environment whose path has an apostrophe, copied by hand",
+   "make": "mkdir -p \"it's/.venv/bin\" && cd \"it's\" && : > .venv/pyvenv.cfg && ln -s @PYTHON@ .venv/bin/python && printf '%s\\n' \"VIRTUAL_ENV='@R@/it'\\\"'\\\"'s/.venv'\" > .venv/bin/activate && printf '#!%s\\nprint(1)\\n' \"$PWD/.venv/bin/python\" > .venv/bin/a && printf '%s\\n' '#!/bin/sh' \"'''exec' '@R@/it'\\\"'\\\"'s/.venv/bin/python' \\\"\\$0\\\" \\\"\\$@\\\"\" \"' '''\" > .venv/bin/b && printf %s \"$PWD/.venv/bin/python\" > .pdm-python && cp -r \"$PWD\" ../second",
+   "fixture": "second",
+   "persons": [
+    "second"
+   ],
+   "work": "! grep -r \"@R@/it\" .venv/bin/a .venv/bin/b .pdm-python && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\""
   }
  ]
 }

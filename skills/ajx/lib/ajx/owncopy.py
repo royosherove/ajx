@@ -331,7 +331,7 @@ class _OwnCopy:
                 continue
             texts[path] = text
             if name == "activate":
-                roots |= {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+                roots |= {value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
