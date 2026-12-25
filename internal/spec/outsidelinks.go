@@ -266,13 +266,13 @@ func fullLinksInGit(top string) (out []gitLink) {
 	return out
 }
 
-// askGit is what a git command that only reads prints in the repository at top. It fetches nothing for a partial clone.
+// askGit is what a git command prints in the repository at top. In the person's it only reads. It fetches nothing for a partial clone.
 func askGit(top string, until time.Time, input string, args ...string) string {
 	ctx, cancel := context.WithDeadline(context.Background(), until)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir, cmd.WaitDelay, cmd.Stdin = top, time.Second, strings.NewReader(input)
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), gitHook.MatchString), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "GIT_CEILING_DIRECTORIES="+filepath.Dir(top))
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), gitHook.MatchString), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=none", "GIT_CEILING_DIRECTORIES="+filepath.Dir(top))
 	out, _ := cmd.Output()
 	return string(out)
 }

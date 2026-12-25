@@ -1,6 +1,7 @@
 package util
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,11 +9,14 @@ import (
 )
 
 func TestClosedModeFollowsTheFolderAround(t *testing.T) {
-	top := t.TempDir()
-	for _, folder := range []string{filepath.Dir(top), top} {
-		if err := os.Chmod(folder, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	top, err := os.MkdirTemp("/var/tmp", "ajx-test-") // every user can get there; TMPDIR on a Mac is closed
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(top) })
+	// On a Mac it has the group of the folder above, and then nothing in it can be setgid.
+	if err := errors.Join(os.Chown(top, -1, os.Getegid()), os.Chmod(top, 0o755)); err != nil {
+		t.Fatal(err)
 	}
 	for _, c := range []struct {
 		root  fs.FileMode
@@ -22,7 +26,7 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		{0o755, false, 0o700},
 		{0o777 | fs.ModeSticky, false, 0o700},
 		{0o755, true, 0o711},
-		{0o750, false, 0o700},
+		{0o700, false, 0o755}, // the way to it is closed already
 		{0o775 | fs.ModeSetgid, false, 0o750},
 		{0o777 | fs.ModeSetgid, false, 0o700},
 	} {

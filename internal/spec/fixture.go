@@ -126,7 +126,9 @@ func fixtureProblem(sp M, copying bool) string {
 
 // fixtureRule is the one rule for what a copy of the resolved fixture leaves
 // out: ajx's own folders when they are inside the fixture or a link in it
-// leads to them or into them, Python's caches, and dst, the copy's own target.
+// leads to them or into them, Python's caches, Nx's record of the daemon that
+// runs for the person (nx in the copy would ask that one, and `nx reset` end
+// it), and dst, the copy's own target.
 // leftOut takes the resolved path of a folder or of a link's target; leaveOut
 // takes a folder or link as the copy meets it.
 func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string) bool) {
@@ -164,7 +166,8 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 			}
 		}
 		name := filepath.Base(real)
-		return name == consoleState || name == demoWorkspaces || name == pythonCache || outputOfTrialIn(real, fixture)
+		return name == consoleState || name == demoWorkspaces || name == pythonCache ||
+			name == "d" && isFile(filepath.Join(real, "server-process.json")) || outputOfTrialIn(real, fixture)
 	}
 	return leftOut, func(path string) bool {
 		real, err := filepath.EvalSymlinks(path)
@@ -176,6 +179,19 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 		}
 		return leftOut(real)
 	}
+}
+
+// GitLock: path, a file of the starting files, is the lock of a git command that is at
+// work there. In a copy it would stop the worker's git for ever.
+func GitLock(path string) bool {
+	for dir := path; strings.HasSuffix(path, ".lock") && dir != filepath.Dir(dir); {
+		if dir = filepath.Dir(dir); filepath.Base(dir) == ".git" {
+			return isFile(filepath.Join(dir, "HEAD"))
+		} else if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			break // a file of a work tree, also of one that a tool keeps in .git
+		}
+	}
+	return false
 }
 
 // FixtureLeavesOut is the test the copy uses to leave a folder or link out,

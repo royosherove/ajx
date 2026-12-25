@@ -41,6 +41,9 @@ func Admits(folder string) (others, more bool) {
 // ClosedMode is the mode of the folder above a workspace in root. otherUser: the
 // trial runs something as another user, who must get through.
 func ClosedMode(root string, otherUser bool) fs.FileMode {
+	if _, more := Admits(root); !more {
+		return 0o755 // who gets as far as root is meant to
+	}
 	if otherUser {
 		return 0o711 // its random names cannot be listed
 	}
@@ -48,6 +51,16 @@ func ClosedMode(root string, otherUser bool) fs.FileMode {
 		return 0o750 // a folder that a group shares: what is made in it belongs to the group
 	}
 	return 0o700
+}
+
+// CallersFolder: a real folder of the caller is there, no link to one.
+func CallersFolder(path string) bool {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	own, ok := st.Sys().(*syscall.Stat_t)
+	return st.IsDir() && ok && int(own.Uid) == os.Geteuid()
 }
 
 // MakeClosed makes path with that mode, whatever the umask. One that is there
@@ -61,7 +74,7 @@ func MakeClosed(path string, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if own, ok := st.Sys().(*syscall.Stat_t); !st.IsDir() || !ok || int(own.Uid) != os.Geteuid() {
+	if !CallersFolder(path) {
 		return fmt.Errorf("%s is there already and is not a folder of yours", path)
 	}
 	return os.Chmod(path, mode|st.Mode()&fs.ModeSetgid)

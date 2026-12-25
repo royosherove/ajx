@@ -22,6 +22,8 @@ def cleanup_owed(run_dir, state):
     finished = teardown in ("done", "interrupted") or inputfiles._dict(state.get("teardown")).get("status") == "ok"
     if commands and not finished and "teardown" in due and (teardown or status.get("prepare") == "done" or state.get("setup_started")):
         owed.append("no finished teardown is on record")
+    if not finished or not state.get("teardown"):   # a container (Run._note_stray), else the ended cleanup names it
+        owed += [f"{stray['name']} may still run" for stray in state.get("still_running") or () if not stray["pid"]]
     if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
     if box := left_worker.container_left(run_dir):
@@ -117,6 +119,9 @@ def why_not_started(spec, cell, rep, changed=False):
     idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
+    if why == runner.PREFLIGHT_OPEN and not changed and not first_place.in_project(run):
+        way = f"`ajx run <trial> --runs {run.run_id}` finishes its cleanup; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made, then type {first_place.by_hand_way(run)}"
+        return f"{run.run_id}: its worker does not start yet: {why}. {way}"
     if not changed and not idle and not run.cleaned_up():
         if first_place.in_project(run) and first_place.cleans_with_command(run):
             way = (f"Its cleanup is yours, for its folder lies inside {first_place.in_project(run)}: remove what the task made, then type "

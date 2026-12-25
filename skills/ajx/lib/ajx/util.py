@@ -24,7 +24,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import auth_lines, known_values, worker_owner
+from . import auth_lines, cut_docker, known_values, worker_owner
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 # Only these parts of the skill define its behavior; examples, tests and generated reports do not.
@@ -410,7 +410,7 @@ def stop_waits():
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
-                  reap_after_exit=True, record=None, container=None):
+                  reap_after_exit=True, record=None, container=None, stray=None):
     """Run a process in its own process group, stamping each stdout line with its arrival time.
 
     Writes {"at": ts, "line": raw} records to out_path. Kills the whole group on timeout, and
@@ -432,14 +432,14 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     With `record` (every agent) the process runs under an owner that keeps all its descendants
     together, also those in a session of their own (worker_owner.py); `record` is the owner's launch
     record. At the time limit and on a stop the owner ends all of them. `pid` is then the owner. `container`: where the
-    agent itself runs, when the process is only its docker client.
+    agent itself runs, when the process is only its docker client. `stray`: see end_session.
     """
     result = None
     try:
         with noted_stops() as raise_noted:
             check = raise_noted if threading.current_thread() is threading.main_thread() else check_stop
             if record:
-                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check)
+                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check, stray)
             else:
                 result = _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check)
     except BaseException as stopped:
@@ -452,6 +452,11 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     return result
 
 
+def _tell_cut(worker, stray):
+    for one in cut_docker.named(cut_docker.below(worker.pid)) if stray else ():
+        stray(one)
+
+
 def _stop_owned(record, stopped):
     try:
         worker_owner.stop_recorded(record)
@@ -459,17 +464,17 @@ def _stop_owned(record, stopped):
         stopped.add_note(str(exc))
 
 
-def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check):
+def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check, stray):
     cap = _capture(out_path, err_path, stdin_data, owned=True)
     try:
-        return _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check)
+        return _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check, stray)
     except BaseException as stopped:  # what the recording lacks is told also then
         if len(cap.outputs) == 2:
             stopped.output_lost = _output_lost(cap).get("output_lost")
         raise
 
 
-def _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check):
+def _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check, stray):
     started = now()
     with cap:
         try:
@@ -490,9 +495,11 @@ def _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check)
                     time.sleep(0.02)
             except BaseException as stopped:
                 worker.hand.close()
+                _tell_cut(worker, stray)
                 _stop_owned(record, stopped)
                 raise
             if timed_out:
+                _tell_cut(worker, stray)
                 worker.stop(worker_owner.LIMIT_ASK_SECONDS)
         finally:
             cap.recorded(grace)
@@ -889,9 +896,10 @@ class Leftover:
         return not self.alive()
 
     def kill(self):
-        left = end_session(self.pid) if self.alive() else []
+        cut = []
+        left = end_session(self.pid, cut.append) if self.alive() else []
         self.over.set()
-        return left
+        return left + cut
 
     def stop(self):
         """TERM, and KILL for what is left after two seconds. Returns what it could not end."""
@@ -1051,16 +1059,17 @@ def _ask_session(session):
         member.release()
 
 
-def end_session(session):
+def end_session(session, stray=None):
     """End at once every process of the command that led `session`: a child of ajx whose pid that is. Returns
     those it could not end, as {"pid", "id", "name"}. A stop that comes meanwhile is raised afterwards: it must
-    not leave them frozen."""
+    not leave them frozen. `stray` is told of a container that may outlive a docker client in there."""
     with noted_stops():
-        return _end_session(session)
+        return _end_session(session, stray)
 
 
-def _end_session(session):
+def _end_session(session, stray):
     members, refused = _session_members(session, True)
+    cut = cut_docker.named([*members, *refused]) if stray else []
     for member in members.values():
         try:
             member.send(signal.SIGKILL)
@@ -1080,7 +1089,9 @@ def _end_session(session):
             time.sleep(0.005)
     left = [{"pid": pid, "id": str((worker_owner._relative(pid) or ("",))[0]), "name": worker_owner._name(pid)}
             for pid in refused]
-    return [stray for stray in left if stray_runs(stray)]
+    for one in cut:
+        stray(one)
+    return [one for one in left if stray_runs(one)]
 
 
 def stray_runs(stray):
@@ -1813,7 +1824,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw, str
                 timed_out = left_of() <= 0
         cut_off = held and readers[0].is_alive()
         if timed_out:
-            strays = end_session(proc.pid)
+            strays = end_session(proc.pid, stray)
             _drained(readers, time.monotonic() + 5, lambda: None)
         elif code in (-signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP):
             # A stop sent to ajx's group can hit the command before it has its own session. That is the
@@ -1824,7 +1835,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw, str
         stays = not timed_out and (held or left is not None) and rest.alive()
     except BaseException:
         if proc.returncode is None or rest.alive():
-            strays = end_session(proc.pid)
+            strays = end_session(proc.pid, stray)
         raise
     finally:
         if proc.returncode is None:  # stopped above: collect it

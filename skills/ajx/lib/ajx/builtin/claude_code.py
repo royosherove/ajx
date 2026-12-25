@@ -12,6 +12,7 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
                                    launch_context, launch_env)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
+from .own_address import key_stays
 
 MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json") if sys.platform == "darwin"
                     else Path("/etc/claude-code/managed-settings.json"))
@@ -196,6 +197,7 @@ class ClaudeCode(Harness):
         return shutil.which("zsh") or shutil.which("bash") or "/bin/sh"
 
     def _common(self, ctx):
+        key_stays(ctx, self)
         cell, args = ctx["cell"], []
         if cell.get("model"):
             args += ["--model", cell["model"]]

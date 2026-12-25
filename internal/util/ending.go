@@ -3,6 +3,7 @@ package util
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ var ending = struct {
 	on      bool
 	groups  map[*Leftover]bool
 	records map[string]bool // launch records of workers, the ended ones too
+	cut     string          // the first container that may outlive what this process ended: where to look is the same for all
 }{groups: map[*Leftover]bool{}, records: map[string]bool{}}
 
 // StartGroup starts cmd, which leads a process group of its own, and notes the
@@ -80,6 +82,9 @@ func EndNow() (wait func(limit time.Duration) []string) {
 		l.killSession()
 	}
 	for path, answer := range left {
+		if rec, err := readLaunch(path); err == nil && rec.PID > 1 && !rec.Stopped {
+			noteCut(cutDocker(below(rec.PID)))
+		}
 		go func() { answer <- workerLeft(path, StopRecordedProcess(path)) }()
 	}
 	return func(limit time.Duration) (said []string) {
@@ -94,6 +99,11 @@ func EndNow() (wait func(limit time.Duration) []string) {
 				said = append(said, "a command may still run: end it with `kill -9 "+strings.Join(left, " ")+"`")
 			}
 		}
+		ending.mu.Lock()
+		if ending.cut != "" {
+			said = append(said, ending.cut+" may still run")
+		}
+		ending.mu.Unlock()
 		for path, answer := range left {
 			var text string
 			select {
@@ -107,6 +117,20 @@ func EndNow() (wait func(limit time.Duration) []string) {
 		}
 		return said
 	}
+}
+
+func noteCut(cut []Stray) {
+	ending.mu.Lock()
+	defer ending.mu.Unlock()
+	if len(cut) > 0 && ending.cut == "" {
+		ending.cut = cut[0].Name
+	}
+}
+
+func (l *Leftover) cutByEndNow() []Stray {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cut
 }
 
 // killSession sends KILL to what still runs of the command (session.go says how
@@ -127,6 +151,10 @@ func (l *Leftover) killSession() (left []string) {
 		return nil
 	}
 	members, refused := sessionMembers(l.pid, true)
+	if len(l.cut) == 0 {
+		l.cut = cutDocker(append(slices.Collect(maps.Keys(members)), refused...))
+		noteCut(l.cut)
+	}
 	for pid, m := range members {
 		_ = m.send(syscall.SIGKILL)
 		m.release()

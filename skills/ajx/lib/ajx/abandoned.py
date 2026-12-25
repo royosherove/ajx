@@ -41,7 +41,7 @@ def look(run_dir, state):
         return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "call": call, "box": box, "copied": copied}
     worker, left = _worker(run_dir, state, stage) if status("execute") else ("not_started", [])
     return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup, "call": call, "box": box,
-            "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
+            "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started")) and not state.get("preflight_made")}
 
 
 def _worker(run_dir, state, stage):

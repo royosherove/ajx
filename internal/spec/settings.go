@@ -38,6 +38,76 @@ func MissingKeys(sp, cell M, stages []string) []string {
 	return openaiProblems(sp, cell, stages, func(auth *builtin.OpenAIAPI) string { return auth.MissingKey(nil, auth.Unset()) })
 }
 
+// keyProblem is why the key of the worker would go to an address that is not its
+// own, and a settings file that ajx cannot read.
+func keyProblem(sp, cell M) (why, unread string) {
+	h, err := HarnessFor(sp, util.S(cell["harness"]))
+	if err != nil {
+		return "", ""
+	}
+	auth, err := AuthFor(sp, cell, "")
+	if err != nil { // whoever needs it says the error
+		return "", ""
+	}
+	env, drop := WorkerEnv(sp, cell, auth), auth.Unset()
+	if !SharesHome(sp, cell) { // the caller's own does not get there
+		drop = builtin.NoCallersKey
+	}
+	if _, codex := h.(*builtin.Codex); codex {
+		if why := builtin.KeyWithoutProvider(cell, auth, env, drop); why != "" {
+			return why, ""
+		}
+	}
+	return builtin.KeyElsewhere(cell, h, auth, env, drop)
+}
+
+// ReporterKeyProblem is why no report call may start with this trial; "" for
+// none, and for stages without one. A run whose worker is done asks it too.
+func ReporterKeyProblem(sp M, stages []string) (why, unread string) {
+	if len(stages) > 0 && !util.Contains(stages, "extract") {
+		return "", ""
+	}
+	reporter := util.Copy(util.MapOr(sp["reporter"]))
+	reporter["id"], reporter["config"] = "reporter", "clean" // reporter.reporterCtx
+	h, err := HarnessFor(sp, util.S(reporter["harness"]))
+	if err != nil {
+		return "", ""
+	}
+	auth, err := AuthFor(sp, reporter, "")
+	if err != nil {
+		return "", ""
+	}
+	why, unread = builtin.KeyElsewhere(reporter, h, auth, plugin.AuthEnv(auth), auth.Unset())
+	if _, claude := h.(*builtin.ClaudeCode); claude && why == "" {
+		why = workersKeyElsewhere(sp, reporter, auth)
+	}
+	if why != "" {
+		why = "reporter: " + why
+	}
+	return why, unread
+}
+
+// workersKeyElsewhere asks builtin.WorkersKeyElsewhere for each Claude Code cell.
+func workersKeyElsewhere(sp, reporter M, auth plugin.Auth) string {
+	for _, c := range util.Maps(sp["cells"]) {
+		if h, err := HarnessFor(sp, util.S(c["harness"])); err == nil {
+			if _, claude := h.(*builtin.ClaudeCode); claude {
+				if of, err := AuthFor(sp, c, ""); err == nil {
+					drop := of.Unset()
+					if !SharesHome(sp, c) { // shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
+						drop = builtin.NoCallersKey
+					}
+					if why := builtin.WorkersKeyElsewhere(reporter, auth, plugin.AuthEnv(auth), auth.Unset(), WorkerEnv(sp, c, of), drop,
+						SharesHome(sp, c) && (c["config"] == "user" || !of.Base().IsolatesConfig)); why != "" {
+						return why
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // SettingProblems names what a cell asks for and ajx would drop, so the worker
 // would run somewhere else, or with other limits, than the trial file says. A
 // trial with one loads (its recorded results stay readable), but `ajx
@@ -61,19 +131,8 @@ func SettingProblems(sp, cell M) []string {
 	}
 	out = append(out, util.Strings(sp["_misspelt_tables"])...)
 	out = append(out, openaiProblems(sp, cell, nil, (*builtin.OpenAIAPI).Refusal)...)
-	if h, err := HarnessFor(sp, util.S(cell["harness"])); err == nil {
-		if _, codex := h.(*builtin.Codex); codex {
-			if auth, err := AuthFor(sp, cell, ""); err == nil {
-				drop := auth.Unset()
-				rn, _ := RunnerFor(sp, cell)
-				if _, docker := rn.(*builtin.DockerRunner); docker || EnvironmentFor(sp, cell) != nil { // the caller's own does not get there
-					drop = []string{"CODEX_API_KEY"}
-				}
-				if why := builtin.KeyWithoutProvider(cell, auth, WorkerEnv(sp, cell, auth), drop); why != "" {
-					out = append(out, why)
-				}
-			}
-		}
+	if why, _ := keyProblem(sp, cell); why != "" {
+		out = append(out, why)
 	}
 	sort.Strings(out)
 	if EnvironmentFor(sp, cell) != nil {

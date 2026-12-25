@@ -177,6 +177,24 @@ func canReport(name string) (bool, bool) {
 	return true, h.Base().CanReport
 }
 
+// checksProblem says what is wrong with the --check and --check-name flags.
+func checksProblem(checks, names []string) error {
+	for _, c := range checks {
+		if _, err := ParseCheck(c); err != nil {
+			return spec.Errorf("%s", err.Error())
+		}
+	}
+	if len(names) > 0 && len(names) != len(checks) {
+		return spec.Errorf("provide one --check-name for every --check, in the same order, or omit all check names")
+	}
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" {
+			return spec.Errorf("--check-name must not be empty")
+		}
+	}
+	return nil
+}
+
 // Resolve checks the options and fills derived values (reporter, id).
 // Errors are spec.Error so the CLI exits 2, like the Python CLI.
 func Resolve(o *Options) error {
@@ -196,18 +214,8 @@ func Resolve(o *Options) error {
 	if ok, cr := canReport(o.Reporter); !ok || !cr {
 		return spec.Errorf("%s has no restricted reporter adapter", pyRepr(o.Reporter))
 	}
-	for _, c := range o.Checks {
-		if _, err := ParseCheck(c); err != nil {
-			return spec.Errorf("%s", err.Error())
-		}
-	}
-	if len(o.CheckNames) > 0 && len(o.CheckNames) != len(o.Checks) {
-		return spec.Errorf("provide one --check-name for every --check, in the same order, or omit all check names")
-	}
-	for _, name := range o.CheckNames {
-		if strings.TrimSpace(name) == "" {
-			return spec.Errorf("--check-name must not be empty")
-		}
+	if err := checksProblem(o.Checks, o.CheckNames); err != nil {
+		return err
 	}
 	if o.TaskVerbatim && strings.TrimSpace(o.Task) == "" {
 		return spec.Errorf("--task must not be empty")

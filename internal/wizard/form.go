@@ -1,24 +1,37 @@
 package wizard
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // ErrAborted is returned when the user leaves the form (Esc / Ctrl-C).
 var ErrAborted = errors.New("init cancelled; nothing was written")
+
+// ErrStopped is returned when a form ends with no answer of a person: a stop
+// signal, a hang-up or the end of the input.
+var ErrStopped = errors.New("stopped at a question that nobody answered; nothing more was done")
 
 // Next steps offered after writing.
 const (
@@ -34,6 +47,11 @@ type IO struct {
 	Accessible bool
 }
 
+// lineBased: huh asks line by line in a dumb terminal too.
+func (x IO) lineBased() bool {
+	return x.Accessible || os.Getenv("ACCESSIBLE") != "" || os.Getenv("TERM") == "dumb"
+}
+
 // apply sets the theme and IO. huh v2 (Bubble Tea v2) asks the terminal for
 // its background only while a form runs and never blocks on the answer; the
 // v1 libraries queried it in a package init on every start of the binary,
@@ -47,7 +65,7 @@ func (x IO) apply(f *huh.Form) *huh.Form {
 	keys.Text.Submit.SetKeys("tab")
 	keys.Text.Submit.SetHelp("tab", "continue")
 	f = f.WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithKeyMap(keys)
-	if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+	if x.lineBased() {
 		f = f.WithAccessible(true)
 	}
 	if x.In != nil {
@@ -57,6 +75,89 @@ func (x IO) apply(f *huh.Form) *huh.Form {
 		f = f.WithOutput(x.Out)
 	}
 	return f
+}
+
+// answers says when the input ends and hands on nothing after that: the
+// line-based form would take the end for Enter.
+type answers struct {
+	io.Reader
+	ended chan struct{}
+}
+
+func (a answers) Read(p []byte) (int, error) {
+	n, err := a.Reader.Read(p)
+	if n == 0 && err != nil {
+		close(a.ended)
+		select {} // run returns without the form
+	}
+	return n, nil
+}
+
+// run shows a form until a person answered it. Every form of ajx ends here:
+// huh itself reports a SIGTERM or the end of the input as an answer, the preset one.
+func (x IO) run(f *huh.Form) error {
+	ended := make(chan struct{})
+	lineBased := x.lineBased()
+	if lineBased {
+		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended}
+	}
+	stops := make(chan os.Signal, 1)
+	if !lineBased { // there a signal ends ajx by itself: no terminal to put back
+		signal.Notify(stops, util.StopSignals...)
+		defer signal.Stop(stops)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Ctrl-E opens an editor, and the form reads no message until it ends. A
+	// Ctrl-C typed there is for what runs in it, but reaches ajx too.
+	var editor atomic.Bool
+	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler(), tea.WithFilter(func(_ tea.Model, m tea.Msg) tea.Msg {
+		editor.Store(fmt.Sprintf("%T", m) == "tea.execMsg")
+		return m
+	})))
+	done := make(chan error, 1)
+	go func() { done <- f.RunWithContext(ctx) }()
+	var err error
+wait:
+	select {
+	case err = <-done:
+	case <-ended:
+		fmt.Fprintln(cmp.Or[io.Writer](x.Out, os.Stdout)) // after the question's line
+		return ErrStopped
+	case sig := <-stops:
+		if sig == syscall.SIGINT && editor.Load() {
+			goto wait
+		}
+		util.NoteStop(sig)
+		cancel()
+		select { // the form puts the terminal back
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		return ErrStopped
+	}
+	signal.Stop(stops) // from here on a signal ends ajx; one before it is in stops
+	select {
+	case sig := <-stops: // it came with the answer
+		util.NoteStop(sig)
+		return ErrStopped
+	default:
+	}
+	switch {
+	case errors.Is(err, huh.ErrUserAborted):
+		return ErrAborted
+	case err == nil && !lineBased && f.State != huh.StateCompleted, errors.Is(err, io.EOF), errors.Is(err, syscall.EIO):
+		return ErrStopped
+	}
+	return err
+}
+
+// noteText keeps _ * ` and \ in a note: the full-screen form reads them as styles.
+func (x IO) noteText(s string) string {
+	if x.lineBased() {
+		return s
+	}
+	return strings.NewReplacer(`\`, `\\`, "_", `\_`, "*", `\*`, "`", "\\`").Replace(s)
 }
 
 func intValidator(label string, allowEmpty bool) func(string) error {
@@ -174,18 +275,32 @@ func Ask(o *Options, x IO) error {
 		missing = missing || !h.Installed
 	}
 	workerTitle, workerHelp := "Worker agent", agentHelp(missing)
-	if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+	if x.lineBased() {
 		// The line-based form prints titles only: say it all there.
 		workerTitle += ". " + strings.ReplaceAll(workerHelp, "\n", " ")
 	}
 	materials := strings.Join(o.Materials, "\n")
-	checkKind, checkValue := "shell", ""
+	checkKind, checkValue, checkHelp := "shell", "", "After the agent stops, AJX looks once to see whether the task worked."
+	checkTitle, otherChecks := "How does AJX check success?", []string(nil)
+	flagChecks := o.Checks
+	if len(flagChecks) == 0 {
+		flagChecks = []string{"true"} // stands for the one that is asked
+	}
+	if err := checksProblem(flagChecks, o.CheckNames); err != nil {
+		return err // before the questions, not after them
+	}
 	if len(o.Checks) > 0 {
 		c, _ := ParseCheck(o.Checks[0])
 		checkValue = c.Value
 		checkKind = map[string]string{"file_exists": "file", "http": "http"}[c.Type]
 		if checkKind == "" {
 			checkKind = "shell"
+		}
+		if otherChecks = o.Checks[1:]; len(otherChecks) > 0 {
+			checkHelp = fmt.Sprintf("This is about the first of your %d checks. The others stay as they are.", len(o.Checks))
+			if x.lineBased() {
+				checkTitle += " " + checkHelp // the line-based form prints titles only
+			}
 		}
 	}
 	timeout, reps := "", ""
@@ -208,11 +323,7 @@ func Ask(o *Options, x IO) error {
 		}
 	}
 	run := func(fields ...huh.Field) error {
-		err := x.apply(huh.NewForm(huh.NewGroup(fields...))).Run()
-		if errors.Is(err, huh.ErrUserAborted) {
-			return ErrAborted
-		}
-		return err
+		return x.run(huh.NewForm(huh.NewGroup(fields...)))
 	}
 	if err := run(
 		huh.NewNote().Title("New AJX trial").
@@ -239,7 +350,7 @@ func Ask(o *Options, x IO) error {
 	var taskField huh.Field
 	if o.TaskFile != "" {
 		taskField = huh.NewNote().Title("Task file").
-			Description(o.TaskFile + "\nThe worker gets this text exactly as it is.")
+			Description(x.noteText(o.TaskFile) + "\nThe worker gets this text exactly as it is.")
 	} else {
 		taskField = huh.NewText().Title("What should the user accomplish?").
 			Description("Write it as the customer would ask. Do not mention evaluation, AJX or expected problems.\nEnter: new line · Tab: continue").
@@ -281,8 +392,7 @@ func Ask(o *Options, x IO) error {
 		return err
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("How does AJX check success?").
-			Description("After the agent stops, AJX looks once to see whether the task worked.").Options(
+		huh.NewSelect[string]().Title(checkTitle).Description(checkHelp).Options(
 			huh.NewOption("A command succeeds (for example: test -s out.csv)", "shell"),
 			huh.NewOption("A file exists (for example: out.csv)", "file"),
 			huh.NewOption("A web address answers OK (for example: http://localhost:3000/health)", "http"),
@@ -293,18 +403,28 @@ func Ask(o *Options, x IO) error {
 	}
 	if checkKind != "none" {
 		title, description, _ := checkPrompt(checkKind)
-		if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+		if x.lineBased() {
 			// The line-based form prints titles only: say it all there.
 			title += ". " + strings.ReplaceAll(description, "\n", " ")
 		}
-		if err := run(huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(func(s string) error {
+		valid := func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return errors.New("enter the check (or Esc and start again to choose no check)")
 			}
 			_, err := ParseCheck(checkPrefix(checkKind) + s)
 			return err
-		})); err != nil {
+		}
+		var field huh.Field = huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(valid)
+		if strings.Contains(checkValue, "\n") { // a one-line field would join the lines into another command
+			field = huh.NewText().Title(title).Description(description + "\nEnter: new line · Tab: continue").Lines(4).Value(&checkValue).Validate(valid)
+		}
+		given := checkValue
+		if err := run(field); err != nil {
 			return err
+		}
+		// The fields turn a tab into spaces: a check that nobody edited stays as it was.
+		if strings.ContainsAny(given, "\t\r") && slices.Equal(strings.Fields(given), strings.Fields(checkValue)) {
+			checkValue = given
 		}
 	}
 	limits := []huh.Field{
@@ -321,7 +441,7 @@ func Ask(o *Options, x IO) error {
 		// Asked only where it is enforced: a cap that does nothing would look like protection.
 		title := "Spend limit per worker run (USD)"
 		help := o.Harness + " stops a worker that reaches it. Reporting calls cost extra."
-		if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+		if x.lineBased() {
 			// The line-based form prints titles only: say it all there,
 			// and what Enter keeps (unless that is a flag value init refuses).
 			title += ". " + help
@@ -374,9 +494,11 @@ func Ask(o *Options, x IO) error {
 		}
 	}
 	o.Materials = lines(materials)
-	o.Checks = nil
-	if checkKind != "none" && strings.TrimSpace(checkValue) != "" {
-		o.Checks = []string{checkPrefix(checkKind) + strings.TrimSpace(checkValue)}
+	o.Checks = otherChecks
+	if checkKind != "none" {
+		o.Checks = append([]string{checkPrefix(checkKind) + strings.TrimSpace(checkValue)}, otherChecks...)
+	} else if len(o.CheckNames) > 0 {
+		o.CheckNames = o.CheckNames[1:]
 	}
 	o.Timeout, _ = strconv.Atoi(strings.TrimSpace(timeout))
 	o.Repetitions, _ = strconv.Atoi(strings.TrimSpace(reps))
@@ -416,10 +538,7 @@ func askModel(title, harness string, value *string, x IO) error {
 		_, err := modelcatalog.Resolve(harness, name)
 		return err
 	})
-	if err := x.apply(huh.NewForm(huh.NewGroup(field))).Run(); err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
-			return ErrAborted
-		}
+	if err := x.run(huh.NewForm(huh.NewGroup(field))); err != nil {
 		return err
 	}
 	if selected == custom {
@@ -432,10 +551,7 @@ func askModel(title, harness string, value *string, x IO) error {
 				_, err := modelcatalog.Resolve(harness, name)
 				return err
 			})
-		if err := x.apply(huh.NewForm(huh.NewGroup(field))).Run(); err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
-				return ErrAborted
-			}
+		if err := x.run(huh.NewForm(huh.NewGroup(field))); err != nil {
 			return err
 		}
 		selected = *value
@@ -498,11 +614,11 @@ func Confirm(o Options, x IO) (bool, error) {
 		title, yes = "Replace "+strings.Join(there, " and ")+" in "+o.Dir+"? What is there now is lost.", "Replace"
 	}
 	form := huh.NewForm(huh.NewGroup(
-		huh.NewNote().Title("Review").Description(Summary(o, false)),
+		huh.NewNote().Title("Review").Description(x.noteText(Summary(o, false))),
 		huh.NewConfirm().Title(title).Affirmative(yes).Negative("Cancel").Value(&ok),
 	))
-	if err := x.apply(form).Run(); err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+	if err := x.run(form); err != nil {
+		if errors.Is(err, ErrAborted) {
 			return false, nil
 		}
 		return false, err
@@ -520,8 +636,8 @@ func NextStep(x IO) (string, error) {
 			huh.NewOption("Exit", NextExit),
 		).Value(&choice),
 	))
-	if err := x.apply(form).Run(); err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+	if err := x.run(form); err != nil {
+		if errors.Is(err, ErrAborted) {
 			return NextExit, nil
 		}
 		return "", err
@@ -544,13 +660,17 @@ func Summary(o Options, color bool) string {
 	checks := "none yet: add a [[verify]] check before running"
 	if len(o.Checks) > 0 {
 		var parts []string
-		for _, raw := range o.Checks {
+		for i, raw := range o.Checks {
 			c, err := ParseCheck(raw)
 			if err == nil {
-				parts = append(parts, c.Type+": "+c.Value)
+				part := c.Type + ": " + c.Value
+				if i < len(o.CheckNames) {
+					part += " (" + o.CheckNames[i] + ")"
+				}
+				parts = append(parts, part)
 			}
 		}
-		checks = strings.Join(parts, "; ")
+		checks = strings.Join(parts, "\n"+strings.Repeat(" ", 13))
 	}
 	where := "local (fresh directory; not a sandbox)"
 	if o.Environment == "container" {
