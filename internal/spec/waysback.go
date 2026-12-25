@@ -628,6 +628,10 @@ func (b *waysBack) names(path, rel, own string) {
 	if !source && (!b.texts || pastFiles.MatchString(rel)) || slices.Contains(b.told, rel) || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.File == rel }) {
 		return
 	}
+	if pid := serverOf(path); pid > 0 { // OwnCopy leaves it out
+		b.database(path, rel, pid)
+		return
+	}
 	text := smallText(path)
 	if strings.HasSuffix(rel, ".ninja") {
 		text = strings.ReplaceAll(text, "$ ", " ") // as ninja writes a space in a name
@@ -658,6 +662,20 @@ func (b *waysBack) names(path, rel, own string) {
 			return
 		}
 	}
+}
+
+// database: a copy of the files that a database writes to is no good one.
+func (b *waysBack) database(path, rel string, pid int) {
+	if name := filepath.Base(path); name != "postmaster.pid" && name != "mongod.lock" && !isFile(filepath.Join(filepath.Dir(path), "ibdata1")) || settledIn(b.setup, rel) {
+		return
+	}
+	dir := filepath.ToSlash(filepath.Dir(rel))
+	folder := dir
+	if strings.HasPrefix(dir, "-") { // no option
+		folder = "./" + dir
+	}
+	b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: a database works in %s right now (process %d). A copy that is made while it writes can be broken: then it does not start in the workspace, and right work reads as failed. "+
+		"Stop it before you start ajx, or make a new one with [[setup]] (rm -rf %s first). The copy starts without %s, so a stop there does not end yours", dir, pid, util.ShellQuote(folder), rel)})
 }
 
 // toolMade: a build tool wrote it, which is looked at for itself.

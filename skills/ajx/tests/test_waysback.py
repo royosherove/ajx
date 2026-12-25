@@ -30,7 +30,7 @@ class WaysBackTests(unittest.TestCase):
     def fill(self, text):
         for name, folder in (("@P@", "proj"), ("@OLD@", "old"), ("@FAR@", "far"), ("@ROOT@", "")):
             text = text.replace(name, str(self.root / folder))
-        return text
+        return text.replace("@PID@", str(os.getpid()))
 
     def write(self, name, text):
         path = Path(os.path.normpath(self.root / name))

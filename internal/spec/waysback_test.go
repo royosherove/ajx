@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
-			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root).Replace
+			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root, "@PID@", strconv.Itoa(os.Getpid())).Replace
 			write := func(path, text string) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)

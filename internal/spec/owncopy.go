@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -131,6 +133,10 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.pdmPython(src, dst, to); err != nil {
 				return err
 			}
+		} else if c.rest && !linked && !e.IsDir() && (serverOf(to) > 0 && !inGit(src, e.Name()) || strings.HasSuffix(to, "/project/target/active.json")) {
+			if err := os.Remove(to); err != nil { // sbt's client goes to the server that the last one names
+				return err
+			}
 		}
 	}
 	return nil
@@ -250,6 +256,30 @@ func (c ownCopy) pdmPython(src, dst, path string) error {
 			return nil
 		}
 	}
+}
+
+// pidFile: a server that runs keeps its process id in such a file: a start in
+// the copy would say that it runs already, and a stop there would end the person's.
+var (
+	pidFile = regexp.MustCompile(`(?:(?:\A|\.)pid|\Amongod\.lock|\Apuma\.state)\z`)
+	pidLine = regexp.MustCompile(`(?m)^(?:pid: *)?([0-9]{1,9})[ \t\r]*$`)
+)
+
+// serverOf is the living process that the file names, 0 for none.
+func serverOf(path string) int {
+	if !pidFile.MatchString(filepath.Base(path)) {
+		return 0
+	}
+	if m := pidLine.FindStringSubmatch(smallText(path)); m != nil {
+		if pid, _ := strconv.Atoi(m[1]); pid > 1 && util.SameProcess(pid, "", "") {
+			return pid
+		}
+	}
+	return 0
+}
+
+func inGit(dir, name string) bool {
+	return askGit(dir, time.Now().Add(20*time.Second), "", "ls-files", "--", ":(literal)"+name) != ""
 }
 
 // sameVenv is the name in folder of the Python environment env, or of the copy

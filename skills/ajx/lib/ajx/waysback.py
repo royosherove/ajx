@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, same_venv, site_entries, site_files, site_links, small_text, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, same_venv, server_of, site_entries, site_files, site_links, small_text, venv_made_at
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -334,6 +334,9 @@ class _WaysBack:
         source = SOURCE_FILES.search(rel) and not self.links
         if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
             return
+        if pid := server_of(path):
+            self.database(path, rel, pid)
+            return   # owncopy leaves it out
         text = small_text(path)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
@@ -352,6 +355,15 @@ class _WaysBack:
                 elif self.texts and not self.tool_made(path, rel, text):
                     self.naming.append((rel, m[2].replace('"', "")))
                 return
+
+    def database(self, path, rel, pid):
+        """A copy of the files that a database writes to is no good one."""
+        from .real_things import _settled  # it imports this module
+        folder = os.path.dirname(rel) or "."
+        if (os.path.basename(path) in ("postmaster.pid", "mongod.lock") or os.path.exists(os.path.join(os.path.dirname(path), "ibdata1"))) and not _settled(self.setup, rel):
+            self.found.append(StartingFile(rel, (
+                f"starting files: a database works in {folder} right now (process {pid}). A copy that is made while it writes can be broken: then it does not start in the workspace, and right work reads as failed. "
+                f"Stop it before you start ajx, or make a new one with [[setup]] (rm -rf {_shell_path(folder)} first). The copy starts without {rel}, so a stop there does not end yours")))
 
     def tool_made(self, path, rel, text):
         """A build tool wrote it, which is looked at for itself."""

@@ -10,11 +10,13 @@ import os
 import re
 import shutil
 import stat
+import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
 from .spec import _inside
+from .util import same_process
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
 # A worktree's copy takes the rest, also what other tools keep there; git's own list is in its path.c.
@@ -87,6 +89,8 @@ class _OwnCopy:
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
                 if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
                     self.pdm_python(src, dst, entry.path)
+                if self.rest and not entry.is_dir() and not os.path.islink(entry.path) and (server_of(entry.path) and not _in_git(src, entry.name) or f"{dst}/{entry.name}".endswith("/project/target/active.json")):
+                    os.remove(entry.path)   # sbt's client goes to the server that the last one names
 
     def pdm_python(self, src, dst, path):
         """Points the Python that each pdm command works with at the workspace's environment: also when the file names
@@ -464,6 +468,22 @@ def venv_made_at(folder, rel):
     """made_at for a Python environment, which names its place in its activate script."""
     places = (value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
     return next(filter(None, (made_at(place, rel) for place in places)), "")
+
+
+# A server that runs keeps its process id in such a file: a start in the copy would say that it runs already, and a stop
+# there would end the person's.
+PID_FILE = re.compile(r"(?:(?:\A|\.)pid|\Amongod\.lock|\Apuma\.state)\Z")
+
+
+def server_of(path):
+    """The living process that the file names, 0 for none."""
+    m = re.search(r"^(?:pid: *)?([0-9]{1,9})[ \t\r]*$", small_text(path), re.M) if PID_FILE.search(os.path.basename(path)) else None
+    return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1]}) else 0
+
+
+def _in_git(folder, name):
+    from .outside_links import _ask_git  # it imports this module
+    return bool(_ask_git(folder, time.monotonic() + 20, "", "ls-files", "--", f":(literal){name}"))
 
 
 def same_venv(folder, env):

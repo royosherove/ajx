@@ -511,6 +511,15 @@
     "second"
    ],
    "work": "! grep -r \"@R@/it\" .venv/bin/a .venv/bin/b .pdm-python && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\""
+  },
+  {
+   "name": "process ids of servers that run",
+   "make": "git init -q proj && cd proj && mkdir -p tmp/pids data m project/target sub/project/target && printf 'tmp\\n' > .gitignore && echo $PPID > kept.pid && git add . && git commit -qm one && printf %s $PPID > tmp/pids/server.pid && printf -- '---\\npid: %s\\n' $PPID > tmp/pids/puma.state && printf '%s\\n@R@/proj/data\\n' $PPID > data/postmaster.pid && echo $PPID > m/mongod.lock && echo $PPID > pid && echo '{}' | tee project/target/active.json > sub/project/target/active.json && echo '{}' > active.json && echo $PPID > pid.txt && echo $PPID > a.pids && echo 999999999 > old.pid && echo none > notes.pid && echo 1 > one.pid && mkdir d.pid && ln -s ../old.pid tmp/link.pid",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "work": "for f in tmp/pids/server.pid tmp/pids/puma.state data/postmaster.pid m/mongod.lock pid project/target/active.json sub/project/target/active.json; do test ! -e $f || { echo $f; exit 1; }; done; for f in kept.pid active.json pid.txt a.pids old.pid notes.pid one.pid d.pid tmp/link.pid data; do test -e $f || { echo $f; exit 1; }; done"
   }
  ]
 }

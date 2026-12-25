@@ -125,7 +125,9 @@ each fresh workspace and follows links. It leaves out folders named
 inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
 named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
-its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the
+its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the file in which a server that
+runs keeps its process id (`tmp/pids/server.pid`, `postmaster.pid`; not one that git tracks) and sbt's
+`project/target/active.json`, so that a stop in a workspace never ends the user's server; the
 output folder of any other trial whose `trial.toml` is inside the fixture
 (known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
