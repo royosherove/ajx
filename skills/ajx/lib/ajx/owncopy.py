@@ -172,11 +172,14 @@ class _OwnCopy:
             # Not in this checkout: the hooks still run, from a copy that git does not list.
             _hooks_folder(place, own, rel, os.path.join(common, "info", "exclude"))
         if not _inside(os.path.realpath(origin), self.workspace):   # the person's own file: a setting that comes after it
-            origin = os.path.join(dst, "config.worktree")
-            if not os.path.isfile(origin):
-                origin = os.path.join(common, "config")
-            _rewrite(origin, (_read(origin) if os.path.isfile(origin) else "") + "\n[core]\n\thooksPath = x\n")
+            origin = os.path.join(common, "config")
+            Path(origin).touch()
+            _rewrite(origin, _read(origin) + "\n[core]\n\thooksPath = x\n")
+        with suppress(FileNotFoundError):
+            os.remove(origin + ".lock")   # of a git that was at work in the starting files
         ask_git(dst, time.monotonic() + 20, "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
+        if not _inside(os.path.realpath(hooks_path(dst)[0]), self.workspace):
+            raise OSError(f"its core.hooksPath still leads to {place}")
 
     def settle_git(self, src, dst, worktree, moved):
         """Makes the settings of dst, the copy of the repository src, describe the copy: its files are
@@ -501,8 +504,8 @@ def git_dir_of(top):
 
 
 def ask_git(top, until, given, *args):
-    """What a git command prints in the repository at top, and what kept it from its end: "" for nothing, "owner", "time" or
-    "unread". It fetches nothing for a partial clone."""
+    """What a git command prints in the repository at top, and what kept it from its end: "" for nothing, "none" for no
+    repository, "owner", "time" or "unread". It fetches nothing for a partial clone."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top), "LC_ALL": "C"}
     try:
@@ -513,7 +516,7 @@ def ask_git(top, until, given, *args):
     except OSError:
         return "", "unread"
     foreign = b"dubious ownership" in done.stderr or b"unsafe repository" in done.stderr
-    return os.fsdecode(done.stdout), "owner" if foreign else "unread" if done.returncode or b"error: " in done.stderr else ""   # diff-tree goes on without a tree that is not here
+    return os.fsdecode(done.stdout), "owner" if foreign else "none" if b"not a git repository" in done.stderr or b"invalid gitfile" in done.stderr else "unread" if done.returncode or b"error: " in done.stderr else ""   # diff-tree goes on without a tree that is not here
 
 
 def hooks_path(gitdir):

@@ -105,7 +105,8 @@ def warnings(spec):
         if why:
             unseen.setdefault(why, []).append(top)
         place = hooks_path(gitdir)[0]
-        if place and os.path.isdir(place) and _changeable(place) and place not in hooks and not hooks_in(place, gitdir, links.fixture)[0]:
+        if (place and os.path.isdir(place) and place not in hooks and not hooks_in(place, gitdir, links.fixture)[0]
+                and any(_changeable(os.path.join(place, name)) for name in ["", *_entries(place)])):
             hooks.append(place)
         for name, text, branch in in_git:
             if name in told or not _changeable(text):
@@ -116,30 +117,33 @@ def warnings(spec):
                 continue
             told.add(name)
             when = "In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it"
+            cure = "Make it a relative link and commit that, or take it out of git."
             if branch.startswith("refs/tags/"):
                 when = f"It is in the tag {branch.removeprefix('refs/tags/')}: after `git checkout` of that tag in the workspace"
+                cure = "`git tag -d` takes the tag away."
             elif branch == "refs/stash":
                 when = "It is in the stash: after `git stash pop` in the workspace"
+                cure = "`git stash drop` takes the stash away."
             elif branch:
                 when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
             elif not os.path.islink(path) or os.readlink(path) != text:
                 when = "Your folder does not have it now, but after `git reset --hard` or `git checkout .` in the workspace"
             tracked.append(f"starting files: git tracks the link {os.path.join(rel, name)} with a full path ({text}). {when} the link leads to your own files, "
-                           "and the worker can change them. Make it a relative link and commit that, or take it out of git.")
+                           f"and the worker can change them. {cure}")
     out = [text if i < _NAMED else f"starting files: {text} of these links" for kind in (shared, tracked) for i, text in enumerate(_first_of(kind))]
     for why, (words, way_out) in _UNSEEN.items():
         if why in unseen:
             out.append(f"starting files: ajx could not look for all links with a full path in the git repository {', '.join(_first_of(unseen[why]))}: {words}. "
                        f"When the worker checks such a link out, it leads to your own files, and the worker can change them. {way_out}")
-    if hooks and not any("core.hooksPath" in str(step.get("run")) for step in spec.get("setup") or ()):   # the way out
+    if hooks:
         out.append(f"starting files: git takes its hooks from {', '.join(_first_of(hooks))} (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "
-                   "and it then runs for you too. With `git config core.hooksPath .git/hooks` in [[setup]] the workspace has hooks of its own.")
+                   "and it then runs for you too. With `git config core.hooksPath .githooks` your project has a hooks folder of its own, and these hooks no longer run in it.")
     return out
 
 
 _UNSEEN = {   # and the way out
     "owner": ("it belongs to another user, and git does not read it for you", "If you trust it, add it to safe.directory in your git settings."),
-    "time": ("it has so much that 20 seconds were not enough", "A clone made with `git clone --single-branch --no-tags` has less."),
+    "time": ("20 seconds were not enough", "A clone made with `git clone --single-branch --no-tags` has less."),
     "unread": ("some of its branches, tags or stashes are not here in full, as in a partial clone", "Take a full clone as the starting files."),
 }
 
@@ -165,19 +169,19 @@ def _full_links_in_git(top):
     def add(listed, branch):
         found.extend((m[2], m[1], branch) for m in map(_IN_GIT.match, listed.split("\0")) if m)
     add(ask("", "ls-files", "-s", "-z"), "")
-    if problems and problems[0] != "time":   # unread: git finds no repository here, in the workspace neither
-        return [], problems[0].removesuffix("unread")
+    if problems and problems[0] in ("owner", "none"):   # none: in the workspace neither
+        return [], problems[0].removesuffix("none")
     add(ask("", "ls-tree", "-r", "-z", "HEAD", optional=True), "")   # before the first commit there is none
     kinds = [("%T %S", "--no-walk", "--branches", "--exclude=*/HEAD", "--remotes"), ("%T refs/tags/%S", "--no-walk", "--tags"),
-             ("%T refs/stash %P", "-g", "refs/stash")]
+             ("%T refs/stash %P", "-g", "refs/stash"), ("%T refs/stash %P", "--no-walk", "refs/stash")]
     for form, *kind in kinds:
         listed = ask("", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing",
-                     f"--format={form}", *kind, "--", optional="-g" in kind)   # there may be no stash
+                     f"--format={form}", *kind, "--", optional="refs/stash" in kind)   # there may be no stash
         for line in listed.split("\n"):
-            words = line.split()
+            words = line.split(" ")   # not at any other space: a name can hold one
             if len(words) < 2:
                 continue
-            if len(words) == 5:   # `git stash -u` keeps the files that git did not track in a third parent
+            if len(words) == 5 and "stash" in form:   # `git stash -u` keeps the files that git did not track in a third parent
                 kinds.append(("%T refs/stash", "--no-walk", words[4]))
             tree = words[0]
             if tree in branches:

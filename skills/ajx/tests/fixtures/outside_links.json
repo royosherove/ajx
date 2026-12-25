@@ -225,6 +225,29 @@
    "outcome": "succeeded"
   },
   {
+   "name": "a branch whose name reads like an option",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && echo \"${PWD%/proj}/lib/f\" > where && git branch \"x\u00a0x\u00a0x\u00a0--output=${PWD%/proj}/lib/f\" $(git commit-tree -p HEAD -m x HEAD~0^{tree})",
+   "setup": "true",
+   "worker": "true",
+   "check": "test \"$(cat \"$(cat where)\")\" = 1",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a damaged index",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && echo x > .git/index",
+   "setup": "true",
+   "worker": "rm .git/index && git reset -q --hard",
+   "check": "test -e l/f",
+   "warn": [
+    "git tracks the link l with a full path (",
+    "are not here in full"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
    "name": "a repository of another user",
    "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l",
    "setup": "true",
@@ -248,16 +271,6 @@
    "warn": [
     "git takes its hooks from "
    ],
-   "note": "",
-   "outcome": "succeeded"
-  },
-  {
-   "name": "hooks in a folder outside the project, and the way out in the setup",
-   "make": "mkdir proj hooks && cd proj && git init -q && git config core.hooksPath \"${PWD%/proj}/hooks\"",
-   "setup": "git config core.hooksPath .git/hooks",
-   "worker": "true",
-   "check": "test \"$(git rev-parse --git-path hooks)\" = .git/hooks",
-   "warn": [],
    "note": "",
    "outcome": "succeeded"
   },

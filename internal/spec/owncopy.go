@@ -84,7 +84,9 @@ func (c ownCopy) walk(src, dst string) error {
 		if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
 			return unsafe(src, err)
 		}
-		c.ownHooks(src, dst, filepath.Dir(dst))
+		if err := c.ownHooks(src, dst, filepath.Dir(dst)); err != nil {
+			return unsafe(src, err)
+		}
 		// Below it: the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
 		parts, err := os.ReadDir(dst)
 		if err != nil {
@@ -111,10 +113,13 @@ func (c ownCopy) walk(src, dst string) error {
 				continue
 			}
 			gitdir := gitDirOf(src)
-			if err := c.gitFile(src, dst); err != nil {
+			err := c.gitFile(src, dst)
+			if err == nil {
+				err = c.ownHooks(gitdir, gitDirOf(dst), dst)
+			}
+			if err != nil {
 				return unsafe(from, err)
 			}
-			c.ownHooks(gitdir, gitDirOf(dst), dst)
 		} else if linked, err := c.relink(from, to); err != nil {
 			return err
 		} else if e.IsDir() && !linked {
@@ -363,24 +368,32 @@ func (c ownCopy) hooksIn(place, gitdir string) (what, rel string) {
 
 // ownHooks makes core.hooksPath in dst, the copy of the repository gitdir with its files in top, lead to the workspace's own
 // folder. Git says what the setting is: it can stand in any file. A hooks folder that is elsewhere stays (OutsideLinkWarnings).
-func (c ownCopy) ownHooks(gitdir, dst, top string) {
+func (c ownCopy) ownHooks(gitdir, dst, top string) error {
 	place, origin := hooksPath(dst)
 	what, rel := c.hooksIn(place, gitdir)
 	if place == "" || what == "" || inside(Resolve(place), c.workspace) {
-		return
+		return nil
 	}
 	own := filepath.Join(map[string]string{"git": gitCommon(dst), "fixture": c.workspace, "checkout": top}[what], rel)
 	if what == "checkout" && !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
 		hooksFolder(place, own, rel, filepath.Join(gitCommon(dst), "info", "exclude"))
 	}
 	if !inside(Resolve(origin), c.workspace) { // the person's own file: the workspace gets a setting that comes after it
-		if origin = filepath.Join(dst, "config.worktree"); !isFile(origin) {
-			origin = filepath.Join(gitCommon(dst), "config")
+		origin = filepath.Join(gitCommon(dst), "config")
+		text, err := os.ReadFile(origin)
+		if os.IsNotExist(err) {
+			_ = os.WriteFile(origin, nil, 0o644)
 		}
-		text, _ := os.ReadFile(origin)
-		_ = rewrite(origin, string(text)+"\n[core]\n\thooksPath = x\n")
+		if err := rewrite(origin, string(text)+"\n[core]\n\thooksPath = x\n"); err != nil {
+			return err
+		}
 	}
+	_ = os.Remove(origin + ".lock") // of a git that was at work in the starting files
 	askGit(dst, time.Now().Add(20*time.Second), "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
+	if still, _ := hooksPath(dst); !inside(Resolve(still), c.workspace) {
+		return fmt.Errorf("its core.hooksPath still leads to %s", place)
+	}
+	return nil
 }
 
 func resolveFrom(dir, path string) string {
