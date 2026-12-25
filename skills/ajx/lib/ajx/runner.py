@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2241,6 +2241,7 @@ class Run(held_sign_in.Holder):
                 os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
+            self.state["link_copies"] = outside_links.link_copies(self.spec)
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2467,6 +2468,7 @@ class Run(held_sign_in.Holder):
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
+        self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"))
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -2591,6 +2593,10 @@ class Run(held_sign_in.Holder):
         if refusal:
             raise RuntimeError(refusal)
         leads_back = waysback.leads_back(self.spec, ctx["workspace"], "check")
+        if self.state.get("link_copies") and self.state.get("link_copies_note") is None and os.path.exists(ctx["workspace"]):
+            # Once, before the first check: a check can change files, and the reports leave some out.
+            self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"]))
+            self.save()
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2625,7 +2631,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = self._judge(check, res, before, ctx)
+                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -5045,7 +5051,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")
