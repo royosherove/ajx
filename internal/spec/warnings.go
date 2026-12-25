@@ -262,7 +262,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	}
 	var order []string
 	cells := map[string][]string{}
-	beside := sync.OnceValue(func() string { return besideFiles(sp) })
+	beside := sync.OnceValue(func() string { return rootSays(sp, false) })
 	for _, c := range util.Maps(sp["cells"]) {
 		prefix, err := wrapperPrefix(sp, c)
 		if err != nil || !planned[util.Str(c["id"])] {

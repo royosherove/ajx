@@ -2168,6 +2168,8 @@ class Run(held_sign_in.Holder):
             raise specmod.SpecError("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
         if not self.environment_profile and self.runner.name == "local" and not self.harness.available():
             raise RuntimeError(f"harness binary {self.harness.binary!r} not found on PATH")
+        if inside := specmod.root_problem(self.spec, [(self.cell, 1)]):   # it can have come while other attempts ran
+            raise specmod.SpecError(inside)
         root = Path(self.spec["trial"]["workspace_root"])
         util.agent_folders(root, [])
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
@@ -4777,9 +4779,13 @@ def _has_begun(spec, state, prepare, execute):
 
 
 def _stages_of(spec, run_id):
-    """The saved state of an attempt, and how far its stages prepare, execute and archive are."""
+    """The saved state of an attempt, with the [[setup]] that an older ajx did not note, and how far its stages prepare,
+    execute and archive are."""
+    folder = Path(spec["trial"]["output_dir"]) / "runs" / run_id
     try:
-        state = read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}) or {}
+        state = read_json(folder / "state.json", {}) or {}
+        if older.setup_began(state, spec, folder):
+            state["setup_started"] = True
         return state, *((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute", "archive"))
     except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
         return {}, None, None, None
@@ -4792,9 +4798,9 @@ def _prepared_inside(spec, plan):
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
-        if prepare == "done" and state.get("root_asked") is not True and not _has_begun(spec, state, prepare, execute):
+        if prepare == "done" and not _has_begun(spec, state, prepare, execute):
             text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
-                                                     str((state.get("paths") or {}).get("workspace") or ""))
+                                                     str((state.get("paths") or {}).get("workspace") or ""), state.get("root_asked") is True)
             if text:
                 (stops if stop else warnings).append(text)
     return stops, warnings
@@ -4840,12 +4846,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     found, begins = [], False
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
-        state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
-        try:
-            state = read_json(state, {}) or {}
-            prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
-        except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
-            state, prepare, execute = {}, None, None
+        state, prepare, execute, _ = _stages_of(spec, attempt)
         if _has_begun(spec, state, prepare, execute) or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
