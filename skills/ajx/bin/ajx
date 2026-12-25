@@ -1629,6 +1629,8 @@ def cmd_status(args):
                     needs = needs if isinstance(needs, list) else ["teardown"]
                     print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
                                 f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`"))
+                elif st.get("workspace_kept") is True:
+                    print(f"  {d.name}: the worker's files stay in {files}, as asked with --keep-workspace")
                 else:
                     print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`", d.name))
         if trial and not left and not older_worker and stopped:

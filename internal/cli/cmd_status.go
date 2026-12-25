@@ -408,6 +408,9 @@ func readRun(d string) (runRow, []string, error) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
 			elsewhere = elsewhere || copied != ""
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
+			if state["workspace_kept"] == true {
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ", as asked with --keep-workspace"
+			}
 			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
 					filepath.Base(d) + " --stages teardown,release,render,archive`"

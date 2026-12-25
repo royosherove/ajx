@@ -4356,6 +4356,7 @@ class Run(held_sign_in.Holder):
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
         first_place.use(self, stages)
+        keep_workspace = self._keeps(stages, keep_workspace)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
@@ -4491,7 +4492,7 @@ class Run(held_sign_in.Holder):
                 if stage == "release":
                     self._log_container()
                 if stage == "prepare":
-                    self._clean_up_unprepared()
+                    self._clean_up_unprepared(keep_workspace)
                     break
             except BaseException as exc:
                 self._gate.open = False
@@ -4501,6 +4502,30 @@ class Run(held_sign_in.Holder):
             self.log(self.waits)
             self._close_archived()   # the reports are done, and nobody knows when the person comes back
         return self.state
+
+    def _keeps(self, stages, asked):
+        """Whether the folders of this attempt stay where they are. Once asked for (--keep-workspace) that holds for every
+        later run: the person may have worked in them. Only an archive that is named without a cleanup takes them; the
+        commands that ajx prints for an owed cleanup name one too. An older ajx did not note the wish: then they stay as well."""
+        paths, stages = self.state.get("paths") or {}, stages or ()
+        at = next((paths[key] for key in ("workspace", "home_dir", "config_dir") if paths.get(key) and os.path.exists(paths[key])), "")
+        noted, why = self.state.get("workspace_kept"), "an earlier run was asked to keep it (--keep-workspace)"
+        if "workspace_kept" not in self.state:
+            killed = self.status("prepare") == "interrupted" and not self.state.get("interruption_cleanup")   # nobody worked there
+            noted = bool(self.status("prepare")) and not killed and not self.status("archive")
+            why = "an older ajx did not note whether you asked to keep it"
+        ordered = "archive" in stages and "teardown" not in stages and "release" not in stages
+        kept = noted is True and bool(at) and not ordered
+        if kept and not asked and (not stages or "archive" in stages):
+            self.log(f"[{self.run_id}] {at} stays as it is: {why}. To move it into the reports, without what git ignores and without "
+                     f".git, which are then deleted: `ajx run <trial> --runs {self.run_id} --stages archive,render`")
+        if (not stages or "prepare" in stages) and not self._skip("prepare") and not self._setup_cut():
+            kept = False   # it is prepared in new folders; the kept ones are left alone
+        self.state["workspace_kept"] = asked or kept
+        if asked and noted is not True and self.status("prepare"):
+            with suppress(OSError):   # _last_save tries again
+                self.save()   # perhaps no stage is left whose mark would do it
+        return asked or kept
 
     # The order inside one attempt, however its stages are named and in however many commands: setup, worker,
     # checks, cleanup. The native CLI's internal/runner/order.go is the same rule.

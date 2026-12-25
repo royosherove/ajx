@@ -456,6 +456,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if err := r.useFirstPlace(stages); err != nil {
 		return r.State, err
 	}
+	keepWorkspace = r.keeps(stages, keepWorkspace)
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -662,6 +663,39 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	ended = true
 	return r.State, nil
+}
+
+// keeps says whether the folders of this attempt stay where they are. Once asked for (--keep-workspace) that holds for
+// every later run: the person may have worked in them. Only an archive that is named without a cleanup takes them; the
+// commands that ajx prints for an owed cleanup name one too. An older ajx did not note the wish: then they stay as well.
+func (r *Run) keeps(stages []string, asked bool) bool {
+	at := ""
+	for _, key := range []string{"config_dir", "home_dir", "workspace"} {
+		if path := util.S(r.paths()[key]); path != "" && exists(path) {
+			at = path
+		}
+	}
+	noted, known := r.State["workspace_kept"]
+	why := "an earlier run was asked to keep it (--keep-workspace)"
+	if !known { // a kill during prepare is no wish: nobody worked there
+		killed := r.Status("prepare") == "interrupted" && r.State["interruption_cleanup"] == nil
+		noted, why = r.Status("prepare") != "" && !killed && r.Status("archive") == "", "an older ajx did not note whether you asked to keep it"
+	}
+	names := util.Contains(stages, "archive")
+	ordered := names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release")
+	kept := noted == true && at != "" && !ordered
+	if kept && !asked && (len(stages) == 0 || names) {
+		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. To move it into the reports, without what git ignores and without .git, which are "+
+			"then deleted: `ajx run <trial> --runs %s --stages archive,render`", r.RunID, at, why, r.RunID))
+	}
+	if (len(stages) == 0 || util.Contains(stages, "prepare")) && !r.skip("prepare") {
+		kept = false // it is prepared in new folders; the kept ones are left alone
+	}
+	r.State["workspace_kept"] = asked || kept
+	if asked && noted != true && r.Status("prepare") != "" {
+		_ = r.save() // perhaps no stage is left whose mark would do it; lastSave tries again
+	}
+	return asked || kept
 }
 
 func without(stages []string, name string) []string {

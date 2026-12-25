@@ -112,6 +112,45 @@ harness = "claude-code"
                         self.assertIn(f"refusing to redo ['{stages}']", res.stdout)
                 self.assertEqual(sorted((self.tmp / "ws").iterdir()), kept)
 
+    def test_a_kept_workspace_stays_until_an_archive_is_named_by_itself(self):
+        for older in (False, True):   # it did not note the wish; here with an environment profile, too
+            with self.subTest(older=older):
+                self.make(profile=older)
+                (self.tmp / "project").mkdir()
+                (self.tmp / "project" / ".gitignore").write_text("*.log\n")
+                self.trial.write_text(self.trial.read_text().replace("[task]\n", '[task]\nfixture_dir = "project"\n', 1))
+                self.run_cli("--no-synthesis", "--keep-workspace", "--runs", "a-r1")
+                file = self.out / "runs" / "a-r1" / "state.json"
+                state = read_json(file)
+                self.assertIs(state["workspace_kept"], True)
+                workspace = Path(state["paths"]["workspace"])
+                mine = [workspace / "notes.log", workspace / ".git" / "mine"]
+                for path in mine:
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text("mine\n")
+                if older:
+                    del state["workspace_kept"]
+                    file.write_text(json.dumps(state))
+                self.calls()
+                for more in ((), ("--cells", "a"), ("--stages", "render"), ("--stages", "teardown,release,render,archive"),
+                             ("--stages", "teardown,release,archive"), ("--stages", "release,archive"), ()):
+                    said = self.run_cli("--no-synthesis", "--runs", "a-r1", *more).stdout
+                    self.assertEqual(f"{workspace} stays as it is" in said, "render" not in more, f"{more}\n{said}")
+                    self.assertEqual([path.is_file() and path.read_text() for path in mine], ["mine\n"] * 2, f"{more}\n{said}")
+                self.assertEqual(self.calls(), [])
+                self.run_cli("--no-synthesis", "--runs", "b-r1")   # another attempt is put away as ever
+                self.assertEqual((self.status("a-r1", "archive"), self.status("b-r1", "archive")), (None, "done"))
+                self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "archive,render")
+                self.assertEqual((self.status("a-r1", "archive"), workspace.exists()), ("done", False))
+
+    def test_a_wish_to_keep_is_noted_when_no_stage_is_left(self):
+        self.make()
+        self.run_cli("--no-synthesis", "--runs", "a-r1,b-r1", "--stages",
+                     "prepare,execute,verify,teardown,normalize,narrate,release,extract,measure,render")
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+        self.run_cli("--no-synthesis", "--runs", "a-r1,b-r1")
+        self.assertEqual((self.status("a-r1", "archive"), self.status("b-r1", "archive")), (None, "done"))
+
     def test_narrate_again_in_a_kept_workspace(self):
         self.make()
         self.assertEqual(self.run_cli("--runs", "a-r1", "--keep-workspace").returncode, 0)
