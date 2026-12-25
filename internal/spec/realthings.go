@@ -44,19 +44,6 @@ func settledIn(setup, rel string) bool {
 	return removed.MatchString(setup) || !strings.HasSuffix(rel, ".tfstate") && strings.Contains(setup, "backend") && override.MatchString(setup)
 }
 
-// commandTexts are the commands of the trial that start on this machine for the cell, and the files that they run.
-func commandTexts(sp, cell M, fixture string) (text string) {
-	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
-		if run := util.S(cmd["run"]); util.S(EnvironmentFor(sp, cell)["backend"]) != "container" || cmd["location"] == "host" {
-			text += run + "\n"
-			for _, file := range filesRun(fixture, run) {
-				text += lineComment.ReplaceAllString(smallText(file), "$1") + "\n"
-			}
-		}
-	}
-	return text
-}
-
 // RealThings is the one warning about what leads the planned attempts to real things, none for nothing.
 // shortcut: a database on this machine that only source code reads and a file above 8 MB are not seen; a [[setup]] with cd settles nothing.
 func RealThings(sp M, plan []PlanItem) []string {
@@ -91,7 +78,15 @@ func RealThings(sp M, plan []PlanItem) []string {
 	named := map[string][]string{}  // the files of given that count, with their variables
 	var inShell, variables []string // the shell's variables that count, those of both
 	for _, item := range plan {
-		profile, text := EnvironmentFor(sp, item.Cell), commandTexts(sp, item.Cell, fixture)
+		profile, text := EnvironmentFor(sp, item.Cell), ""
+		for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
+			if run := util.S(cmd["run"]); profile == nil || cmd["location"] == "host" {
+				text += run + "\n"
+				for _, file := range filesRun(fixture, run) {
+					text += lineComment.ReplaceAllString(smallText(file), "$1") + "\n"
+				}
+			}
+		}
 		runner := util.Or(item.Cell["runner"], sp["runner"])
 		kind := util.OrStr(util.S(util.MapOr(runner)["type"]), util.S(runner), "local")
 		if profile == nil && (kind == "local" || kind == "wrapper" && !otherPlace.MatchString(fmt.Sprint(runner))) { // the worker has the person's variables too

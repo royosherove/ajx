@@ -43,7 +43,10 @@ def real_things(spec, plan):
         look.seen = seen
         look.walk()
     for cell, _ in plan:
-        profile, text = specmod.environment_for(spec, cell), waysback.command_texts(spec, cell)
+        profile, text = specmod.environment_for(spec, cell), ""
+        for cmd in (*spec["setup"], *spec["preflight"], *spec["verify"], *spec["teardown"]):
+            if (run := cmd.get("run") or "") and (not profile or cmd.get("location") == "host"):
+                text += "\n".join([run, *(waysback.LINE_COMMENT.sub(r"\1", small_text(f)) for f in waysback._files_run(os.path.realpath(fixture or "."), run)), ""])
         kind, conf = specmod.runner_type(spec, cell), cell.get("runner") or spec.get("runner")
         if not profile and (kind == "local" or kind == "wrapper" and not _has(r"\b(?:ssh|sudo|su|doas|docker|podman)\b", str(conf))):   # the worker has the person's variables too
             text += " ".join([spec["task"]["prompt_text"], *map(str, ((spec.get("adapters") or {}).get(cell["harness"]) or {}).get("execute") or ())])

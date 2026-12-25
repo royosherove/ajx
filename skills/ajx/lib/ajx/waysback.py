@@ -764,15 +764,6 @@ def _files_run(root, command):
     return out
 
 
-def command_texts(spec, cell):
-    """The commands of the trial that start on this machine for the cell, and the files that they run."""
-    text, here = "", (specmod.environment_for(spec, cell) or {}).get("backend") != "container"
-    for cmd in (*spec["setup"], *spec["preflight"], *spec["verify"], *spec["teardown"]):
-        if (run := cmd.get("run") or "") and (here or cmd.get("location") == "host"):
-            text += "\n".join([run, *(LINE_COMMENT.sub(r"\1", small_text(f)) for f in _files_run(os.path.realpath(spec["task"].get("fixture_dir") or "."), run)), ""])
-    return text
-
-
 def _known_places(project, env):
     """The folders where people and their tools keep Python environments: conda, virtualenvwrapper, pyenv, mise, asdf, and
     folders of the usual names in the home folder and beside the project. Not every one is an environment. poetry, pipenv and

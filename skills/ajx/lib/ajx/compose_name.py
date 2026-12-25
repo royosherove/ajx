@@ -6,8 +6,9 @@ import contextlib
 import os
 import re
 
-from . import ownvars, root_inside, waysback
+from . import ownvars, root_inside
 from . import spec as specmod
+from .owncopy import small_text
 
 NAME = "COMPOSE_PROJECT_NAME"   # the variable that wins over all of these
 
@@ -32,7 +33,10 @@ def warnings(spec, cell):
         out.append("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
                    "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
     fixture = spec["task"].get("fixture_dir")
-    out += _name_lost(spec, cell, str(fixture or ""))
+    if env.get(NAME) != "" and (fixes := _fixed_names(spec, fixture)):   # "": the person chose what is fixed
+        out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. ajx gives every command another name, but a command that drops "
+                   "that (sudo without -E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its "
+                   "data. Write sudo -E, and set no name in the script. If no command does that, all is well")
     if NAME in env or not fixture:
         return out
     folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []
@@ -46,29 +50,33 @@ def warnings(spec, cell):
     return out
 
 
-_SUDO = re.compile(r"""\bsudo\b(?:"[^"]*"|'[^']*'|[^\n;|&"'])*""", re.A)
-_RUNS = re.compile(r"\bcompose\s(?:[^\n]*\s)?(?:up|down|rm|stop|kill|restart|start|run|exec|create)\b", re.A)
-_KEEPS = re.compile(r"\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|\Z)|\bCOMPOSE_PROJECT_NAME\b", re.A)
-_READS = re.compile(r"""(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({"'])(?:\.\s+(?:[^\s-]\S*)?|source\s[^\n;&|]*)|\b(?:export|env|eval)\s[^\n;&]*)\.env(?:[^.\w-]|$)""", re.A | re.M)
-_SETS = re.compile(r"""^[ \t]*(?:export[ \t]+)?COMPOSE_PROJECT_NAME[ \t]*=[ \t]*["']?[^\s#"']""", re.A | re.M)
+_SETTING_FILE = re.compile(r"^[^.]+\Z|\.env|\.(?:ya?ml|(?:ba|z|fi)?sh|mk|just|json|toml)\Z", re.A)
+_HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
+_FIXES = re.compile(r"""^["']?name["']?[ \t]*:(?s:.*)^["']?(?:services|include)["']?[ \t]*:|^["']?(?:services|include)["']?[ \t]*:(?s:.*)^["']?name["']?[ \t]*:|(?:^|[^\w$#{])COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME:?[-=]|\bcompose(?:[\s\\]+--?[a-z-]+(?:[=\s]\s*[^\s-]\S*)?)*?[\s\\]+(?:-p|--project-name)[\s=]""", re.A | re.M)
 
 
-def _name_lost(spec, cell, fixture):
-    """Commands that use docker compose without the name that ajx sets.
-    shortcut: a file behind sudo is looked for from the top of the starting files, also after a cd."""
-    lost, out, root = ": docker compose then works on a project that can be yours, and `down -v` removes that. ", [], os.path.realpath(fixture or ".")
+def _fixed_names(spec, fixture):
+    """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
+    (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
+    spellings. shortcut: three folders down, no source code."""
+    found, leave_out = [], specmod.fixture_leaves_out(spec) if fixture else None
 
-    def plain(text):
-        return waysback.LINE_COMMENT.sub(r"\1", text.replace("\\\n", " "))
-    text = plain(waysback.command_texts(spec, cell))
-    says, runner = re.search(r"\bcompose\b", text, re.A), cell.get("runner") or spec.get("runner")
-    if isinstance(runner, dict) and (says or fixture and root_inside.compose_in(fixture)):
-        prefix = " ".join(map(str, runner.get("prefix") or ())) + " docker compose up"
-    else:
-        prefix = ""
-    if any(not _KEEPS.search(re.sub("'[^']*'", "", run)) and (_RUNS.search(run) or any(_RUNS.search(plain(waysback.small_text(file))) for file in waysback._files_run(root, run)))
-           for run in _SUDO.findall(text) + _SUDO.findall(prefix)):
-        out.append(f"sudo drops {NAME}{lost}Write sudo --preserve-env={NAME}, or sudo -E")
-    if says and fixture and _READS.search(text) and _SETS.search(waysback.small_text(os.path.join(fixture, ".env"))):
-        out.append(f"a command of the trial, or a file that it runs, reads a .env that sets {NAME}{lost}Take the name out of that file")
-    return out
+    def look(folder, rel, depth):
+        try:
+            entries = sorted(os.scandir(folder), key=lambda entry: os.fsencode(entry.name))
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                if depth < 3 and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
+                    look(entry.path, f"{rel}{entry.name}/", depth + 1)
+            elif _SETTING_FILE.search(entry.name):
+                with contextlib.suppress(OSError):
+                    if entry.stat().st_size <= 1 << 16 and (_FIXES.search(_HASH_LINE.sub("", small_text(entry.path)))
+                                                            or rel and entry.path in root_inside.compose_in(folder)):
+                        found.append(rel + entry.name)
+    if fixture:
+        look(os.path.realpath(fixture), "", 0)
+    if any(_FIXES.search(_HASH_LINE.sub("", cmd.get("run") or "")) for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
+        found.append("a command of the trial")
+    return found

@@ -50,7 +50,13 @@ func composeWarnings(sp, cell M) (out []string) {
 			"Type `unset COMPOSE_FILE` first, or set it in [env]")
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
-	out = append(out, composeNameLost(sp, cell, fixture)...)
+	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
+		if fixes := fixedNames(sp, fixture); len(fixes) > 0 {
+			out = append(out, "the name of a docker compose project is fixed in "+strings.Join(fixes[:min(3, len(fixes))], ", ")+". ajx gives every command another name, but a command that drops that "+
+				"(sudo without -E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data. "+
+				"Write sudo -E, and set no name in the script. If no command does that, all is well")
+		}
+	}
 	if _, set := env[ComposeName]; set || fixture == "" {
 		return out
 	}
@@ -73,36 +79,39 @@ func composeWarnings(sp, cell M) (out []string) {
 }
 
 var (
-	sudoRuns    = regexp.MustCompile("\\bsudo\\b(?:\"[^\"]*\"|'[^']*'|[^\\n;|&\"'])*")
-	composeRuns = regexp.MustCompile(`\bcompose\s(?:[^\n]*\s)?(?:up|down|rm|stop|kill|restart|start|run|exec|create)\b`)
-	innerText   = regexp.MustCompile(`'[^']*'`) // what the shell behind sudo reads
-	composeWord = regexp.MustCompile(`\bcompose\b`)
-	keepsName   = regexp.MustCompile(`\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|$)|\bCOMPOSE_PROJECT_NAME\b`)
-	readsDotEnv = regexp.MustCompile(`(?m)(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({"'])(?:\.\s+(?:[^\s-]\S*)?|source\s[^\n;&|]*)|\b(?:export|env|eval)\s[^\n;&]*)\.env(?:[^.\w-]|$)`)
-	setsCompose = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?COMPOSE_PROJECT_NAME[ \t]*=[ \t]*["']?[^\s#"']`)
+	settingFile = regexp.MustCompile(`^[^.]+$|\.env|\.(?:ya?ml|(?:ba|z|fi)?sh|mk|just|json|toml)$`)
+	hashLine    = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+	fixesName   = regexp.MustCompile(`(?m)^["']?name["']?[ \t]*:(?s:.*)^["']?(?:services|include)["']?[ \t]*:|^["']?(?:services|include)["']?[ \t]*:(?s:.*)^["']?name["']?[ \t]*:|(?:^|[^\w$#{])COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME:?[-=]|\bcompose(?:[\s\\]+--?[a-z-]+(?:[=\s]\s*[^\s-]\S*)?)*?[\s\\]+(?:-p|--project-name)[\s=]`)
 )
 
-// composeNameLost tells of commands that use docker compose without the name that ajx sets.
-// shortcut: a file behind sudo is looked for from the top of the starting files, also after a cd.
-func composeNameLost(sp, cell M, fixture string) (out []string) {
-	const lost = ": docker compose then works on a project that can be yours, and `down -v` removes that. "
-	root := Resolve(fixture)
-	plain := func(text string) string {
-		return lineComment.ReplaceAllString(strings.ReplaceAll(text, "\\\n", " "), "$1")
+// fixedNames are the places that give a compose project a name of their own: files of settings and scripts, a compose file in a
+// subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
+// shortcut: three folders down, no source code.
+func fixedNames(sp M, fixture string) (found []string) {
+	leaveOut := FixtureLeavesOut(sp)
+	var look func(dir, rel string, depth int)
+	look = func(dir, rel string, depth int) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+			if e.IsDir() {
+				if depth < 3 && e.Name() != ".git" && e.Name() != "node_modules" && !leaveOut(path) {
+					look(path, rel+e.Name()+"/", depth+1)
+				}
+			} else if st, err := os.Stat(path); err == nil && st.Size() <= 1<<16 && settingFile.MatchString(e.Name()) {
+				if fixesName.MatchString(hashLine.ReplaceAllString(smallText(path), "")) || rel != "" && slices.Contains(ComposeIn(dir), path) {
+					found = append(found, rel+e.Name())
+				}
+			}
+		}
 	}
-	text := plain(commandTexts(sp, cell, root))
-	says, runs := composeWord.MatchString(text), sudoRuns.FindAllString(text, -1)
-	if prefix := util.Strings(util.Get(util.Or(cell["runner"], sp["runner"]), "prefix")); says || fixture != "" && len(ComposeIn(fixture)) > 0 {
-		runs = append(runs, sudoRuns.FindAllString(strings.Join(prefix, " ")+" docker compose up", -1)...)
+	if fixture != "" {
+		look(Resolve(fixture), "", 0)
 	}
-	if slices.ContainsFunc(runs, func(run string) bool {
-		return !keepsName.MatchString(innerText.ReplaceAllString(run, "")) && (composeRuns.MatchString(run) ||
-			slices.ContainsFunc(filesRun(root, run), func(file string) bool { return composeRuns.MatchString(plain(smallText(file))) }))
-	}) {
-		out = append(out, "sudo drops "+ComposeName+lost+"Write sudo --preserve-env="+ComposeName+", or sudo -E")
+	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
+		if fixesName.MatchString(hashLine.ReplaceAllString(util.S(cmd["run"]), "")) {
+			return append(found, "a command of the trial")
+		}
 	}
-	if says && fixture != "" && readsDotEnv.MatchString(text) && setsCompose.MatchString(smallText(filepath.Join(fixture, ".env"))) {
-		out = append(out, "a command of the trial, or a file that it runs, reads a .env that sets "+ComposeName+lost+"Take the name out of that file")
-	}
-	return out
+	return found
 }

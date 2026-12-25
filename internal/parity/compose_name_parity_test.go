@@ -116,44 +116,31 @@ func warnings(text string) string {
 	return strings.Join(regexp.MustCompile(`(?m)^.*COMPOSE_.*$`).FindAllString(text, -1), "\n")
 }
 
-// TestParityComposeNameThatIsLost: sudo drops the name, a .env that a script reads sets another one.
-func TestParityComposeNameThatIsLost(t *testing.T) {
-	const down, env = "docker compose down -v", "COMPOSE_PROJECT_NAME=shop\n"
-	for _, c := range []struct{ teardown, makefile, env, more, told string }{
-		{"sudo " + down, "", "", "", "sudo"}, {"sudo -n " + down, "", "", "", "sudo"}, {"true; sudo docker \\\\\n compose down", "", "", "", "sudo"},
-		{"make down", "down:\n\tsudo " + down + "\n", "", "", "sudo"},
-		{"sudo -u root " + down, "", "", "", "sudo"}, {"sudo docker-compose down -v", "", "", "", "sudo"}, {"sudo sh -c 'cd . && " + down + "'", "", "", "", "sudo"},
-		{"sudo -n make down", "down:\n\t" + down + "\n", "", "", "sudo"}, {"sudo -E make down", "down:\n\t" + down + "\n", "", "", ""}, {"sudo -u root ./gone.sh; " + down, "", "", "", ""},
-		{"sudo --user root nice -n 5 /usr/bin/make down; true", "down:\n\t" + down + "\n", "", "", "sudo"}, {"docker compose ps; sudo make x", "x:\n\ttrue\n", "", "", ""},
-		{"sudo apt-get install -y docker-compose-plugin; sudo chmod +x /x/docker-compose; sudo cp docker-compose.yml /x up; " + down, "", "", "", ""},
-		{"sudo docker compose -p \"$COMPOSE_PROJECT_NAME\" down", "", "", "", ""}, {"command -v sudo\n" + down, "", "", "", ""},
-		{"test -f .env; cp .env.example .env; docker compose --env-file .env down", "", env, "", ""}, {". ./.env; " + down, "", "COMPOSE_PROJECT_NAME=\nPORT=1\n", "", ""},
-		{"export $(grep -v x .env | xargs); " + down, "", env, "", ".env"}, {"bash -c \". ./.env; " + down + "\"", "", env, "", ".env"},
-		{"docker compose --project-directory . --env-file=.env down", "", env, "", ""}, {"P=$(grep PORT .env); " + down, "", env, "", ""},
-		{"sudo sh -c '\ncd x\n" + down + "\n'", "", "", "", "sudo"}, {"sudo sh -c 'docker compose -p $COMPOSE_PROJECT_NAME down'", "", "", "", "sudo"},
-		{"sudo make x; " + down, "x:\n\ttrue\n# docker compose down\n", "", "", ""},
-		{"sudo make x", "x:\n\ttrue\n", "", "", ""}, {"sudo chmod +x ./a.sh; sudo chown -R me data; " + down, "", "", "", ""},
-		{"sudo -E " + down, "", "", "", ""}, {"sudo -nE " + down, "", "", "", ""}, {"sudo --preserve-env=COMPOSE_PROJECT_NAME " + down, "", "", "", ""},
-		{"sudo --preserve-env=HOME " + down, "", "", "", "sudo"}, {"sudo COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME " + down, "", "", "", ""},
-		{"sudo true; " + down, "", "", "", ""}, {"# sudo " + down, "", "", "", ""}, {"sudo rm -rf x", "", "", "", ""},
-		{"make down", "include .env\ndown:\n\t" + down + "\n", env, "", ".env"}, {". ./.env; " + down, "", env, "", ".env"},
-		{down, "", env, "", ""}, {"make down", "include .env\ndown:\n\t" + down + "\n", "PORT=1\n", "", ""}, {". ./.env; true", "", env, "", ""},
-		{down, "", "", "[runner]\ntype = \"wrapper\"\nprefix = [\"sudo\", \"-n\"]\n", "sudo"}, {down, "", "", "[runner]\ntype = \"wrapper\"\nprefix = [\"sudo\", \"-E\"]\n", ""},
-		{"true", "", "", "[runner]\ntype = \"wrapper\"\nprefix = [\"sudo\", \"-n\"]\n", ""},
+// TestParityFixedComposeName: a name that is fixed in the starting files or in a command is told, however a command would drop ajx's.
+func TestParityFixedComposeName(t *testing.T) {
+	const web, env = "services: {}\n", "COMPOSE_PROJECT_NAME=shop\n"
+	for _, c := range []struct{ file, text, teardown, more, told string }{
+		{"compose.yml", "name: shop\n" + web, "make down", "", "compose.yml"}, {"stack.yaml", web + "\"name\": shop\n", "true", "", "stack.yaml"},
+		{".env", env, "true", "", ".env"}, {"docker/.env.local", "export " + env, "true", "", "docker/.env.local"}, {"a/b/c/down.sh", env, "true", "", "a/b/c/down.sh"},
+		{"Makefile", "P ?= shop\ndown:\n\tdocker compose -f x.yml -p $(P) down\n", "make down", "", "Makefile"}, {"down", "docker compose -p ${COMPOSE_PROJECT_NAME:-shop} down\n", "true", "", "down"},
+		{"docker/compose.yml", web, "true", "", "docker/compose.yml"}, {"x", "", "docker compose --project-name shop down", "", "a command of the trial"},
+		{"compose.yml", web, "sudo docker compose down -v", "", ""}, {".env", "# " + env + "PORT=1\n", "docker compose down", "", ""}, {"a/b/c/d/.env", env, "true", "", ""},
+		{"ci.yml", "name: shop\njobs: {}\n", "docker compose exec web mkdir -p /x; docker compose run -p 80:80 web", "", ""}, {"README.md", env, "echo $COMPOSE_PROJECT_NAME", "", ""},
+		{".env", env, "true", "[env]\nCOMPOSE_PROJECT_NAME = \"\"\n", ""}, {".env", env, "true", "[env]\nCOMPOSE_PROJECT_NAME = \"mine\"\n", ".env"},
 	} {
 		dir := printedTrial(t, "true", "true", c.teardown, c.more)
-		put(t, dir+"fixture/Makefile", c.makefile)
-		put(t, dir+"fixture/.env", c.env)
-		var said [2]string
-		for i, which := range []string{"py", "go"} {
-			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
-			said[i] = strings.Join(regexp.MustCompile(`cell a: .*docker compose then works on a project that can be yours.*`).FindAllString(r.stdout, -1), "\n")
-			want := map[string]string{"": "", "sudo": "sudo drops COMPOSE_PROJECT_NAME", ".env": "reads a .env that sets COMPOSE_PROJECT_NAME"}[c.told]
-			if r.code != 0 || !strings.Contains(said[i], want) || want == "" && said[i] != "" || strings.Contains(r.stdout, "shop") {
-				t.Errorf("%s %+v: %q\n%s", which, c, said[i], r.stderr)
+		put(t, dir+"fixture/"+c.file, c.text)
+		for _, args := range [][]string{{"validate"}, {"doctor", "--offline"}, {"run", "--dry-run"}} {
+			var said [2]string
+			for i, which := range []string{"py", "go"} {
+				r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
+				said[i] = strings.Join(regexp.MustCompile(`cell a: the name of a docker compose project is fixed in .*`).FindAllString(r.stdout+r.stderr, -1), "\n")
+				if c.told == "" && said[i] != "" || c.told != "" && !strings.Contains(said[i], "fixed in "+c.told+". ajx") || strings.Contains(said[i], "shop") {
+					t.Errorf("%s %v %+v: %q\n%s", which, args, c, said[i], r.stderr)
+				}
 			}
+			diff(t, c.file, said[0], said[1])
 		}
-		diff(t, c.teardown, said[0], said[1])
 	}
 }
 

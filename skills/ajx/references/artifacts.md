@@ -398,10 +398,11 @@ the attempt's first workspace folder: the name that compose takes there when not
   right in it; it does not see a compose file deeper down, or one that the worker makes. Set
   `COMPOSE_PROJECT_NAME = ""` in `[env]`, and compose takes the name from each folder or file again: a project of yours with
   that same name is then in reach of a cleanup.
-- A command can still leave the name behind: `-p`, `sudo docker compose`, and a script or Makefile that reads a `.env` which
-  sets another one. `ajx validate`, `ajx doctor` and `ajx run` look for the last two before a start: in a command, in a script
-  or Makefile that it runs, and in the `prefix` of a runner. They do not see all, such as a `cd` before it. `sudo` drops variables: write
-  `sudo --preserve-env=COMPOSE_PROJECT_NAME`, or `sudo -E`. Take the name out of the `.env`. A `container_name:` and a volume with a fixed `name:` are not changed either.
+- A command can still drop the name: `sudo docker compose` (write `sudo -E`), `-p`, and a script or Makefile that sets its
+  own. Where no name is fixed, compose then takes that of the workspace folder, and nothing of yours is in reach. Where one is
+  fixed, `down -v` deletes the data of your own stack of that name. So `ajx validate`, `ajx doctor` and `ajx run` say before a
+  start where a name is fixed: a `name:` or `COMPOSE_PROJECT_NAME` in a compose file, `.env`, script or Makefile, a compose
+  file in a subfolder, or `-p`. They look three folders down, not in source code. A `container_name:` and a volume with a fixed `name:` are not changed either.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.
