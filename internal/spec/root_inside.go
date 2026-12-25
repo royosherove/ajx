@@ -21,8 +21,8 @@ import (
 // starting files, in a git repository (a home folder, a temporary one and / may
 // be one: git itself looks no higher than the workspace), below a compose file,
 // or below a project file in a folder that holds the trial, unless the starting
-// files have their own. Any other project file gets a warning, and any other
-// file means nothing. The Python CLI does the same (root_inside.py).
+// files have their own (or, for a compose file, any). Any other project file gets a
+// warning, and any other file means nothing. The Python CLI does the same (root_inside.py).
 
 // composeFiles are the names that docker compose looks for by itself.
 var composeFiles = []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}
@@ -71,11 +71,13 @@ func movable(all []above) string {
 }
 
 func harm(all []above) string {
-	if slices.ContainsFunc(all, func(a above) bool { return a.compose }) {
-		return ": docker compose takes that file in a workspace that has none, and a cleanup `docker compose down -v` would remove its containers and volumes"
+	switch {
+	case slices.ContainsFunc(all, func(a above) bool { return a.compose }):
+		return ": in a workspace without a compose file docker compose takes the one above, and a cleanup `docker compose down -v` removes its containers and volumes"
+	case slices.ContainsFunc(all, func(a above) bool { return a.files != nil }):
+		return ": in a workspace without such a file a tool (npm, cargo, vagrant) takes the one above. It can change that, and right work can then read failed"
 	}
-	return ": a tool that looks for its project in the folders above (npm, cargo, vagrant) takes that one in a workspace that has none: " +
-		"it can change it, and right work can then read failed"
+	return ": a tool that looks for its project in the folders above finds yours there, and can change it"
 }
 
 // RootInside is why no new attempt of these cells may start in trial.workspace_root; "" when they may.
@@ -89,7 +91,7 @@ func RootInside(sp M, cells ...M) string {
 // rootSays is the refusal of trial.workspace_root, or else, without stopsOnly, the warning about it.
 func rootSays(sp M, stopsOnly bool) string {
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
-	place := Around(sp, root)
+	place := forNew(sp, root)
 	all := place.stops
 	if len(all) == 0 && !stopsOnly {
 		all = place.warns
@@ -98,31 +100,51 @@ func rootSays(sp M, stopsOnly bool) string {
 		return ""
 	}
 	var ways []string
-	for _, other := range []string{"/tmp", "/var/tmp", filepath.Join(util.Home(), "ajx-workspaces")} { // each is asked the same: a way out has to work
-		if there := Around(sp, Resolve(other)); there.stops == nil && there.warns == nil && writable(other) {
-			ways = append(ways, fmt.Sprintf("set workspace_root = %q", other))
-			break
-		}
+	if free := FreeRoot(sp); free != "" {
+		ways = append(ways, fmt.Sprintf("set workspace_root = %q", free))
 	}
 	if last := all[len(all)-1].dir; last != filepath.Dir(last) {
 		ways = append(ways, "set it to a folder outside "+last)
 	}
 	if files := movable(all); files != "" {
 		ways = append(ways, "move "+files+" away")
+	} else if len(ways) == 0 { // a file in / and more below it
+		ways = append(ways, "first move "+movable(all[len(all)-1:])+" away")
 	}
 	return fmt.Sprintf("trial.workspace_root (%s) is inside %s%s. To go on, %s. Attempts made before keep their folder", root, named(all), harm(all),
 		strings.Join(ways, ", or "))
 }
 
+// FreeRoot is a workspace root that a run can use, about which there is nothing to say; "" when none of the usual ones is.
+func FreeRoot(sp M) string {
+	for _, root := range []string{"/tmp", "/var/tmp", filepath.Join(util.Home(), "ajx-workspaces")} {
+		if place := forNew(sp, Resolve(root)); len(place.stops)+len(place.warns) == 0 && writable(root) {
+			return root
+		}
+	}
+	return ""
+}
+
+// forNew is what a new attempt finds: with a compose file in the starting files docker compose
+// looks no higher. Should the worker remove it, no check and no cleanup starts (PlaceInside).
+func forNew(sp M, root string) Place {
+	place := Around(sp, root)
+	if fixture := util.S(util.Get(sp, "task", "fixture_dir")); fixture != "" && len(ComposeIn(fixture)) > 0 {
+		place.stops = slices.DeleteFunc(place.stops, func(a above) bool { return a.compose })
+	}
+	return place
+}
+
 // PlaceInside says what of the person's is around the workspace of an attempt that was made
 // before; nothing when no command of the cell starts on this machine. asked: this ajx asked for
 // its place before it began. Of what came later only a compose file counts: a stack can be lost.
-// own: the worker's files have a compose file at their top, and docker compose looks no higher.
-func PlaceInside(sp, cell M, workspace string, asked, own bool) Place {
+// None does when the workspace, or what was saved of it, has its own at the top.
+func PlaceInside(sp, cell M, workspace, saved string, asked bool) Place {
 	if !StartsHere(sp, cell) {
 		return Place{}
 	}
 	place := Around(sp, Resolve(filepath.Dir(workspace)))
+	own := len(ComposeIn(workspace)) > 0 || saved != "" && len(ComposeIn(saved)) > 0
 	place.stops = slices.DeleteFunc(place.stops, func(a above) bool { return asked && !a.compose || own && a.compose })
 	if asked {
 		place.warns = nil
@@ -137,7 +159,7 @@ func PreparedInside(sp, cell M, id, workspace string, asked bool) (text string, 
 	if workspace == "" {
 		return "", false
 	}
-	place := PlaceInside(sp, cell, workspace, asked, false)
+	place := PlaceInside(sp, cell, workspace, "", asked)
 	if len(place.stops) > 0 {
 		text = fmt.Sprintf("%s was prepared in %s, inside %s%s. So its worker does not start there. For another attempt set a new trial.output_dir",
 			id, workspace, place.Project(), harm(place.stops))

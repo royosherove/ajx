@@ -29,8 +29,8 @@ def around(run):
     home = (run.state.get("paths") or {}).get("workspace") or ""
     if run.copied or not home:
         return root_inside.Place()
-    own = root_inside.compose_in(home) or saved_apart(run) and root_inside.compose_in(run.state["archived"]["workspace"])
-    return root_inside.place_inside(run.spec, run.environment_profile, home, run.state.get("root_asked") is True, bool(own))
+    saved = (run.state.get("archived") or {}).get("workspace")
+    return root_inside.place_inside(run.spec, run.environment_profile, home, saved, run.state.get("root_asked") is True)
 
 
 def in_project(run):
@@ -71,8 +71,8 @@ def by_hand_way(run):
 def left_to_person(run):
     """The way on for the owed cleanup of an attempt whose folder lies in the person's project, as it follows "cleanup not
     confirmed"; "" for every other attempt."""
-    return (f". Its folder lies inside {in_project(run)}, where ajx starts no cleanup.{_move(run)} Remove yourself what the task made, and say so: "
-            + by_hand_way(run)) if in_project(run) and cleans_with_command(run) else ""
+    return (f". Its folder lies inside {in_project(run)}, where ajx starts no cleanup."
+            + _or_by_hand(_move(run), by_hand_way(run))) if in_project(run) and cleans_with_command(run) else ""
 
 
 def cleans_with_command(run):
@@ -100,7 +100,12 @@ def owed(run, stages):
 def _move(run):
     """The first way on, when nothing but files that can be moved stops the commands."""
     files = around(run).movable
-    return f" Move {files} away and run the same command again. If it stays there:" if files else ""
+    return f" Move {files} away and run the same command again." if files else ""
+
+
+def _or_by_hand(ways, by_hand):
+    """Adds the last way on, for an owed cleanup, to the other ones."""
+    return f"{ways} {'Or remove' if ways else 'Remove'} yourself what the task made, and say so: {by_hand}" if by_hand else ways
 
 
 def put_back(run, stages):
@@ -118,22 +123,22 @@ def put_back(run, stages):
         "its cleanup was not run" if cleans else "its checks were not asked"
     why = (f"{run.run_id}: {what}. The worker's files are in the reports now ({saved}), and a command that runs there can reach your own "
            "things: the folder has another name, and tools like docker compose or npm look in the folders above it. ")
-    by_hand = f" Remove yourself what the task made, and say so: {by_hand_way(run)}" if cleans else ""
-    verdict = " For a verdict use a new output_dir and another workspace_root." if asks else ""
+    by_hand = by_hand_way(run) if cleans else ""
+    verdict = " For a verdict elsewhere use a new output_dir and another workspace_root." if asks else ""
     if not saved_apart(run):
         return (f"{run.run_id}: {what}. The attempt has its folder ({home}) inside {project}, where a command can reach your own things: "
-                "tools like docker compose or npm look in the folders above it. So ajx runs none there." + _move(run) + verdict + by_hand), asks, cleans
+                "tools like docker compose or npm look in the folders above it. So ajx runs none there." + _or_by_hand(_move(run) + verdict, by_hand)), asks, cleans
     if run.copied:
         return why + ("This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new "
                       f'output_dir. Only if this folder took its place: set "place" to "here" in {run.state_path} and run again'), asks, cleans
     if not home or os.path.dirname(home) == home:
-        return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir." + by_hand, asks, cleans
+        return why + "Their first place is not on record, so ajx cannot name it." + _or_by_hand(" For a verdict use a new output_dir.", by_hand), asks, cleans
     if project:
-        return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none.") + _move(run) + verdict + by_hand, asks, cleans
+        return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none.") + _or_by_hand(_move(run) + verdict, by_hand), asks, cleans
     if files:
         why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
     return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home)}\n"
-            "ajx works there then, and leaves that folder to you." + by_hand), asks, cleans
+            + _or_by_hand("ajx works there then, and leaves that folder to you.", by_hand)), asks, cleans
 
 
 def back_command(saved, home):

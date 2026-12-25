@@ -60,6 +60,7 @@
     {"name": "a temporary folder that is a repository", "files": ["tmp/.git/HEAD"], "tmpdir": "tmp", "trial": "t", "root": "@R@/tmp"},
     {"name": "the starting files have their own project file", "files": ["p/package.json", "p/src/package.json"], "fixture": "p/src", "trial": "p/t", "root": "@R@/p/ws", "warn": "p/package.json"},
     {"name": "an empty compose file", "files": ["w/compose.yml="], "trial": "w/t", "root": "@R@/w/ws"},
+    {"name": "the starting files have their own compose file", "files": ["q/compose.yml", "p/docker-compose.yml"], "fixture": "p", "trial": "t", "root": "@R@/q/ws"},
     {"name": "folders with these names", "files": ["p/compose.yml/a", "p/package.json/a"], "trial": "p/t", "root": "@R@/p/ws"},
     {"name": "a project file that has nothing of the trial", "files": ["q/Cargo.toml"], "trial": "t", "root": "@R@/q/ws", "warn": "q/Cargo.toml"},
     {"name": "modules that npm left", "files": ["q/node_modules/a/index.js"], "trial": "t", "root": "@R@/q/ws", "warn": "q/node_modules"},

@@ -5,8 +5,10 @@ folders above the one they start in. A cleanup `docker compose down -v` below th
 person's own containers and volumes. So each folder from the root up to / is asked, /tmp too. No new attempt starts in
 the starting files, in a git repository (a home folder, a temporary one and / may be one: git itself looks no higher than
 the workspace), below a compose file, or below a project file in a folder that holds the trial, unless the starting files
-have their own. Any other project file gets a warning, and any other file means nothing. The Go CLI does the same
+have their own (or, for a compose file, any). Any other project file gets a warning, and any other file means nothing. The Go CLI does the same
 (internal/spec/root_inside.go)."""
+import contextlib
+import json
 import os
 import pwd
 import stat
@@ -53,10 +55,12 @@ def _movable(reasons):
 
 def _harm(reasons):
     if any(a.compose for a in reasons):
-        return (": docker compose takes that file in a workspace that has none, and a cleanup `docker compose down -v` would remove its "
-                "containers and volumes")
-    return (": a tool that looks for its project in the folders above (npm, cargo, vagrant) takes that one in a workspace that has none: "
-            "it can change it, and right work can then read failed")
+        return (": in a workspace without a compose file docker compose takes the one above, and a cleanup `docker compose down -v` "
+                "removes its containers and volumes")
+    if any(a.files for a in reasons):
+        return (": in a workspace without such a file a tool (npm, cargo, vagrant) takes the one above. It can change that, and right "
+                "work can then read failed")
+    return ": a tool that looks for its project in the folders above finds yours there, and can change it"
 
 
 def starts_here(spec, profile):
@@ -71,32 +75,45 @@ def starts_here(spec, profile):
 def root_says(spec, stops_only=False):
     """Why no new attempt may start in trial.workspace_root, or else, without stops_only, the warning about it; ""."""
     root = os.path.realpath(spec["trial"]["workspace_root"])
-    place = around(spec, root)
+    place = _for_new(spec, root)
     reasons = place.stops or (() if stops_only else place.warns)
     if not reasons:
         return ""
-    ways = []
-    for other in ("/tmp", "/var/tmp", os.path.join(os.environ.get("HOME") or "", "ajx-workspaces")):   # each is asked the same: a way out has to work
-        if not any(around(spec, os.path.realpath(other))) and _writable(other):
-            ways.append(f'set workspace_root = "{other}"')
-            break
+    ways = [f"set workspace_root = {json.dumps(free, ensure_ascii=False)}"] if (free := free_root(spec)) else []
     last = reasons[-1].folder
     if last != "/":
         ways.append(f"set it to a folder outside {last}")
     if files := _movable(reasons):
         ways.append(f"move {files} away")
+    elif not ways:   # a file in / and more below it
+        ways.append(f"first move {_movable(reasons[-1:])} away")
     return (f"trial.workspace_root ({root}) is inside {_named(reasons)}{_harm(reasons)}. To go on, {', or '.join(ways)}. "
             "Attempts made before keep their folder")
 
 
-def place_inside(spec, profile, workspace, asked, own=False):
+def free_root(spec):
+    """A workspace root that a run can use, about which there is nothing to say; "" when none of the usual ones is."""
+    for root in ("/tmp", "/var/tmp", os.path.join(os.environ.get("HOME") or "", "ajx-workspaces")):
+        if not any(_for_new(spec, os.path.realpath(root))) and _writable(root):
+            return root
+    return ""
+
+
+def _for_new(spec, root):
+    """What a new attempt finds: with a compose file in the starting files docker compose looks no higher. Should the worker
+    remove it, no check and no cleanup starts (place_inside)."""
+    place, fixture = around(spec, root), spec["task"].get("fixture_dir")
+    return place._replace(stops=[a for a in place.stops if not a.compose]) if fixture and compose_in(fixture) else place
+
+
+def place_inside(spec, profile, workspace, saved, asked):
     """What of the person's is around the workspace of an attempt that was made before; nothing when no command of the cell
     starts on this machine. asked: this ajx asked for its place before it began. Of what came later only a compose file
-    counts: a stack can be lost. own: the worker's files have a compose file at their top, and docker compose looks no
-    higher."""
+    counts: a stack can be lost. None does when the workspace, or what was saved of it, has its own at the top."""
     if not starts_here(spec, profile):
         return Place()
     place = around(spec, os.path.realpath(os.path.dirname(workspace)))
+    own = compose_in(workspace) or saved and compose_in(saved)
     return Place([a for a in place.stops if not (asked and not a.compose or own and a.compose)], () if asked else place.warns)
 
 
@@ -105,7 +122,7 @@ def prepared_inside(spec, profile, run_id, workspace, asked):
     Returns (text, stops); "" for neither, and when the warning about trial.workspace_root says it."""
     if not workspace:
         return "", False
-    place = place_inside(spec, profile, workspace, asked)
+    place = place_inside(spec, profile, workspace, "", asked)
     if place.stops:
         return (f"{run_id} was prepared in {workspace}, inside {place.project}{_harm(place.stops)}. So its worker does not start there. "
                 "For another attempt set a new trial.output_dir" + (f", or move {place.movable} away" if place.movable else "")), True
@@ -140,7 +157,12 @@ def around(spec, root):
 
 def compose_in(folder):
     """The compose files in folder that hold something."""
-    return [path for path in _there(folder, COMPOSE_FILES) if os.path.getsize(path)]
+    found = []
+    for path in _there(folder, COMPOSE_FILES):
+        with contextlib.suppress(OSError):   # it can go meanwhile
+            if os.path.getsize(path):
+                found.append(path)
+    return found
 
 
 def _writable(path):

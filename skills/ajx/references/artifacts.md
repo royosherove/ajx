@@ -345,7 +345,8 @@ folder below:
 - the folder of the starting files (`task.fixture_dir`);
 - a git repository, also one that has nothing to do with the trial;
 - a folder with a compose file (`compose.yaml`, `compose.yml`, `docker-compose.yml`,
-  `docker-compose.yaml`), `/tmp` and your home folder included;
+  `docker-compose.yaml`), `/tmp` and your home folder included, unless the starting
+  files have a compose file of their own;
 - a folder that holds the trial or its starting files and a project file
   (`package.json`, `node_modules`, `pnpm-workspace.yaml`, `Cargo.toml`, `go.work`,
   `go.mod`, `pyproject.toml`, `pytest.ini`, `justfile`, `Taskfile.yml`, `Rakefile`,
@@ -353,7 +354,7 @@ folder below:
 
 `ajx run`, `ajx ci` and `ajx validate` then end with exit code 2 before anything
 runs, and `ajx doctor` says NOT READY. All of them name the file or the folder that is
-the reason, and a place that will do. When a container engine shares only your home
+the reason, and a place that will do when one of the usual ones does. When a container engine shares only your home
 folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
 
 - A project file gets only a warning when nothing of the trial is in its folder, when
@@ -365,8 +366,9 @@ folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
   `location = "host"`, nothing starts in the workspace on this machine, so any
   `workspace_root` will do.
 - When a compose file appears above a workspace later, no check and no cleanup starts
-  there, unless the workspace has a compose file of its own at its top. AJX names the
-  file: move it away and run the same command again.
+  there, and no new attempt, unless the workspace has a compose file of its own at its
+  top. AJX names the file: move it away and run the same command again. When the files
+  are in the reports by then, that names the command which puts them back first.
 - Attempts that an older AJX made in such a place keep their folder. `ajx run` ends a
   worker that was left and finishes the report, but starts no worker, check or cleanup
   there any more. When a cleanup is owed, it says so: remove yourself what the task made,

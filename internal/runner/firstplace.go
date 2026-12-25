@@ -35,8 +35,7 @@ func (r *Run) around() spec.Place {
 	if r.copied || home == "" {
 		return spec.Place{}
 	}
-	own := len(spec.ComposeIn(home)) > 0 || r.savedApart() && len(spec.ComposeIn(util.S(r.archived()["workspace"]))) > 0
-	return spec.PlaceInside(r.Spec, r.Cell, home, r.State["root_asked"] == true, own)
+	return spec.PlaceInside(r.Spec, r.Cell, home, util.S(r.archived()["workspace"]), r.State["root_asked"] == true)
 }
 
 func (r *Run) inProject() string { return r.around().Project() }
@@ -94,7 +93,7 @@ func LeftToPerson(sp M, id string) string {
 			continue
 		}
 		if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.inProject() != "" && r.cleansWithCommand() {
-			return ". Its folder lies inside " + r.inProject() + ", where ajx starts no cleanup." + r.move() + " Remove yourself what the task made, and say so: " + r.byHandWay()
+			return ". Its folder lies inside " + r.inProject() + ", where ajx starts no cleanup." + orByHand(r.move(), r.byHandWay())
 		}
 	}
 	return ""
@@ -117,9 +116,20 @@ func (r *Run) owed(stages []string) (asks, cleans bool) {
 // move is the first way on, when nothing but files that can be moved stops the commands.
 func (r *Run) move() string {
 	if files := r.around().Movable(); files != "" {
-		return " Move " + files + " away and run the same command again. If it stays there:"
+		return " Move " + files + " away and run the same command again."
 	}
 	return ""
+}
+
+// orByHand adds the last way on, for an owed cleanup, to the other ones.
+func orByHand(ways, byHand string) string {
+	if byHand == "" {
+		return ways
+	}
+	if ways != "" {
+		return ways + " Or remove yourself what the task made, and say so: " + byHand
+	}
+	return " Remove yourself what the task made, and say so: " + byHand
 }
 
 // putBack says why these stages (none: a plain run) must wait until the person has put the
@@ -145,31 +155,31 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 		"things: the folder has another name, and tools like docker compose or npm look in the folders above it. "
 	byHand, verdict := "", ""
 	if asks {
-		verdict = " For a verdict use a new output_dir and another workspace_root."
+		verdict = " For a verdict elsewhere use a new output_dir and another workspace_root."
 	}
 	if cleans {
-		byHand = " Remove yourself what the task made, and say so: " + r.byHandWay()
+		byHand = r.byHandWay()
 	}
 	if !r.savedApart() {
 		return r.RunID + ": " + what + ". The attempt has its folder (" + home + ") inside " + project + ", where a command can reach your own things: " +
-			"tools like docker compose or npm look in the folders above it. So ajx runs none there." + r.move() + verdict + byHand, asks, cleans
+			"tools like docker compose or npm look in the folders above it. So ajx runs none there." + orByHand(r.move()+verdict, byHand), asks, cleans
 	}
 	if r.copied {
 		return why + "This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new " +
 			"output_dir. Only if this folder took its place: set \"place\" to \"here\" in " + r.StatePath + " and run again", asks, cleans
 	}
 	if home == "" || filepath.Dir(home) == home {
-		return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir." + byHand, asks, cleans
+		return why + "Their first place is not on record, so ajx cannot name it." + orByHand(" For a verdict use a new output_dir.", byHand), asks, cleans
 	}
 	if project != "" {
 		return why + "Their first place (" + home + ") is inside " + project + ", so a command there can reach them too, and ajx runs none." +
-			r.move() + verdict + byHand, asks, cleans
+			orByHand(r.move()+verdict, byHand), asks, cleans
 	}
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
 	return why + "Put them back at their first place, then repeat this command:\n  " + backCommand(saved, home) + "\n" +
-		"ajx works there then, and leaves that folder to you." + byHand, asks, cleans
+		orByHand("ajx works there then, and leaves that folder to you.", byHand), asks, cleans
 }
 
 // backCommand puts the files back. It never writes into a folder that is there.
