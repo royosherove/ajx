@@ -49,6 +49,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `stages.<stage>.status` | Live stage state, such as `running`, `done`, or `error` |
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
 | `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
+| `state.json` | `compose_project` | The name that docker compose gets for the project of this attempt, [see below](#each-attempt-has-its-own-docker-compose-project) |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
@@ -377,6 +378,27 @@ folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
 - `ajx doctor` and `ajx ci` try each `[[preflight]]` in a temporary folder. When `TMPDIR`
   lies in such a place, they take `/tmp` or `/var/tmp`.
 - AJX does not see a project that has none of these files and no git repository.
+
+## Each attempt has its own docker compose project
+
+`docker compose` works on the project of one name, and `docker compose down -v` removes all of it.
+In a workspace that would be your own project when something fixes the name: a
+`COMPOSE_PROJECT_NAME` in your shell, in a `.env` file or in the file of `COMPOSE_ENV_FILES`, a `name:` in the compose file, or
+a compose file in a subfolder (`docker/compose.yml` is the project `docker` everywhere). So AJX sets
+`COMPOSE_PROJECT_NAME` for every command of an attempt that runs on this machine, to the name of
+the attempt's first workspace folder: the name that compose takes there when nothing is fixed. It is in `state.json` as
+`compose_project`. `ajx doctor` and `ajx ci` use one name per trial (`ajx-doctor-...`) for a `[[preflight]]`.
+
+- A name that the trial sets (`[env]`, a cell's `env`, `[auth]`) stays. Attempts then share that project, with your own of that name too.
+- Containers are named after the project. A check that asks for `shop-db-1` finds yours, or none:
+  write `docker compose exec db ...` in place of `docker exec shop-db-1 ...`.
+- Compose files in two folders are one project under one name. When both have a service of the same name, the second `up`
+  replaces the container of the first. Give each command its own `-p`, such as `-p "$COMPOSE_PROJECT_NAME-api"`, in `up` and `down` alike.
+- `-p`, a `container_name:` and a volume with a fixed `name:` are not changed by this.
+- A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
+  takes that file, and the folders that it names, in the attempt's project.
+- An attempt that an older AJX began had no such name. Its cleanup runs with it now, so it cannot take
+  your project, and says that things can be left under the other name.
 
 ## Decode captured process output
 

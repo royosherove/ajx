@@ -475,6 +475,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 	if env == nil {
 		env = map[string]string{}
 	}
+	spec.OwnCompose(r.Spec, r.Cell, env, util.S(paths["workspace"]))
 	var unset []string
 	if r.Auth != nil {
 		unset = append(unset, r.Auth.Unset()...)
@@ -898,7 +899,8 @@ func (r *Run) stagePrepare() error {
 		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
 	}
 	r.State["run_token"] = randHex()
-	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
+	r.State["prepare_token"] = r.State["run_token"]                                         // see util.OlderKeyKnown
+	r.State["compose_project"] = strings.ToLower(filepath.Base(util.S(paths["workspace"]))) // its absence marks an older ajx (olderCompose)
 	r.notePorts()
 	if err := r.save(); err != nil {
 		return err
@@ -1798,6 +1800,10 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		defer r.inFirstPlace()()
+		if r.olderCompose() {
+			r.Log(fmt.Sprintf("[%s] WARNING an older ajx began this attempt without a docker compose project of its own. This cleanup uses its own, so what "+
+				"was made can be left under the name that your files or your shell give: look with `docker compose ls -a` and `docker volume ls`", r.RunID))
+		}
 	}
 	results, owed := r.owedTeardown(teardown)
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")

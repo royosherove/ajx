@@ -1,0 +1,80 @@
+package parity
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestParityEachAttemptHasItsOwnComposeProject: every command of an attempt gets the name of its
+// workspace as COMPOSE_PROJECT_NAME, whatever the shell has then and at a later cleanup, unless the
+// trial sets it. doctor has one of its own. An attempt of an older ajx is cleaned up with it too, and told.
+func TestParityEachAttemptHasItsOwnComposeProject(t *testing.T) {
+	const say = "echo $COMPOSE_PROJECT_NAME >> HERE/names"
+	names := func(dir string) string {
+		data, _ := os.ReadFile(dir + "names")
+		_ = os.Remove(dir + "names")
+		return string(data)
+	}
+	const more = "[[setup]]\nrun = \"" + say + "\"\n[[preflight]]\nname = \"p\"\nrun = \"" + say + "\"\n"
+	// run types the command in a shell that has this name set.
+	run := func(which, dir, name string, args ...string) string {
+		return typed(t, which, dir, "export COMPOSE_PROJECT_NAME="+name+"; ajx "+strings.Join(args, " "))
+	}
+	for i, which := range []string{"py", "go"} {
+		other := []string{"go", "py"}[i]
+		dir := printedTrial(t, say+"; echo x > out.txt", say, "# docker compose down\n"+say+"; ! test -e HERE/block", more)
+		trial := dir + "trial.toml"
+		put(t, dir+"block", "")
+		first := run(which, dir, "shop", "run", trial, "--no-synthesis", "--keep-workspace")
+		file := dir + "own/runs/a-r1/state.json"
+		state := readJSON(file)
+		own := filepath.Base(state["paths"].(map[string]any)["workspace"].(string)) + "\n"
+		if got := names(dir); got != strings.Repeat(own, 5) || !strings.Contains(first, "COMPOSE_PROJECT_NAME of your shell is not used") {
+			t.Errorf("%s: names %q, want 5 of %q\n%s", which, got, own, first)
+		}
+		_ = os.Remove(dir + "block")
+		delete(state, "compose_project") // as an older ajx left it
+		data, _ := json.Marshal(state)
+		put(t, file, string(data))
+		again := run(other, dir, "another", "run", trial, "--runs", "a-r1", "--stages", "teardown,render")
+		if got := names(dir); got != own || !strings.Contains(again, "without a docker compose project of its own") {
+			t.Errorf("%s then %s: the cleanup had %q, want %q\n%s", which, other, got, own, again)
+		}
+		run(which, dir, "shop", "doctor", trial)
+		if got := names(dir); !regexp.MustCompile(`^ajx-doctor-[0-9a-f]{8}\n$`).MatchString(got) {
+			t.Errorf("%s: doctor's preflight had %q", which, got)
+		}
+		dir = printedTrial(t, say+"; echo x > out.txt", say, say, "[env]\nCOMPOSE_PROJECT_NAME = \"mine\"\n")
+		mine := run(which, dir, "shop", "run", dir+"trial.toml", "--no-synthesis")
+		if got := names(dir); got != "mine\nmine\nmine\n" || strings.Contains(mine, "is not used") {
+			t.Errorf("%s: with [env]: %q\n%s", which, got, mine)
+		}
+	}
+}
+
+// TestParityComposeFileOfTheShell: one that leads out of the starting files is told.
+func TestParityComposeFileOfTheShell(t *testing.T) {
+	dir := printedTrial(t, "true", "true", "true", "")
+	for value, told := range map[string]bool{
+		dir + "compose.yml": true, "compose.yml:" + dir + "b.yml": true, dir + "fixture/compose.yml": false, "compose.yml:../b.yml": false, "": false,
+	} {
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			said[i] = typed(t, which, dir, "export COMPOSE_FILE="+value+"; ajx validate trial.toml; echo exit $?")
+			if !strings.HasSuffix(said[i], "exit 0\n") || strings.Contains(said[i], "COMPOSE_FILE of your shell leads out") != told {
+				t.Errorf("%s: COMPOSE_FILE=%s: %s", which, value, said[i])
+			}
+		}
+		if warnings(said[0]) != warnings(said[1]) {
+			t.Errorf("COMPOSE_FILE=%s: the two differ:\n%s\n%s", value, said[0], said[1])
+		}
+	}
+}
+
+func warnings(text string) string {
+	return strings.Join(regexp.MustCompile(`(?m)^.*COMPOSE_.*$`).FindAllString(text, -1), "\n")
+}

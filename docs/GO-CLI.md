@@ -1116,6 +1116,8 @@ workspace that had to be copied to another disk, or that you put back: the conta
 also when it passes because something is gone (`! curl ...`). ajx also names each variable in the text of a cleanup whose value was another one when the attempt was made; the
 cleanup still runs.
 
+Each attempt has [a docker compose project of its own](../skills/ajx/references/artifacts.md#each-attempt-has-its-own-docker-compose-project).
+
 An older ajx gave an attempt the variables of your shell as they are, also those with a path into your own project
 (`COMPOSE_FILE`, `STACK_DIR`, a `PATH` with the project's `bin`; direnv sets such). This one points them at the workspace. When
 it takes up such an older attempt whose cleanup is still owed, and your shell holds such a variable, the cleanup runs but is

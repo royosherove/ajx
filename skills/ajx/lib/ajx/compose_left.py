@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from . import first_place, util
+from . import compose_name, first_place, util
 from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
@@ -29,6 +29,13 @@ def after_archive(run):
 def _trial_says(run, it, *keys):
     """One of these commands of the trial speaks of it. shortcut: a script behind a command is not read."""
     return any(it.search(cmd.get("run") or "") for key in keys for cmd in run.spec.get(key) or [])
+
+
+def older(run, ctx):
+    """An older ajx began this attempt, and its cleanup speaks of compose. Its commands had no compose_name.own, so their project
+    can have had another name."""
+    return "compose_project" not in run.state and _trial_says(run, SAYS_COMPOSE, "teardown") and (
+        ctx["env"].get(compose_name.NAME) == os.path.basename((run.state.get("paths") or {}).get("workspace") or "").lower())
 
 
 def _has_compose_file(folder):
@@ -109,6 +116,8 @@ def left(run, ctx):
     homes, saved = [], ""
     if not run.environment_profile or run.environment_profile["backend"] == "local":
         homes = list(run.state.get("earlier_workspaces") or ())
+    if older(run, ctx) and not after_archive(run):
+        homes.append(run.state["paths"]["workspace"])
     if after_archive(run):
         homes.append(run.state["paths"]["workspace"])
         saved = os.path.realpath(run.state["archived"]["workspace"])

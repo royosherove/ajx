@@ -893,6 +893,7 @@ def _token_warning(spec, cell):
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, and workspaces that stay open to other users, each with its cells."""
+    from . import compose_name
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
     for c in spec["cells"]:
@@ -900,7 +901,8 @@ def runner_warnings(spec, plan):
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
-        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), beside() if root_inside.starts_here(spec, environment_for(spec, c)) else "",
+        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
+                                   *([beside(), *compose_name.of_shell(spec, c)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
