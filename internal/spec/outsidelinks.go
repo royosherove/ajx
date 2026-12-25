@@ -192,9 +192,9 @@ func OutsideLinkWarnings(sp M) []string {
 			if tag, ok := strings.CutPrefix(link.branch, "refs/tags/"); ok {
 				when = "It is in the tag " + tag + ": after `git checkout` of that tag in the workspace"
 				cure = "`git tag -d` takes the tag away."
-			} else if link.branch == "refs/stash" {
-				when = "It is in the stash: after `git stash pop` in the workspace"
-				cure = "`git stash drop` takes the stash away."
+			} else if stash, ok := strings.CutPrefix(link.branch, "refs/stash@"); ok {
+				when = "It is in stash@" + stash + ": after `git stash pop stash@" + stash + "` in the workspace"
+				cure = "`git stash drop stash@" + stash + "` takes that stash away."
 			} else if link.branch != "" {
 				when = "It is on the branch " + link.branch + ": after `git checkout` or `git merge` of that branch in the workspace"
 			} else if here != link.text {
@@ -236,7 +236,7 @@ func changeable(path string) bool {
 	return err == nil && (st.IsDir() || st.Mode().IsRegular()) && syscall.Access(path, 2) == nil
 }
 
-type gitLink struct{ name, text, branch string } // branch: also refs/tags/... or refs/stash; "" for the index and HEAD
+type gitLink struct{ name, text, branch string } // branch: also refs/tags/... or refs/stash@{...}; "" for the index and HEAD
 
 // fullLinksInGit are the links with a full path that the index of the repository at top or its HEAD holds, then those of its
 // branches, tags and stashes. Older commits are not looked at. why: what kept ajx from seeing them all, a key of unseenWhy.
@@ -265,16 +265,17 @@ func fullLinksInGit(top string) (out []gitLink, why string) {
 	add(ask("", "ls-tree", "-r", "-z", "HEAD"), "")
 	optional = false
 	branch, last, pairs := map[string]string{}, "", []string{} // branch: by its files
-	kinds := [][]string{{"%T %S", "--no-walk", "--branches", "--exclude=*/HEAD", "--remotes"}, {"%T refs/tags/%S", "--no-walk", "--tags"}, {"%T refs/stash %P", "-g", "refs/stash"}, {"%T refs/stash %P", "--no-walk", "refs/stash"}}
+	kinds := [][]string{{"%T %S", "--no-walk", "--branches", "--exclude=*/HEAD", "--remotes"}, {"%T refs/tags/%S", "--no-walk", "--tags"}, {"%T refs/%gd %P", "-g", "refs/stash"}, {"%T refs/stash@{0} %P", "--no-walk", "refs/stash"}}
 	for k := 0; k < len(kinds); k++ {
-		optional = k == 3 || k == 4 // there may be no stash
-		for _, line := range strings.Split(ask("", append([]string{"-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing",
+		stash := strings.HasSuffix(kinds[k][0], "%P")
+		optional = stash // there may be none
+		for _, line := range strings.Split(ask("", append([]string{"-c", "log.showSignature=false", "-c", "log.date=default", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing",
 			"--format=" + kinds[k][0]}, append(kinds[k][1:], "--")...)...), "\n") {
 			words := strings.Split(line, " ") // not at any other space: a name can hold one
 			if len(words) < 2 {
 				continue
-			} else if len(words) == 5 && k > 2 { // `git stash -u` keeps the files that git did not track in a third parent
-				kinds = append(kinds, []string{"%T refs/stash", "--no-walk", words[4]})
+			} else if len(words) == 5 && stash { // `git stash -u` keeps the files that git did not track in a third parent
+				kinds = append(kinds, []string{"%T " + words[1], "--no-walk", words[4]})
 			}
 			tree := words[0]
 			if branch[tree] != "" {
@@ -340,7 +341,7 @@ func askGit(top string, until time.Time, input string, args ...string) (said, pr
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil || strings.Contains(stderr.String(), "error: ") { // diff-tree goes on without a tree that is not here
+	if err != nil || strings.Contains(stderr.String(), "error: Could not read") { // diff-tree goes on without a tree that is not here
 		if problem = "unread"; ctx.Err() != nil {
 			problem = "time"
 		} else if strings.Contains(stderr.String(), "dubious ownership") || strings.Contains(stderr.String(), "unsafe repository") {

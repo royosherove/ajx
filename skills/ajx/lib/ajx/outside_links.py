@@ -121,9 +121,10 @@ def warnings(spec):
             if branch.startswith("refs/tags/"):
                 when = f"It is in the tag {branch.removeprefix('refs/tags/')}: after `git checkout` of that tag in the workspace"
                 cure = "`git tag -d` takes the tag away."
-            elif branch == "refs/stash":
-                when = "It is in the stash: after `git stash pop` in the workspace"
-                cure = "`git stash drop` takes the stash away."
+            elif branch.startswith("refs/stash@"):
+                stash = branch.removeprefix("refs/")
+                when = f"It is in {stash}: after `git stash pop {stash}` in the workspace"
+                cure = f"`git stash drop {stash}` takes that stash away."
             elif branch:
                 when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
             elif not os.path.islink(path) or os.readlink(path) != text:
@@ -155,7 +156,7 @@ def _changeable(path):
 
 def _full_links_in_git(top):
     """The links with a full path that the index of the repository at top or its HEAD holds, then those of its branches, tags
-    and stashes: (name, text, the branch, refs/tags/... or refs/stash). Older commits are not looked at. And what kept ajx
+    and stashes: (name, text, the branch, refs/tags/... or refs/stash@{...}). Older commits are not looked at. And what kept ajx
     from seeing them all: "" or a key of _UNSEEN."""
     found, branches, pairs, last = [], {}, [], ""   # found: with the object that holds the text
     until, problems = time.monotonic() + 20, []
@@ -173,16 +174,16 @@ def _full_links_in_git(top):
         return [], problems[0].removesuffix("none")
     add(ask("", "ls-tree", "-r", "-z", "HEAD", optional=True), "")   # before the first commit there is none
     kinds = [("%T %S", "--no-walk", "--branches", "--exclude=*/HEAD", "--remotes"), ("%T refs/tags/%S", "--no-walk", "--tags"),
-             ("%T refs/stash %P", "-g", "refs/stash"), ("%T refs/stash %P", "--no-walk", "refs/stash")]
+             ("%T refs/%gd %P", "-g", "refs/stash"), ("%T refs/stash@{0} %P", "--no-walk", "refs/stash")]
     for form, *kind in kinds:
-        listed = ask("", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing",
-                     f"--format={form}", *kind, "--", optional="refs/stash" in kind)   # there may be no stash
+        listed = ask("", "-c", "log.showSignature=false", "-c", "log.date=default", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing",
+                     f"--format={form}", *kind, "--", optional=form.endswith("%P"))   # there may be no stash
         for line in listed.split("\n"):
             words = line.split(" ")   # not at any other space: a name can hold one
             if len(words) < 2:
                 continue
-            if len(words) == 5 and "stash" in form:   # `git stash -u` keeps the files that git did not track in a third parent
-                kinds.append(("%T refs/stash", "--no-walk", words[4]))
+            if len(words) == 5 and form.endswith("%P"):   # `git stash -u` keeps the files that git did not track in a third parent
+                kinds.append(("%T " + words[1], "--no-walk", words[4]))
             tree = words[0]
             if tree in branches:
                 continue

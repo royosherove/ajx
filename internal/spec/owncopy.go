@@ -324,7 +324,10 @@ func gitCommon(gitdir string) string {
 func gitDirOf(top string) string {
 	repo := filepath.Join(top, ".git")
 	if text, err := os.ReadFile(repo); err == nil {
-		repo = resolveFrom(top, strings.TrimSpace(strings.TrimPrefix(string(text), "gitdir:")))
+		named, ok := strings.CutPrefix(string(text), "gitdir:")
+		if repo = resolveFrom(top, strings.TrimSpace(named)); !ok {
+			return ""
+		}
 	}
 	if !isDir(repo) {
 		return ""
@@ -374,12 +377,19 @@ func (c ownCopy) ownHooks(gitdir, dst, top string) error {
 	if place == "" || what == "" || inside(Resolve(place), c.workspace) {
 		return nil
 	}
-	own := filepath.Join(map[string]string{"git": gitCommon(dst), "fixture": c.workspace, "checkout": top}[what], rel)
-	if what == "checkout" && !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
-		hooksFolder(place, own, rel, filepath.Join(gitCommon(dst), "info", "exclude"))
+	common := gitCommon(dst)
+	_, problem := askGit(dst, time.Now().Add(20*time.Second), "", "--git-dir="+dst, "rev-parse", "--git-dir")
+	if problem != "" || !inside(Resolve(dst), c.workspace) || !inside(common, c.workspace) {
+		return nil // git takes it for no repository, or a file in it (commondir) names one of the person's: nothing is written there
 	}
-	if !inside(Resolve(origin), c.workspace) { // the person's own file: the workspace gets a setting that comes after it
-		origin = filepath.Join(gitCommon(dst), "config")
+	own := filepath.Join(map[string]string{"git": common, "fixture": c.workspace, "checkout": top}[what], rel)
+	if !inside(Resolve(own), c.workspace) { // a bare repository has no files around it
+		own = filepath.Join(common, "hooks")
+	} else if what == "checkout" && !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
+		hooksFolder(place, own, rel, filepath.Join(common, "info", "exclude"))
+	}
+	if !inside(Resolve(origin), common) && !inside(Resolve(origin), Resolve(dst)) { // the person's own file, or one of the project: a setting that comes after it
+		origin = filepath.Join(common, "config")
 		text, err := os.ReadFile(origin)
 		if os.IsNotExist(err) {
 			_ = os.WriteFile(origin, nil, 0o644)

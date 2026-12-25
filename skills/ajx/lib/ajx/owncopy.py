@@ -166,12 +166,18 @@ class _OwnCopy:
         what, rel = hooks_in(place, gitdir, self.fixture) if place else ("", "")
         if not what or _inside(os.path.realpath(place), self.workspace):
             return
-        common = _git_common(dst)
+        common, real = _git_common(dst), os.path.realpath(dst)
+        problem = ask_git(dst, time.monotonic() + 20, "", f"--git-dir={dst}", "rev-parse", "--git-dir")[1]
+        if problem or not _inside(real, self.workspace) or not _inside(common, self.workspace):
+            return   # git takes it for no repository, or a file in it (commondir) names one of the person's: nothing is written there
         own = {"git": common, "fixture": self.workspace, "checkout": top}[what] + rel
-        if what == "checkout" and not os.path.isdir(own) and os.path.isdir(place):
+        if not _inside(os.path.realpath(own), self.workspace):   # a bare repository has no files around it
+            own = os.path.join(common, "hooks")
+        elif what == "checkout" and not os.path.isdir(own) and os.path.isdir(place):
             # Not in this checkout: the hooks still run, from a copy that git does not list.
             _hooks_folder(place, own, rel, os.path.join(common, "info", "exclude"))
-        if not _inside(os.path.realpath(origin), self.workspace):   # the person's own file: a setting that comes after it
+        if not _inside(os.path.realpath(origin), common) and not _inside(os.path.realpath(origin), real):
+            # The person's own file, or one of the project: a setting that comes after it.
             origin = os.path.join(common, "config")
             Path(origin).touch()
             _rewrite(origin, _read(origin) + "\n[core]\n\thooksPath = x\n")
@@ -499,7 +505,8 @@ def git_dir_of(top):
     """The folder of the repository that has its files in top, "" for none."""
     repo = os.path.join(top, ".git")
     if os.path.isfile(repo) and os.access(repo, os.R_OK):
-        repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
+        text = _read(repo)
+        repo = _resolve_from(top, text.removeprefix("gitdir:").strip()) if text.startswith("gitdir:") else ""
     return os.path.realpath(repo) if os.path.isdir(repo) else ""
 
 
@@ -516,7 +523,7 @@ def ask_git(top, until, given, *args):
     except OSError:
         return "", "unread"
     foreign = b"dubious ownership" in done.stderr or b"unsafe repository" in done.stderr
-    return os.fsdecode(done.stdout), "owner" if foreign else "none" if b"not a git repository" in done.stderr or b"invalid gitfile" in done.stderr else "unread" if done.returncode or b"error: " in done.stderr else ""   # diff-tree goes on without a tree that is not here
+    return os.fsdecode(done.stdout), "owner" if foreign else "none" if b"not a git repository" in done.stderr or b"invalid gitfile" in done.stderr else "unread" if done.returncode or b"error: Could not read" in done.stderr else ""   # diff-tree goes on without a tree that is not here
 
 
 def hooks_path(gitdir):

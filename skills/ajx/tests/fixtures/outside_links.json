@@ -190,12 +190,12 @@
   },
   {
    "name": "a link with a full path in the stash only, one that git did not track",
-   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git stash -q -u",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git stash -q -u && echo b > a && git stash -q",
    "setup": "true",
-   "worker": "git stash pop -q && test -L l",
+   "worker": "git stash pop -q stash@{1} && test -L l",
    "check": "test -e l/f",
    "warn": [
-    "It is in the stash: "
+    "It is in stash@{1}: "
    ],
    "note": "",
    "outcome": "succeeded"

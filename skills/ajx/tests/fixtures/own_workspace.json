@@ -334,6 +334,28 @@
    "work": "h=\"$(git rev-parse --git-path hooks)\" && echo x > \"$h/pre-commit\" && grep x .githooks/pre-commit"
   },
   {
+   "name": "a folder that names another repository of the person as its own",
+   "make": "git init -q other && mkdir other/.githooks && git -C other config core.hooksPath \"$PWD/other/.githooks\" && cp other/.git/config before && mkdir -p proj/evil/objects proj/evil/refs proj/dot/.git/objects proj/dot/.git/refs proj/path && for d in evil dot/.git; do echo 'ref: refs/heads/main' > proj/$d/HEAD && echo \"$PWD/other/.git\" > proj/$d/commondir; done && echo \"$PWD/other/.git\" > proj/path/.git",
+   "fixture": "proj",
+   "persons": [
+    "other",
+    "proj"
+   ],
+   "work": "cmp @R@/before @R@/other/.git/config && test ! -e @R@/other/.git/hooks-of-checkout"
+  },
+  {
+   "name": "test data that git takes for no repository, and hooks in the project named in the person's own settings",
+   "make": "git init -q repo && cd repo && mkdir .githooks bad bad/objects bad/refs && echo mine > .githooks/pre-commit && echo junk > bad/HEAD && git config -f ../settings core.hooksPath \"$PWD/.githooks\"",
+   "fixture": "repo",
+   "persons": [
+    "repo"
+   ],
+   "env": {
+    "GIT_CONFIG_GLOBAL": "@R@/settings"
+   },
+   "work": "h=\"$(git rev-parse --git-path hooks)\" && echo x > \"$h/pre-commit\" && grep x .githooks/pre-commit && test ! -e bad/config"
+  },
+  {
    "name": "hooks in a folder of another repository stay",
    "make": "git init -q repo && cd repo && echo one > app.txt && mkdir .githooks && echo mine > .githooks/pre-commit && git add . && git commit -qm one && git init -q ../shared && git config core.hooksPath \"$PWD/../shared/hooks\" && git worktree add -q ../wt -b w",
    "fixture": "wt",
