@@ -1242,7 +1242,7 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	if err := r.hasRoom(); err != nil { // the paid worker's transcript would be lost
-		if r.setupStarted() || r.EnvironmentProfile != nil {
+		if r.setupStarted() && r.State["preflight_made"] != true || r.EnvironmentProfile != nil {
 			return runtimeErr("the worker was not started: the disk that holds %s is full. This attempt cannot be prepared again: "+
 				"make room there, then use a new output_dir", r.RunDir)
 		}

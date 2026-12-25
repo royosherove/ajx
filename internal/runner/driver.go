@@ -201,6 +201,9 @@ func (r *Run) detectInterrupted() error {
 	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
 		r.State["archive_tried"], r.State["archive_error"] = true, util.Get(r.stages(), "archive", "error")
 	}
+	if !util.OlderKeyKnown(r.State, "preflight_made") {
+		delete(r.State, "preflight_made") // it may have run [[setup]] since
+	}
 	if token := util.S(r.State["run_token"]); token != "" {
 		r.State["prepare_token"] = token
 	}

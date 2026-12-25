@@ -195,8 +195,8 @@ func (r *Run) preflightCleaned() error {
 	return r.save()
 }
 
-func preflightGone(state M) bool {
-	return state["preflight_made"] == true && util.Get(state, "teardown", "status") == "ok"
+func preflightGone(state M) bool { // an older ajx keeps the mark and runs [[setup]]
+	return state["preflight_made"] == true && util.OlderKeyKnown(state, "preflight_made") && util.Get(state, "teardown", "status") == "ok"
 }
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {

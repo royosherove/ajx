@@ -85,8 +85,9 @@ PREFLIGHT_OPEN = "an earlier run stopped after a [[preflight]] that uses $AJX_RU
 
 
 def _preflight_gone(state):
-    """What a [[preflight]] made is cleaned up, and no [[setup]] ran (see Run._preflight_owes)."""
-    return bool(state.get("preflight_made")) and (state.get("teardown") or {}).get("status") == "ok"
+    """What a [[preflight]] made is cleaned up, and no [[setup]] ran (see Run._preflight_owes). An older ajx keeps the mark
+    and runs [[setup]]."""
+    return bool(state.get("preflight_made")) and older.key_known(state, "preflight_made") and (state.get("teardown") or {}).get("status") == "ok"
 
 
 def setup_may_have_run(spec, state):
@@ -453,7 +454,7 @@ def recorded_versions(spec):
 
 def _changed_the_machine(state):
     """Whether an attempt ran something that can install a product or build an image."""
-    return bool(state.get("setup_started")) or "execute" in inputfiles._dict(state.get("stages"))
+    return bool(state.get("setup_started")) and not state.get("preflight_made") or "execute" in inputfiles._dict(state.get("stages"))
 
 
 def met(spec):
@@ -485,7 +486,7 @@ def met(spec):
         status = lambda stage: inputfiles._dict(inputfiles._dict(state.get("stages")).get(stage)).get("status")  # noqa: E731
         if image.get("id") and isinstance(image["id"], str):
             images.add((str(image.get("image")), image["id"]))
-        elif state.get("setup_started") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
+        elif state.get("setup_started") and not state.get("preflight_made") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
             cut_images.add(run.name)
     return {"versions": sorted(versions), "images": sorted(map(list, images)), "cut_versions": sorted(cut_versions),
             "cut_images": sorted(cut_images)}
@@ -2383,7 +2384,7 @@ class Run(held_sign_in.Holder):
         try:
             self._has_room()  # the paid worker's transcript would be lost
         except RuntimeError:
-            if self.state.get("setup_started") or self.environment_profile:
+            if self.state.get("setup_started") and not self.state.get("preflight_made") or self.environment_profile:
                 raise RuntimeError(f"the worker was not started: the disk that holds {self.run_dir} is full. This attempt "
                                    "cannot be prepared again: make room there, then use a new output_dir") from None
             raise
@@ -4197,6 +4198,8 @@ class Run(held_sign_in.Holder):
         if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
             self.state["archive_error"] = self.state["stages"]["archive"].get("error")
+        if not older.key_known(self.state, "preflight_made"):
+            self.state.pop("preflight_made", None)   # it may have run [[setup]] since
         if self.state.get("run_token"):
             self.state["prepare_token"] = self.state["run_token"]
 

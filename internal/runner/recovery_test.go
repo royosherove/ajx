@@ -395,6 +395,17 @@ func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
 	}
 }
 
+// v1.2.3 keeps the mark, gives the attempt a new token and runs [[setup]]: that is not run a second time.
+func TestThePreflightMarkOfAnOlderPrepareCountsForNothing(t *testing.T) {
+	state := M{"preflight_made": true, "setup_started": true, "teardown": M{"status": "ok"}, "run_token": "a", "prepare_token": "a"}
+	if !preflightGone(state) {
+		t.Fatal("its own mark does not count")
+	}
+	if state["run_token"] = "b"; preflightGone(state) || !SetupMayHaveRun(M{"setup": []any{M{}}}, state) {
+		t.Fatal("the attempt would run its setup again")
+	}
+}
+
 // What a [[preflight]] made under its run token is cleaned up under that token before the attempt is prepared
 // again with another one. A [[preflight]] that only looks starts no [[teardown]].
 func TestAFailedPreflightIsCleanedUpUnderItsOwnToken(t *testing.T) {

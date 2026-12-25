@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import _testenv  # noqa: F401  (own HOME, TMPDIR and sign-in variables; no real agent program)
+from ajx import runner
 from ajx.util import read_json
 
 HERE = Path(__file__).resolve().parent
@@ -60,6 +61,14 @@ harness = "claude-code"
         for cell in "abc":
             text += f'[[cells]]\nid = "{cell}"\nharness = "claude-code"\n{within}'
         self.trial.write_text(text)
+
+    def test_the_preflight_mark_of_an_older_prepare_counts_for_nothing(self):
+        """v1.2.3 keeps the mark, gives the attempt a new token and runs [[setup]]: that is not run a second time."""
+        state = {"preflight_made": True, "setup_started": True, "teardown": {"status": "ok"}, "run_token": "a", "prepare_token": "a"}
+        self.assertTrue(runner._preflight_gone(state))
+        state["run_token"] = "b"
+        self.assertFalse(runner._preflight_gone(state))
+        self.assertTrue(runner.setup_may_have_run({"setup": [{}]}, state))
 
     def test_a_failed_preflight_is_cleaned_up_under_its_own_token(self):
         """Before the attempt is prepared again with another token. One that only looks starts no [[teardown]]."""
