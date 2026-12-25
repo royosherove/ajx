@@ -58,6 +58,49 @@ func putBack(t *testing.T, said string) (done bool) {
 	return done
 }
 
+// TestParityStatusNamesTheStepBeforeAFailedCleanup: the files are in the reports, so the cleanup that status advises
+// waits for them. status names that step first, and then its command works at the first try.
+func TestParityStatusNamesTheStepBeforeAFailedCleanup(t *testing.T) {
+	for _, edit := range [][2]string{{"", ""}, {"id = \"a\"", "id = \"b\""}} {
+		for _, which := range []string{"py", "go"} {
+			dir := printedTrial(t, "true", "true", "echo x >> HERE/cleaned; [ -e HERE/online ]", "")
+			runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+			put(t, dir+"online", "")
+			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), edit[0], edit[1], 1))
+			said := map[string]string{}
+			for _, asked := range []string{"py", "go"} {
+				said[asked] = runCLI(t, asked, dir, "status", "trial.toml").stdout
+			}
+			diff(t, "status", said["py"], said["go"])
+			if !strings.Contains(said["go"], "\nFirst: a-r1: its cleanup does not run now. ") || !putBack(t, said["go"]) {
+				t.Fatalf("%s %v:\n%s", which, edit, said["go"])
+			}
+			if after := runCLI(t, which, dir, "status", "trial.toml").stdout; strings.Contains(after, "First: ") || !strings.Contains(after, "NOT CONFIRMED") {
+				t.Errorf("%s %v, the files are back:\n%s", which, edit, after)
+			}
+			r := runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,render")
+			if readFile(dir+"cleaned") != "x\nx\n" || strings.Contains(r.stdout+r.stderr, "NOT CONFIRMED") {
+				t.Errorf("%s %v: cleaned %q\n%s%s", which, edit, readFile(dir+"cleaned"), r.stdout, r.stderr)
+			}
+		}
+	}
+}
+
+// TestParityStatusSaysThatOtherValuesHoldTheCleanupUp: before the files count, the cleanup is refused for its values.
+func TestParityStatusSaysThatOtherValuesHoldTheCleanupUp(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "true", "[ -e HERE/online ] && rm HERE/res-$WHO", "env = { WHO = \"me\" }\n")
+		put(t, dir+"res-me", "")
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "\"me\"", "\"you\"", 1))
+		py, goes := runCLI(t, "py", dir, "status", "trial.toml").stdout, runCLI(t, "go", dir, "status", "trial.toml").stdout
+		diff(t, "status", py, goes)
+		if _, first, _ := strings.Cut(goes, "\nFirst: a-r1: its cleanup does not run now: "); !strings.Contains(first, "Put the values back") || strings.Contains(first, "mkdir") {
+			t.Errorf("%s:\n%s", which, goes)
+		}
+	}
+}
+
 func onceWith(t *testing.T, which, dir, variable string, args ...string) (string, int) {
 	t.Helper()
 	argv := []string{goBin}

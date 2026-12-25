@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,17 +29,22 @@ type outsideLinks struct {
 	fixture string
 	leave   func(string) bool
 	found   []outsideLink // each has a copy of a place outside
-	full    []outsideLink // with a full path, wherever it leads
+	repos   []outsideLink // the folders with a repository that the workspace has a copy of
 	open    map[string]bool
 }
 
 var (
-	envPrograms = regexp.MustCompile(`^(?:bin|Scripts|include)$`) // of a Python environment: links to its Python
+	envPython   = regexp.MustCompile(`(?:^|/)(?:bin|Scripts)/python[0-9.]*$`)
+	linkInGit   = regexp.MustCompile(`(?s)^120000 (?:blob )?([0-9a-f]+)[^\t]*\t(.+)$`) // of ls-files and ls-tree
+	envPrograms = regexp.MustCompile(`^(?:bin|Scripts|include)$`)                      // of a Python environment: links to its Python
 	moreCaches  = regexp.MustCompile(`(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)$`)
 	gitHook     = regexp.MustCompile(`^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)=`)
 )
 
-const linksNamed = 3 // so many are named, the rest is counted
+const (
+	linksNamed    = 3   // so many are named, the rest is counted
+	branchesAsked = 200 // the newest, of the local ones and of the remote ones: under 1 s where each has 300 files of its own
+)
 
 func linksOut(sp M) *outsideLinks {
 	l := &outsideLinks{open: map[string]bool{}}
@@ -61,6 +67,9 @@ func (l *outsideLinks) look(dir, rel, linked string) {
 	env := isVenv(dir)
 	for _, e := range entries {
 		link := outsideLink{filepath.Join(rel, e.Name()), filepath.Join(dir, e.Name()), ""}
+		if e.Name() == ".git" && !l.leave(link.path) {
+			l.repos = append(l.repos, outsideLink{rel, dir, ""})
+		}
 		if e.Name() == ".git" || env && envPrograms.MatchString(e.Name()) || l.leave(link.path) {
 			continue
 		} else if e.IsDir() {
@@ -73,9 +82,7 @@ func (l *outsideLinks) look(dir, rel, linked string) {
 		}
 		link.real = Resolve(link.path)
 		step, _ := os.Readlink(link.path)
-		if filepath.IsAbs(step) {
-			l.full = append(l.full, link)
-		} else {
+		if !filepath.IsAbs(step) {
 			step = filepath.Join(real, step)
 		}
 		if l.stays(link, step, linked, st) {
@@ -156,21 +163,28 @@ func OutsideLinkWarnings(sp M) []string {
 		shared = append(shared, fmt.Sprintf("starting files: links lead to one place outside your project (%s): %s. Each gets its own copy in the workspace: what is changed through one is not seen through the other.%s",
 			g[0].real, strings.Join(firstOf(names), ", "), cure))
 	}
-	asked := map[string]map[string]bool{}
-	for _, link := range l.full {
-		top := l.repositoryOf(filepath.Dir(link.path))
-		if top == "" || syscall.Access(link.path, 2) != nil { // the worker cannot change it either
-			continue
+	for _, repo := range l.repos {
+		told := map[string]bool{}
+		for _, link := range fullLinksInGit(repo.path) {
+			st, err := os.Stat(link.text)
+			if told[link.name] || err != nil || !st.IsDir() && !st.Mode().IsRegular() || syscall.Access(link.text, 2) != nil { // the worker cannot change it either
+				continue
+			}
+			if at := filepath.Dir(filepath.Join(repo.path, link.name)); envPrograms.MatchString(filepath.Base(at)) && isVenv(filepath.Dir(at)) ||
+				link.branch != "" && envPython.MatchString(link.name) {
+				continue
+			}
+			told[link.name] = true
+			here, _ := os.Readlink(filepath.Join(repo.path, link.name))
+			name, when := filepath.Join(repo.name, link.name), "In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it"
+			if link.branch != "" {
+				when = "It is on the branch " + link.branch + ": after `git checkout` or `git merge` of that branch in the workspace"
+			} else if here != link.text {
+				when = "Your folder does not have it now, but after `git reset --hard` or `git checkout .` in the workspace"
+			}
+			tracked = append(tracked, fmt.Sprintf("starting files: git tracks the link %s with a full path (%s). %s the link leads to your own files, "+
+				"and the worker can change them. Make it a relative link and commit that, or take it out of git.", name, link.text, when))
 		}
-		if asked[top] == nil {
-			asked[top] = linksInGit(top)
-		}
-		if name, _ := filepath.Rel(top, link.path); !asked[top][name] {
-			continue
-		}
-		text, _ := os.Readlink(link.path)
-		tracked = append(tracked, fmt.Sprintf("starting files: git tracks the link %s with a full path (%s). In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it the link leads to your own files, "+
-			"and the worker can change them. Make it a relative link and commit that, or take it out of git.", link.name, text))
 	}
 	var out []string
 	for _, kind := range [][]string{shared, tracked} {
@@ -182,34 +196,85 @@ func OutsideLinkWarnings(sp M) []string {
 	return out
 }
 
-// linksInGit are the links that git tracks in the repository at top, by their names there.
-func linksInGit(top string) map[string]bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "ls-files", "-s", "-z")
-	cmd.Dir, cmd.WaitDelay = top, time.Second
-	cmd.Env = slices.DeleteFunc(os.Environ(), gitHook.MatchString)
-	listed, _ := cmd.Output()
-	names := map[string]bool{}
-	for _, line := range strings.Split(string(listed), "\x00") {
-		if about, name, ok := strings.Cut(line, "\t"); ok && strings.HasPrefix(about, "120000 ") {
-			names[name] = true
+type gitLink struct{ name, text, branch string }
+
+// fullLinksInGit are the links with a full path that the index of the repository at top or its HEAD holds, then those of its
+// branches. Tags, the stash and older commits are not looked at, nor what a partial clone has not fetched.
+func fullLinksInGit(top string) (out []gitLink) {
+	var found []gitLink // text: the object that holds it
+	add := func(listed, branch string) {
+		for _, line := range strings.Split(listed, "\x00") {
+			if m := linkInGit.FindStringSubmatch(line); m != nil {
+				found = append(found, gitLink{m[2], m[1], branch})
+			}
 		}
 	}
-	return names
+	limit := func() time.Time { return time.Now().Add(20 * time.Second) }
+	until := limit()
+	add(askGit(top, until, "", "ls-files", "-s", "-z"), "")
+	add(askGit(top, until, "", "ls-tree", "-r", "-z", "HEAD"), "")
+	branch, last, pairs := map[string]string{}, "", []string{} // branch: by its files
+	for _, kind := range [][]string{{"--branches"}, {"--exclude=*/HEAD", "--remotes"}} {
+		for _, line := range strings.Split(askGit(top, until, "", append([]string{"-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing", "--no-walk",
+			fmt.Sprintf("--max-count=%d", branchesAsked), "--format=%T %S"}, kind...)...), "\n") {
+			tree, name, ok := strings.Cut(line, " ")
+			if !ok || branch[tree] != "" {
+				continue
+			}
+			if branch[tree] = strings.TrimPrefix(strings.TrimPrefix(name, "refs/heads/"), "refs/remotes/"); last == "" {
+				add(askGit(top, until, "", "ls-tree", "-r", "-z", tree), branch[tree])
+			} else {
+				pairs = append(pairs, last+" "+tree+"\n")
+			}
+			last = tree
+		}
+	}
+	for ; len(pairs) > 0; pairs = pairs[min(10, len(pairs)):] { // what each has that the one before it has not, ten at a time: it can be much
+		name, parts := "", strings.Split(askGit(top, until, strings.Join(pairs[:min(10, len(pairs))], ""), "diff-tree", "--stdin", "-r", "-z", "--no-renames"), "\x00")
+		for i := 0; i+1 < len(parts); i += 2 {
+			lines := strings.Split(parts[i], "\n") // the pairs that begin here, and what changed
+			if n := len(lines); n > 1 {
+				name = branch[lines[n-2][strings.Index(lines[n-2], " ")+1:]]
+			}
+			if about := strings.Fields(lines[len(lines)-1]); len(about) == 5 && about[1] == "120000" {
+				add("120000 "+about[3]+"\t"+parts[i+1], name)
+			}
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	var ids strings.Builder
+	for _, link := range found {
+		ids.WriteString(link.text + "\n")
+	}
+	texts := askGit(top, limit(), ids.String(), "cat-file", "--batch")
+	for _, link := range found {
+		about, rest, _ := strings.Cut(texts, "\n")
+		words := strings.Fields(about)
+		if len(words) == 3 && words[0] == link.text {
+			if size, _ := strconv.Atoi(words[2]); size < len(rest) {
+				link.text, rest = rest[:size], rest[size+1:]
+			}
+		} else if link.branch == "" { // git does not have it here, the folder can
+			link.text, _ = os.Readlink(filepath.Join(top, link.name))
+		}
+		if texts = rest; filepath.IsAbs(link.text) {
+			out = append(out, link)
+		}
+	}
+	return out
 }
 
-// repositoryOf is the folder of the repository that the workspace's copy of dir is in, "" for none: one around the project, or
-// around what a link leads to, was not copied.
-func (l *outsideLinks) repositoryOf(dir string) string {
-	for at := dir; inside(at, l.fixture); at = filepath.Dir(at) {
-		if _, err := os.Lstat(filepath.Join(at, ".git")); err == nil {
-			return at
-		} else if st, err := os.Lstat(at); err != nil || st.Mode()&os.ModeSymlink != 0 {
-			break
-		}
-	}
-	return ""
+// askGit is what a git command that only reads prints in the repository at top. It fetches nothing for a partial clone.
+func askGit(top string, until time.Time, input string, args ...string) string {
+	ctx, cancel := context.WithDeadline(context.Background(), until)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
+	cmd.Dir, cmd.WaitDelay, cmd.Stdin = top, time.Second, strings.NewReader(input)
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), gitHook.MatchString), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "GIT_CEILING_DIRECTORIES="+filepath.Dir(top))
+	out, _ := cmd.Output()
+	return string(out)
 }
 
 // LinkCopies are the pairs of places in a workspace that are copies of one place: each with its two names.
