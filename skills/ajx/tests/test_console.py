@@ -2862,13 +2862,14 @@ class InterruptedCleanupRecoveryTest(unittest.TestCase):
 class LastTryTest(unittest.TestCase):
     def test_a_button_says_why_its_last_try_did_not_start(self):
         why = "did not start: demo-r1: put them back:\n  mkdir /a"
-        job = lambda n, run: {"n": n, "kind": "job_started", "job": "stages", "run": run, "stages": "teardown,render"}  # noqa: E731
+        job = lambda n, run: {"n": n, "at": "2026-01-02T00:00:04.000Z", "kind": "job_started", "job": "stages", "run": run, "stages": "teardown,render"}  # noqa: E731
         end = lambda n, text: {"n": n + 1, "at": "2026-01-02T00:00:05.000Z", "kind": "job_finished", "job": "stages",  # noqa: E731
                                "job_n": n, "summary": text}
         early, late = "2026-01-02T00:00:01.000Z", "2026-01-02T00:00:09.000Z"
         for entries, ran, want in (([job(1, "demo-r1"), end(1, why)], early, why), ([job(1, "demo-r2"), end(1, why)], early, None),
                                    ([job(1, "demo-r1"), end(1, "finished")], early, None),
                                    ([job(1, "demo-r1"), end(1, why), job(3, "demo-r1")], early, None),
+                                   ([job(1, "demo-r1"), {**end(1, why), "at": None}], early, None), ([job(1, ["demo-r1"]), end(1, why)], early, None),
                                    ([job(1, "demo-r1"), end(1, why)], late, None), ([end(1, why)], early, None)):
             run = {"id": "demo-r1", "stages": [{"name": "teardown", "at": ran}, {"name": "render", "at": None}],
                    "recovery": [{"stages": "teardown,render"}, {"stages": "extract,measure,render"}]}

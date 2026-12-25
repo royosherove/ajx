@@ -770,8 +770,8 @@ def _last_tries(runs, entries):
     its cleanup ran since."""
     tries, asked = {}, {}
     for e in entries:
-        if e.get("job") != "stages":
-            continue
+        if e.get("job") != "stages" or not isinstance(e.get("at"), str) or not isinstance(e.get("run", ""), str):
+            continue   # damaged
         if e.get("kind") == "job_started":
             asked[e["n"]] = e
             tries.pop(e.get("run"), None)
