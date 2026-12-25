@@ -2,6 +2,7 @@ package spec
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +50,11 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, []byte(fill(text)), 0o644); err != nil {
+				mode := os.FileMode(0o644)
+				if strings.HasPrefix(text, "#!") {
+					mode = 0o755
+				}
+				if err := os.WriteFile(path, []byte(fill(text)), mode); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -68,10 +73,9 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, text := range c.Around {
 				write(filepath.Join(root, name), text)
 			}
-			for name, value := range map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"} {
-				if own, ok := c.Env[name]; ok {
-					value = own
-				}
+			env := map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"}
+			maps.Copy(env, c.Env)
+			for name, value := range env {
 				t.Setenv(name, fill(value))
 			}
 			if c.Active {
