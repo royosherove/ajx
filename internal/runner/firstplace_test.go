@@ -70,8 +70,11 @@ func TestAFolderThatIsNotWholeIsNotUsed(t *testing.T) {
 		}
 		return st.Sys().(*syscall.Stat_t).Ino
 	}
+	if err := os.MkdirAll(filepath.Dir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, spoil := range map[string]func() error{
-		"nothing in it":  func() error { return os.MkdirAll(home, 0o700) },
+		"nothing in it":  func() error { return os.Mkdir(home, 0o700) },
 		"a file missing": func() error { copyFolder(t, saved, home); return os.Remove(home + "/d/b") },
 		"a file cut":     func() error { copyFolder(t, saved, home); return os.Truncate(home+"/ids.txt", 1) },
 		"a link":         func() error { return os.Symlink(saved, home) },
