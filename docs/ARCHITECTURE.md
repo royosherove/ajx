@@ -39,7 +39,7 @@ characters whose name says that it is a secret (`KEY`, `TOKEN`, `PASSWORD` and t
 that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like). The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
 variable's name says that it is a secret), a shorter one only after `=` and not in base64 or hex; where a recorded output
-is cut, up to 6 characters of a value in base64 or hex can stay, and up to 16 when the cut is inside a line of a dump; a value
+is cut, up to 6 characters of a value in base64 or hex can stay, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters can stay where ajx cannot join the lines; a value
 that a command itself changes otherwise (folds with `fold`, shortens, compresses, writes as `od -c` or as numbers, percent-encodes after base64) can stay; a region, a profile or
 project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
 never given, such as one that a command reads from a file.
