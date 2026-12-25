@@ -385,6 +385,7 @@ func TestParityReportersKeyStaysWithItsAddress(t *testing.T) {
 		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "-"},
 		{"codex", "p", codex, corp + "env_key = \"OTHER_KEY\"\nrequires_openai_auth = true\n", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${OTHER_KEY}\" }\n", "reporter: model_provider in"},
 		{"codex", "openai-api", codex, corp + "env_key = \"CODEX_API_KEY\"\n", "auth = \"inherit\"\n", `cell c: model_provider in ~/.codex/config.toml`},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "config = \"user\"\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"inherit\"\n", "for the worker only"},
 		{"claude-code", "anthropic-api", claude, "", "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "for the worker only"},
 	} {
 		os.RemoveAll(own)

@@ -83,7 +83,7 @@ func codexSendsElsewhere(conf M, key string) string {
 	provider := util.OrStr(text(profile["model_provider"]), util.OrStr(text(conf["model_provider"]), "openai"))
 	setting, address := "openai_base_url", text(conf["openai_base_url"])
 	names := []string{codexKey}        // the key that is meant for it: the first that is set
-	saved := os.Getenv(codexKey) == "" // then the one that `codex login` saved
+	saved := os.Getenv(codexKey) == "" // then the one that `codex login` saved, else OPENAI_API_KEY (before 0.35.0)
 	if saved {
 		names = []string{openaiKey}
 	}
@@ -100,13 +100,17 @@ func codexSendsElsewhere(conf M, key string) string {
 	if address == "" || openaiAddress.MatchString(address) {
 		return ""
 	}
+	if saved {
+		if data, _ := ownSettings(filepath.Join(util.OwnCodexHome(), "auth.json")); data != "" {
+			if v, err := newScope().decode([]byte(data)); err == nil && text(util.MapOr(v)[openaiKey]) != key {
+				names = names[1:] // it is signed in otherwise
+			} else if err == nil {
+				return setting
+			}
+		}
+	}
 	if slices.ContainsFunc(names, func(name string) bool { return name != "" && strings.TrimSpace(os.Getenv(name)) == key }) {
 		return setting
-	}
-	if data, _ := ownSettings(filepath.Join(util.OwnCodexHome(), "auth.json")); saved && data != "" {
-		if v, err := newScope().decode([]byte(data)); err == nil && text(util.MapOr(v)[openaiKey]) == key {
-			return setting
-		}
 	}
 	return ""
 }
@@ -141,7 +145,8 @@ func claudeKeyElsewhere(cell M, auth plugin.Auth, env map[string]string, drop []
 
 // WorkersKeyElsewhere is why the Claude Code reporter may not get this key: a
 // worker sends the same one to an address that the trial names for it alone.
-func WorkersKeyElsewhere(reporter M, auth plugin.Auth, env map[string]string, drop []string, worker map[string]string, workerDrop []string) string {
+// workerReads: that worker reads the person's own settings.
+func WorkersKeyElsewhere(reporter M, auth plugin.Auth, env map[string]string, drop []string, worker map[string]string, workerDrop []string, workerReads bool) string {
 	address, own := strings.TrimSpace(worker["ANTHROPIC_BASE_URL"]), M{}
 	if address == "" || anthropicAddress.MatchString(address) {
 		return ""
@@ -152,7 +157,11 @@ func WorkersKeyElsewhere(reporter M, auth plugin.Auth, env map[string]string, dr
 	if claudeHasAddress(auth, env, drop, own) {
 		return ""
 	}
-	if !sameKey(claudeKeysOf(own, env, drop), claudeKeysOf(M{}, worker, workerDrop)) {
+	workers := M{}
+	if workerReads {
+		workers, _, _ = claudeSettings()
+	}
+	if !sameKey(claudeKeysOf(own, env, drop), claudeKeysOf(workers, worker, workerDrop)) {
 		return ""
 	}
 	return "the trial names ANTHROPIC_BASE_URL for the worker only, and the reporter has the same key" +

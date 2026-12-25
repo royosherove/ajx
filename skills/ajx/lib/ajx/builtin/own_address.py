@@ -81,7 +81,7 @@ def _codex_setting(conf, key):
     profile = _table(_table(conf.get("profiles")).get(conf["profile"])) if isinstance(conf.get("profile"), str) else {}
     provider = _text(profile.get("model_provider")) or _text(conf.get("model_provider")) or "openai"
     setting, address = "openai_base_url", _text(conf.get("openai_base_url"))
-    saved = not os.environ.get("CODEX_API_KEY")   # then the one that `codex login` saved
+    saved = not os.environ.get("CODEX_API_KEY")   # then the one that `codex login` saved, else OPENAI_API_KEY (before 0.35.0)
     names = ["OPENAI_API_KEY" if saved else "CODEX_API_KEY"]   # the key that is meant for it
     if provider != "openai":
         found = _table(_table(conf.get("model_providers")).get(provider))
@@ -92,13 +92,14 @@ def _codex_setting(conf, key):
         names += map(_text, _table(found.get("env_http_headers")).values())
     if not address or _OPENAI_ITSELF.fullmatch(address):
         return ""
-    if any(name and os.environ.get(name, "").strip() == key for name in names):
-        return setting
     data = _own_settings(os.path.join(own_codex_home(), "auth.json"))[0] if saved else ""
     try:
-        return setting if data and _text(_table(json.loads(data)).get("OPENAI_API_KEY")) == key else ""
+        if data and _text(_table(json.loads(data)).get("OPENAI_API_KEY")) == key:
+            return setting
+        names = names[1:] if data else names   # it is signed in otherwise
     except (ValueError, RecursionError):
-        return ""
+        pass
+    return setting if any(name and os.environ.get(name, "").strip() == key for name in names) else ""
 
 
 def _codex(cell, auth, env, drop, clean):
@@ -179,9 +180,9 @@ def key_elsewhere(cell, harness, auth, env, drop):
     return ask(cell, auth, env, drop, cell.get("config") != "user" or bool(cell.get("agent_configuration")))
 
 
-def workers_key_elsewhere(reporter, auth, env, worker, worker_drop):
+def workers_key_elsewhere(reporter, auth, env, worker, worker_drop, worker_reads):
     """Why the Claude Code reporter may not get this key: a worker sends the same one to an address that the trial names
-    for it alone."""
+    for it alone. worker_reads: that worker reads the person's own settings."""
     drop, address, own = auth.unset(), str(worker.get("ANTHROPIC_BASE_URL", "")).strip(), {}
     if not address or _ANTHROPIC_ITSELF.fullmatch(address):
         return ""
@@ -189,7 +190,7 @@ def workers_key_elsewhere(reporter, auth, env, worker, worker_drop):
         own = _claude_settings()[0]   # one that cannot be read names no address
     if _claude_has_address(auth, env, drop, own):
         return ""
-    if _claude_keys(own, env, drop) & _claude_keys({}, worker, worker_drop):
+    if _claude_keys(own, env, drop) & _claude_keys(_claude_settings()[0] if worker_reads else {}, worker, worker_drop):
         return ("the trial names ANTHROPIC_BASE_URL for the worker only, and the reporter has the same key"
                 + _cure(reporter, auth, "ANTHROPIC_BASE_URL", auth.plugin_name, "https://api.anthropic.com"))
     return ""

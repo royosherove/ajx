@@ -302,11 +302,16 @@ harness = "{reporter}"
         self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
         settings.write_text('{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}')
         self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
-        settings.write_text('{"env": {"ANTHROPIC_API_KEY": "another of mine"}}')   # it wins over the shell's
-        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
+        settings.write_text('{"env": {"ANTHROPIC_API_KEY": "another of mine"}}')   # it wins over the shell's, for both of them
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 2)
+        self.trial(cell.replace("inherit", "gw").replace('"user"', '"clean"') + gateway, reporter='claude-code"\nauth = "inherit')
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)   # a clean worker has the shell's
         for text in ('{"env": ', "{}"):
             settings.write_text(text)
             self.assertIn("for the worker only", self.ajx("validate", trial, **env)[1])
+        settings.write_text('{"env": {"ANTHROPIC_API_KEY": "of-corp"}}')   # worker and reporter take it from there
+        self.trial(cell + '[env]\nANTHROPIC_BASE_URL = "https://gateway.example"\n', reporter='claude-code"\nauth = "inherit')
+        self.assertIn("for the worker only", self.ajx("validate", trial, HOME=str(own))[1])
         (own / ".codex").mkdir()
         config, corp = own / ".codex" / "config.toml", corp.replace("anthropic-api", "openai-api").replace("ANTHROPIC", "OPENAI")
         self.trial(cell.replace("claude-code", "codex") + corp, reporter='codex"\nauth = "corp')
@@ -315,6 +320,9 @@ harness = "{reporter}"
         self.assertIn("model_provider in ~/", self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[1])
         config.write_text('openai_base_url = "https://gateway.example"\n')
         self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[0], 0)
+        self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-corp", **env)[0], 2)
+        (own / ".codex" / "auth.json").write_text('{"tokens": {}}')   # that address gets the saved sign-in, not this key
+        self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-corp", **env)[0], 0)
         (own / ".codex" / "auth.json").write_text('{"OPENAI_API_KEY": "of-corp"}')
         self.assertIn("openai_base_url in ~/", self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[1])
 

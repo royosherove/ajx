@@ -94,7 +94,8 @@ func workersKeyElsewhere(sp, reporter M, auth plugin.Auth) string {
 		if h, err := HarnessFor(sp, util.S(c["harness"])); err == nil {
 			if _, claude := h.(*builtin.ClaudeCode); claude {
 				if of, err := AuthFor(sp, c, ""); err == nil {
-					if why := builtin.WorkersKeyElsewhere(reporter, auth, plugin.AuthEnv(auth), auth.Unset(), WorkerEnv(sp, c, of), of.Unset()); why != "" {
+					if why := builtin.WorkersKeyElsewhere(reporter, auth, plugin.AuthEnv(auth), auth.Unset(), WorkerEnv(sp, c, of), of.Unset(),
+						EnvironmentFor(sp, c) == nil && (c["config"] == "user" || !of.Base().IsolatesConfig)); why != "" {
 						return why
 					}
 				}

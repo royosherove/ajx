@@ -809,7 +809,8 @@ def reporter_key_problem(spec, stages=None):
         try:
             if isinstance(harness_for(spec, cell["harness"]), ClaudeCode):
                 own = auth_for(spec, cell)
-                why = why or workers_key_elsewhere(reporter, auth, env, worker_env(spec, cell, own), own.unset())
+                why = why or workers_key_elsewhere(reporter, auth, env, worker_env(spec, cell, own), own.unset(),
+                                                   not environment_for(spec, cell) and (cell["config"] == "user" or not own.isolates_config))
         except Exception:  # noqa: BLE001 - as above
             continue
     return f"reporter: {why}" if why else "", unread
