@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,8 +102,8 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		at        string // the question of the act
 		code      string // -2: by SIGINT itself, which a shell shows as 130
 		written   bool
-		editor    bool // Ctrl-E at the task, and a Ctrl-C in there
-		manyLines bool // the first check has two lines
+		editor    string // when a Ctrl-C comes: it "opens" or "is open"
+		manyLines bool   // the first check has two lines
 	}{
 		"kill at Replace":                 {act: "stop TERM", at: review, code: "130"},
 		"kill -INT at Replace":            {act: "stop INT", at: review, code: "-2"},
@@ -114,7 +115,8 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		"Ctrl-C at Replace":               {act: "\x03", at: review, code: "1"},
 		"kill at the first question":      {act: "stop TERM", at: "New AJX trial", code: "130"},
 		"a check of two lines":            {act: "stop TERM", at: next, code: "130", written: true, manyLines: true},
-		"Ctrl-C in the editor":            {act: "stop TERM", at: review, code: "130", editor: true},
+		"Ctrl-C in the editor":            {act: "stop TERM", at: review, code: "130", editor: "is open"},
+		"Ctrl-C as the editor opens":      {act: "stop TERM", at: review, code: "130", editor: "opens"},
 		"kill at the last menu":           {act: "stop TERM", at: next, code: "130", written: true},
 		"lines: kill at Replace":          {lineBased: true, act: "stop TERM", at: review, code: "-15"},
 		"lines: both signals, 5 ms":       {lineBased: true, act: "stop TERM 0.005 HUP", at: review},
@@ -144,12 +146,18 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 			if c.at == "Product" || c.at == "New AJX trial" {
 				steps = [][2]string{{c.at, c.act}}
 			}
-			if c.editor {
-				at := [][2]string{{"What should the user", "\x05"}, {"in the editor", "\x03"}, {"What should the user", "\t"}, {"", "\t"}}
-				steps = append(append(append([][2]string{}, steps[:1]...), at...), steps[3:]...)
-			}
+			// Ctrl-E at the task opens an editor; a Ctrl-C there is not for ajx.
 			editor := filepath.Join(dir, "editor")
-			os.WriteFile(editor, []byte("#!/bin/sh\ntrap 'exit 0' INT\necho in the editor\nsleep 20 & wait\n"), 0o755)
+			ends := "20"
+			if c.editor == "opens" { // the form still reads for half a second and keeps the Ctrl-C
+				ends = "1"
+				steps = slices.Concat(steps[:1], [][2]string{{"What should the user", "\x05"}, {"", "\x03"}, {"in the editor", ""},
+					{"What should the user", "\t"}, {"", "\t"}}, steps[3:])
+			} else if c.editor == "is open" { // "stop INT": a busy machine reads the signal of the Ctrl-C only after the editor ended
+				steps = slices.Concat(steps[:1], [][2]string{{"What should the user", "\x05"}, {"in the editor", "\x03"},
+					{"What should the user", "stop INT"}, {"", "\t"}, {"", "\t"}}, steps[3:])
+			}
+			os.WriteFile(editor, []byte("#!/bin/sh\ntrap 'exit 0' INT\necho in the editor\nsleep "+ends+" & wait\n"), 0o755)
 			plan, _ := json.Marshal(steps)
 			first := "test -s a_1.csv"
 			if c.manyLines {
