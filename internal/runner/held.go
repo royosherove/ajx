@@ -106,9 +106,11 @@ func (r *Run) signInsChecked() {
 	if util.WorkerMayRun(r.State) {
 		return
 	}
-	if err := r.signInHeld(); err == nil {
-		_ = r.lookForCopies()
-	} else if r.keeping { // no archive says it: the run counts as failed until the sign-in is back
+	err := r.signInHeld()
+	if err == nil {
+		err = r.lookForCopies()
+	}
+	if r.keeping && errors.Is(err, errHeld) { // no archive says it: the run counts as failed until the sign-in is back
 		r.State["workspace_kept"], r.State["archive_tried"] = true, r.State["archive_tried"] == true
 		_ = r.mark("archive", "error", M{"error": err.Error()})
 	}
