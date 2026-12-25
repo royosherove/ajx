@@ -174,6 +174,9 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	if !keepWorkspace {
 		r.filesLeft()
 	}
+	if err := r.preflightCleaned(); err != nil && saveErr == nil {
+		saveErr = err
+	}
 	return saveErr
 }
 
@@ -197,6 +200,9 @@ func (r *Run) detectInterrupted() error {
 	// new run_token.
 	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
 		r.State["archive_tried"], r.State["archive_error"] = true, util.Get(r.stages(), "archive", "error")
+	}
+	if !util.OlderKeyKnown(r.State, "preflight_made") {
+		delete(r.State, "preflight_made") // it may have run [[setup]] since
 	}
 	if token := util.S(r.State["run_token"]); token != "" {
 		r.State["prepare_token"] = token
@@ -377,11 +383,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, err
 		}
 	}
-	ended := false
+	ended, archives := false, util.Contains(stages, "archive") // named, also when the workspace is kept
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
 		var refused *StageRefusalError
-		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !archives && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
@@ -456,6 +462,8 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if err := r.useFirstPlace(stages); err != nil {
 		return r.State, err
 	}
+	keepWorkspace = r.keeps(stages, keepWorkspace)
+	r.keeping = keepWorkspace
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -662,6 +670,50 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	ended = true
 	return r.State, nil
+}
+
+// keeps says whether the folders of this attempt stay where they are. Once asked for (--keep-workspace) that holds for
+// every later run: the person may have worked in them. Only an archive that is named without a cleanup takes them, and
+// ends the wish when it begins; the commands that ajx prints for an owed cleanup name one too. An older ajx did not note
+// the wish: then they stay as well.
+func (r *Run) keeps(stages []string, asked bool) bool {
+	noted, known := r.State["workspace_kept"].(bool)
+	why := "an earlier run was asked to keep it (--keep-workspace)"
+	if !known { // a kill during prepare is no wish: nobody worked there
+		killed := r.Status("prepare") == "interrupted" && r.State["interruption_cleanup"] == nil
+		noted, why = r.Status("prepare") != "" && !killed && r.Status("archive") == "", "an older ajx did not note whether you asked to keep it"
+	}
+	if r.Status("archive") == "running" { // a kill cut it as it began: it was ordered, or nobody had the wish
+		noted = false
+	}
+	names := util.Contains(stages, "archive")
+	ordered := names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release")
+	if known || asked || ordered || !noted { // an order can be refused, and then leaves a mark at the archive
+		r.State["workspace_kept"] = asked || noted
+	}
+	keep := asked || noted && !ordered
+	tried := keep && r.Status("archive") != "" && !r.done("archive") && r.archived()["workspace"] == nil
+	if tried { // refused or cut: nobody waits for it any more, so it is no failure
+		delete(r.stages(), "archive")
+	}
+	if tried || asked && !noted && r.Status("prepare") != "" {
+		_ = r.save() // perhaps no stage is left whose mark would do it; lastSave tries again
+	}
+	if asked || !keep {
+		return keep
+	}
+	held := HeldNote(r.RunDir)
+	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
+		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
+			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)
+		if len(stages) == 0 && !r.skip("prepare") {
+			way = "The attempt is prepared again, in a new folder"
+		} else if held != "" {
+			way = "First do what " + held + " says"
+		}
+		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. %s", r.RunID, at, why, way))
+	}
+	return true
 }
 
 func without(stages []string, name string) []string {

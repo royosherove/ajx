@@ -838,6 +838,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
             out.append(f'<div class="notice bad">Cleanup not confirmed: {esc(row["cleanup_not_confirmed"])}. Resources may still exist; '
                        '<code>ajx status</code> says what is left now.</div>')
         out.append(environment_cleanup_notice(row, prefix))
+        if row.get("check_side"):
+            out.append(f'<p class="small muted">Verdict: {esc(row["check_side"])}.</p>')
         if row.get("worker_problem") and row.get("verified") != "worker_failed":
             out.append(f'<div class="notice warn">Before the checks failed, {esc(row["worker_problem"])}: they judged only '
                        'what it left behind.</div>')

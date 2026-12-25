@@ -6,6 +6,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -167,7 +168,45 @@ func (r *Run) setupStarted() bool {
 	return util.Truthy(r.State["setup_started"])
 }
 
+// preflightOwes: a [[preflight]] that uses the run token can make what only the [[teardown]] of this
+// attempt finds, and a new prepare gives it another token. So its cleanup is owed before it starts, as for
+// [[setup]]. A [[preflight]] that only looks owes nothing.
+func (r *Run) preflightOwes(cmd M, workspace string) error {
+	if r.setupStarted() || len(util.List(r.Spec["teardown"])) == 0 || !spec.UsesRunToken(r.Spec, util.S(cmd["run"]), workspace) {
+		return nil
+	}
+	delete(r.State, "teardown") // of an earlier prepare
+	delete(r.stages(), "teardown")
+	r.State["setup_started"], r.State["preflight_made"] = true, true
+	return r.save()
+}
+
+// preflightCleaned: what such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again.
+// (Not one with a named environment, which is made only once.)
+func (r *Run) preflightCleaned() error {
+	if r.EnvironmentProfile != nil || !preflightGone(r.State) || r.Status("execute") != "" {
+		return nil
+	}
+	r.State["setup_started"] = false
+	delete(r.State, "preflight_made")
+	if !r.done("prepare") {
+		r.Log(fmt.Sprintf("[%s] the cleanup after its [[preflight]] is confirmed; the next `ajx run` prepares this attempt again", r.RunID))
+	}
+	return r.save()
+}
+
+func preflightGone(state M) bool { // an older ajx keeps the mark and runs [[setup]]
+	return state["preflight_made"] == true && util.OlderKeyKnown(state, "preflight_made") && util.Get(state, "teardown", "status") == "ok"
+}
+
 func (r *Run) cleanupFailedPrepare(keep bool) error {
+	if err := r.closeFailedPrepare(keep); err != nil {
+		return err
+	}
+	return r.preflightCleaned()
+}
+
+func (r *Run) closeFailedPrepare(keep bool) error {
 	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
 		if r.cleanedByHand || !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
 			if err := r.safeOrInterrupt("teardown", keep); err != nil {

@@ -117,6 +117,9 @@ def why_not_started(spec, cell, rep, changed=False):
     idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
+    if why == runner.PREFLIGHT_OPEN and not changed and not first_place.in_project(run):
+        way = f"`ajx run <trial> --runs {run.run_id}` finishes its cleanup; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made, then type {first_place.by_hand_way(run)}"
+        return f"{run.run_id}: its worker does not start yet: {why}. {way}"
     if not changed and not idle and not run.cleaned_up():
         if first_place.in_project(run) and first_place.cleans_with_command(run):
             way = (f"Its cleanup is yours, for its folder lies inside {first_place.in_project(run)}: remove what the task made, then type "
@@ -128,10 +131,20 @@ def why_not_started(spec, cell, rep, changed=False):
 
 def left_to_person(spec, run_id):
     """first_place.left_to_person for an attempt of the plan."""
-    for cell, rep in specmod.run_plan(spec) if spec else ():
+    return _asked_of(spec, specmod.run_plan(spec) if spec else (), run_id, first_place.left_to_person)
+
+
+def before_cleanup(spec, run_id):
+    """first_place.before_cleanup for an attempt on record, also one that the trial file no longer plans."""
+    plan = [*specmod.run_plan(spec), *runner.unplanned(spec, spec["trial"]["output_dir"])] if spec else ()
+    return _asked_of(spec, plan, run_id, first_place.before_cleanup)
+
+
+def _asked_of(spec, plan, run_id, ask):
+    for cell, rep in plan:
         if f"{cell['id']}-r{rep}" == run_id:
             try:
-                return first_place.left_to_person(runner.Run(spec, cell, rep, None, read_only=True))
+                return ask(runner.Run(spec, cell, rep, None, read_only=True))
             except Exception:  # noqa: BLE001 - another problem, told elsewhere
                 return ""
     return ""

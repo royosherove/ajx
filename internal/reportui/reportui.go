@@ -1703,6 +1703,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			}
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
+		if side := util.S(row["check_side"]); side != "" {
+			out = append(out, `<p class="small muted">Verdict: `+Esc(side)+`.</p>`)
+		}
 		if util.Truthy(row["worker_problem"]) && row["verified"] != "worker_failed" {
 			out = append(out, `<div class="notice warn">Before the checks failed, `+Esc(row["worker_problem"])+`: they judged only what it left behind.</div>`)
 		} else if util.Truthy(row["worker_problem"]) {

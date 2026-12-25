@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -69,6 +70,11 @@ var (
 	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
+
+	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
+	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/`)
+	pdmCure  = regexp.MustCompile(`\.pdm-python|\bpdm (?:use|venv)\b`)
+	pnpCure  = regexp.MustCompile(`(?m)\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)`)
 )
 
 const (
@@ -82,11 +88,16 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
-	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
-		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
+	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
+		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
 	// madeFiles are what CMake and configure write among the source when they build there.
 	madeFiles = regexp.MustCompile(`(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))$`)
-	madeText  = regexp.MustCompile(`(?i)generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)`)
+	// proseFiles are read by people, who do not follow a "cd ~/work/app" in them; an agent follows one in its instructions.
+	proseFiles  = regexp.MustCompile(`(?:\.(?:md|mdx|markdown|rst|adoc|asciidoc|org|rdoc|html?)|(?:^|/)(?:README|[Rr]eadme|CHANGE[A-Z]*|HISTORY|NEWS|LICEN[CS]E|COPYING|CONTRIBUTING|AUTHORS|INSTALL|TODO|NOTES|HACKING)(?:\.txt)?)$`)
+	agentFiles  = regexp.MustCompile(`(?i)(?:^|/)(?:(?:AGENTS?|CLAUDE|GEMINI|SKILL|copilot-instructions)(?:[.-]\w+)*\.md$|\.(?:agents|claude|codex|cursor|gemini|kiro)/)`)
+	aliasFiles  = regexp.MustCompile(`(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less)|(?:^|/)[jt]sconfig[^/]*\.json)$`) // there "~/server/db" is the source folder of the project (Nuxt, Remix)
+	pnpmProgram = regexp.MustCompile(`\$basedir\w*"?/'?([^"'\n]+)`)
+	madeText    = regexp.MustCompile(`(?i)generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)`)
 )
 
 // StartingFiles names the starting files that lead back to the person's own
@@ -102,6 +113,15 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
+	}
+	for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(fixture)}) {
+		for _, home := range util.Uniq([]string{filepath.Clean(os.Getenv("HOME")), Resolve(util.OrStr(os.Getenv("HOME"), "/"))}) {
+			if texts && len(home) > 1 && person != home && inside(person, home) {
+				for _, name := range []string{"~", "$HOME", "${HOME}", "$(HOME)", `~"`, `$HOME"`, `${HOME}"`, `$(HOME)"`} { // "$HOME"/work/app
+					b.fromHome = append(b.fromHome, name+person[len(home):])
+				}
+			}
+		}
 	}
 	b.look(b.root)
 	b.sayNames()
@@ -190,6 +210,7 @@ type waysBack struct {
 	built          []string
 	told           []string            // what a preset that is named includes
 	called         map[string][]string // see projectNames
+	fromHome       []string            // the person's folder as seen from the home folder
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
@@ -341,7 +362,7 @@ func madeAt(place, rel string) string {
 // venvMadeAt is madeAt for the Python environment dir, which names its place in its activate script.
 func venvMadeAt(dir, rel string) string {
 	for _, m := range venvAssign.FindAllStringSubmatch(smallText(filepath.Join(dir, "bin", "activate")), -1) {
-		if made := madeAt(m[2], rel); filepath.IsAbs(m[2]) && made != "" {
+		if made := madeAt(strings.ReplaceAll(m[2], `'"'"'`, "'"), rel); filepath.IsAbs(m[2]) && made != "" {
 			return made
 		}
 	}
@@ -371,6 +392,9 @@ func (b *waysBack) build(dir, rel string) bool {
 				return true
 			}
 		}
+	}
+	if b.texts && len(b.links) == 0 && !pnpCure.MatchString(lineComment.ReplaceAllString(strings.ReplaceAll(b.setup, "\\\n", " "), "$1")) {
+		b.pnp(dir, rel)
 	}
 	for _, tool := range records {
 		raw := smallText(filepath.Join(dir, tool.file))
@@ -487,6 +511,26 @@ func (b *waysBack) build(dir, rel string) bool {
 	return false
 }
 
+// pnp: Yarn's Plug'n'Play counts folders up from the project to its cache. Only a word, for Yarn alone knows its cache.
+func (b *waysBack) pnp(dir, rel string) {
+	for _, name := range []string{".pnp.cjs", ".pnp.data.json"} {
+		for _, m := range pnpPlace.FindAllStringSubmatch(smallText(filepath.Join(dir, name)), -1) {
+			if inside(Resolve(filepath.Join(dir, m[1])), b.fixture) {
+				continue
+			}
+			file, run := filepath.ToSlash(filepath.Join(rel, name)), "yarn install --immutable"
+			if strings.HasPrefix(rel, "-") { // no option
+				run = "cd " + util.ShellQuote("./"+rel) + " && " + run
+			} else if rel != "." {
+				run = "cd " + util.ShellQuote(rel) + " && " + run
+			}
+			b.found = append(b.found, StartingFile{File: file, Text: fmt.Sprintf("starting files: %s looks up packages outside your project, by counting folders "+
+				"up from it (%s). A copy lies in another place, and from there that can lead nowhere: yarn then fails, and right work reads as failed. Add a [[setup]] with run = %s", file, m[1], tomlText(run))})
+			return
+		}
+	}
+}
+
 // usedInFlags is the full path that a Makefile of an otherwise healthy configure gives to the compiler: one that it only
 // defines, as each does, leads nowhere.
 func (b *waysBack) usedInFlags(dir, status, at, made string) string {
@@ -575,7 +619,7 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 	f.own, f.note = thing, note
 }
 
-// names: a file that names the person's folder by its full path. own: a folder whose own paths say nothing.
+// names: a file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing.
 func (b *waysBack) names(path, rel, own string) {
 	if b.seen != nil {
 		b.seen(path, rel)
@@ -588,19 +632,23 @@ func (b *waysBack) names(path, rel, own string) {
 	if strings.HasSuffix(rel, ".ninja") {
 		text = strings.ReplaceAll(text, "$ ", " ") // as ninja writes a space in a name
 	}
-	for _, folder := range util.Uniq([]string{b.fixture, filepath.Clean(b.typed)}) {
+	folders := util.Uniq([]string{b.fixture, filepath.Clean(b.typed)})
+	if own == "" && (!proseFiles.MatchString(rel) || agentFiles.MatchString(rel)) {
+		folders = append(folders, b.fromHome...)
+	}
+	for _, folder := range folders {
 		if folder == "/" || !strings.Contains(text, folder) || strings.Contains(text, "\x00") {
 			continue
 		}
 		// shortcut: only a path that is written out in the file; one put together from variables is not seen.
 		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
-			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) {
+			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) || folder[0] == '~' && strings.ContainsAny(m[0][:1], "\"'`") && aliasFiles.MatchString(rel) {
 				continue
 			}
-			if !source || m[1] != "" {
+			if !source || m[1] != "" || !filepath.IsAbs(folder) {
 				if b.texts && !b.toolMade(path, rel, text) {
-					b.naming = append(b.naming, [2]string{rel, m[2]})
+					b.naming = append(b.naming, [2]string{rel, strings.ReplaceAll(m[2], `"`, "")})
 				}
 				return
 			}
@@ -635,8 +683,12 @@ func (b *waysBack) sayNames() {
 	}
 	slices.SortFunc(b.naming, func(x, y [2]string) int { return strings.Compare(x[0], y[0]) })
 	var files []string
+	how := "in full"
 	for _, n := range b.naming {
 		files = append(files, n[0])
+		if !filepath.IsAbs(n[1]) { // ~/work/app
+			how = "as a fixed place"
+		}
 	}
 	who := files[0] + " names " + b.naming[0][1]
 	if len(files) > 1 {
@@ -646,8 +698,8 @@ func (b *waysBack) sayNames() {
 		}
 		who = strings.Join(files[:len(files)-1], ", ") + last + " name " + b.fixture
 	}
-	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: %s in full, and so does each copy: what uses that path works "+
-		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who)})
+	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: %s %s, and so does each copy: what uses that path works "+
+		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who, how)})
 }
 
 // environment: a Python environment whose editable install leads out of the
@@ -771,6 +823,10 @@ func (b *waysBack) pythons(sp M) {
 			named = append(named, filepath.Join(venv, "bin/python3"))
 		}
 	}
+	python := filepath.Clean(strings.TrimSpace(smallText(filepath.Join(b.fixture, ".pdm-python"))))
+	if env := filepath.Dir(filepath.Dir(python)); len(shells) > 0 && filepath.IsAbs(python) && !own(env) && sameVenv(b.fixture, env) == "" && !pdmCure.MatchString(b.setup) {
+		look(env, "Python environment %s, which .pdm-python names for each pdm command,", "Give the project an environment of its own inside its folder (.venv) and install it there with pdm: the workspace then gets its own")
+	}
 	used := map[string]bool{}
 	var later []func() // after the active ones and those on the PATH, which every command has
 	const cure = "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
@@ -847,6 +903,7 @@ func (b *waysBack) pythons(sp M) {
 	}
 	const instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
 	read := map[string]bool{}
+	var programs [][2]string
 	for _, sh := range shells {
 		value := func(name string) string { return valueOf(sh, name) }
 		for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX"} {
@@ -877,6 +934,10 @@ func (b *waysBack) pythons(sp M) {
 				continue
 			}
 			read[bin] = true
+			if real := "\x00" + Resolve(bin); !read[real] { // else on the PATH under two names
+				read[real] = true
+				programs = append(programs, b.programs(bin)...)
+			}
 			for i, venv := range pythonsOf(bin) {
 				if i == 0 && own(venv) { // behind a link in bin lies the person's own, also when the workspace has a copy
 					continue
@@ -887,6 +948,15 @@ func (b *waysBack) pythons(sp M) {
 	}
 	for _, look := range later {
 		look()
+	}
+	if len(programs) > 0 {
+		var all []string
+		for _, p := range programs {
+			all = append(all, p[0]+" (to "+p[1]+")")
+		}
+		b.found = append(b.found, StartingFile{File: programs[0][0], Text: fmt.Sprintf("programs on your PATH lead into your own project: %s. A worker, a check or a script of the project "+
+			"that calls one by its name runs your files, not the workspace's, and can change them. Call it by its path as seen from the project (%s), in the project's scripts too. "+
+			"If nothing calls it by its name, all is well", strings.Join(firstOf(all), ", "), util.ShellQuote("./"+programs[0][1]))})
 	}
 	var known []string
 	for _, venv := range util.Uniq(places) {
@@ -905,6 +975,30 @@ func (b *waysBack) pythons(sp M) {
 			"in Python environments outside it: %s. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. If none is used, all is well. "+
 			"Else install your project in an environment inside the project folder and give its path (.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own", all)})
 	}
+}
+
+// programs are the programs in a folder of the PATH that lead into the starting files, and where: links (npm link, yarn link,
+// a link by hand), and the scripts that pnpm writes in their place. Those of an environment are looked at with it.
+func (b *waysBack) programs(bin string) (out [][2]string) {
+	pnpm := isDir(filepath.Join(bin, "global")) || isDir(filepath.Join(Resolve(bin), "../global"))
+	entries, _ := os.ReadDir(bin)
+	for _, e := range entries {
+		path, places := filepath.Join(bin, e.Name()), []string{}
+		if e.Type()&os.ModeSymlink != 0 {
+			places = []string{path}
+		} else if pnpm {
+			for _, m := range pnpmProgram.FindAllStringSubmatch(smallText(path), -1) {
+				places = append(places, filepath.Join(Resolve(bin), m[1]))
+			}
+		}
+		for _, place := range places {
+			if to := Resolve(place); inside(to, b.fixture) && isFile(to) && syscall.Access(path, 1) == nil && !isVenv(filepath.Dir(filepath.Dir(to))) {
+				out = append(out, [2]string{path, to[len(b.fixture)+1:]})
+				break
+			}
+		}
+	}
+	return out
 }
 
 // among reports whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it.
@@ -1143,6 +1237,23 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 	}
 	return with, first
 }
+
+// UsesRunToken: a command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN.
+// A path counts whatever variable stands before it. shortcut: what that file runs in turn is not read.
+func UsesRunToken(sp M, command, workspace string) bool {
+	const name = "AJX_RUN_TOKEN"
+	trial := util.S(sp["path"])
+	dir := filepath.Dir(trial)
+	files := filesRun(workspace, strings.NewReplacer("${AJX_TRIAL_DIR}", dir, "$AJX_TRIAL_DIR", dir).Replace(command))
+	for _, path := range pathWord.FindAllString(variableOrQuote.ReplaceAllString(command, ""), -1) {
+		files = append(files, path, filepath.Join(dir, path), filepath.Join(workspace, path))
+	}
+	return strings.Contains(command, name) || slices.ContainsFunc(files, func(file string) bool {
+		return file != trial && filepath.IsAbs(file) && strings.Contains(smallText(file), name)
+	})
+}
+
+var variableOrQuote, pathWord = regexp.MustCompile(`["']|\$\{?\w+\}?`), regexp.MustCompile(`[\w./@%+-]+`)
 
 // filesRun are the files that a command runs, one step down: the makefile of make, what a shell or Python is given, and
 // programs named by their path.

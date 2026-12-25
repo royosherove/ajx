@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -643,5 +644,38 @@ func TestAKeyDoesNotGoWithoutTheProviderOfTheCellsArgs(t *testing.T) {
 		if why, keys := a.Refusal(), a.ForAgent(nil, nil); strings.Contains(why, "in [auth.corp]") != c.stops || (len(keys) == 0) != c.stops {
 			t.Errorf("%q: %q, %d variables", c.args, why, len(keys))
 		}
+	}
+}
+
+// A proxy whose address is right works with its sign-in, as before; one that
+// cannot be read is named by its variable, and no piece of it is shown.
+func TestHTTPCheckProxySignIn(t *testing.T) {
+	var signIn string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { signIn = r.Header.Get("Proxy-Authorization") }))
+	defer proxy.Close()
+	host := strings.TrimPrefix(proxy.URL, "http://")
+	for _, k := range []string{"http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k) // an empty lowercase one switches the proxy off
+	}
+	check := M{"url": "http://app.example.test/", "timeout": int64(2)}
+	for _, good := range []string{"http://ann:zed%5Eqy@" + host, "ann:zed%5Eqy@" + host + "/"} {
+		signIn = ""
+		t.Setenv("HTTP_PROXY", good)
+		res, _ := HTTPCheck(check, &plugin.Ctx{})
+		if res["passed"] != true || signIn != "Basic "+base64.StdEncoding.EncodeToString([]byte("ann:zed^qy")) {
+			t.Errorf("%s: %v, sign-in %q", good, res, signIn)
+		}
+	}
+	for _, bad := range []string{"http://ann:zed^qy@", "http://ann:zed{qy@", "http://ann:zed%xqy@", "http://ann:zed/qy@", "http://ann:zed#qy@",
+		"http://ann:12/qy@", "http://ann:12?qy@", "http://ann:12#qy@", "http://zed/qy@", "http://ann:zed@qy/w@", "ann:zed^qy@", "http:/ann:zed@"} {
+		for _, name := range []string{"HTTP_PROXY", "http_proxy"} { // the lowercase one wins, also with the same value
+			t.Setenv(name, bad+host)
+			res, _ := HTTPCheck(check, &plugin.Ctx{})
+			if want := "request failed: " + (util.ProxyUnread{Variable: name}).Error(); res["passed"] != false || res["detail"] != want {
+				t.Errorf("%s: %v", bad, res["detail"])
+			}
+		}
+		os.Unsetenv("http_proxy")
 	}
 }

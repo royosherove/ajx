@@ -14,7 +14,9 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from ajx import spec as specmod
+from ajx import known_values
 from ajx.builtin.generic import FileExistsCheck, HttpCheck
+from ajx.spec import _note_proxy
 
 
 class WorkspaceFileVerificationTest(unittest.TestCase):
@@ -166,6 +168,50 @@ class HostHttpVerificationTest(unittest.TestCase):
         self.assertEqual(direct["proxy_policy"], "disabled")
         self.assertEqual(len(proxy_calls), 1)
         self.assertEqual(origin_calls, [("GET", "/result"), ("GET", "/result")])
+
+    def test_a_proxy_that_cannot_be_read_is_named_by_its_variable(self):
+        proxy, calls = self.server(b"ok")
+        host = proxy.removeprefix("http://")
+        for address, read in ((f"http://ann:zed^/#%qy@{host}", True), (f"ann:zed%5Eqy@{host}", True), (f"http:/ann:zedqy@{host}", False),
+                              ("http://ann:zedqy", False), ("http://ann:zedqy@", False), (f"zed://qy@{host}", False),
+                              (f"http://ann:x@zed:qy/w@{host}", False)):
+            for name in ("HTTP_PROXY", "http_proxy"):
+                with self.subTest(address=address, name=name), mock.patch.dict(
+                        os.environ, {"HTTP_PROXY": address, **({name: address})}, clear=True):
+                    result = HttpCheck().run({"url": "http://app.example.test/", "timeout": 5}, {})
+                    self.assertEqual(result["passed"], read, result)
+                    if not read:
+                        self.assertTrue(result["detail"].startswith(
+                            f"request failed: the proxy address in {name} cannot be read; "), result["detail"])
+                        self.assertNotRegex(result["detail"], "zed|qy|ann:")
+        self.assertEqual(len(calls), 4)
+        with mock.patch.dict(os.environ, {"http_proxy": f"https://{host}"}, clear=True):  # the url is wrong, not the proxy
+            result = HttpCheck().run({"url": "http://app.example.test/a b", "timeout": 5}, {})
+        self.assertNotIn("proxy address", result["detail"])
+        with mock.patch.dict(os.environ, {"http_proxy": "http:/ann:zedqy", "no_proxy": "*"}, clear=True):
+            self.assertTrue(HttpCheck().run({"url": proxy, "timeout": 5}, {})["passed"])
+
+    def test_what_of_a_proxy_address_is_a_sign_in(self):
+        """internal/spec/proxy_sign_in_test.go has the same cases."""
+        with mock.patch.multiple(known_values, _values=set(), _ready=None), mock.patch.object(
+                os, "fsencode", side_effect=UnicodeEncodeError("latin-1", "", 0, 1, "a locale without this character")):
+            _note_proxy("http_proxy", "http://ann:Zq7%E2%82%ACmade94@h")
+            self.assertEqual(known_values.hide("at Zq7\u20acmade94"), "at <redacted>")
+        for address, text, want in (
+                ("http://abe:4f9ac0de71", "at 4f9ac0de71", "at <redacted>"),
+                ("http://ada:8675309121", "at 8675309121", "at <redacted>"),
+                ("http://ann:P@Zebra71/w@h:1", "host Zebra71", "host <redacted>"),
+                ("http://ec2-user:Zq7made91@h", "/home/ec2-user/app", "/home/ec2-user/app"),
+                ("http://ann:Zq7%5Emade%Up93@h", "at Zq7^made%Up93", "at <redacted>"),
+                ("http://root@h:8080", "root on 8080", "root on 8080"),
+                ("http://pa.corp:8081,http://pb:8081", "port 8081", "port 8081"),
+                (" pc.corp:8082/ ", "port 8082 of pc.corp", "port 8082 of pc.corp"),
+                ("http://[fe80::1]:3129", "port 3129", "port 3129"),
+                ("::1:3130", "port 3130", "port 3130"),
+        ):
+            with self.subTest(address=address), mock.patch.multiple(known_values, _values=set(), _ready=None):
+                _note_proxy("http_proxy", address)
+                self.assertEqual(known_values.hide(text), want)
 
     def test_explicit_environment_https_failure_does_not_contact_ambient_proxy(self):
         origin, _ = self.server(b"plain-http-only")

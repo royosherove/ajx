@@ -824,6 +824,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"_own_output_dir":            own,
 		"_output_name":               OutputName(path, written),
 		"_misspelt_tables":           misspeltTables(raw),
+		"_verify_as_written":         iterItems(raw["verify"]), // without the defaults
 	}
 
 	if hasSaved { // the cleanup works with what is saved; what the trial says today is only compared (Today)
@@ -1540,6 +1541,35 @@ func noteTyped(spec M, env map[string]string) {
 	}
 }
 
+// onlyHost is a proxy's address without a sign-in; one without "@" that is not
+// so has "user:password" where the host belongs.
+var onlyHost = regexp.MustCompile(`^(\[.*|[^:]*|[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#,].*))$`)
+
+// noteProxy notes the sign-in of a proxy's address, whole and in the pieces
+// that / ? # @ : make of it: curl repeats an address that it cannot read, or
+// the piece that it took for the host. A long user name can be a token.
+func noteProxy(name, address string) {
+	address = strings.TrimSpace(address)
+	if _, rest, found := strings.Cut(address, "://"); found {
+		address = rest
+	}
+	if at := strings.LastIndex(address, "@"); at >= 0 {
+		address = address[:at]
+	} else if onlyHost.MatchString(address) {
+		return
+	}
+	user, password, _ := strings.Cut(address, ":")
+	note := func(name, part string) {
+		for _, piece := range append(strings.FieldsFunc(part, func(r rune) bool { return strings.ContainsRune("/?#@:", r) }), part) {
+			util.NoteURLSecret(name, piece)
+		}
+	}
+	note(name+"_PASSWORD", password)
+	if password == "" || len(user) >= 16 {
+		note(name, user)
+	}
+}
+
 // NoteSecrets comes before the first command: one cell's command can print what
 // another cell or the reporter signs in with, and what the caller's shell has
 // for the sign-ins that ajx knows.
@@ -1553,6 +1583,9 @@ func NoteSecrets(spec M) {
 	for name, value := range util.Environ() {
 		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
 			util.NoteSecret(name, value, util.LongSecret)
+		}
+		if util.Contains([]string{"http_proxy", "https_proxy", "ftp_proxy", "all_proxy"}, strings.ToLower(name)) {
+			noteProxy(name, value)
 		}
 	}
 	reporter := util.Copy(util.MapOr(spec["reporter"]))

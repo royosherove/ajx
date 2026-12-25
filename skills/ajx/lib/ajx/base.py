@@ -516,11 +516,17 @@ class Auth:
     def cleanup(self, ctx):
         """Hook to remove what prepare() placed in the per-run dirs before they are archived."""
 
+    def missing(self, env):
+        """The required variables that have no value. The profile can name some with any type of sign-in. Only type "env"
+        hands those on to an explicit environment: with another one it is the caller's environment that must have them."""
+        named = [v for v in self.conf.get("required_env") or () if v not in self.required_env and not os.environ.get(v)]
+        return [f"missing env var {v}" for v in (*self.required_env, *named) if not env.get(v)]
+
     def problems(self, env=None):
         """Check credentials, optionally against an explicit worker environment only."""
         explicit = env is not None
         env = {**os.environ, **self.env()} if env is None else env
-        out = [f"missing env var {v}" for v in self.required_env if not env.get(v)]
+        out = self.missing(env)
         for key, raw in (self.conf.get("env") or {}).items():
             if explicit and key not in env:
                 continue

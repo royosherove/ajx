@@ -181,6 +181,7 @@ type runRow struct {
 	outcome  any
 	problem  string // why the worker did not end well ("" = it did)
 	doubt    string // what must stand beside the outcome
+	side     string // where the checks of a container's attempt ran
 	authErrs []string
 	notes    []string // what envcheck.CheckNotes says
 	lacking  []string // checks that did not find a program they need
@@ -411,6 +412,8 @@ func readRun(d string) (runRow, []string, error) {
 			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
 					filepath.Base(d) + " --stages teardown,release,render,archive`"
+			} else if state["workspace_kept"] == true {
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ", as asked with --keep-workspace"
 			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
 				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
@@ -481,6 +484,9 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
+	}
+	if row.side = envcheck.CheckSide(verify, state); row.side != "" {
+		row.verified += " [" + row.side + "]"
 	}
 	var gone []string
 	for _, c := range util.Maps(verify["checks"]) {
@@ -738,9 +744,14 @@ func status(path string, tail int, skills bool) (int, error) {
 		outln("CLEANUP NOT CONFIRMED " + name(line))
 	}
 	owed := 0
-	for _, r := range rows {
+	for i, r := range rows {
 		if r.owed {
 			owed++
+		}
+		if r.redo { // the command below is refused before this
+			if first := runner.BeforeCleanup(trial, filepath.Base(dirs[i])); first != "" {
+				outln("First: " + name(first))
+			}
 		}
 	}
 	if len(cleanup) == owed {
@@ -748,7 +759,7 @@ func status(path string, tail int, skills bool) (int, error) {
 	} else if !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
 		outln("Resources the task created may still exist: check for them by hand.")
 	} else {
-		outln(name("Resources the task created may still exist. A plain rerun repeats this cleanup only when [[setup]] began and the worker never started. After fixing the cause: " +
+		outln(name("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)"))
 	}
@@ -812,7 +823,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "check_side": nilIfEmpty(row.side), "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, trial, refused))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil, "project_folder": nil}
 		if record := util.Map(row.state["project_folder"]); record != nil {

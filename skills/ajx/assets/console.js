@@ -1516,9 +1516,7 @@
       const nc = m.checks.length, inside = nc && m.checks.every((c) => c.type === "cmd" && c.where === "worker");
       I.push(!nc
         ? { id: "checks", st: "bad", t: "Check the actual outcome", w: "No success check: AJX can only report what the worker said it did.", fix: "Add a file check", fn: (x) => { x.checks.push(newCheck("file")); }, open: "checks", focus: `cp:checks.${nc}.path`, show: "checks" }
-        : inside
-          ? { id: "checks", st: "warn", t: "Check the actual outcome", w: "Every check runs inside the worker's environment, where the worker could change what the check sees.", fix: "Run the checks on your machine", fn: (x) => { for (const c of x.checks) c.where = "host"; }, show: "checks" }
-          : { id: "checks", st: "ok", t: "Check the actual outcome", w: `${plural(nc, "check")}, run after the worker stops. The worker never sees them.` });
+        : { id: "checks", st: "ok", t: "Check the actual outcome", w: `${plural(nc, "check")}, run after the worker stops${inside ? ", inside its environment" : ". The worker never sees them"}.` });
       const lint = lintOf(m.task.prompt);
       I.push(lint.length
         ? { id: "neutral", st: "warn", t: "The task prompt is neutral", w: `${lint.map((l) => `“${l.match}” ${l.why}`).join("; ")}. A worker that knows it is observed may act differently.`, show: "task" }
@@ -2872,10 +2870,14 @@
       ? h("div", { class: "card empty" }, "Nothing has run yet. Review the plan and press ", h("b", { text: "Check and start" }), ".") : null;
   }
 
+  // What a command said when it did not start: a line that holds a command to type starts with two spaces.
+  const said = (text) => String(text).split("\n").map((line) => h("div", { class: line.startsWith("  ") ? "cmd" : null, style: "overflow-wrap:anywhere", text: line.trim() }));
+
   function recoveryBox(s, r, x) {
     return h("div", { class: "warnbox" }, x.why, " ",
       h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null,
                     onclick: () => { if (x.stages !== "extract,measure,render" || confirm(x.confirm || "This calls the reporter model again. Continue?")) actStop("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
+      x.last_try ? h("div", { class: "small", role: "status", style: "margin:8px 0" }, said(`The last try, ${clock(x.last_try.at)}, ${x.last_try.text}`)) : null,
       x.command ? h("div", { class: "cmd", text: `runs: ${x.command}` }) : null);  // an older server names no command
   }
 
@@ -4200,7 +4202,7 @@
       entries.length ? h("ul", { class: "list journal" }, entries.map((e) => h("li", {},
         h("time", { text: clock(e.at) }),
         h("span", { class: "who " + (e.actor || ""), text: { user: "you", agent: "agent", console: "console", runner: "run", outside: "outside" }[e.actor] || e.actor || "" }),
-        h("span", {}, e.text, e.reply_to_text ? h("span", { class: "tiny muted", style: "display:block", text: `Reply to: ${e.reply_to_text}` }) : null,
+        h("span", {}, e.kind === "job_finished" && e.text.includes("\n") ? said(e.text) : e.text, e.reply_to_text ? h("span", { class: "tiny muted", style: "display:block", text: `Reply to: ${e.reply_to_text}` }) : null,
           e.kind === "message" ? h("span", { class: "badge " + (e.answered ? "good" : "warn"), style: "margin-left:8px",
             text: e.answered ? "answered" : "waiting for your agent" }) : null)))) : h("p", { class: "muted", text: "Nothing yet." }));
     return [h("h1", { text: "Activity" }), h("p", { class: "sub", text: "Everything you, your agent and the console did with this trial. Your agent reads the same list with `ajx console since`." }), composer, journal];

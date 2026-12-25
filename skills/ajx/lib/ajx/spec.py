@@ -426,6 +426,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
         "reporter": reporter, "env": {str(k): str(v) for k, v in (raw.get("env") or {}).items()},
         "adapters": adapters, "auth": auth_profiles, "runner": runner, "cells": [], **profiles,
         "_misspelt_tables": _misspelt_tables(raw),
+        "_verify_as_written": raw.get("verify") or [],  # without the defaults
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
@@ -575,9 +576,10 @@ def _note_named(auth):
     for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
         for ref in env_refs(raw):
             known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
-    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
-    for name in listed:
-        if name in auth.required_env or known_values.names_a_secret(name):
+    required, others = ([n for names in lists if isinstance(names, (tuple, list)) for n in names]
+                        for lists in ((auth.required_env, conf.get("required_env")), (auth.model_env,)))
+    for name in required + others:
+        if name in required or known_values.names_a_secret(name):
             known_values.note(name, os.environ.get(name))
     return typed
 
@@ -592,6 +594,25 @@ def note_typed(spec, env):
             note_url(check.get("url"))
 
 
+def _note_proxy(name, address):
+    """The sign-in of a proxy's address, whole and in the pieces that / ? # @ : make of it: curl repeats an address
+    that it cannot read, or the piece that it took for the host. A long user name can be a token."""
+    address = address.strip()
+    address = address.partition("://")[2] if "://" in address else address
+    if "@" in address:
+        address = address.rpartition("@")[0]
+    elif re.search(r"^(\[.*|[^:]*|[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#,].*))$", address):   # no sign-in; else "user:password" stands where the host belongs
+        return
+    user, _, password = address.partition(":")
+    found = [(name + "_PASSWORD", password)]
+    if not password or len(user.encode(errors="surrogateescape")) >= 16:
+        found.append((name, user))
+    for key, part in found:
+        for value in (part, *re.split("[/?#@:]", part)):
+            known_values.note(key, value)
+            known_values.note(key, urllib.parse.unquote(value))
+
+
 def note_secrets(spec):
     """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
     what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
@@ -601,6 +622,8 @@ def note_secrets(spec):
     for name, value in os.environ.items():
         if known_values.names_a_secret(name) and env_name_matches(name, known):
             known_values.note(name, value, known_values.LONG)
+        if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
+            _note_proxy(name, value)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
         note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
         try:
@@ -1357,6 +1380,26 @@ def shared_home_notes(spec, plan):
             "[environments.<name>] profile (ajx docs environments)"]
 
 
+# Programs that say the same about the workspace, or about an address elsewhere, on this machine as in the container.
+_SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget : false exit set".split())
+_OWN_TO_A_SIDE = re.compile(r"(?:\blocalhost|\b127\.[0-9.]+|\b0\.0\.0\.0|::1\]?)[:/]|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
+
+
+def check_place_notes(spec, plan):
+    """One line for the shell checks that run on this machine because the trial file does not say where, while a
+    [[setup]] prepares the project in a container: what it makes there (a .venv, a build folder) may not work here.
+    shortcut: programs are known by name only; a check whose every program is in _SAME_ON_BOTH_SIDES is not named."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    checks = [repr(str(c["name"])) for c, written in zip(spec["verify"], spec["_verify_as_written"]) if c["type"] == "shell" and "location" not in written
+              and (_OWN_TO_A_SIDE.search(c["run"]) or any(p.words and p.words[0] not in _SAME_ON_BOTH_SIDES for p in erroroutput.command_parts(c["run"])))]
+    if not cells or not checks or not any(cmd["location"] == "environment" for cmd in spec["setup"]):
+        return []
+    return [f"on this machine, not in the container, run these checks: {', '.join(checks)}. But [[setup]] prepares the project in the "
+            f"container ({', '.join(cells)}), and what it makes there, such as a .venv or a build folder, may not work here: right work "
+            'can fail, and wrong work can pass. To check in the container, write location = "environment" in the [[verify]]. If this '
+            'machine is right, write location = "host", and this line is gone']
+
+
 def run_as_you():
     """The setting that makes a container's worker use the caller's ids."""
     return f'"--user", "{os.getuid()}:{os.getgid()}" in args'
@@ -1502,9 +1545,10 @@ def fixture_problem(spec, copying=False):
 
 def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
-    inside the fixture or a link in it leads to them or into them, Python's caches, and dst, the copy's own
-    target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's target;
-    ignore is the function shutil.copytree calls."""
+    inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
+    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), and dst, the copy's
+    own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
     # person's choice and is copied whole. The shared folders are left out whole only where the fixture holds
@@ -1519,6 +1563,7 @@ def _fixture_rule(spec, fixture, dst=None):
     def left_out(real):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
+                or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):

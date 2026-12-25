@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, site_entries, site_files, site_links, small_text, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, same_venv, site_entries, site_files, site_links, small_text, venv_made_at
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -34,6 +34,9 @@ RECORDS = (
     ("CMakePresets.json", None, None, PRESET),
     ("CMakeUserPresets.json", None, None, PRESET),
 )
+# A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
+PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
+PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -47,12 +50,19 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
-    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
+    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
     r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|"
     r"compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))\Z", re.A)
+# Read by people, who do not follow a "cd ~/work/app" in it; an agent follows one in its instructions.
+PROSE_FILES = re.compile(
+    r"(?:\.(?:md|mdx|markdown|rst|adoc|asciidoc|org|rdoc|html?)|(?:^|/)(?:README|[Rr]eadme|CHANGE[A-Z]*|HISTORY|NEWS|LICEN[CS]E|COPYING|CONTRIBUTING|AUTHORS|INSTALL|TODO|NOTES|HACKING)(?:\.txt)?)\Z")
+AGENT_FILES = re.compile(r"(?:^|/)(?:(?:AGENTS?|CLAUDE|GEMINI|SKILL|copilot-instructions)(?:[.-]\w+)*\.md\Z|\.(?:agents|claude|codex|cursor|gemini|kiro)/)", re.I | re.A)
+FROM_HOME = ("~", "$HOME", "${HOME}", "$(HOME)", '~"', '$HOME"', '${HOME}"', '$(HOME)"')   # "$HOME"/work/app
+ALIAS_FILES = re.compile(r"(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less)|(?:^|/)[jt]sconfig[^/]*\.json)\Z")   # there "~/server/db" is the source folder of the project (Nuxt, Remix)
+PNPM_PROGRAM = re.compile(r"""\$basedir\w*"?/'?([^"'\n]+)""", re.A)
 MADE_TEXT = re.compile(r"generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)", re.I | re.A)
 
 
@@ -130,6 +140,8 @@ class _WaysBack:
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
         self.naming = []    # the files that name the person's folder, and the path they name
+        homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
+        self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.seen = lambda path, rel: None  # gets each file, for real_things
 
@@ -222,6 +234,8 @@ class _WaysBack:
                 if not _inside(real := os.path.realpath(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
+        if self.texts and not self.links and not PNP_CURE.search(LINE_COMMENT.sub(r"\1", self.setup.replace("\\\n", " "))):
+            self.pnp(folder, rel)
         for file, source, made, more in RECORDS:
             part = any(above in (".", rel) or rel.startswith(above + "/") for above in self.built)
             if not (raw := small_text(f"{folder}/{file}")) or file == "build.ninja" and part:   # of a build that is named already
@@ -271,6 +285,17 @@ class _WaysBack:
                      "A plain cp -r is not clean: it takes the old build along, and that still leads there")
         return False
 
+    def pnp(self, folder, rel):
+        """Yarn's Plug'n'Play counts folders up from the project to its cache: only a word, for Yarn alone knows its cache."""
+        for name in (".pnp.cjs", ".pnp.data.json"):
+            place = next((p for p in PNP_PLACE.findall(small_text(f"{folder}/{name}")) if not _inside(os.path.realpath(f"{folder}/{p}"), self.fixture)), "")
+            if place:
+                run = f"cd {_shell_path(rel)} && " * (rel != ".") + "yarn install --immutable"
+                self.found.append(StartingFile(os.path.normpath(f"{rel}/{name}"), (
+                    f"starting files: {os.path.normpath(f'{rel}/{name}')} looks up packages outside your project, by counting folders up from it ({place}). A copy lies in another place, and from there "
+                    f"that can lead nowhere: yarn then fails, and right work reads as failed. Add a [[setup]] with run = {json.dumps(run, ensure_ascii=False)}")))
+                return
+
     def used_in_flags(self, folder, status, at, made):
         """The full path that a Makefile of an otherwise healthy configure gives to the compiler: one that it only defines, as
         each does, leads nowhere."""
@@ -304,26 +329,28 @@ class _WaysBack:
         self.found[-1].own, self.found[-1].note = thing, note
 
     def names(self, path, rel, own=""):
-        """A file that names the person's folder by its full path. own: a folder whose own paths say nothing."""
+        """A file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing."""
         self.seen(path, rel)
         source = SOURCE_FILES.search(rel) and not self.links
         if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
             return
         text = small_text(path)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
-        for person in dict.fromkeys((self.fixture, self.typed)):
+        prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
+        for person in (*dict.fromkeys((self.fixture, self.typed)), *(() if own or prose else self.from_home)):
             if person == "/" or person not in text or "\0" in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
             for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
-                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
+                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
+                        or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel):
                     continue
-                if source and not m[1]:
+                if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),
                              f"names {m[2]} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
                              f"Write the path as seen from {rel}, or change it in the copy with [[setup]]")
                 elif self.texts and not self.tool_made(path, rel, text):
-                    self.naming.append((rel, m[2]))
+                    self.naming.append((rel, m[2].replace('"', "")))
                 return
 
     def tool_made(self, path, rel, text):
@@ -349,7 +376,7 @@ class _WaysBack:
             first, last = (files[:3], f"{len(files) - 3} more files") if len(files) > 3 else (files[:-1], files[-1])
             who = f"{', '.join(first)} and {last} name {self.fixture}"
         self.found.append(StartingFile(files[0], (
-            f"starting files: {who} in full, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
+            f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
 
     def environment(self, folder, rel):
@@ -422,6 +449,10 @@ class _WaysBack:
                 shells.append((os.environ, False))
         # Each Python that is named, or lies in an environment of the project.
         named = [f"{venv}/bin/python3" for venv in paths_in(self.fixture) if is_venv(venv)]
+        python = os.path.normpath(small_text(f"{self.fixture}/.pdm-python").strip())
+        env = os.path.dirname(os.path.dirname(python))
+        if shells and os.path.isabs(python) and "\0" not in python and not own(env) and not same_venv(self.fixture, env) and not re.search(r"\.pdm-python|\bpdm (?:use|venv)\b", self.setup, re.A):
+            look(env, "Python environment {}, which .pdm-python names for each pdm command,", "Give the project an environment of its own inside its folder (.venv) and install it there with pdm: the workspace then gets its own")
         used, later = set(), []   # later: after the active ones and those on the PATH, which every command has
 
         cure = "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
@@ -461,7 +492,7 @@ class _WaysBack:
         places = sorted({venv for env in shown.values() for venv in _known_places(self.fixture, env)}, key=os.fsencode)
         named += [f"{venv}/bin/python3" for venv in places if os.path.isdir(f"{venv}/conda-meta") and os.path.isfile(f"{venv}/bin/python3")]   # it looks where pip installs for the user, too
         instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
-        read = set()
+        read, programs = set(), []
         for env, users in shells:
             for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
                 if os.path.isabs(venv := str(env.get(name, ""))) and not own(venv):
@@ -477,11 +508,20 @@ class _WaysBack:
                 if within(folder) or folder in read:
                     continue
                 read.add(folder)
+                if (real := (os.path.realpath(folder),)) not in read:   # on the PATH under two names
+                    read.add(real)
+                    programs += self.programs(folder)
                 above, *behind = _pythons_of(folder)   # behind a link in it lies the person's own, also when the workspace has a copy
                 for venv in ([] if own(above) else [above]) + behind:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
         for call in later:
             look(*call)
+        if programs:
+            more = f", {len(programs) - 3} more" if len(programs) > 3 else ""
+            self.found.append(StartingFile(programs[0][0], (
+                f"programs on your PATH lead into your own project: {', '.join(f'{path} (to {to})' for path, to in programs[:3])}{more}. "
+                "A worker, a check or a script of the project that calls one by its name runs your files, not the workspace's, and can change them. "
+                f"Call it by its path as seen from the project ({_shell_path('./' + programs[0][1])}), in the project's scripts too. If nothing calls it by its name, all is well")))
         known = []
         for venv in places:
             at, copied = leads(venv)
@@ -496,6 +536,15 @@ class _WaysBack:
                 f"outside it: {', '.join(known[:5])}{more}. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. "
                 "If none is used, all is well. Else install your project in an environment inside the project folder and give its path "
                 "(.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own")))
+
+    def programs(self, folder):
+        """The programs in a folder of the PATH that lead into the starting files, and where: links (npm link, yarn link, a
+        link by hand), and the scripts that pnpm writes in their place. Those of an environment are looked at with it."""
+        out, pnpm = [], any(os.path.isdir(f"{folder}/{place}") for place in ("global", "../global"))
+        for path in paths_in(os.path.normpath(folder)):
+            places = [path] if os.path.islink(path) else [os.path.join(os.path.realpath(folder), to) for to in PNPM_PROGRAM.findall(small_text(path))] if pnpm else []
+            out += [(path, to[len(self.fixture) + 1:]) for to in map(_real, places) if _inside(to, self.fixture) and os.path.isfile(to) and os.access(path, os.X_OK) and not is_venv(os.path.dirname(os.path.dirname(to)))][:1]
+        return out
 
     def among(self, path):
         """Whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it."""
@@ -720,6 +769,19 @@ def _with_values(text, makefile, env, fixed):
         if not more:
             break
     return "\n".join(out), first
+
+
+def uses_run_token(spec, command, workspace):
+    """A command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN. A path counts whatever
+    variable stands before it. shortcut: what that file runs in turn is not read."""
+    trial, folder, given = str(spec["path"]), os.path.dirname(str(spec["path"])), command
+    for name in ("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR"):
+        given = given.replace(name, folder)
+    files = _files_run(str(workspace), given)
+    for path in re.findall(r"[\w./@%+-]+", re.sub(r"""["']|\$\{?\w+\}?""", "", command), re.ASCII):
+        files += [path, f"{folder}/{path}", f"{workspace}/{path}"]
+    return "AJX_RUN_TOKEN" in command or any(
+        "AJX_RUN_TOKEN" in small_text(file) for file in files if os.path.isabs(file) and os.path.normpath(file) != trial)
 
 
 def _files_run(root, command):

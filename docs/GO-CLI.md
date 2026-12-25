@@ -161,6 +161,14 @@ replace it. Nothing there is replaced without that answer, and not at all when
 the new trial would use the report folder of attempts that are there: a run refuses a new plan beside them. If the folder holds only a `task-prompt.md`, it can become
 the task of the new trial. The plan shown at the end is always the one on disk.
 
+With several `--check` flags the wizard asks about the first one only. The others stay, each
+with its `--check-name`, and the summary lists them all.
+
+Only an answer that you give counts. A stop signal, a closed terminal or the end of the input
+(Ctrl-D with `ACCESSIBLE=1`) at a question ends `ajx init` and `ajx update` with exit code 130 (in the
+line-by-line version a signal ends them directly: a shell shows 143 for `TERM`), and nothing is written, opened or installed after it. Ctrl-C in the full-screen form cancels: `ajx init`
+exits 1, `ajx update` changes nothing, and the last menu, after the files are written, just exits.
+
 In the task and materials fields, **Enter adds a new line** and **Tab continues**.
 Paste several URLs or put one URL on each line. **Shift+Tab goes back** without
 discarding your text. Single-line questions still use Enter to continue.
@@ -323,7 +331,9 @@ did not write under a name it writes, an attempt's folder without its `state.jso
 attempts older than a changed file or setting, or another `ajx` at work there. It also says when a run
 would start no worker there: an attempt whose `[[setup]]` had begun and did not finish is never set up
 twice, nor is its named environment made twice (also when a `[[preflight]]` in it failed), so `doctor` is `NOT READY` and names the way on (a new `output_dir`, or that attempt's folder
-deleted once its cleanup is done), as `status` does. With other attempts left to run it says so in one
+deleted once its cleanup is done), as `status` does. What a `[[preflight]]` made under `$AJX_RUN_TOKEN` is cleaned up first
+when it failed or was cut; after that the attempt starts as before (not one with a named environment). ajx sees the token in the text of the preflight
+and of a script or makefile that it names, for whatever that does with it, not deeper. With other attempts left to run it says so in one
 line and stays ready. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
@@ -405,7 +415,7 @@ changes the exit code.
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `notes[]` (to know, nothing to accept), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `never_started[]` (attempts whose worker a run never starts, with the way on; only when there are some), `sign_ins_not_proven[]`, `temporary_folder_left` (a folder of doctor that only root can remove; only when there is one), `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
-| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `check_notes[]` (what makes a check's answer say something else than it seems to), `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `project_folder` (what changed in the folder of the starting files while the attempt ran, as in `state.json`, or `null`), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `never_started` (why `ajx run` never starts its worker, with the way on, or `null`), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]`, `left_worker` (`null`, or what still runs although its reports were removed or moved, with the command that ends it; `ok` is then false) and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids); `project_changed[]` (the same in words, attempts that say the same together) |
+| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `check_side` (where the checks ran, for an attempt in a container, or `null`), `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `check_notes[]` (what makes a check's answer say something else than it seems to), `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `project_folder` (what changed in the folder of the starting files while the attempt ran, as in `state.json`, or `null`), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `never_started` (why `ajx run` never starts its worker, with the way on, or `null`), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]`, `left_worker` (`null`, or what still runs although its reports were removed or moved, with the command that ends it; `ok` is then false) and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids); `project_changed[]` (the same in words, attempts that say the same together) |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]`, `check_notes[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty; `project_changed[]` (as `status`, missing when there is nothing to say) |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair` (`true`: every condition was compared and is the same; `false`: one differs; `null`: none is known to differ, and one in `not_checked[]` could), `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `not_compared[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
@@ -508,13 +518,14 @@ the id it had then (`runner.image.json`). When some attempt has no recorded id, 
 `not_checked[]` when the names are the same, for a name can be given to another image, and when they cannot tell (a tag beside a digest).
 The same digest is the same image. A stopped attempt has no `run.json`: its tool permissions, skills and agent profile, time limit, runner, image, network, limits, mounted folders, package caches and kind of machine are then `not_checked[]`, and its product, harness, model, agent settings and task text count as different. The folders in a `[runner]`'s `mounts`, `-v`,
 `--mount` or `--env-file` are compared by path only, so `mounted folders` is then `not_checked[]` too. What `compare` never looks at is in `not_compared[]`, and on the
-line `Never compared:`. The pair is not fair either when the two output folders' records
-(`input-files.json`) differ in the files a check can read (every file of the trial
-folder) or in the starting files; then the text does not call the checks the same, and
+line `Never compared:`. One of them is what a command reads outside the trial folder: a check can call a script or a `make` target
+of your project, and ajx does not know it. Each check that runs a command is named there, and the first line of a fair pair says
+that it is fair only as far as ajx looked. The pair is not fair either when the two output folders' records
+(`input-files.json`) differ in the files in the trial folder (a check can read each of them) or in the starting files; then the text does not call the checks the same, and
 names each file with a short digest or `not there`. A folder without
 that record (an older ajx, a run folder copied out of its output folder), a saved output
 of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
-`files a check can read` or `starting files`. The text then names the conditions that are the same and the
+`files in the trial folder` or `starting files`. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
@@ -1099,8 +1110,14 @@ anything runs (exit code 2) and names one command that puts the files back at th
 needs no such command, new attempts and the report included, and names the command at its end.)
 
 ```
-mkdir -p -m 700 <workspace_root>/<folder> && mkdir <first place> && cp -a <run folder>/workspace/. <first place>/
+mkdir -m 700 <workspace_root>/<folder> && mkdir -m 700 <first place> && cp -a <run folder>/workspace/. <first place>/
 ```
+
+The copy is closed to other users of the machine from its first moment to its last; the rights inside it are the saved ones. Each
+`mkdir` stops at a folder that is there already, so nothing is copied into one that somebody else made in between. (The line names
+only the folders that are missing. When the saved folder is open and no closed folder is above the first place, as in an attempt of
+an older ajx, it copies with `find`, so that the new folder stays closed. A command that works there as another user, such as
+`docker run -u`, then needs a `chmod` of yours first.)
 
 Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself
@@ -1275,6 +1292,10 @@ an environment profile: `--stages teardown,release,render,archive`). For the att
 finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
 repeats the cleanup until it is `ok` and does nothing else.
+
+Once the files of the attempt are in the reports, that command first has to have them back at their first place:
+`status` names the command for it (`First: ...`), and the console shows it below "Retry task cleanup" and in Activity
+when a try did not start.
 
 A cleanup that failed or was cut is confirmed only when the attempt's own
 commands, as they were when it ran, have ended well. When one of them has left the

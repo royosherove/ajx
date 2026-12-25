@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
@@ -85,6 +85,25 @@ class _OwnCopy:
                     todo.append((source, entry.path, self.linked))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
+                if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
+                    self.pdm_python(src, dst, entry.path)
+
+    def pdm_python(self, src, dst, path):
+        """Points the Python that each pdm command works with at the workspace's environment: also when the file names
+        that by the place that a link leads to, or by the one where it was before somebody copied the project."""
+        python = os.path.normpath(small_text(path).strip())
+        if not os.path.isabs(python) or "\0" in python:
+            return
+        rel = ownvars.PathMap(self.typed, self.workspace, None).below(python)
+        own, env = "" if rel is None else self.workspace + rel, os.path.dirname(os.path.dirname(python))
+        while not own:
+            if is_venv(f"{dst}/{(name := same_venv(src, env))}") and name:
+                own = f"{dst}/{name}/bin/{os.path.basename(python)}"
+            if dst == self.workspace or self.linked and src == self.linked[0]:
+                break
+            src, dst = os.path.dirname(src), os.path.dirname(dst)
+        if own:
+            _rewrite(path, own)
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""
@@ -134,9 +153,7 @@ class _OwnCopy:
             if os.path.isdir(copied):
                 _git_inside(copied, dst)
                 return
-        common = gitdir
-        if os.path.isfile(f"{gitdir}/commondir"):
-            common = _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip())
+        common = _git_common(gitdir)
         os.remove(file)
         if common == gitdir:  # a submodule, or `git init --separate-git-dir`
             # Submodules are copied where they are checked out.
@@ -160,24 +177,38 @@ class _OwnCopy:
         in the workspace, and an object store it borrows from is still found. moved: dst has another place in the
         workspace than src has in the fixture, and its files are in worktree (seen from dst). Where no setting
         leads elsewhere, as in a normal clone, nothing is written."""
-        for name in ("config", "config.worktree"):
+        names = ["config", "config.worktree"]
+        for name in names:   # and the files beside them that they take settings from
             path = os.path.join(dst, name)
             if not os.path.exists(path):
                 continue
             text = _read(path)
+            for more in map(os.path.normpath, _INCLUDE.findall(text)):
+                if more not in names and not os.path.isabs(more) and not more.startswith("..") and os.path.isfile(os.path.join(dst, more)):
+                    names.append(more)
 
             def change(key, value):
                 if key == "bare":
                     return "false" if moved and value.lower() != "false" else None
+                if key == "hookspath" and (m := _QUOTED.match(value)):
+                    value = m[1] or m[2] or ""   # what stands behind it is a comment
                 value = value.strip('"')
                 if key == "hookspath":
+                    if value.startswith("~/"):
+                        value = os.path.expanduser(value)
                     if not os.path.isabs(value):
                         return None
                     for place in (os.path.normpath(value), os.path.realpath(value)):  # it, or the way to it, may be a link
                         if _inside(place, src):
-                            return dst + place[len(src):]
+                            return _quoted_path(dst + place[len(src):])
                         if _inside(place, self.fixture):
-                            return self.workspace + place[len(self.fixture):]
+                            return _quoted_path(self.workspace + place[len(self.fixture):])
+                        if top := _checkout_of(place, src):   # the main checkout, seen from a worktree
+                            own = os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
+                            if not os.path.isdir(own) and os.path.isdir(place):
+                                # Not in this checkout: the hooks still run, from a copy that git does not list.
+                                _hooks_folder(place, own, place[len(top):], os.path.join(dst, "info", "exclude"))
+                            return _quoted_path(own)
                     return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
                 if not moved:
@@ -300,10 +331,11 @@ class _OwnCopy:
                 continue
             texts[path] = text
             if name == "activate":
-                roots |= {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+                roots |= {name for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value) for name in (value, value.replace("'\"'\"'", "'"))}
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
+        roots |= {root.replace("'", "'\"'\"'") for root in roots}   # as a shell takes it between '
         longest = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True))
         old = re.compile(rf"(?:{longest})(?=[^\w.-]|\Z)", re.ASCII)
 
@@ -430,8 +462,17 @@ def made_at(place, rel):
 
 def venv_made_at(folder, rel):
     """made_at for a Python environment, which names its place in its activate script."""
-    places = (value for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
+    places = (value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
     return next(filter(None, (made_at(place, rel) for place in places)), "")
+
+
+def same_venv(folder, env):
+    """The name in folder of the Python environment env, or of the copy of env that was made with the folder by hand; "" for none."""
+    for path in [os.path.join(folder, os.path.basename(env)), *filter(os.path.islink, paths_in(folder))]:
+        name = os.path.basename(path)
+        if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or name == os.path.basename(env) and venv_made_at(path, name) == os.path.dirname(env)):
+            return name
+    return ""
 
 
 def _replace_by_link(path, link):
@@ -456,8 +497,46 @@ def is_venv(folder):
 
 
 _SECTION = re.compile(r"^\ufeff?[ \t]*\[([^\]\n]*)\]", re.M)
+_QUOTED = re.compile(r'(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?\Z', re.S)
+_INCLUDE = re.compile(r'^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$', re.I | re.M)
 _CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
                    re.I | re.M | re.A)
+
+
+def _quoted_path(path):
+    return f'"{path}"' if "#" in path or ";" in path else path
+
+
+def _hooks_folder(place, own, name, exclude):
+    """Copies the hooks folder place to own and names it (name, in the repository) in exclude. Without what the person cannot
+    read, and without a link to a folder around it. What fails here stops no attempt: a hook does not run then."""
+    def leave_out(rel):
+        path = os.path.join(place, rel)
+        return _inside(os.path.realpath(place), os.path.realpath(path)) or not os.access(path, os.R_OK)
+    with suppress(OSError):
+        _copy_into(place, own, leave_out)
+    with suppress(OSError):
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        Path(exclude).touch()
+        _rewrite(exclude, _read(exclude) + f"\n{name}/\n")
+
+
+def _git_common(gitdir):
+    """The repository that the worktree's own folder gitdir belongs to; any other is its own."""
+    return _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip()) if os.path.isfile(f"{gitdir}/commondir") else gitdir
+
+
+def _checkout_of(place, src):
+    """The folder around place that the repository src has its files in, a worktree's too; "" for none."""
+    top = place
+    while top != os.path.dirname(top):
+        repo = os.path.join(top, ".git")
+        if os.path.isfile(repo) and os.access(repo, os.R_OK):
+            repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
+        if os.path.isdir(repo):
+            return top if _git_common(os.path.realpath(repo)) == _git_common(src) else ""
+        top = os.path.dirname(top)
+    return ""
 
 
 def _settle_core(text, change):
