@@ -21,7 +21,7 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
 from ..plugins import register
 from .own_address import _codex_args, _codex_provider, _codex_setting, _own_settings, _saved_key, _strings, _toml, call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
-                    own_codex_home, read_json)
+                    own_codex_home)
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -230,30 +230,8 @@ class CodexChatGPT(Auth):
         return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
                 f"Sign in with `mkdir -p {shlex.quote(home)} && {login_at(home)}`, or {pay_with(name)}")
 
-    def payer_changes(self, spec, call):
-        """An older ajx handed a key of the caller's, which this call does not get, to calls like it in the trial's output folder.
-        What this ajx made says kept_from_agent."""
-        name, reporter = withheld_key(call.env, self.unset()), call.reporter
-        if not name or name not in call.withheld:
-            return ""
-        runs = os.path.join((spec.get("trial") or {}).get("output_dir") or os.devnull, "runs")
-        for run in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
-            if not reporter and not re.fullmatch(re.escape(f"{call.cell['id']}-r") + "[0-9]+", run):
-                continue
-            text = _own_settings(os.path.join(runs, run, "state.json"))[0]
-            if not text or '"kept_from_agent"' in text:
-                continue
-            with contextlib.suppress(OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):   # a damaged one says nothing
-                state = json.loads(text)
-                paid = (state["extract"]["harness"] == "codex" if reporter else
-                        state["stages"]["execute"]["status"] in ("done", "error", "interrupted", "running"))
-                if paid and name in read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ()):
-                    return (f"{PAYER_CHANGES}{self.sign_in_source().parent} pays. Earlier calls of this trial ({run}) got {name} from your "
-                            f"shell. To go on with the key, start a new output folder and {pay_with(name)}")
-        return ""
-
     def prepare(self, ctx):
-        if isinstance(ctx.get("state"), dict):   # on record, for payer_changes
+        if isinstance(ctx.get("state"), dict):   # on record, for Call.payer_changes
             ctx["state"]["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         src = self.sign_in_source()
         if src.exists() and ctx.get("config_dir"):
@@ -280,7 +258,6 @@ class CodexChatGPT(Auth):
         return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
 
 
-PAYER_CHANGES = "from here on the ChatGPT account in "   # begins what payer_changes says
 _LOCAL_PROVIDER = re.compile(r"--(oss|local-provider)(=|\Z)")
 
 

@@ -86,7 +86,15 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	if !reporter {
 		runner = util.MapOr(util.Or(cell["runner"], sp["runner"]))
 	}
-	c.withheld = plugin.Withheld(c.Auth, sp, cell, c.Env, c.State, plugin.RunnerWords(runner))
+	env, handing := c.Env, plugin.RunnerWords(runner)
+	if d, ok := h.(*Declarative); ok { // it hands over what its table has
+		env = util.MergeEnv(env, util.StrMap(d.Conf["env"]))
+		if cell["config"] != "user" {
+			env = util.MergeEnv(env, util.StrMap(d.Conf["clean_env"]))
+		}
+		handing = append(handing, util.Strings(d.Conf["execute"])...)
+	}
+	c.withheld = plugin.Withheld(c.Auth, sp, cell, env, c.State, handing)
 	c.Drop = slices.Concat(c.Drop, c.withheld)
 	c.h, c.places, c.taken = h, map[string]string{}, c.Drop
 	if c.Boxed {
@@ -226,15 +234,26 @@ func (c Call) starts(program string) bool {
 // this very key to another one. note is a line for what ajx cannot tell for
 // sure. No value of a setting is told.
 func (c Call) KeyElsewhere() (why, note string) {
-	first := ""
 	if a, ok := c.Auth.(*CodexChatGPT); ok && !c.Boxed && (c.codex || c.starts("codex")) {
 		if why := a.noAccount(c); why != "" && !c.mends {
 			return why, ""
 		}
-		first = a.payerChanges(c)
 	}
 	why, note = c.keyElsewhere()
-	return why, util.OrStr(first, note)
+	return why, util.OrStr(util.OrStr(c.payerChanges(), note), c.onlyLogin())
+}
+
+// LoginAlone stands in what onlyLogin says.
+const LoginAlone = " names the login that the agent itself saved, and "
+
+// onlyLogin: the trial names the login that the agent saved. ajx cannot tell
+// whether there is one, and until now a key of the shell paid.
+func (c Call) onlyLogin() string {
+	kept := plugin.Kept(c.Auth, c.withheld)
+	if c.Boxed || len(kept) == 0 || plugin.PayerOf[c.Auth.Name()] != "login" || len(plugin.GivenBeforeLogin(c.Auth, c.Env)) > 0 {
+		return ""
+	}
+	return "auth " + c.Auth.Base().Profile + LoginAlone + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
 }
 
 func (c Call) keyElsewhere() (why, note string) {

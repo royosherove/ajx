@@ -66,7 +66,10 @@ func TestKeyAndItsAddress(t *testing.T) {
 				want, says = "stop", append(says, why)
 			}
 			if notes := keyWarning(sp, plan); len(says) == 0 && len(notes) > 0 {
-				want, says = "note", append(says, notes[0])
+				want = "note"
+				for _, note := range notes {
+					says = append(says, note)
+				}
 			}
 			for i := range says {
 				says[i] = strings.ReplaceAll(says[i].(string), home, "~")
