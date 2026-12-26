@@ -51,8 +51,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
-from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
-from ajx.builtin.codex import PAYER_CHANGES  # noqa: E402
+from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
+from ajx.payers import PAYER_CHANGES, kept  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -454,10 +454,19 @@ def _sign_in_there(query):
 def _ask_sign_in(query, ready, identity):
     """(identity probe, sign-in): the identity command of the auth profile when it has one, and else what AJX
     knows about the agent's own sign-in. ready is false when the profile already reports a problem."""
+    probe, (state, text) = _asked_sign_in(query, ready, identity)
+    return probe, (state, text + (sign_in.not_used(query, True) if text and state in (sign_in.OUT, sign_in.OPEN) else ""))
+
+
+def _asked_sign_in(query, ready, identity):
+    if name := sign_in.pays_first(query):
+        return unchecked_probe(), (sign_in.GIVEN, f"{name} is set, and goes before the account that identity_cmd asks for")
     own = sign_in.asks_own_status(query.auth)
     if own:
         known = sign_in.sign_in_of(query._replace(run=None))
         if known[0] == sign_in.GIVEN:
+            if query.harness.name == "kiro-cli":
+                known = sign_in.sign_in_of(query)  # its saved login goes before a key
             return unchecked_probe(), known  # a key: the status command knows only the saved sign-in
     probe = identity()
     if probe["checked"]:
@@ -835,16 +844,17 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     host_only = all(specmod.environment_for(spec, cell) for cell in spec["cells"])
     first, _ = _sign_in_first(spec, reporter_auth.profile, host_only)
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
-        reporter_env, says_where = sign_in.saved_env(reporter_auth, child_env(specmod.auth_env(reporter_auth), reporter_auth.unset()))
-        if not says_where and envcheck.stages_sign_in(reporter_auth):
-            first = COPIES_FIRST
         reporter = specmod.harness_for(spec, rep["harness"])
         # As a report call: a clean cell on this machine, without the trial's [env].
         bare = {**spec, "env": {}}
         at = envcheck.placeholder_ctx(bare, {"config": "clean"}, reporter_auth, None, tmp / "reporter")
+        held = withheld_from(at, at.get("env") or {})
+        reporter_env, says_where = sign_in.saved_env(reporter_auth, child_env(specmod.auth_env(reporter_auth), (*held, *reporter_auth.unset())))
+        if not says_where and envcheck.stages_sign_in(reporter_auth):
+            first = COPIES_FIRST
         (tmp / "reporter").mkdir(mode=0o700, parents=True, exist_ok=True)
         query = sign_in.Query(reporter, reporter_auth, True, envcheck.worker_view(bare, reporter, reporter_auth, at)["effective"],
-                              [], reporter.binary, tmp / "reporter", run)
+                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, held))
         if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
                 query._replace(run=None))[0] == sign_in.GIVEN:
             reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in
@@ -870,7 +880,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             reporter_problems.append(f"model sign-in: {text}")
             sign_in_failed(reporter_auth.profile, host_only)
         elif state in (sign_in.GIVEN, sign_in.SHOWN) and (reporter_probe["output"] or text):
-            print(f"    harness auth identity (model credentials): {reporter_probe['output'] or text}")
+            print(f"    harness auth identity (model credentials): {reporter_probe['output'] or text}{sign_in.not_used(query)}")
     if reporter_problems:
         print(f"    PROBLEMS: {reporter_problems}")
         ok = False
@@ -989,7 +999,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         here = checks["local_runner"]  # behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
         auth_probe, state, text = unchecked_probe(), "", ""
-        query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run)
+        query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run,
+                              kept(auth, withheld_from(ctx, ctx.get("env") or {})) if here and not profile else ())
         if rn.name == "docker":  # the caller's own keys stay here
             query = query._replace(env={"PATH": eff.get("PATH", ""), "HOME": eff.get("HOME", ""), **view["intended"], **view["launch"]})
         if not offline and (here or says_where):  # elsewhere another sign-in answers, but for a copied one
@@ -1024,7 +1035,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             _skip(skipped, cell["id"], "model sign-in and credentials")
             _skip(skipped, cell["id"], "model identity")
         else:
-            shown = checks["auth_identity"] or (text if state in (sign_in.GIVEN, sign_in.SHOWN) else "")
+            shown = checks["auth_identity"] or ""
+            if state in (sign_in.GIVEN, sign_in.SHOWN):
+                shown = (shown or text) + sign_in.not_used(query)
             print(f"    harness auth identity (model credentials): {shown or 'n/a'}")
         failure = envcheck.auth_probe_failure(auth_probe)
         first, _ = _sign_in_first(spec, auth.profile)
@@ -1147,7 +1160,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     if not (ident_cmd or spec["preflight"]):
         return ok
     silences = []
-    for group in groups.values():
+    for i, group in enumerate(groups.values()):
         if group["container"] and not spec["preflight"]:
             continue  # its task identity is listed with the cell
         print(f"verify/teardown/preflight shell (/bin/sh -c, ajx env only; no harness settings, no shell startup "
@@ -1189,13 +1202,19 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 here.append(cmd)
                 late.append(after)
 
-        def executor(cmd, group=group, ws=ws):
+        env = group["env"]
+        if not group["ctx"] and spec["trial"]["cache"] == "isolated":   # as in a run
+            caches = Path(tmp) / "cache" / str(i)
+            caches.mkdir(mode=0o700, parents=True)
+            env = {**env, **{v: str(caches / v.lower()) for v in specmod.CACHE_VARS}}
+
+        def executor(cmd, group=group, ws=ws, env=env):
             if not group["ctx"] or inside(cmd):
-                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
+                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=env)
             return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
         started, cut = now(), True
         try:
-            records = envcheck.run_preflight(here, ws, group["env"], executor=executor)
+            records = envcheck.run_preflight(here, ws, env, executor=executor)
             cut = any(rec["timed_out"] for rec in records)
         finally:   # also when Ctrl-C cuts it: the command may have written by then
             problem, left = doctor_compose.remove(here, tmp, cut, executor, silences)

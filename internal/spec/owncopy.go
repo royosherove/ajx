@@ -594,8 +594,10 @@ func beganWith(pid int, st os.FileInfo) bool {
 }
 
 // tracked reports whether git has the file, changed or not, or cannot tell.
-func tracked(path string) bool {
-	path = Resolve(path)
+func tracked(path string) bool { return listed(Resolve(path)) }
+
+// listed is tracked for a link itself.
+func listed(path string) bool {
 	said, problem := askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "--literal-pathspecs", "ls-files", "--", filepath.Base(path))
 	return said != "" || problem == "owner" || problem == "time"
 }
