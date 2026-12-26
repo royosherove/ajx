@@ -867,18 +867,18 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "o")
 		copyTree(t, before, filepath.Join(dir, "runs", "c-r1"))
 		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}, "cells_contract": util.M{"cells": util.M{"c": util.M{"harness": "x", "shell_startup": "skip"}}}}
-		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{}, "test_values": util.M{"auth": nil},
+		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{}, "test_contract": util.M{"harness": "x"},
 			"settings": util.M{"key": "k", "trial_sha256": "same", "reporter": util.M{"auth": nil, "auth args": "r1"},
 				"cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil, "auth": nil, "auth type": "t1", "auth args": "a1", "auth region": "r1", "cell speed": "s1"}}}}
 		editJSON(t, filepath.Join(dir, "runs", "c-r1", "run.json"), func(run util.M) {
 			run["agent_configuration"], run["constraints"] = skill("aaa"), util.M{"time_limit_seconds": 60, "authorized_operations": []any{"all"}}
-			run["auth"] = util.M{"env_names": []any{"FAST"}}
+			run["auth"] = util.M{"env_names": []any{"FAST"}, "type": "env", "isolates_config": false}
 			change(run, plan, record)
 		})
 		folders := util.MapOr(util.Or(record["test_folders"], util.M{"c-r1": util.M{"~/.kiro/skills": "one"}}))
 		for id, marks := range folders {
 			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "execute": util.M{"attempts_at_once": 1}, "agent_folders": marks,
-				"command_values": util.M{"values": record["test_values"]}}); err != nil {
+				"cell_contract": record["test_contract"]}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -945,8 +945,18 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		"unset of the account": {func(run, _, r util.M) {
 			cell(r)["auth unset"], run["auth"] = "u", util.M{"unset": []any{"ANTHROPIC_API_KEY"}}
 		}, "", ""},
-		"own settings":        {func(_, _, r util.M) { cell(r)["auth isolates_config"] = "i" }, "[auth] isolates_config", ""},
-		"another provider":    {func(_, _, r util.M) { cell(r)["auth type"], cell(r)["auth isolates_config"] = "t2", "i" }, "", ""},
+		"own settings": {func(run, _, r util.M) {
+			cell(r)["auth isolates_config"], run["auth"] = "i", util.M{"type": "env", "isolates_config": true}
+		}, "[auth] isolates_config", ""},
+		"own settings, said again": {func(_, _, r util.M) { cell(r)["auth isolates_config"] = "i" }, "", ""},
+		"another provider, another key": {func(run, _, r util.M) {
+			newTrial(r)
+			cell(r)["auth type"], cell(r)["auth isolates_config"], run["auth"] = "t2", "i", util.M{"type": "inherit", "isolates_config": true}
+		}, "", "[env] values+[auth] args+cell key speed+reporter's [auth] args"},
+		"the reporter's own settings": {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth isolates_config"] = "i" }, "", "reporter's [auth] isolates_config"},
+		"an output setting of AWS": {func(run, _, r util.M) {
+			cell(r)["auth env"], run["auth"] = "v2", util.M{"env_names": []any{"AWS_DEFAULT_OUTPUT", "AWS_PROFILE"}}
+		}, "[auth] env values", ""},
 		"another region":      {func(_, _, r util.M) { cell(r)["auth region"] = "r2" }, "", ""},
 		"a plugin's cell key": {func(_, _, r util.M) { cell(r)["cell speed"] = "s2" }, "cell key speed", ""},
 		"the reporter's args": {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth args"] = "r2" }, "reporter's [auth] args", ""},
@@ -959,7 +969,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 			cell(r)["auth env"], util.MapOr(util.MapOr(r["settings"])["reporter"])["auth env"] = "v2", "v2"
 		}, "[auth] env values+reporter's [auth] env values", ""},
 		"an ajx without the mark":  {func(_, _, r util.M) { delete(cell(r), "auth") }, "", "[auth] and other cell settings"},
-		"an attempt older than it": {func(_, _, r util.M) { r["test_values"] = nil }, "", "[auth] and other cell settings"},
+		"an attempt older than it": {func(_, _, r util.M) { r["test_contract"] = nil }, "", "[auth] and other cell settings+reporter's [auth] settings"},
 		"an older ajx made one":    {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+[auth] and other cell settings+reporter's [auth] settings+files in the trial folder+starting files"},
 	} {
 		dir := side(c.change)

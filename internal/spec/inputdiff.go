@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -66,19 +67,27 @@ const (
 	ReporterSettings = "reporter's [auth] settings"
 )
 
-// signInVar is a variable that chooses the account or the provider: no setting of the agent.
+// signInVar is a variable that chooses the account or the provider: no setting of the agent. See also plugin.AWSCredentialEnv.
 var signInVar = regexp.MustCompile(`(_|^)(API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)$|_BASE_URL$|_USE_(BEDROCK|VERTEX|FOUNDRY|VERTEXAI)$` +
-	`|^AWS_|^(ANTHROPIC|CLAUDE_CODE_SKIP)_(BEDROCK|VERTEX|FOUNDRY)_|^(CLOUD_ML|VERTEX)_REGION|^(GOOGLE|CLOUDSDK|AZURE)_`)
+	`|^CLAUDE_CODE_SKIP_\w+_AUTH$|^(CLOUD_ML|VERTEX)_REGION|^ANTHROPIC_(VERTEX_PROJECT_ID|FOUNDRY_RESOURCE)$|^GOOGLE_CLOUD_(PROJECT|LOCATION)$` +
+	`|^CLOUDSDK_CORE_(ACCOUNT|PROJECT)$|^AZURE_(CLIENT|TENANT|SUBSCRIPTION)_ID$|^OPENAI_(ORG_ID|ORGANIZATION|PROJECT|PROJECT_ID)$`)
 
-// signInOnly: all that the sign-in's table does with this list of variables
-// (env_names, unset) is to choose the account. false when that is not recorded.
-func signInOnly(dir, list string) bool {
-	names := util.Get(util.ReadMap(filepath.Join(dir, "environment.json")), "auth", list)
-	if names == nil { // ajx export leaves that file out
-		names = util.Get(util.ReadMap(filepath.Join(dir, "run.json")), "auth", list)
+// signInOf is what an attempt recorded of its sign-in: its type, and names of variables.
+func signInOf(dir string) M {
+	if auth := util.Map(util.ReadMap(filepath.Join(dir, "environment.json"))["auth"]); auth != nil {
+		return auth
 	}
-	all := util.Strings(names)
-	return len(all) > 0 && !slices.ContainsFunc(all, func(name string) bool { return !signInVar.MatchString(name) })
+	return util.MapOr(util.ReadMap(filepath.Join(dir, "run.json"))["auth"]) // ajx export leaves the other file out
+}
+
+// signInOnly: all that these variables do is to choose the account. false when they are not recorded.
+func signInOnly(names []string) bool {
+	return len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool {
+		return !signInVar.MatchString(name) && !slices.ContainsFunc(plugin.AWSCredentialEnv, func(known string) bool {
+			start, open := strings.CutSuffix(known, "*")
+			return name == known || open && strings.HasPrefix(name, start)
+		})
+	})
 }
 
 // SettingsSide is one side of a compare: an output folder ("" when it is not
@@ -196,9 +205,8 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		for i, side := range sides {
 			for _, attempt := range side.Attempts {
 				_, ok := who.tags(i, attempt)["auth"] // the mark of an ajx that records them
-				if who.name == "" && ok {             // the folder's record can be newer than this attempt
-					state := util.ReadMap(filepath.Join(side.Out, "runs", attempt, "state.json"))
-					_, ok = util.MapOr(util.Get(state, "command_values", "values"))["auth"]
+				if ok {                               // the folder's record can be newer than this attempt
+					ok = util.ReadMap(filepath.Join(side.Out, "runs", attempt, "state.json"))["cell_contract"] != nil
 				}
 				recorded = recorded && ok
 				for name := range who.tags(i, attempt) {
@@ -210,21 +218,20 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 			d.Unknown = append(d.Unknown, who.unknown)
 			continue
 		}
-		noNames := false // of the reporter's variables no name is recorded, unless its cell has the same ones
+		noNames := false // of the reporter's sign-in only digests are recorded; its cell can have the same variables
 		read := func(name, list string) func(i int, attempt string) any {
 			return func(i int, attempt string) any {
 				value := util.S(who.tags(i, attempt)[name])
 				if value == "" || list == "" {
 					return value
-				} else if value != util.S(tags(i, attempt)[name]) {
+				} else if who.name != "" && (value == "set" || list == "isolates_config" || value != util.S(tags(i, attempt)[name])) {
 					noNames = true
-				} else if signInOnly(filepath.Join(sides[i].Out, "runs", attempt), list) {
+				} else if signInOnly(util.Strings(signInOf(filepath.Join(sides[i].Out, "runs", attempt))[list])) {
 					return ""
 				}
 				return value
 			}
 		}
-		_, sameType, _ := digests(who.sameFile, who.of, read("auth type", ""))
 		for _, name := range util.SortedKeys(names) {
 			what, list := "", ""
 			switch key, cell := strings.CutPrefix(name, "cell "); {
@@ -236,8 +243,22 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 				what, list = "[auth] env values", "env_names"
 			case name == "auth unset":
 				what, list = "[auth] unset", "unset"
-			case name == "auth isolates_config" && sameType: // with another type of sign-in it belongs to that
-				what = "[auth] isolates_config"
+			case name == "auth isolates_config" && who.name != "":
+				if _, sameType, _ := digests(who.sameFile, who.of, read("auth type", "")); !sameType {
+					continue
+				}
+				what, list = "[auth] isolates_config", "isolates_config"
+			case name == "auth isolates_config":
+				isolates := func(field string) (known, same bool) { // as it was, also when that is the default
+					return compared(func(i int, attempt string) any {
+						return util.Get(signInOf(filepath.Join(sides[i].Out, "runs", attempt)), field)
+					})
+				}
+				if known, same := isolates("type"); !known || same { // with another type it belongs to that
+					known, same = isolates("isolates_config")
+					add("[auth] isolates_config", known, same)
+				}
+				continue
 			default: // the sign-in itself, which no compare looks at, or no setting of the agent
 				continue
 			}
