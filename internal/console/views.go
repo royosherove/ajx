@@ -672,9 +672,15 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			reportCalls = runner.ReportCalls(h, st, d, toStart)
 		}
 	}
+	// Would a start after a stop, asked for now, run its worker? Not once [[setup]] began. After a [[preflight]] it does,
+	// also when that one's own cleanup comes first (runner.preflightOwes).
+	afterStop := toStart
+	if abandoned == nil && !util.Truthy(execMark["status"]) && (prepared == "running" || prepared == "done") {
+		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
+	}
 	return M{
 		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
-		"complete": complete, "never_ran": neverRan, "to_start": toStart, "current": current,
+		"complete": complete, "never_ran": neverRan, "to_start": toStart, "after_stop": afterStop, "current": current,
 		"report_calls": reportCalls,
 		"stages":       stageViews,
 		"execute": M{"status": execStatus, "started_at": execStarted, "stopped_at": execution_["stopped_at"],

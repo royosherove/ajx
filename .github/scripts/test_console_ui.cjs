@@ -370,7 +370,8 @@ const running = (runs, unstarted = [], teardown = []) => ({
   process: { state: "running", job: "run", since: "2026-01-01T00:00:00Z", log_tail: [] },
   output: { unstarted }, plan: { sha: "a".repeat(64), approval: { state: "none" } }, journal: { entries: [] },
   plan_model: { workers: [{ cli: "claude-code" }], reporter: { cli: "claude-code" }, account: { teardown } },
-  runs: Object.entries(runs).map(([id, current]) => ({ id, current, stages: [{ name: current, status: "running", at: "2026-01-01T00:00:01Z" }] })),
+  runs: [...Object.entries(runs).map(([id, current]) => ({ id, planned: true, current, after_stop: false, stages: [{ name: current, status: "running", at: "2026-01-01T00:00:01Z" }] })),
+    ...unstarted.map((id) => ({ id, planned: true, current: null, after_stop: true, stages: [] }))],
 });
 
 test("a Restart that waits can be taken back on the page, and the page says that it was", () => {
@@ -402,7 +403,7 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   const words = ui.stopWords(s);
   assert.equal(words.label, "Stop");
   assert.match(words.ask, /stops all 3 running attempts/);
-  assert.match(words.ask, /1 attempt\(s\) that did not start yet will not start/);
+  assert.match(words.ask, /No worker yet: a-r4\. A stop now keeps it so, and Resume on the Plan tab starts it later/);
   assert.match(words.ask, /a-r3: task cleanup is running\. Stopping now can cut it short/);
   const stop = descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "stop");
   assert.ok(stop && !("disabled" in stop.attributes), "the button can be pressed");
@@ -417,6 +418,10 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.match(ui.stopWords(running({ "a-r1": "verify" })).ask, /ends them for good, so there is no verdict/);
   assert.match(ui.stopWords(running({ "a-r1": "prepare" })).ask, /the worker never starts/);
   assert.doesNotMatch(ui.stopWords(running({ "a-r1": "prepare" })).ask, /Finish the report/, "there will be no report");
+  const preflight = running({ "a-r1": "prepare" });
+  preflight.runs[0].after_stop = true;   // no [[setup]] began: a start prepares it again
+  assert.match(ui.stopWords(preflight).ask, /No worker yet: a-r1\. A stop now keeps it so, and Resume on the Plan tab starts it later/);
+  assert.doesNotMatch(ui.stopWords(preflight).ask, /never starts/);
   const recovery = running({ "a-r1": "teardown" }, ["a-r2"], ["rm made"]);
   recovery.process.job = "stages";
   assert.match(ui.stopWords(recovery).ask, /^Stop this command\?[^]*a-r1: task cleanup is running/);
@@ -458,11 +463,16 @@ test("the Restart box names the model calls that Restart here makes first", () =
   const box = (s) => descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-calls").textContent;
   const s = running({ "a-r1": "execute" }, ["a-r2"]);
   assert.match(box(s), /also finishes the report of each stopped attempt whose worker had started, and that calls the model again/);
-  s.output.to_start = ["a-r1", "a-r2"];
   s.output.run_again = { same_folder: ["a-r3"], fresh_folder: ["a-r1", "a-r2"] };
-  const starts = descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-starts").textContent;
-  assert.match(starts, /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 that did not start yet\./, "the attempt that runs now is stopped, not started");
-  assert.match(starts, /In a fresh folder starts 2 agents \(a-r1, a-r2\)\./);
+  const starts = () => descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-starts").textContent;
+  assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 with no worker yet \(a-r2\)\./, "the attempt that runs now is stopped, not started");
+  s.runs[0].current = "prepare";
+  assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\)/, "in [[setup]]: never prepared again");
+  assert.match(ui.processCard(s).textContent, /a-r1: still in setup\. A stop in setup means the worker never starts/);
+  s.runs[0].after_stop = true;
+  assert.match(starts(), /Here starts 3 agents \(a-r1, a-r2, a-r3\): the new attempt, and 2 with no worker yet \(a-r1, a-r2\)\./, "in its [[preflight]]: prepared again");
+  assert.doesNotMatch(ui.processCard(s).textContent, /never starts/);
+  assert.match(starts(), /In a fresh folder starts 2 agents \(a-r1, a-r2\)\./);
   const cleaning = descendants(ui.processCard(running({ "a-r1": "teardown" }, [], ["rm made"]))).find((n) => n.attributes["data-key"] === "restart-cuts");
   assert.match(cleaning.textContent, /can cut it short/, "Restart cuts a running cleanup as Stop does");
   s.plan_model.workers = [{ cli: "console-demo" }];
@@ -481,7 +491,8 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
   const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
   assert.equal(box.split('actStop("/api/restart", { mode: ').length, 3, "both ask when the run may belong to another folder");
-  assert.equal(box.split(", plan, accept_warnings: ui.acceptWarnings }").length, 3, "both Restart buttons send the plan");
+  assert.ok(box.includes('{ mode: "same-folder", plan, starts: here, accept_warnings: ui.acceptWarnings }')
+    && box.includes('{ mode: "fresh-folder", plan, starts: fresh, accept_warnings: ui.acceptWarnings }'), "both Restart buttons send the plan and the agents they named");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
   assert.ok(all.includes('if (ui.tab !== "plan" || document.hidden) return;'), "only a Plan tab on screen counts as seen");
   // After the person's own restart AJX edits the trial file: the new approval is the plan to name, not the one seen before it.
@@ -495,6 +506,7 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
   const head = all.split("\n").find((l) => l.includes('const head = part("head",'));
   for (const line of [sig, head]) assert.ok(line && line.includes("restartPlan(s)") && line.includes("restartFailed(s)"));
+  assert.ok(sig.includes("s.runs") && head.includes("r.after_stop"), "and when a [[setup]] began");
   // And when the trial file breaks, is repaired, or names another output folder.
   for (const line of [sig, head]) assert.ok(line.includes("s.trial.error") && line.includes("s.trial.output_dir"));
 });
@@ -524,6 +536,11 @@ test("a stop the server asks about ends nothing before a yes to that run", async
   const yes = await press("/api/restart", { mode: "fresh-folder", plan: "p" }, ["12"], [true]);
   assert.deepEqual(yes.sent[1], ["/api/restart", { mode: "fresh-folder", plan: "p", unplaced_ok: "12" }]);
   assert.match(yes.asked[0], /then start a new attempt\?/);
+  for (const [path, open] of [["/api/restart", true], ["/api/stop", false]]) {   // it would start others by now: the box shows them and asks again
+    const ui = { restartOpen: false }, act = async (to, what, ok, onError) => { assert.equal(onError({ data: { starts: ["a-r2"] } }), false, "the page shows the reason"); return null; };
+    await vm.runInNewContext(`(${source.trim()})`, { act, ui })(path, {}, "Stopping");
+    assert.equal(ui.restartOpen, open);
+  }
   const other = await press("/api/stop", {}, ["12", "13"], [true, false]);
   assert.deepEqual([other.sent.length, other.asked.length, other.said], [2, 2, ["Nothing was stopped."]], "another run by then: asked again");
 });

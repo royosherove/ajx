@@ -158,7 +158,10 @@
   // A stop, asked once more when the console cannot say that the run is this folder's: an older ajx made its records.
   async function actStop(path, body, okMsg) {
     let ask = null;
-    const res = await act(path, body, okMsg, (e) => Boolean(ask = e.data && e.data.unplaced));
+    const res = await act(path, body, okMsg, (e) => {
+      if (path === "/api/restart" && e.data && e.data.starts) ui.restartOpen = true;  // it starts others by now: the box asks again
+      return Boolean(ask = e.data && e.data.unplaced);
+    });
     if (!ask) return res;
     if (confirm(`${ask.text}\n\n${path === "/api/restart" ? "Stop it anyway, then start a new attempt?" : "Stop it anyway?"}`)) return actStop(path, { ...body, unplaced_ok: ask.run }, okMsg);
     toast("Nothing was stopped.");
@@ -403,6 +406,8 @@
   const someIds = (ids) => ids.slice(0, 6).join(", ") + (ids.length > 6 ? ` and ${ids.length - 6} more` : "");
   const agentsText = (ids) => (ids.length ? `${ids.length} agent${ids.length === 1 ? "" : "s"} (${someIds(ids)})` : "no agent");
   const toStart = (s) => s.output.to_start || s.output.unstarted || [];
+  // The same, once the run that works now is stopped.
+  const afterStop = (s) => s.runs.filter((r) => r.planned && r.after_stop).map((r) => r.id);
   const againIds = (s, where) => (s.output.run_again || {})[where] || [];
   // Attempts whose worker ended, or was cut, before the report was written: a start finishes that.
   const owedReports = (s) => (s.runs || []).filter((r) => r.planned && r.started && !r.complete && !r.to_start && !r.never_ran).map((r) => r.id);
@@ -969,7 +974,7 @@
       readinessView(s),
       droppedNotice(s), holdNotice(s),
       h("button", { id: "start-btn", class: "primary start-btn", disabled: st.disabled ? true : null, "aria-describedby": "start-reason",
-                    onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: restartPlan(s), accept_warnings: ui.acceptWarnings }, "Checking readiness, then starting\u2026"); } }, st.label),
+                    onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: restartPlan(s), starts: toStart(s), accept_warnings: ui.acceptWarnings }, "Checking readiness, then starting\u2026"); } }, st.label),
       st.calls ? h("p", { class: "note", text: st.calls }) : null,
       h("p", { id: "start-reason", class: "reason" + (st.disabled ? " block" : ""), text: st.reason }),
       !s.plan.complete ? null : h("p", { class: "note" }, "Starting approves plan ",
@@ -991,7 +996,7 @@
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
-    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), accept_warnings: ui.acceptWarnings }, msg);
+    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), starts: mode === "same-folder" ? same : fresh, accept_warnings: ui.acceptWarnings }, msg);
     const full = Boolean(s.output.run_again) && !same.length;
     const each = same.length > 1 ? ", one new attempt for each worker" : "";
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
@@ -2451,7 +2456,7 @@
         running || done
           ? h("button", { type: "button", class: "cp-btn", "data-fk": "start", "aria-describedby": "cp-why", onclick: () => setTab(running ? "live" : "results") }, running ? "Follow it on the Live tab" : "See the results")
           : h("button", { type: "button", class: "cp-btn", "data-fk": "start", disabled: st.disabled || null, "aria-describedby": "cp-why",
-                          onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: restartPlan(P.snap), accept_warnings: ui.acceptWarnings }, "Checking the setup, then starting…"); } }, st.label),
+                          onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: restartPlan(P.snap), starts: toStart(s), accept_warnings: ui.acceptWarnings }, "Checking the setup, then starting…"); } }, st.label),
         h("div", { id: "cp-why", class: "cp-why" + (st.disabled && !running && !done ? " cp-block" : ""), text: running ? `${st.reason.replace(/ Watch it in Live\.$/, "")} Stop is on the Live tab.` : [st.reason, st.calls].filter(Boolean).join(" ") }),
         done ? runAgainBox(s) : null,
         running ? null : [h("div", { class: "cp-gh", text: done ? "When it runs again" : "Before you start" }), facts],
@@ -3481,7 +3486,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started, !!r.container_left])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3505,8 +3510,8 @@
   // checks or a cleanup that a stop cuts short, attempts that wait their turn, or only the report.
   function stopWords(s) {
     const now = s.runs.filter((r) => liveStage(s, r)), at = (stage) => now.filter((r) => r.current === stage).map((r) => r.id);
-    const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).filter((id) => !s.process.runs || s.process.runs.includes(id)).length : 0;
-    const setup = whole ? at("prepare") : [], checks = at("verify");
+    const whole = s.process.job === "run", waiting = whole ? afterStop(s).filter((id) => !s.process.runs || s.process.runs.includes(id)) : [];
+    const setup = whole ? now.filter((r) => r.current === "prepare" && !r.after_stop).map((r) => r.id) : [], checks = at("verify");
     // A trial file that cannot be read does not say whether there are cleanup commands: assume there are.
     const cleaning = !s.plan_model || ((s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
     const cut = [
@@ -3516,11 +3521,11 @@
     ].filter(Boolean);
     const ask = (...lines) => [...lines, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
-    if (!waiting && !cut.length && !at("execute").length) {
+    if (!waiting.length && !cut.length && !at("execute").length) {
       return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
     }
     return { label: "Stop", cleaning, cut, ask: ask("Stop the run?", `AJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the attempt"}, runs cleanup and keeps the evidence captured so far. ` +
-      (waiting ? `${waiting} attempt(s) that did not start yet will not start. Resume on the Plan tab runs them later.` : setup.length === now.length ? "" : "Finish the report later from the Plan tab.")) };
+      (waiting.length ? `No worker yet: ${someIds(waiting)}. A stop now keeps it so, and Resume on the Plan tab starts ${waiting.length === 1 ? "it" : "them"} later.` : setup.length === now.length ? "" : "Finish the report later from the Plan tab.")) };
   }
 
   function processCard(s) {
@@ -3538,7 +3543,7 @@
     const pausedStop = p.paused && p.state === "stopping"; // Ctrl-Z in the middle of the cleanup
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = p.restart_taken_back ? "" : restartFailed(s);
-    const running = new Set(s.runs.filter((r) => r.current).map((r) => r.id)), left = toStart(s).filter((id) => !running.has(id));
+    const left = afterStop(s), here = [...left, ...againIds(s, "same_folder")], fresh = againIds(s, "fresh_folder");
     const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
       worker ? h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: worker }) : null,
@@ -3575,7 +3580,7 @@
           + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
           + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), s.output.run_again && !againIds(s, "same_folder").length ? " is off: this output folder has as many attempts as it can hold. "
-          : ` starts ${agentsText([...left, ...againIds(s, "same_folder")])}` + `${left.length ? `: the new attempt, and ${left.length} that did not start yet` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(againIds(s, "fresh_folder"))}. `
+          : ` starts ${agentsText(here)}${left.length ? `: the new attempt, and ${left.length} with no worker yet (${someIds(left)})` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. `
           + callsPer(s)),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
@@ -3584,8 +3589,8 @@
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
-          h("button", { disabled: off, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
+          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, starts: here, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { disabled: off, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "fresh-folder", plan, starts: fresh, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox row spread", "data-key": "restarting" },
         h("span", { style: "flex: 1 1 260px", text: p.state === "stopping" ? "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first."

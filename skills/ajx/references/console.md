@@ -248,6 +248,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   report takes up to three more calls (the worker's own account, a reconstruction when there is none,
   and the asks). With two or more attempts, one more call compares them. A budget covers the worker's
   own run only, and only for an agent that enforces it: the calls for the reports are not under it.
+  When the attempts moved on between the words and your press, nothing starts and nothing is stopped:
+  the page shows the new numbers and you press again.
 - **Resume and finish a report.** Start resumes an output folder with unfinished work. Its label
   says what it does: **Resume: N attempt(s) left**, or **Finish the report for r1** when the
   worker already stopped. It never runs a finished or stopped attempt again.
@@ -271,7 +273,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   **Resume** runs them later. A `[[teardown]]` command that already runs when you press Stop can
   be cut short. The page then says that the cleanup is not confirmed and, unless its container is
   already removed, offers to run it again. Success checks that a stop cuts are not run again, and
-  an attempt stopped during setup never runs its worker. When the ajx of a run was killed, its worker
+  an attempt stopped once its `[[setup]]` began never runs its worker. One stopped before that, in a
+  `[[preflight]]`, is prepared again by **Resume**. When the ajx of a run was killed, its worker
   can go on with no time limit: the Live tab says so and offers **Stop it and clean up**, which ends the
   worker, runs task cleanup and archives the evidence, with no model call.
   A run of an older ajx (1.2.3 and before) has no proof of its folder, and a copy of a folder (`cp -r`) holds the same
@@ -281,7 +284,7 @@ not copied, so they are not part of the plan and do not count toward its limit o
   cleanup, then runs again here or in a fresh folder. Until the new attempt begins, **Do not start a new
   attempt** on the Live tab takes the restart back: the old run still ends and cleans up, and nothing new
   starts. Stop from another page does the same. After that the page says that it is too late; **Stop** ends the new run. **Restart here** starts the new attempt and
-  the attempts that did not start yet. It also finishes the report of
+  the attempts that have no worker yet, one that is still in its `[[preflight]]` among them. It also finishes the report of
   each stopped attempt whose worker had started, which calls the worker's model and the reporter's
   again. Like Stop, Restart can cut short a cleanup that already runs, and the new attempt then
   starts without it. Restart names the plan the Plan tab last showed you, or the plan you last

@@ -1514,6 +1514,42 @@ class RunAgainTest(ServerCase):
         for kind in ("restart_requested", "stop_requested", "run_again"):
             self.assertIn(kind, kinds)
 
+    def test_a_restart_during_a_preflight_starts_the_agents_the_page_named(self):
+        # While its [[preflight]] works, no [[setup]] of an attempt began: after a stop a start prepares it again. The page
+        # counts it, and a press that names others is refused before anything is stopped.
+        text, began = self.trial.read_text(), self.trial.parent / "../began"
+        for uses in ("", "echo $AJX_RUN_TOKEN; "):   # only looks; its own cleanup comes first
+            with self.subTest(uses=uses):
+                for made in (began, began.with_name("checked")):   # doctor runs the preflight first
+                    shutil.rmtree(made, ignore_errors=True)
+                shutil.rmtree(self.out(), ignore_errors=True)
+                self.trial.write_text(text + f"""\n[[preflight]]\nname = "slow in the first run"\nrun = '{uses}cd "$AJX_TRIAL_DIR/.."; if mkdir checked; then true; elif mkdir began; then sleep 60; fi'\n\n[[teardown]]\nrun = "true"\n""")
+                self.assertEqual(self.request("/api/start", {"plan": self.plan(), "starts": ["demo-r1"]})[0], 202)
+                _until(began.is_dir, 60)
+                stops = self.kinds().count("stop_requested")
+                press = lambda *ids: self.request("/api/restart", {"mode": "same-folder", "plan": self.plan(), "starts": ids})  # noqa: E731
+                self.assertTrue(self.state()["runs"][0]["after_stop"])
+                status, _, raw = press("demo-r2")
+                self.assertEqual((status, self.kinds().count("stop_requested")), (409, stops))
+                self.assertIn(b"It is now 2 agents (demo-r1, demo-r2)", raw)
+                self.assertEqual(press("demo-r1", "demo-r2")[0], 202)
+                snap = self._complete(2)
+                self.assertEqual([r["verify"]["outcome"] for r in snap["runs"]], ["succeeded"] * 2)
+                _until(lambda: not self.app.checking.is_set(), 60)
+
+    def test_after_a_stop_no_attempt_starts_that_the_page_did_not_name(self):
+        for prepare, setup, made, want in (("running", False, False, True), ("running", True, True, True), ("running", True, False, False),
+                                           ("done", True, False, False), ("done", False, False, True)):
+            state = {"setup_started": setup, "stages": {"prepare": {"status": prepare}}, **({"preflight_made": True} if made else {})}
+            write_json(self.out() / "runs" / "demo-r1" / "state.json", state)
+            with mock.patch.object(console.abandoned, "look", return_value=None):   # an ajx is at work on it
+                self.assertIs(console._run_view(console.load(self.trial)[0], self.out(), "demo-r1", True, 0)["after_stop"], want, state)
+        shutil.rmtree(self.out() / "runs")
+        before = self.trial.read_text()
+        with self.assertRaisesRegex(console.Conflict, r"would start 2 agents \(demo-r1, demo-r2\), and the page had named 1 agent \(demo-r2\)"):
+            console.run_again(self.trial, actor="user", via="console", mode="same-folder", plan=self.plan(), left=True, told=["demo-r2"])
+        self.assertEqual(self.trial.read_text(), before)
+
     def test_a_restart_can_be_taken_back_until_its_new_attempt_begins(self):
         for way in ("restart-back", "stop"):   # Stop says it too: whoever asks for a stop wants no new attempt
             with self.subTest(way):

@@ -333,6 +333,11 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		only = nil
 	} else if o.left {
 		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
+		for _, id := range named {
+			if o.told != nil && !util.Contains(o.told, id) { // fewer is right: a stop can come after the setup began
+				return nil, nil, Conflict("after the stop it would start %s, and the page had named %s", Agents(named), Agents(o.told))
+			}
+		}
 	}
 	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
 	ready, err := checkAgain(o.Ctx, trial, o.Actor, from, edit)
