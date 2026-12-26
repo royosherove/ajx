@@ -114,7 +114,7 @@ func NoteSecret(name, value string, least int) {
 	// A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
 	for _, seen := range []string{value, strings.TrimSpace(value), strings.ReplaceAll(value, "\r\n", "\n"),
 		ansiCodes.ReplaceAllString(value, ""), toValidUTF8(value)} {
-		if sure := TypedSecret(name); !known.values[seen] || sure && !known.sure[seen] {
+		if sure := TypedSecret(name) || passName.MatchString(name); !known.values[seen] || sure && !known.sure[seen] {
 			known.values[seen], known.sure[seen] = true, known.sure[seen] || sure
 			known.ready = false
 		}
@@ -249,17 +249,21 @@ var (
 	quoted       = regexp.MustCompile(`\\[\s\S]|"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'`)
 	camelCase    = regexp.MustCompile(`([a-z])([A-Z])`)
 	portFirst    = regexp.MustCompile(`^[0-9]{1,5}/`)
+	passwordSign = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[^A-Za-z0-9_.-]`)
+	passName     = regexp.MustCompile(`(?i)(PASS|PWD|PW)$`)
+	hostOrDigest = regexp.MustCompile(`//[a-z0-9.-]+|sha256:[0-9a-f]+`)
+	smallChange  = regexp.MustCompile(`[a-z][0-9]`)
 	noPassword   = regexp.MustCompile(`[\s\v{]|://`)
-	camel        = regexp.MustCompile(`^[a-z_.-]*(?:[A-Z][a-z]+[_.-]?)*$`)
-	backslashed  = regexp.MustCompile(`\\(.)`)
-	longRun      = regexp.MustCompile(`[A-Za-z0-9]{12,}`)
-	longWord     = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
-	scpPath      = regexp.MustCompile(`^[^:]*@[^:]*:[^/]*/`) // git@host:owner/name
-	longToken    = regexp.MustCompile(`[A-Za-z0-9_-]{12,}`)
-	randomParts  = []*regexp.Regexp{regexp.MustCompile(`[a-z]`), regexp.MustCompile(`[A-Z]`), regexp.MustCompile(`[0-9][A-Za-z]`)}
+	// made of names only: path/to/createApp, 1.25-alpine, us-east-1:123456789012:OrdersQueue
+	nameLike    = regexp.MustCompile(`^(?:[a-z]*(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,})*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+[A-Za-z]?)(?:[/._:@+~-](?:[a-z]*(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,})*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+[A-Za-z]?))*$`)
+	wordNumber  = regexp.MustCompile(`^[a-z]+[0-9]{2,4}$`)
+	backslashed = regexp.MustCompile(`\\(.)`)
+	longRun     = regexp.MustCompile(`[A-Za-z0-9]{12,}`)
+	longWord    = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
+	longToken   = regexp.MustCompile(`[A-Za-z0-9_-]{12,}`)
+	randomParts = []*regexp.Regexp{regexp.MustCompile(`[a-z]`), regexp.MustCompile(`[A-Z]`), regexp.MustCompile(`[0-9][A-Za-z]`)}
 	// A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22, RSA_2048.
 	plainWord  = regexp.MustCompile(`^([A-Z]?[a-z]+|[A-Z]+)$`)
-	slug       = regexp.MustCompile(`^[a-z0-9]+(?:[/._-][a-z0-9]+)+$`)
 	looksNamed = regexp.MustCompile(`^((?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+|[A-Z0-9]+(?:[._-][A-Z0-9]+)+)$`)
 	digitsOnly = regexp.MustCompile(`^[0-9]+$`)
 	plainSigns = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -291,10 +295,10 @@ func decodedText(text string, least int) string {
 }
 
 // looksRandom: 12 or more letters and digits in a row, large and small ones
-// mixed with digits, and 8 of them in no word.
+// mixed with digits, and 8 of them in no word; or 24 when all letters are small.
 func looksRandom(text string) bool {
 	return slices.ContainsFunc(longRun.FindAllString(text, -1), func(run string) bool {
-		return len(longWord.ReplaceAllString(run, "")) >= 8 && !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
+		return len(run) >= 24 && len(smallChange.FindAllString(run, -1)) >= 4 || len(longWord.ReplaceAllString(run, "")) >= 8 && !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
 	})
 }
 
@@ -310,12 +314,12 @@ func looksRandom(text string) bool {
 // Upgrade if ajx can tell where in an output a password stands.
 func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]bool) {
 	parts, maybe, public := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, token := range longToken.FindAllString(value, -1) {
+	for _, token := range longToken.FindAllString(hostOrDigest.ReplaceAllString(value, " "), -1) {
 		if looksRandom(token) {
 			maybe[token] = true
 		}
 	}
-	texts := []string{value}
+	texts, room := []string{value}, 1<<16 // one value can have a thousand names, and one name a long key
 	for _, m := range quoted.FindAllStringSubmatch(value, -1) {
 		if inner := m[1] + m[2]; strings.Contains(inner, `\`) || strings.Contains(inner, "://") {
 			texts = append(texts, unquoted(inner))
@@ -341,7 +345,8 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 			} else if scheme || at >= 0 && m[4] < m[5] {
 				public[user] = true
 			}
-			if at < 0 || m[4] == m[5] || strings.Contains(text, "@sha256:") || portFirst.MatchString(rest[:at]) || strings.HasSuffix(rest[:at], ":") {
+			if at < 0 || m[4] == m[5] || strings.Contains(text, "@sha256:") || portFirst.MatchString(rest[:at]) || strings.HasSuffix(rest[:at], ":") ||
+				!scheme && !sure && nameLike.MatchString(rest[:at]) {
 				continue
 			}
 			password, behind := rest[:at], rest[at+1:]
@@ -378,13 +383,13 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 					part := text[m[1]:]
 					if i > 1 && !saysSo {
 						break
-					} else if i > 0 {
+					} else if i > 0 || room <= 0 {
 						part = Clip(part[:min(len(part), 4*256)], 256)
 					}
 					if at := strings.IndexAny(part, end); at >= 0 {
 						part = part[:at]
 					}
-					found = append(found, part)
+					found, room = append(found, part), room-len(part)
 				}
 			}
 			if publicName.MatchString(name) {
@@ -396,7 +401,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 				for _, part := range found {
 					if saysSo {
 						parts[part] = true
-					} else if RuneLen(part) >= 20 || !camel.MatchString(part) {
+					} else if !nameLike.MatchString(part) {
 						maybe[part] = true
 					}
 				}
@@ -413,23 +418,22 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 			}
 		}
 	}
-	// What psql makes of a password that a command puts into an address: of one that looks like no name.
+	// What psql, a shell and others print of a password with a sign in it: a half that looks like no name.
+	halves := map[string]bool{}
 	whole := append(SortedKeys(parts), SortedKeys(maybe)...)
 	if sure {
 		whole = append(whole, value)
 	}
 	for _, part := range whole {
-		if noPassword.MatchString(part) {
+		if noPassword.MatchString(part) || nameLike.MatchString(part) {
 			continue
 		}
-		for _, half := range splitAny(part, "/@?#") {
-			if !strings.ContainsAny(half, "():") {
-				maybe[half] = true
-			}
+		for _, half := range append(splitAny(part, "/@?#:"), passwordSign.Split(part, 21)...) {
+			halves[half] = true
 		}
 	}
 	if m := pair.FindStringSubmatch(value); m != nil && !strings.Contains(value, "@sha256:") &&
-		(sure || !slug.MatchString(m[1]) && !scpPath.MatchString(value) || len(m[1]) >= 20 && !strings.Contains(m[1], "/") && mixed.MatchString(m[1])) {
+		(sure || !nameLike.MatchString(m[1]) && !strings.HasPrefix(m[1], "sha-") || wordNumber.MatchString(m[1])) {
 		parts[m[1]] = true
 	}
 	for _, part := range append(SortedKeys(parts), SortedKeys(maybe)...) {
@@ -456,12 +460,12 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 			maps.Copy(words, moreWords)
 		}
 	}
-	for i, given := range []map[string]bool{parts, maybe} {
+	for i, given := range []map[string]bool{parts, maybe, halves} {
 		for whole := range given {
 			for _, part := range []string{whole, strings.TrimRight(whole, "="), strings.Trim(whole, "{}"), backslashed.ReplaceAllString(whole, "$1"), toValidUTF8(percentDecoded(whole))} {
 				part = strings.TrimSpace(part)
 				size := RuneLen(part)
-				if size < 4 || public[part] || Contains(everydayWords, strings.ToLower(part)) || strings.Contains(part, "://") ||
+				if i == 1 && nameLike.MatchString(part) || i == 2 && looksNamed.MatchString(part) || size < 4 || public[part] || Contains(everydayWords, strings.ToLower(part)) || strings.Contains(part, "://") ||
 					size < 12 && plainWord.MatchString(part) || size < LongSecret && digitsOnly.MatchString(part) || size < 6 && plainSigns.MatchString(part) {
 					continue
 				}
@@ -472,7 +476,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 				}
 				if size >= LongSecret && !(size < 20 && looksNamed.MatchString(part)) {
 					anywhere[part] = true
-				} else if i == 0 || !looksNamed.MatchString(part) {
+				} else {
 					words[part] = true
 				}
 			}
@@ -913,9 +917,6 @@ func hide(text string, start, end, line bool) string {
 	known.Lock()
 	lines, keys, coded4 := known.lines, known.keys, known.short4
 	known.Unlock()
-	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
-		text = without(text, formsIn(text, forms))
-	}
 	if line {
 		forms = append(slices.Clone(forms), lines...)
 	}
@@ -933,6 +934,9 @@ func hide(text string, start, end, line bool) string {
 		}
 		return spans
 	})
+	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
+		text = without(text, formsIn(text, forms))
+	}
 	return hidden(text, func(text string) []span { return words(text, short) })
 }
 

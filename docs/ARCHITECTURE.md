@@ -41,13 +41,14 @@ that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like).
 The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
 or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,
 `X-Api-Key: ...`, `"private_key": "..."`), what follows `Bearer` or `--password`, all of these in a value that is itself base64, and
-anything in it with 12 or more letters and digits in a row, large and small ones mixed with digits and no words (the end of a webhook address). A program
+anything in it with 12 or more letters and digits in a row, large and small ones mixed with digits and no words, or 24 of small letters and digits (the end of a webhook address). A program
 that cannot read an address prints that part: `psql` the whole password when it holds a raw `%`, and `psql` and `redis-cli` what
-stands before or behind a raw `/` or `@`, so those halves are hidden as well. A private key is hidden also when its lines
+stands before or behind a raw `/` or `@`; other programs do so at other signs. So those halves are hidden as well, from 6 characters on. A private key is hidden also when its lines
 are broken anew. What of a part stays readable, because hiding it would blank ordinary output: a word of letters alone
 under 12 characters (`postgres`, `admin`, `changeme`), a number under 8 digits, 4 or 5 plain characters (`app1`), and
 a password that is also the user, the host or the database beside it. Beside a name such as `KEY` or `TOKEN` and behind `Bearer`,
-which often hold no secret, everything that looks like a name (`new-checkout-flow`, `customerId`, `hunter22`) stays. A part of 4 to 7 characters, or one that looks like a
+which often hold no secret, everything that looks like a name (`new-checkout-flow`, `customerId`, `hunter22`) stays, and so does what only a colon divides
+(`file:./dev.db`, `shop.wsgi:createApp`, an ARN). A part of 4 to 7 characters, or one that looks like a
 name under 20 characters (`hunter22`, `my-secret-pw`), is hidden only as a word of its own, and
 one under 8 characters not in base64 or hex.
 

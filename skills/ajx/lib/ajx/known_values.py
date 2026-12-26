@@ -68,7 +68,7 @@ def note(name, value, least=1):
     # A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
     seen = {value, value.strip(), value.replace("\r\n", "\n"), _COLOUR.sub("", value), value.encode(errors="surrogateescape").decode(errors="replace")}
     with _lock:
-        if typed_secret(name) and not seen <= _sure:
+        if (typed_secret(name) or name.upper().endswith(("PASS", "PWD", "PW"))) and not seen <= _sure:
             _sure.update(seen)
             _ready = None
         if not seen <= _values:
@@ -121,10 +121,10 @@ _ADDRESS_ENDS = (re.compile(r"[\s\"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A
 _VALUE_ENDS = (re.compile(r"[ \t\r\n;&,\"'\\<>)}\]]"), re.compile(r"[ \t\r\n;]"), re.compile(r"[\r\n;&]"), re.compile(r"[\r\n]"))
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----([^-]+)")
 _QUOTED = re.compile(r"\\[\s\S]|\"((?:[^\"\\]|\\[\s\S])*)\"|'([^']*)'")
-_CAMEL = re.compile("[a-z_.-]*(?:[A-Z][a-z]+[_.-]?)*")
 _MIXED = re.compile("[A-Za-z].*[0-9]|[0-9].*[A-Za-z]")
 # A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22, RSA_2048.
-_WORD, _SLUG = re.compile("[A-Z]?[a-z]+|[A-Z]+"), re.compile("[a-z0-9]+(?:[/._-][a-z0-9]+)+")
+_WORD = re.compile("[A-Z]?[a-z]+|[A-Z]+")
+_WORDS_OF_A_NAME = re.compile("[a-z]*(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,})*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+[A-Za-z]?")
 _NAME = re.compile("(?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+|[A-Z0-9]+(?:[._-][A-Z0-9]+)+")
 
 
@@ -152,9 +152,14 @@ def _before(text, at, end, last=None):
     return text[at:m.start() if m else last]
 
 
+def _names(text):
+    """Is it made of names only: path/to/createApp, 1.25-alpine, us-east-1:123456789012:OrdersQueue?"""
+    return all(map(_WORDS_OF_A_NAME.fullmatch, re.split("[/._:@+~-]", text)))
+
+
 def _looks_random(text):
-    """12 or more letters and digits in a row, large and small ones mixed with digits, and 8 of them in no word."""
-    return any(len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
+    """12 or more letters and digits in a row, large and small ones mixed with digits, and 8 of them in no word; or 24 when all letters are small."""
+    return any(len(run) >= 24 and len(re.findall("[a-z][0-9]", run)) >= 4 or len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
 
 
 def _secrets_in(value, sure, deeper=2):
@@ -166,8 +171,9 @@ def _secrets_in(value, sure, deeper=2):
     shortcut: a part that is a short word, or the user, the host or the database too, stays readable: to hide "postgres"
     would blank ordinary output, and one under 8 characters is not looked for in base64 and hex, which is slow. Upgrade if
     ajx can tell where in an output a password stands."""
-    parts, maybe, public = set(), {t for t in re.findall("[A-Za-z0-9_-]{12,}", value) if _looks_random(t)}, set()
+    parts, maybe, public = set(), {t for t in re.findall("[A-Za-z0-9_-]{12,}", re.sub("//[a-z0-9.-]+|sha256:[0-9a-f]+", " ", value)) if _looks_random(t)}, set()
     inner = [t for both in _QUOTED.findall(value) for t in both if "\\" in t or "://" in t]
+    room = 1 << 16   # one value can have a thousand names, and one name a long key
     for text in (value, *map(_unquoted, inner), *([_unquoted(value)] if '\\"' in value else ())):
         for m in _ADDRESS.finditer(text):
             password, at, behind = _before(text, m.end(), _ADDRESS_ENDS[m.start() == 0]).rpartition("@")
@@ -176,7 +182,7 @@ def _secrets_in(value, sure, deeper=2):
                 maybe.add(first)   # a token in the place of the user
             elif scheme or at and m[2]:
                 public.add(user)
-            if not at or not m[2] or "@sha256:" in text or re.match("[0-9]{1,5}/", password) or password.endswith(":"):
+            if not at or not m[2] or "@sha256:" in text or re.match("[0-9]{1,5}/", password) or password.endswith(":") or not (scheme or sure) and _names(password):
                 continue
             if scheme or ")/" in behind:
                 public.update(re.split("[/?:,]", behind))
@@ -190,16 +196,17 @@ def _secrets_in(value, sure, deeper=2):
             if _PUBLIC_NAME.search(name):
                 public.add(m[2][1:-1] if m[2] else _before(text, m.end(), _VALUE_ENDS[0]))
             elif (says_so or _MAYBE_NAME.search(name)) and not _OTHER_NAME.search(name):
-                found = {m[2][1:-1], _unquoted(m[2][1:-1])} if m[2] else {_before(text, m.end(), _VALUE_ENDS[0]),
+                found = {m[2][1:-1], _unquoted(m[2][1:-1])} if m[2] else {_before(text, m.end(), _VALUE_ENDS[0], None if room > 0 else m.end() + 256),
                          *(_before(text, m.end(), end, m.end() + 256) for end in _VALUE_ENDS[1:4 if says_so else 2])}
-                (parts if says_so else maybe).update(p for p in found if says_so or len(p) >= 20 or not _CAMEL.fullmatch(p))
+                room -= sum(map(len, found))
+                (parts if says_so else maybe).update(p for p in found if says_so or not _names(p))
         maybe.update(re.findall(r"(?a)(?:^|\s)-p(\S+)", text))   # mysql
         for word, part in _WITH_WORD.findall(text):
             (parts if "pass" in word.lower() else maybe).add(part)
-    # What psql makes of a password that a command puts into an address: of one that looks like no name.
-    maybe |= {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part)
-              for p in re.split("[/@?#]", part, maxsplit=20) if not re.search("[():]", p)}
-    if (m := _PAIR.search(value)) and "@sha256:" not in value and (sure or not _SLUG.fullmatch(m[1]) and not re.match("[^:]*@[^:]*:[^/]*/", value) or len(m[1]) >= 20 and "/" not in m[1] and _MIXED.search(m[1])):
+    # What psql, a shell and others print of a password with a sign in it: a half that looks like no name.
+    halves = {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part) and not _names(part)
+              for signs in ("[/@?#:]", r"%[0-9A-Fa-f]{2}|[^\w.-]") for p in re.split(signs, part, maxsplit=20, flags=re.A)}
+    if (m := _PAIR.search(value)) and "@sha256:" not in value and (sure or not _names(m[1]) and not m[1].startswith("sha-") or re.fullmatch("[a-z]+[0-9]{2,4}", m[1])):
         parts.add(m[1])
     found = parts | maybe
     for _ in range(6):   # host:port:database:user:password
@@ -210,15 +217,17 @@ def _secrets_in(value, sure, deeper=2):
         parts.add(text)
         for all_of_them, found in zip((anywhere, words), _secrets_in(text, True, deeper - 1)):
             all_of_them |= found
-    for given in (parts, maybe):
+    for given in (parts, maybe, halves):
         for part in {p.strip() for part in given for p in (part, part.rstrip("="), part.strip("{}"), re.sub(r"\\(.)", r"\1", part), urllib.parse.unquote(part))} - public:
             size = len(part)
+            if given is maybe and _names(part) or given is halves and _NAME.fullmatch(part):
+                continue
             if size < 4 or part.lower() in _WORDS or "://" in part or size < 12 and _WORD.fullmatch(part) or size < LONG and re.fullmatch("[0-9]+", part) \
                     or size < 6 and re.fullmatch("[A-Za-z0-9._-]+", part) or part.startswith("/") and "\0" not in part and os.path.exists(part):
                 continue
             if size >= LONG and not (size < 20 and _NAME.fullmatch(part)):
                 anywhere.add(part)
-            elif given is parts or not _NAME.fullmatch(part):
+            else:
                 words.add(part)
     return anywhere, words
 
@@ -426,12 +435,12 @@ def hide(text, start=False, end=False, line=False):
     if not isinstance(text, str) or not text or not _values:
         return text
     found, short, lines, probes, plain_short, keys = _compiled()
-    if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
-        text = _without(text, [(at, at + len(form)) for form in found for at in _places(text, form)])
     found = [*found, *lines] if line else found
     text = _hidden(text, lambda text: [
         *_coded(text, probes, plain_short), *(_pieces(text, keys) if keys[0] else ()), *((at, at + len(form)) for form in found for at in _places(text, form)),
         *(_cut_start(text, found) if start else ()), *(_cut_end(text, found) if end else ())])
+    if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
+        text = _without(text, [(at, at + len(form)) for form in found for at in _places(text, form)])
     return _hidden(text, lambda text: _words(text, short))
 
 
