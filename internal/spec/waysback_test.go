@@ -26,18 +26,20 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 	var shared struct {
 		Cases []struct {
-			Name   string
-			Files  map[string]string
-			Aged   []string
-			Setup  []string
-			Old    []string
-			Links  map[string]string
-			Active bool
-			Around map[string]string
-			Env    map[string]string
-			Verify []string
-			Cells  json.RawMessage
-			Expect []struct {
+			Name      string
+			Files     map[string]string
+			Aged      []string
+			Setup     []string
+			Old       []string
+			Links     map[string]string
+			Active    bool
+			Around    map[string]string
+			Env       map[string]string
+			Verify    []string
+			Preflight []string
+			Git       []string // what git tracks
+			Cells     json.RawMessage
+			Expect    []struct {
 				File         string
 				Own, Note    string
 				Stops, Cured bool
@@ -52,7 +54,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
-			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root, "@PID@", strconv.Itoa(os.Getpid())).Replace
+			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root, "@J@", strings.ReplaceAll(root+"/proj", "/", `\/`), "@PID@", strconv.Itoa(os.Getpid())).Replace
 			write := func(path, text string) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
@@ -85,6 +87,13 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, text := range c.Around {
 				write(filepath.Join(root, name), text)
 			}
+			if c.Git != nil {
+				for _, args := range [][]string{{"init", "-q"}, append([]string{"add", "-f"}, c.Git...)} {
+					if out, err := exec.Command("git", append([]string{"-C", root + "/proj"}, args...)...).CombinedOutput(); err != nil {
+						t.Fatalf("%v: %s", err, out)
+					}
+				}
+			}
 			env := map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"}
 			maps.Copy(env, c.Env)
 			for name, value := range env {
@@ -109,7 +118,11 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			}
 			verify := []any{}
 			for _, run := range c.Verify {
-				verify = append(verify, M{"run": fill(run)})
+				verify = append(verify, M{"name": "c", "type": "shell", "run": fill(run)})
+			}
+			preflight := []any{}
+			for _, run := range c.Preflight {
+				preflight = append(preflight, M{"run": fill(run)})
 			}
 			cells := []any{}
 			if c.Cells != nil {
@@ -117,7 +130,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup, "verify": verify, "cells": cells,
+			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup, "verify": verify, "preflight": preflight, "cells": cells,
 				"environments": M{"box": M{"backend": "container"}, "here": M{"backend": "local"}},
 				"trial":        M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 			found := StartingFiles(sp)
