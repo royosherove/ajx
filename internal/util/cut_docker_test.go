@@ -60,6 +60,12 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 			t.Errorf("%s: %q, not %q", lines, got, want)
 		}
 	}
+	wordsOf = func([]int) []string {
+		return []string{"docker\x00compose\x00up\x00", "docker\x00compose\x00-p\x00x\x00up\x00"}
+	}
+	if cut := cutDocker(nil, false); len(cut) != 2 || cut[0].Name == cut[1].Name { // a run keeps one row for one text
+		t.Errorf("own and another project: %v", cut)
+	}
 	exactWords = false // ps on a Mac: `-e "AUTH=Bearer part"` is two words more, and the second is no container
 	wordsOf = func([]int) []string { return []string{"docker\x00exec\x00-e\x00AUTH=Bearer\x00part\x00box\x00x\x00"} }
 	if cut := cutDocker(nil, false); len(cut) != 1 || cut[0].Of != "exec " || strings.Contains(cut[0].Name, "part") {

@@ -53,6 +53,8 @@ class CutDockerTest(unittest.TestCase):
                 "docker exec --new-option v box x": ["exec "], "docker compose exec db sh": ["exec compose:"]}.items():
             with mock.patch.object(cut_docker, "_EXACT", True), mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0" for line in lines.split("|")]):
                 self.assertEqual([one["of"] for one in cut_docker.named([])], want, lines)
+        with mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0compose\0up\0", "docker\0compose\0-p\0x\0up\0"]):
+            self.assertEqual(len({one["name"] for one in cut_docker.named([])}), 2)   # a run keeps one row for one text
         # ps on a Mac: `-e "AUTH=Bearer part"` is two words more, and the second is no container
         with mock.patch.object(cut_docker, "_EXACT", False), mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0exec\0-e\0AUTH=Bearer\0part\0box\0x\0"]):
             [one] = cut_docker.named([])

@@ -57,18 +57,20 @@ def named(pids, ended=False):
         if not found or _LEAVES_NOTHING.fullmatch(found[5]) or ended and _ONLY_LOOKS.fullmatch(found[5]):
             continue
         tool, of, box = found[1].replace("com.docker.cli", "docker"), "", "CONTAINER"
-        here, compose = tool == "docker" and not _ELSEWHERE.search(found[3] + found[4]), bool(found[2] or "compose\0" in found[4])
+        # The text says it: two with other answers never have one text.
+        away = " for another docker or project" if _ELSEWHERE.search(found[3] + found[4]) else ""
+        here, compose = tool == "docker" and not away, bool(found[2] or "compose\0" in found[4])
         client = f"{tool} compose" if compose else tool
         if compose and here:
             of = "compose:"   # no container has such a name
-        text = f"a container of a `{client}` command that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` at the docker that the command used)"
+        text = f"a container of a `{client}` command{away} that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` at the docker that the command used)"
         if found[5] == "exec":
             where = f"a container (`{tool} ps` shows which there are)"
             if not compose and _EXACT and (name := _CONTAINER.match(found[6])):
                 where, box = f"the container {name[1]}", name[1]
                 of = box if here else ""
             of = f"exec {of}"
-            text = (f"a command inside {where}, whose `{client} exec` was cut at {at} (an agent there can go on working and spending: `{tool} top {box}` "
+            text = (f"a command inside {where}, whose `{client} exec`{away} was cut at {at} (an agent there can go on working and spending: `{tool} top {box}` "
                     f"shows it, `{tool} restart {box}` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)")
         one = {"pid": 0, "id": "", "of": of, "name": text}
         if one not in cut:

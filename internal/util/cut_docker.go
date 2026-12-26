@@ -81,14 +81,17 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 			continue
 		}
 		tool, of, box := strings.Replace(found[1], "com.docker.cli", "docker", 1), "", "CONTAINER"
-		here, client := tool == "docker" && !elsewhere.MatchString(found[3]+found[4]), tool
+		here, client, away := tool == "docker", tool, ""
+		if elsewhere.MatchString(found[3] + found[4]) { // it says so: two with other answers never have one text
+			here, away = false, " for another docker or project"
+		}
 		if found[2] != "" || strings.Contains(found[4], "compose\x00") {
 			client += " compose"
 			if here {
 				of = "compose:" // no container has such a name
 			}
 		}
-		s := Stray{Of: of, Name: "a container of a `" + client + "` command that was cut at " + at + " (ajx cannot tell which one: look with `" + tool + " ps` at the docker that the command used)"}
+		s := Stray{Of: of, Name: "a container of a `" + client + "` command" + away + " that was cut at " + at + " (ajx cannot tell which one: look with `" + tool + " ps` at the docker that the command used)"}
 		if found[5] == "exec" {
 			where := "a container (`" + tool + " ps` shows which there are)"
 			if name := execContainer.FindStringSubmatch(found[6]); name != nil && client == tool && exactWords {
@@ -97,7 +100,7 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 					of = box
 				}
 			}
-			s = Stray{Of: "exec " + of, Name: "a command inside " + where + ", whose `" + client + " exec` was cut at " + at + " (an agent there can go on working and spending: `" +
+			s = Stray{Of: "exec " + of, Name: "a command inside " + where + ", whose `" + client + " exec`" + away + " was cut at " + at + " (an agent there can go on working and spending: `" +
 				tool + " top " + box + "` shows it, `" + tool + " restart " + box + "` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)"}
 		}
 		if !slices.Contains(cut, s) {

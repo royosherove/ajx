@@ -138,15 +138,18 @@ def in_docker(run, lines, of, seen):
     """The id of a container that a cut docker client may have left (`of` in cut_docker.named), "" for none: one that compose
     started in the workspace or under this attempt's project name, or that of an exec. `seen`: what it gave before."""
     name, home = of.removeprefix("exec "), (run.state.get("paths") or {}).get("workspace") or ""
+    by_id = ""
     for part in (line.split(" ", 3) for line in lines or ()):
         if len(part) < 4:
             continue
         if name == "compose:":
             if any(of_home([f"{part[2]} {part[3]}"], [home, os.path.realpath(home)])):
                 return part[0]
-        elif seen == part[0] or not seen and (name in part[1].split(",") or part[0].startswith(name)):
+        elif seen == part[0] or not seen and name in part[1].split(","):
             return part[0]
-    return ""
+        elif not seen and part[0].startswith(name):   # as docker: a name goes before the start of an id
+            by_id = part[0]
+    return by_id
 
 
 def left(run, ctx):

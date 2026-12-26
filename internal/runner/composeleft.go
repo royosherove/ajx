@@ -133,7 +133,7 @@ func (r *Run) dockerList() (lines []string, answered bool) {
 // inDocker gives the id of a container that a cut docker client may have left (util.Stray.Of), "" for none: one that compose
 // started in the workspace or under this attempt's project name, or that of an exec. seen: what it gave before.
 func (r *Run) inDocker(lines []string, of, seen string) string {
-	name, home := strings.TrimPrefix(of, "exec "), util.S(r.paths()["workspace"])
+	name, home, byID := strings.TrimPrefix(of, "exec "), util.S(r.paths()["workspace"]), ""
 	for _, line := range lines {
 		part := strings.SplitN(line, " ", 4)
 		if len(part) < 4 {
@@ -143,11 +143,13 @@ func (r *Run) inDocker(lines []string, of, seen string) string {
 			if own, others := ofHome([]string{part[2] + " " + part[3]}, []string{home, resolvePath(home)}, ""); own+len(others) > 0 {
 				return part[0]
 			}
-		} else if seen == part[0] || seen == "" && (slices.Contains(strings.Split(part[1], ","), name) || strings.HasPrefix(part[0], name)) {
+		} else if seen == part[0] || seen == "" && slices.Contains(strings.Split(part[1], ","), name) {
 			return part[0]
+		} else if seen == "" && strings.HasPrefix(part[0], name) { // as docker: a name goes before the start of an id
+			byID = part[0]
 		}
 	}
-	return ""
+	return byID
 }
 
 func within(path, folder string) bool {
