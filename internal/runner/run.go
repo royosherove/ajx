@@ -1978,7 +1978,7 @@ func (r *Run) protect(ctx *plugin.Ctx, retry string) (stays string, err error) {
 	}
 	way := fmt.Sprintf("In %s do only that part of `%s` which changes it", ctx.Workspace, util.S(undone[0].Setup["run"]))
 	if step := spec.StepFor(undone, ctx.RunToken); step != "" {
-		if strings.Contains(step, "\n") { // the last line can end what is written into a file
+		if strings.ContainsAny(step, "\n#") { // the last line can be a remark, or end what is written into a file
 			step += "\n"
 		}
 		way = fmt.Sprintf("Type `(cd %s && %s)`", util.ShellQuote(ctx.Workspace), step)

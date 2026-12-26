@@ -8,22 +8,23 @@ from . import local_things, spec as specmod, waysback
 from .owncopy import servers_in, small_text, working_in
 from .real_things import LIST, _has, _removed, _settled
 
-_WORD = r"""(?:[\w./*=:,%+@~\[\]-]|\$\{?\w+\}?|'[^']*'|"(?:[^"`\\$]|\\.|\$\{?\w+\}?)*")+"""
+# Each text fits in one way only: the search would take very long else.
+_WORD = r"""(?:[\w./*=:,%+@~\[\]-]|\$(?:\{\w+\}|\w)|'[^']*'|"(?:[^"`\\$]|\\.|\$(?:\{\w+\}|\w))*")+"""
 
 
 def _script(quote, text):
     """Of sed, which can start programs too: only `s` and `d` count."""
     by = "|".join(f"s{d}" + f"(?:[^{d}{text})*{d}" * 2 + "[gpI0-9]*" for d in ("/", r"\|", "#", ",", ":", "@"))
-    one = rf"[ \t]*(?:[0-9,]+|/(?:[^/{text})*/)?[ \t]*(?:d|{by})[ \t]*"
+    one = rf"[ \t]*(?:(?:[0-9,]+|/(?:[^/{text})*/)[ \t]*)?(?:d|{by})[ \t]*"
     return f"{quote}{one}(?:;{one})*{quote}"
 
 
 _SED = (r"""sed(?:[ \t]+(?:-[Enr]*i?|-i\.\w+|''|""))*[ \t]+(?:""" + _script("'", r"\\\n']|\\.") + "|" + _script('"', r"""\\\n"`$]|\\[^\\\n]|\$\{?AJX_RUN_TOKEN\}?""")
         + rf")(?:[ \t]+[\w./*](?:{_WORD})?)*")
 _COMMAND = (r"(?:(?:rm|mv|cp|printf|echo|cat|mkdir|rmdir|touch|chmod|ls|test|\[|true|cd|set|exit)"
-            rf"(?:[ \t]+{_WORD}|[ \t]*[0-9]?(?:>>?|<)[ \t]*{_WORD}|[ \t]*[0-9]?>&[0-9])*|{_SED})"
+            rf"(?:[ \t]+{_WORD}|[ \t]*(?:>>?|<)[ \t]*{_WORD}|[ \t]*>&[0-9])*|{_SED})"
             r"(?:[ \t]*<<[ \t]*(?:'EOF'|EOF)[ \t]*\n(?:(?:[^E\n$`][^\n$`]*)?\n)*EOF)?(?:[ \t]+#[^\n]*)?")   # the text has no line that begins with E
-_ONLY_FILES = re.compile(rf"^\s*(?:#[^\n]*\n\s*)*{_COMMAND}(?:[ \t]*(?:(?:&&|\|\||\|)\s*|;[ \t]*|\n\s*(?:#[^\n]*\n\s*)*){_COMMAND})*[ \t]*;?\s*\Z", re.A)
+_ONLY_FILES = re.compile(rf"^[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*{_COMMAND}(?:[ \t]*(?:(?:&&|\|\||\|)[ \t\n]*|;[ \t]*|(?:;[ \t]*)?\n[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*){_COMMAND})*[ \t]*;?[ \t\n]*\Z", re.A)
 
 
 def still_leads(spec, cell, workspace, since):
@@ -37,9 +38,9 @@ def still_leads(spec, cell, workspace, since):
     working = {pid: one for pid, one in working_in(look.fixture).items() if pid not in its}
 
     def seen(path, rel):
-        text, yours = small_text(path), os.path.join(look.fixture, rel)
+        yours = os.path.join(look.fixture, rel)
         if local_things._STACK.search(rel):
-            own = local_things.supabase_id(text)
+            own = local_things.supabase_id(small_text(path))
             if own and own == local_things.supabase_id(small_text(yours)) and not own.startswith("env("):
                 out.extend([(rel, cmd, False) for cmd in spec["setup"] if local_things.settled(cmd["run"], rel, own)][:1])
             return
@@ -48,14 +49,23 @@ def still_leads(spec, cell, workspace, since):
             return
         leads = servers_in(path, rel, working) > 0
         # The copy keeps the time of a file, and the person can have changed theirs since.
-        if text and not _has(LIST["skip"], rel) and (text == small_text(yours) or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since)):
-            leads = leads or any(_has(f["name"], rel) and _has(f["holds"], text) for f in LIST["files"]) or _has(LIST["dotenv"], rel) and any(
-                name not in own_env and _leads_elsewhere(name, value) for name, value in re.findall(LIST["assignment"], text, re.A))
+        text, theirs = small_text(path), small_text(yours)
+        copied = text != "" and (text == theirs or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since))
+
+        def still(part):   # also when an earlier [[setup]] changed the file elsewhere
+            return copied or part != "" and part in theirs
+        if not _has(LIST["skip"], rel):
+            for f in LIST["files"]:
+                if _has(f["name"], rel) and (held := re.search(f["holds"], text, re.A)):
+                    lineage = re.search(r'"lineage":[ \t\n\r]*"[^"]+"', text)   # each new Terraform state has its own
+                    leads = leads or still(held[0].strip() if f["what"] == "Terraform backend" else lineage[0] if lineage else "")
+            leads = leads or _has(LIST["dotenv"], rel) and any(
+                name not in own_env and _leads_elsewhere(name, value) and still(value) for name, value in re.findall(LIST["assignment"], text, re.A))
         if waysback._database_head(path):   # the attempt's own store has its files in another place
             place, theirs = (look.artifacts(waysback._database_head(at) + os.fsencode(small_text(f"{at}-wal"))) for at in (path, yours))
             leads = place != "" and place == theirs
         remove = _removed(_beside_cd(cmd["run"]), rel)
-        if leads and (remove or not _has_override(os.path.dirname(path))):
+        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))):
             out.append((rel, cmd, remove))
     look.seen, look.inner = seen, True
     look.walk()
@@ -77,9 +87,10 @@ def _leads_elsewhere(name, value):
     return False
 
 
-def _has_override(folder):
-    """A file in folder gives Terraform another backend."""
-    return any(_has(r"^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?\Z", name) and "backend" in small_text(os.path.join(folder, name)) for name in os.listdir(folder))
+def _has_override(folder, theirs):
+    """A file in folder, and not as it is in the person's folder theirs, gives Terraform another backend."""
+    return any(_has(r"^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?\Z", name) and _has(r"(?m)^[^#/\n]*\bbackend\b", text := small_text(os.path.join(folder, name)))
+               and text != small_text(os.path.join(theirs, name)) for name in os.listdir(folder))
 
 
 def only_files(run):

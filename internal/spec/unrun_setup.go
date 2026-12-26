@@ -37,9 +37,9 @@ func StillLeads(sp, cell M, workspace string, since time.Time) (out []Undone) {
 	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
 	b.seen = func(path, rel string) {
-		text, yours := smallText(path), filepath.Join(b.fixture, rel)
+		yours := filepath.Join(b.fixture, rel)
 		if stackFile.MatchString(rel) {
-			if own := supabaseID(text); own != "" && own == supabaseID(smallText(yours)) && !strings.HasPrefix(own, "env(") {
+			if own := supabaseID(smallText(path)); own != "" && own == supabaseID(smallText(yours)) && !strings.HasPrefix(own, "env(") {
 				if i := slices.IndexFunc(setup, func(cmd M) bool { return stackSettled(util.S(cmd["run"]), rel, own) }); i >= 0 {
 					out = append(out, Undone{File: rel, Setup: setup[i]})
 				}
@@ -51,15 +51,23 @@ func StillLeads(sp, cell M, workspace string, since time.Time) (out []Undone) {
 			return
 		}
 		// The copy keeps the time of a file, and the person can have changed theirs since.
-		copied := text != "" && (text == smallText(yours) || wroteAt(path).Before(since) && !wroteAt(yours).Before(since))
+		text, theirs := smallText(path), smallText(yours)
+		copied := text != "" && (text == theirs || wroteAt(path).Before(since) && !wroteAt(yours).Before(since))
+		still := func(part string) bool { // also when an earlier [[setup]] changed the file elsewhere
+			return copied || part != "" && strings.Contains(theirs, part)
+		}
 		leads := serversIn(path, rel, working) > 0
-		if copied && !list.Skip.MatchString(rel) {
+		if !list.Skip.MatchString(rel) {
 			for _, f := range list.Files {
-				leads = leads || f.Name.MatchString(rel) && f.Holds.MatchString(text)
+				part := strings.TrimSpace(f.Holds.FindString(text))
+				if f.What != "Terraform backend" {
+					part = lineage.FindString(text)
+				}
+				leads = leads || f.Name.MatchString(rel) && f.Holds.MatchString(text) && still(part)
 			}
 			for _, m := range list.Assignment.FindAllStringSubmatch(text, -1) {
 				_, own := set[m[1]]
-				leads = leads || !own && list.Dotenv.MatchString(rel) && leadsElsewhere(m[1], m[2])
+				leads = leads || !own && list.Dotenv.MatchString(rel) && leadsElsewhere(m[1], m[2]) && still(m[2])
 			}
 		}
 		if store := bigDatabase(path); store != "" { // the attempt's own store has its files in another place
@@ -67,7 +75,7 @@ func StillLeads(sp, cell M, workspace string, since time.Time) (out []Undone) {
 			leads = place != "" && place == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}
 		remove := removedIn(besideCd(util.S(setup[i]["run"])), rel)
-		if leads && (remove || !hasOverride(filepath.Dir(path))) {
+		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Dir(yours))) {
 			out = append(out, Undone{rel, setup[i], remove})
 		}
 	}
@@ -102,31 +110,35 @@ func leadsElsewhere(name, value string) bool {
 	return false
 }
 
-// hasOverride: a file in dir gives Terraform another backend.
-func hasOverride(dir string) bool {
+// hasOverride: a file in dir, and not as it is in the person's folder theirs, gives Terraform another backend.
+func hasOverride(dir, theirs string) bool {
 	entries, _ := os.ReadDir(dir)
 	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		return overrideFile.MatchString(e.Name()) && strings.Contains(smallText(filepath.Join(dir, e.Name())), "backend")
+		text := smallText(filepath.Join(dir, e.Name()))
+		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) && text != smallText(filepath.Join(theirs, e.Name()))
 	})
 }
 
 var (
+	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
+	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)
-	onlyFiles    = func() *regexp.Regexp {
-		const word = "(?:[\\w./*=:,%+@~\\[\\]-]|\\$\\{?\\w+\\}?|'[^']*'|\"(?:[^\"`\\\\$]|\\\\.|\\$\\{?\\w+\\}?)*\")+"
+	// Each text fits in one way only: Python would search for very long else.
+	onlyFiles = func() *regexp.Regexp {
+		const word = "(?:[\\w./*=:,%+@~\\[\\]-]|\\$(?:\\{\\w+\\}|\\w)|'[^']*'|\"(?:[^\"`\\\\$]|\\\\.|\\$(?:\\{\\w+\\}|\\w))*\")+"
 		script := func(quote, text string) string { // of sed, which can start programs too: only `s` and `d` count
 			var by []string
 			for _, d := range []string{"/", `\|`, "#", ",", ":", "@"} {
 				by = append(by, "s"+d+strings.Repeat(`(?:[^`+d+text+")*"+d, 2)+"[gpI0-9]*")
 			}
-			one := `[ \t]*(?:[0-9,]+|/(?:[^/` + text + `)*/)?[ \t]*(?:d|` + strings.Join(by, "|") + `)[ \t]*`
+			one := `[ \t]*(?:(?:[0-9,]+|/(?:[^/` + text + `)*/)[ \t]*)?(?:d|` + strings.Join(by, "|") + `)[ \t]*`
 			return quote + one + "(?:;" + one + ")*" + quote
 		}
 		sed := `sed(?:[ \t]+(?:-[Enr]*i?|-i\.\w+|''|""))*[ \t]+(?:` + script("'", `\\\n']|\\.`) + "|" + script(`"`, "\\\\\\n\"`$]|\\\\[^\\\\\\n]|\\$\\{?AJX_RUN_TOKEN\\}?") + `)(?:[ \t]+[\w./*](?:` + word + ")?)*"
-		command := `(?:(?:rm|mv|cp|printf|echo|cat|mkdir|rmdir|touch|chmod|ls|test|\[|true|cd|set|exit)(?:[ \t]+` + word + `|[ \t]*[0-9]?(?:>>?|<)[ \t]*` + word + `|[ \t]*[0-9]?>&[0-9])*|` + sed + `)`
+		command := `(?:(?:rm|mv|cp|printf|echo|cat|mkdir|rmdir|touch|chmod|ls|test|\[|true|cd|set|exit)(?:[ \t]+` + word + `|[ \t]*(?:>>?|<)[ \t]*` + word + `|[ \t]*>&[0-9])*|` + sed + `)`
 		here := "(?:[ \\t]*<<[ \\t]*(?:'EOF'|EOF)[ \\t]*\\n(?:(?:[^E\\n$`][^\\n$`]*)?\\n)*EOF)?" // its text has no line that begins with E
 		note := `(?:[ \t]+#[^\n]*)?`
-		return regexp.MustCompile(`^\s*(?:#[^\n]*\n\s*)*` + command + here + note + `(?:[ \t]*(?:(?:&&|\|\||\|)\s*|;[ \t]*|\n\s*(?:#[^\n]*\n\s*)*)` + command + here + note + `)*[ \t]*;?\s*$`)
+		return regexp.MustCompile(`^[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*` + command + here + note + `(?:[ \t]*(?:(?:&&|\|\||\|)[ \t\n]*|;[ \t]*|(?:;[ \t]*)?\n[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*)` + command + here + note + `)*[ \t]*;?[ \t\n]*$`)
 	}()
 )
 

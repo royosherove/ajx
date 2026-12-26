@@ -358,6 +358,95 @@
     "main.tf"
    ],
    "step": ""
+  },
+  {
+   "name": "a Terraform backend in a file that an earlier setup changed",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "echo x >> main.tf",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "workspace": {
+    "main.tf": "variable \"x\" {}\nterraform {\n backend \"s3\" {}\n}\n"
+   }
+  },
+  {
+   "name": "another backend of the person's own is no cure",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "backend_override.tf": "terraform {\n  backend \"s3\" { bucket = \"dev\" }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "backend_override.tf",
+    "main.tf"
+   ]
+  },
+  {
+   "name": "a remark about a backend is no cure",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "workspace": {
+    "my_override.tf": "# no backend here\n"
+   }
+  },
+  {
+   "name": "a .env that an earlier setup added to",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   },
+   "setup": [
+    "echo A=1 >> .env",
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\nA=1\n"
+   }
+  },
+  {
+   "name": "a Terraform state that an earlier setup changed",
+   "files": {
+    "terraform.tfstate": "{\"lineage\": \"theirs\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate"
+   ],
+   "live": [
+    "terraform.tfstate"
+   ],
+   "workspace": {
+    "terraform.tfstate": "{\"lineage\": \"theirs\", \"resources\": [{\"mode\": \"managed\"}]}\n "
+   }
+  },
+  {
+   "name": "a Terraform state of its own, from an apply",
+   "files": {
+    "terraform.tfstate": "{\"lineage\": \"theirs\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    "terraform.tfstate": "{\"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   }
   }
  ],
  "only_files": {
@@ -420,6 +509,17 @@
   "rm>b npm ci": true,
   "echo a 2>/dev/null>b": true,
   "cat > a <<EOF\nEOF\nterraform apply\nEOF": false,
-  "cat > a <<EOF\nx\\\nEOF\nrm b": true
+  "cat > a <<EOF\nx\\\nEOF\nrm b": true,
+  "rm -f .env\necho \"X0=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X1=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X2=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X3=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X4=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X5=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X6=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X7=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X8=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X9=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X10=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X11=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X12=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X13=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X14=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X15=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X16=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X17=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X18=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X19=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X20=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X21=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X22=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X23=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X24=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X25=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X26=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X27=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X28=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X29=shop_$AJX_RUN_TOKEN\" >> .env\n": true,
+  "rm -f .env\necho \"X0=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X1=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X2=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X3=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X4=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X5=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X6=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X7=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X8=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X9=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X10=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X11=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X12=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X13=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X14=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X15=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X16=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X17=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X18=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X19=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X20=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X21=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X22=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X23=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X24=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X25=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X26=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X27=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X28=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X29=shop_$AJX_RUN_TOKEN\" >> .env\nnpx prisma migrate deploy": false,
+  "rm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\n": true,
+  "rm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nnpm run build": false,
+  "rm a;\nrm b": true,
+  "rm -f a 2>&1": true,
+  "echo $A$B ${C}x \"$D-${E}\"": true,
+  "echo ${A:-x}": false,
+  "echo ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\nnpm ci": false,
+  "sed '  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;!' f": false,
+  "sed '3 s/a/b/; /x/ d' f": true
  }
 }

@@ -3508,8 +3508,8 @@ class Run(held_sign_in.Holder):
             return ""
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         way = f"In {ctx['workspace']} do only that part of `{undone[0][1]['run']}` which changes it"
-        if step := unrun_setup.step_for(undone, ctx["run_token"] or ""):   # its last line can end what is written into a file
-            way = "Type `(cd " + shlex.quote(str(ctx["workspace"])) + f" && {step}" + "\n" * ("\n" in step) + ")`"
+        if step := unrun_setup.step_for(undone, ctx["run_token"] or ""):   # its last line can be a remark, or end what is written into a file
+            way = "Type `(cd " + shlex.quote(str(ctx["workspace"])) + f" && {step}" + "\n" * ("\n" in step or "#" in step) + ")`"
         stays = (f"{undone[0][0]} in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. "
                  f"{way}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. "
                  "Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
