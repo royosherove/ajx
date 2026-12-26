@@ -61,6 +61,7 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
@@ -812,6 +813,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.leaveNoSignIn()
+		r.closeHome()
 	}
 	if err := r.watchSignIns(); err != nil {
 		return err
@@ -897,6 +899,7 @@ func (r *Run) stagePrepare() error {
 	delete(r.State, "workspace_left")
 	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
+	delete(r.State, "home_closed")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -1353,6 +1356,7 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 }
 
 func (r *Run) stageExecute() error {
+	r.openHome()
 	ctx := r.Ctx()
 	if err := r.filesGone(ctx, "The worker was not started"); err != nil {
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true, "reason": "the workspace was gone before the worker started"}
@@ -2167,6 +2171,7 @@ func (r *Run) writeJourney(text, provenance string) error {
 }
 
 func (r *Run) stageNarrate() error {
+	r.openHome()
 	r.remade = true
 	ctx := r.Ctx()
 	telV, err := ReadJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), nil)

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,52 +59,25 @@ func (r *Run) closeHome() {
 		}
 		return
 	}
-	if r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || !isTerminal(r.Status("prepare")) ||
+	if r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || r.Status("prepare") == "" ||
 		!r.ownedPath(home) || util.WorkerMayRun(r.State) {
 		return
 	}
 	mode, group := util.ClosedMode(filepath.Dir(home), false)
 	var st syscall.Stat_t
-	if syscall.Lstat(home, &st) != nil || st.Mode&0o077&^uint32(mode) == 0 {
+	if syscall.Lstat(home, &st) != nil || r.State["home_closed"] != nil && util.Int(r.State["home_closed"], 0) == int(st.Mode&0o777) {
 		return
 	}
-	if r.State["workspace_mode"] == nil {
-		r.State["workspace_mode"] = int64(st.Mode & 0o7777)
+	delete(r.State, "home_closed")
+	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
+	open := st.Mode&0o077&^uint32(mode) != 0
+	if mode &= fs.FileMode(st.Mode & 0o777); open {
+		r.State["home_closed"] = int64(mode)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if util.MakeClosed(home, mode, group) != nil {
+	if open && util.MakeClosed(home, mode, group) != nil {
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "+
 			"To close it: `%s`, then `chmod 700 %s`", r.RunID, home, r.takeBack(home), util.ShellQuote(home)))
-	}
-}
-
-// takeUpHome opens a workspace that closeHome closed, for the stages of this run. Where others can
-// get to it by now that happens only when the worker or a command runs there again, and is said:
-// it can work as another user, and would fail for that alone. closeHome ends it.
-func (r *Run) takeUpHome(stages []string) {
-	home := util.S(r.paths()["workspace"])
-	above := filepath.Dir(home)
-	if _, more := util.Admits(above); home == "" || !more || util.S(r.paths()["workspace_parent"]) != "" {
-		if !r.savedApart() {
-			r.openHome()
-		}
-		return
-	}
-	runs := slices.ContainsFunc([]string{"execute", "verify", "narrate", "teardown"}, func(s string) bool {
-		return util.Contains(stages, s) || len(stages) == 0 && (!isTerminal(r.Status(s)) || s == "verify" && r.checksOwed())
-	})
-	if r.savedApart() || !runs {
-		r.closeHome() // a kill left it open
-		return
-	}
-	r.openWorkspace(home)
-	if st, err := os.Lstat(home); err == nil && st.Mode().Perm()&0o077 != 0 {
-		how := ""
-		if util.CallersFolder(above) {
-			how = fmt.Sprintf(". To keep them out: `chmod o-rwx,g-rwx %s`", util.ShellQuote(above))
-		}
-		r.Log(fmt.Sprintf("[%s] WARNING other users of this machine can read %s until this command ends: %s is open to them, and what the trial runs "+
-			"there can need it open (a container of another user)%s", r.RunID, home, above, how))
 	}
 }
 
@@ -140,11 +114,35 @@ func (r *Run) openWorkspace(path string) {
 	}
 }
 
-// openHome opens a workspace at its first place again, but not where a folder above was opened since.
+// openHome opens a workspace at its first place again that closeHome closed (or an ajx that was
+// killed while it moved it), before the worker or a command runs there: it can work as another
+// user, and would fail for that alone. Another mode than ajx gave it is the person's or the worker's.
 func (r *Run) openHome() {
 	home := util.S(r.paths()["workspace"])
-	if _, more := util.Admits(filepath.Dir(home)); !more || util.S(r.paths()["workspace_parent"]) != "" {
+	st, err := os.Lstat(home)
+	if err != nil || !st.IsDir() || r.copied || r.savedApart() {
+		return
+	}
+	closed, known := r.State["home_closed"]
+	delete(r.State, "home_closed")
+	if now := st.Mode().Perm(); known && int(now) == util.Int(closed, 0) || !known && now&0o077 == 0 {
+		if known {
+			_ = r.save()
+		}
 		r.openWorkspace(home)
+	}
+	above := filepath.Dir(home)
+	if _, more := util.Admits(above); !more || r.toldOpen || util.S(r.paths()["workspace_parent"]) != "" {
+		return
+	}
+	if st, err = os.Lstat(home); err == nil && st.Mode().Perm()&0o077 != 0 {
+		how := ""
+		if util.CallersFolder(above) {
+			how = fmt.Sprintf(". To keep them out: `chmod o-rwx,g-rwx %s`", util.ShellQuote(above))
+		}
+		r.toldOpen = true
+		r.Log(fmt.Sprintf("[%s] WARNING other users of this machine can read %s until this command ends: %s is open to them, and what the trial runs "+
+			"there can need it open (a container of another user)%s", r.RunID, home, above, how))
 	}
 }
 

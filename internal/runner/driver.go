@@ -461,6 +461,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if err := r.valuesProblem(stages); err != nil {
 		return r.State, err
 	}
+	r.closeHome()                                                                     // left open by an ajx that was killed
 	if r.State["workspace_left"] != nil && !lexists(util.S(r.paths()["workspace"])) { // the person removed the original: what comes there now is theirs
 		delete(r.State, "workspace_left")
 		if err := r.save(); err != nil {
@@ -472,7 +473,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	keepWorkspace = r.keeps(stages, keepWorkspace)
 	r.keeping = keepWorkspace
-	r.takeUpHome(stages)
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}

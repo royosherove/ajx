@@ -290,15 +290,22 @@ def use(run, stages):
     owned = run.state.get("owned_paths")
     run.state["owned_paths"] = [path for path in (sorted(run.state["paths"].values()) if owned is None else owned) if path != home]
     run.state.pop("workspace_left", None)   # also when it is the original: it is the person's now
-    if run.state["paths"].get("workspace_parent"):
-        run._open_workspace(home)   # a container of another user can need it, as the first time
-    elif not closed_folder.admits(os.path.dirname(home))[1] and saved_there(run):   # until Run._close_home
-        run.state.setdefault("first_place_mode", stat.S_IMODE(os.stat(home).st_mode))
-        run.save()
-        with suppress(OSError):
-            os.chmod(home, run.state.get("workspace_mode") or stat.S_IMODE(os.stat(run.state["archived"]["workspace"]).st_mode))
+    _open(run, home)
     run.first_place = home
     run.save()
+
+
+def _open(run, home):
+    """A container of another user can need the folder open, as the first time. Without a closed folder around it that ends
+    with Run._close_home, and where others can get to it ajx opens nothing."""
+    mode, saved = stat.S_IMODE(os.stat(home).st_mode), run.state["archived"]["workspace"]
+    if not run.state["paths"].get("workspace_parent"):
+        run.state["first_place_mode"] = mode
+        run.save()
+        if closed_folder.admits(os.path.dirname(home))[1]:
+            return
+    with suppress(OSError):
+        os.chmod(home, mode | (run.state.get("workspace_mode") or (stat.S_IMODE(os.stat(saved).st_mode) if os.path.exists(saved) else 0)))
 
 
 @contextmanager

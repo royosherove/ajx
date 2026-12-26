@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -366,22 +365,30 @@ func (r *Run) useFirstPlace(stages []string) error {
 	}
 	r.State["owned_paths"] = anyList(without(owned, home))
 	delete(r.State, "workspace_left") // also when it is the original: it is the person's now
-	if _, more := util.Admits(filepath.Dir(home)); util.S(r.paths()["workspace_parent"]) != "" {
-		r.openWorkspace(home) // a container of another user can need it, as the first time
-	} else if !more { // until closeHome
-		was, saved := syscall.Stat_t{}, syscall.Stat_t{}
-		if err := errors.Join(syscall.Stat(home, &was), syscall.Stat(util.S(r.archived()["workspace"]), &saved)); err == nil {
-			if r.State["first_place_mode"] == nil {
-				r.State["first_place_mode"] = int64(was.Mode & 0o7777)
-			}
-			if err := r.save(); err != nil {
-				return err
-			}
-			_ = syscall.Chmod(home, uint32(util.Int(r.State["workspace_mode"], int(saved.Mode)))&0o7777)
-		}
+	if err := r.openFirstPlace(home); err != nil {
+		return err
 	}
 	r.firstPlace = home
 	return r.save()
+}
+
+// openFirstPlace: a container of another user can need the folder open, as the first time. Without
+// a closed folder around it that ends with closeHome, and where others can get to it ajx opens nothing.
+func (r *Run) openFirstPlace(home string) error {
+	was, saved := syscall.Stat_t{}, syscall.Stat_t{}
+	if syscall.Stat(home, &was) != nil {
+		return nil
+	}
+	_, more := util.Admits(filepath.Dir(home))
+	if util.S(r.paths()["workspace_parent"]) == "" {
+		r.State["first_place_mode"] = int64(was.Mode & 0o7777)
+		if err := r.save(); err != nil || more {
+			return err
+		}
+	}
+	_ = syscall.Stat(util.S(r.archived()["workspace"]), &saved)
+	_ = syscall.Chmod(home, uint32(was.Mode)&0o7777|uint32(util.Int(r.State["workspace_mode"], int(saved.Mode)))&0o7777)
+	return nil
 }
 
 // inFirstPlace notes what the commands of a stage leave in the folder that was put back.

@@ -1701,6 +1701,7 @@ class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
+    _told_open = False     # that others can read the workspace now: see _open_home
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
@@ -2186,6 +2187,7 @@ class Run(held_sign_in.Holder):
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
             self._refuse_when_held()
             self._leave_no_sign_in()
+            self._close_home()
         self._watch_sign_ins()
         if "setup_started" not in self.state:
             self.state["commands_started"] = False  # its absence marks an older ajx
@@ -2233,6 +2235,7 @@ class Run(held_sign_in.Holder):
         self.first_place = ""
         self.state["root_asked"] = root_inside.starts_here(self.spec, self.environment_profile)   # nobody asks for a container
         self.state.pop("workspace_mode", None)
+        self.state.pop("home_closed", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
@@ -2468,6 +2471,7 @@ class Run(held_sign_in.Holder):
                 "checked_in": "agent environment"}
 
     def stage_execute(self):
+        self._open_home()
         ctx = self.ctx()
         try:
             self._files_gone(ctx, "The worker was not started")
@@ -2876,41 +2880,25 @@ class Run(held_sign_in.Holder):
                 del self.state["first_place_mode"]
                 self.save()
                 return
-            if self.environment_profile or paths.get("workspace_parent") or self.status("prepare") not in TERMINAL or self._live_root("workspace") != home or util.worker_may_run(self.state):
+            if self.environment_profile or paths.get("workspace_parent") or not self.status("prepare") or self._live_root("workspace") != home or util.worker_may_run(self.state):
                 return
             now_open = stat.S_IMODE(os.stat(home).st_mode)
             mode, group = closed_folder.mode_in(os.path.dirname(home), False)
-            if not now_open & 0o077 & ~mode:
+            if self.state.get("home_closed") == now_open & 0o777:
                 return
-            self.state.setdefault("workspace_mode", now_open)
+            self.state.pop("home_closed", None)
+            self.state["workspace_mode"] = now_open
+            too_open, mode = now_open & 0o077 & ~mode, mode & now_open
+            if too_open:
+                self.state["home_closed"] = mode
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
             try:
-                closed_folder.make(home, mode, group)
+                if too_open:
+                    closed_folder.make(home, mode, group)
             except OSError:
                 self.log(f"[{self.run_id}] {home} belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "
                          f"To close it: `{self._take_back(home)}`, then `chmod 700 {shlex.quote(home)}`")
-
-    def _take_up_home(self, stages):
-        """Open a workspace that _close_home closed, for the stages of this run. Where others can get to it by now that happens
-        only when the worker or a command runs there again, and is said: it can work as another user, and would fail for that
-        alone. _close_home ends it."""
-        paths = self.state.get("paths") or {}
-        home = paths.get("workspace") or ""
-        above, apart = os.path.dirname(home), first_place.saved_apart(self)
-        if not home or paths.get("workspace_parent") or not closed_folder.admits(above)[1]:
-            if not apart:
-                self._open_home()
-            return
-        if apart or not any(stage in stages if stages else self.status(stage) not in TERMINAL or stage == "verify" and self._checks_owed()
-                            for stage in ("execute", "verify", "narrate", "teardown")):
-            self._close_home()   # a kill left it open
-            return
-        self._open_workspace(home)
-        if os.path.isdir(home) and os.lstat(home).st_mode & 0o077:
-            how = f". To keep them out: `chmod o-rwx,g-rwx {shlex.quote(above)}`" if closed_folder.own(above) else ""
-            self.log(f"[{self.run_id}] WARNING other users of this machine can read {home} until this command ends: {above} is open to them, and what the "
-                     f"trial runs there can need it open (a container of another user){how}")
 
     def _links_changed(self, workspace):
         """Say which links could not stay as they are in the copy."""
@@ -2995,11 +2983,26 @@ class Run(held_sign_in.Holder):
                 os.chmod(path, mode)
 
     def _open_home(self):
-        """Open a workspace at its first place again, but not where a folder above was opened since."""
+        """Open a workspace at its first place again that _close_home closed (or an ajx that was killed while it moved it),
+        before the worker or a command runs there: it can work as another user, and would fail for that alone. Another mode
+        than ajx gave it is the person's or the worker's."""
         paths = self.state.get("paths") or {}
         home = paths.get("workspace") or ""
-        if paths.get("workspace_parent") or not closed_folder.admits(os.path.dirname(home))[1]:
+        if os.path.islink(home) or not os.path.isdir(home) or self.copied or first_place.saved_apart(self):
+            return
+        closed, now_ = self.state.pop("home_closed", None), os.lstat(home).st_mode & 0o777
+        if now_ == closed or closed is None and not now_ & 0o077:
+            if closed is not None:
+                with suppress(OSError):
+                    self.save()
             self._open_workspace(home)
+        above = os.path.dirname(home)
+        if self._told_open or paths.get("workspace_parent") or not closed_folder.admits(above)[1] or not os.lstat(home).st_mode & 0o077:
+            return
+        self._told_open = True
+        how = f". To keep them out: `chmod o-rwx,g-rwx {shlex.quote(above)}`" if closed_folder.own(above) else ""
+        self.log(f"[{self.run_id}] WARNING other users of this machine can read {home} until this command ends: {above} is open to them, and what the "
+                 f"trial runs there can need it open (a container of another user){how}")
 
     def _checks_owed(self):
         """This attempt goes into the reports before its checks were made, and a later command makes them in the saved
@@ -3685,6 +3688,7 @@ class Run(held_sign_in.Holder):
         self.save()
 
     def stage_narrate(self):
+        self._open_home()
         self.remade = True
         ctx = self.ctx()
         tel = read_json(self.run_dir / "telemetry.execute.json")
@@ -4504,12 +4508,12 @@ class Run(held_sign_in.Holder):
             if unknown:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
+        self._close_home()   # left open by an ajx that was killed
         if "workspace_left" in self.state and not os.path.lexists(self.state["paths"]["workspace"]):   # the person removed the original: what comes there now is theirs
             del self.state["workspace_left"]
             self.save()
         first_place.use(self, stages)
         self._keeping = keep_workspace = self._keeps(stages, keep_workspace)
-        self._take_up_home(stages)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:

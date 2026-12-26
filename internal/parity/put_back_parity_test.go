@@ -130,8 +130,13 @@ func TestParityACheckAfterAFolderWasOpened(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := modeOf(t, home)
+			if more == "" { // a mode of the person stays for what runs there
+				if err := os.Chmod(home, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
 			r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "verify")
-			if before&0o077 != 0 || modeOf(t, home)&0o077 != 0 || readFile(dir+"seen") != "drwxr-xr-x\n" || !strings.Contains(r.stdout+r.stderr, "`chmod o-rwx,g-rwx "+open+"ws`") {
+			if before&0o077 != 0 || modeOf(t, home)&0o077 != 0 || readFile(dir+"seen") != map[bool]string{true: "drwxrwxrwx\n", false: "drwxr-xr-x\n"}[more == ""] || !strings.Contains(r.stdout+r.stderr, "`chmod o-rwx,g-rwx "+open+"ws`") {
 				t.Errorf("%v %q: %o, the check saw %q, then %o: %+v", order, more, before, readFile(dir+"seen"), modeOf(t, home), r)
 			}
 			if got := readJSON(open + "own/runs/a-r1/verify.json")["outcome"]; got != "succeeded" {
