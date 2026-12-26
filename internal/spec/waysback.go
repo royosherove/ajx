@@ -251,7 +251,7 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
-			if isVenv(path) {
+			if isVenv(path) && !(b.inner && path == b.root) { // `python3 -m venv .`
 				if !b.copied && len(b.links) == 0 {
 					b.environment(path, rel)
 				}
@@ -840,8 +840,8 @@ func (b *waysBack) artifacts(text string) string {
 }
 
 var (
-	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:[\w./-]+[ \t]+)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
-	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                    // and the end of the row, or of its value: a path can have the word too
+	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
+	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                                                                                                                   // and the end of the row, or of its value: a path can have the word too
 	experiment   = regexp.MustCompile(`/[0-9]+$`)
 )
 

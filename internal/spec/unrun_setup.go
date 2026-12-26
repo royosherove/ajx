@@ -22,7 +22,7 @@ var newName = regexp.MustCompile(`project_id.*?([\w.-]*)['"]*\$\{?AJX_RUN_TOKEN\
 // server that runs and a store of MLflow, and gives a Supabase stack another name. done: the commands of [[setup]] that ended
 // well. said: what it did. stays: why no [[teardown]] command may run, "" when they may.
 func BeforeTeardown(sp M, workspace, token string, done []string) (said []string, stays string) {
-	fixture, all, open := util.S(util.Get(sp, "task", "fixture_dir")), "", ""
+	fixture, all, open, never := util.S(util.Get(sp, "task", "fixture_dir")), "", "", ""
 	for _, cmd := range util.Maps(sp["setup"]) {
 		run := util.S(cmd["run"])
 		all += run + "\n"
@@ -32,6 +32,9 @@ func BeforeTeardown(sp M, workspace, token string, done []string) (said []string
 		for _, line := range strings.Split(run, "\n") {
 			if !otherFolder.MatchString(line) { // as removed() reads it: what is silent before the start is done here
 				open += line + "\n"
+				if !slices.Contains(done, run) {
+					never += line + "\n"
+				}
 			}
 		}
 	}
@@ -73,7 +76,7 @@ func BeforeTeardown(sp M, workspace, token string, done []string) (said []string
 			return
 		}
 		leads := serversIn(path, rel, working) > 0
-		if store := bigDatabase(path); store != "" { // the attempt's own store has its files in another place
+		if store := bigDatabase(path); store != "" && settledIn(never, rel) { // the attempt's own store has its files in another place
 			its, yours := b.artifacts(store+smallText(path+"-wal")), filepath.Join(b.fixture, rel)
 			leads = its != "" && its == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}

@@ -15,13 +15,14 @@ def before_teardown(spec, workspace, token, done):
     """Does in the workspace what a [[setup]] of the trial says and has not done: it removes the copied note of a server that runs
     and a store of MLflow, and gives a Supabase stack another name. done: the commands of [[setup]] that ended well. Returns what
     it did, and why no [[teardown]] command may run, "" when they may."""
-    fixture, stays, said, took, left = spec["task"].get("fixture_dir"), [], [], [], ""
+    fixture, stays, said, took, left, never = spec["task"].get("fixture_dir"), [], [], [], "", ""
     every = "".join(f"{cmd.get('run') or ''}\n" for cmd in spec["setup"])
     for cmd in spec["setup"]:
         run = cmd.get("run") or ""
         for line in run.split("\n") if run not in done or _CD.search(run) else ():   # one with cd can have removed another file
             if not _CD.search(line):   # as _WaysBack.removed reads it: what is silent before the start is done here
                 left += f"{line}\n"
+                never += f"{line}\n" if run not in done else ""
     if not fixture or "project_id" not in every and "rm" not in left:
         return said, ""
     root = os.path.realpath(workspace)
@@ -56,7 +57,7 @@ def before_teardown(spec, workspace, token, done):
         if not _settled(left, rel):
             return
         leads = servers_in(path, rel, working) > 0
-        if waysback._database_head(path):   # the attempt's own store has its files in another place
+        if waysback._database_head(path) and _settled(never, rel):   # the attempt's own store has its files in another place
             place, yours = (look.artifacts(waysback._database_head(at) + os.fsencode(small_text(f"{at}-wal"))) for at in (path, os.path.join(look.fixture, rel)))
             leads = place != "" and place == yours
         if leads:

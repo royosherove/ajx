@@ -296,6 +296,42 @@
     ".pids": null
    },
    "said": ".pids was still in the workspace"
+  },
+  {
+   "name": "a store of MLflow that the worker made after a command with cd",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "workspace": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000new"
+   },
+   "setup": [
+    "cd web && true && cd ..\nrm -f mlflow.db"
+   ],
+   "done": [
+    "cd web && true && cd ..\nrm -f mlflow.db"
+   ],
+   "after": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000new"
+   }
+  },
+  {
+   "name": "a workspace that is a Python environment by now",
+   "files": {
+    ".pids": "@PID@\n"
+   },
+   "workspace": {
+    "pyvenv.cfg": "home = /usr/bin\n",
+    "bin/python": ""
+   },
+   "setup": [
+    "python3 -m venv . && ./bin/pip install -r r.txt",
+    "rm -f .pids"
+   ],
+   "after": {
+    ".pids": null
+   },
+   "said": ".pids was still in the workspace"
   }
  ]
 }
