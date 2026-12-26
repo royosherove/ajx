@@ -368,6 +368,9 @@ func TestNoChecksEndsBeforeDoctorAndWorker(t *testing.T) {
 			if !strings.Contains(junit, `name="evaluation completed" time="0.000">`+"\n      <error type=\"no_checks\"") {
 				t.Fatalf("junit.xml must not show the evaluation as completed:\n%s", junit)
 			}
+			if !strings.Contains(junit, `name="cleanup confirmed" time="0.000">`+"\n      <skipped ") || !strings.Contains(junit, `errors="2" skipped="1"`) {
+				t.Errorf("a cleanup that nobody needed is counted as confirmed:\n%s", junit)
+			}
 			summary, err := os.ReadFile(filepath.Join(o.Output, "ci-summary.md"))
 			if err != nil || !strings.Contains(string(summary), "inconclusive") || !strings.Contains(string(summary), "`no_checks`") ||
 				!strings.Contains(string(summary), "nothing was run") {
@@ -629,5 +632,19 @@ func TestJUnitGivesNoTimeThatNobodyMeasured(t *testing.T) {
 		util.M{"cell": "a", "run_id": "a-r1", "execute_seconds": nil}, util.M{"cell": "a", "run_id": "a-r2", "execute_seconds": 1.5}}})
 	if !strings.Contains(text, `name="a-r1">`) || !strings.Contains(text, `name="a-r2" time="1.500">`) {
 		t.Error(text)
+	}
+}
+
+// TestJUnitConfirmsNoCleanupWithoutAnAttempt: planned runs that never started have nothing to confirm.
+func TestJUnitConfirmsNoCleanupWithoutAnAttempt(t *testing.T) {
+	missing, passed := util.M{"cell": "a", "run_id": "a-r1", "outcome": "missing"}, util.M{"cell": "a", "run_id": "a-r2", "outcome": "passed"}
+	for want, runs := range map[bool][]any{true: {missing}, false: {missing, passed}} {
+		if text := JUnit(util.M{"trial": util.M{"id": "t"}, "runs": runs}); strings.Contains(text, "<skipped ") != want {
+			t.Errorf("skipped is not %v:\n%s", want, text)
+		}
+	}
+	owed := reason("cleanup_not_confirmed", SevFailure, "a-r1: cleanup is not run", nil)
+	if text := JUnit(util.M{"trial": util.M{"id": "t"}, "runs": []any{missing}, "reasons": []any{owed}}); strings.Contains(text, "<skipped ") || !strings.Contains(text, `<failure type="cleanup_not_confirmed"`) {
+		t.Errorf("an owed cleanup is not told:\n%s", text)
 	}
 }
