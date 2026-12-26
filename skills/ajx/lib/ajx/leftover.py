@@ -120,7 +120,7 @@ def why_not_started(spec, cell, rep, changed=False):
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
     if why == runner.PREFLIGHT_OPEN and not changed and not first_place.in_project(run):
-        way = f"`ajx run <trial> --runs {run.run_id}` finishes its cleanup; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made, then type {first_place.by_hand_way(run)}"
+        way = f"`ajx run <trial> --runs {run.run_id}` finishes its cleanup, or names the step that comes first; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made under the token {run.state.get('run_token') or ''}, then type {first_place.by_hand_way(run)}"
         return f"{run.run_id}: its worker does not start yet: {why}. {way}"
     if not changed and not idle and not run.cleaned_up():
         if first_place.in_project(run) and first_place.cleans_with_command(run):
