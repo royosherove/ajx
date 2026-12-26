@@ -86,6 +86,8 @@ func (h *Codex) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 			return nil, err
 		}
 		args = append(args, base...)
+	} else if base := callOf(ctx, h).CodexAddress(); base != "" {
+		args = append(args, "-c", `openai_base_url="`+base+`"`)
 	}
 	args = append(args, plugin.AuthArgs(ctx)...)
 	extra, err := launchArgs(ctx, h)
