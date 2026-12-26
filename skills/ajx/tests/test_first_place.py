@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
@@ -67,6 +68,18 @@ class FirstPlaceTests(unittest.TestCase):
         with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run.*\n  mv .*old-1.* && mkdir -m 700 "):
             self.go(["teardown"])
 
+    def test_a_stop_while_ajx_compares_leaves_the_note_of_the_last_command(self):
+        (self.root / "online").unlink()
+        self.spec["cells"][0]["id"] = "b"
+        self.spec["setup"] = [{"run": "echo old > .env; echo .env > .gitignore", "timeout": 60}]
+        first = self.go(["prepare", "execute"])
+        home = Path(first.state["paths"]["workspace"])
+        (home / ".env").write_text("mended\n")
+        with mock.patch.object(runner.leftout, "look", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.go(["normalize"])
+        run = self.go(["normalize"])
+        self.assertEqual(run.state["workspace_changed"], [".env"])
+
     def test_with_the_saved_files_gone_the_folder_serves_only_the_cleanup(self):
         shutil.rmtree(self.saved)
         self.spec["verify"] = [{"name": "nothing is left", "type": "shell", "run": "test $(ls | wc -l) = 0", "timeout": 60}]
@@ -117,7 +130,7 @@ class FirstPlaceTests(unittest.TestCase):
         self.assertNotIn("sudo", first_place.back_command(str(self.saved), str(self.home)))
         for path, mode in ((self.saved / "ids.txt", 0o600), (self.saved / "d", 0o700)):
             path.chmod(0)
-            self.assertIn(" && sudo cp -a ", first_place.back_command(str(self.saved), str(self.home)))
+            self.assertIn(" && sudo find ", first_place.back_command(str(self.saved), str(self.home)))
             path.chmod(mode)
 
     def test_the_new_folder_is_closed_all_the_time_and_never_somebody_elses(self):

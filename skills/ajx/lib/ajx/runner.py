@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1771,6 +1771,7 @@ class Run(held_sign_in.Holder):
     _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _told_open = False     # that others can read the workspace now: see _open_home
+    _compared = False      # with the note of the last command: see _compare_workspace
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_took = 0        # seconds of compose_left.containers
     docker_silent = False  # docker gave no answer about a check
@@ -2314,6 +2315,8 @@ class Run(held_sign_in.Holder):
         self.state["root_asked"] = root_inside.starts_here(self.spec, self.environment_profile)   # nobody asks for a container
         self.state.pop("workspace_mode", None)
         self.state.pop("home_closed", None)
+        for key in ("workspace_seen", "workspace_changed", "workspace_promised"):
+            self.state.pop(key, None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
@@ -2764,6 +2767,7 @@ class Run(held_sign_in.Holder):
             else:
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
+                own = own_server.before(self, check)
                 git_log.read()
                 try:
                     res = plugin.run(check, ctx)
@@ -2776,7 +2780,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
+                note = "; ".join(filter(None, (said := self._judge(check, res, before, ctx), own_server.note(self, check, res, own, said), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -3065,19 +3069,18 @@ class Run(held_sign_in.Holder):
             with suppress(OSError):
                 os.rmdir(parent)
 
-    def _closes_saved(self):
-        return closed_folder.admits(self.run_dir.parent)[1]   # else the output folder itself says who gets in
-
     def _close_workspace(self, path):
-        """Close the folder of a workspace that goes into the reports, where no closed folder is above it.
-        _open_workspace gives it its mode back."""
+        """Close the folder of a workspace that goes into the reports, also where a folder above is closed now: a person can
+        open or copy that later. _open_workspace gives it its mode back."""
         with suppress(OSError):
             info = os.lstat(path)
-            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
-                    or not self._closes_saved():
+            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077:
                 return
-            self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
-            if path == self.state.get("paths", {}).get("workspace"):   # see _open_home
+            home = path == (self.state.get("paths") or {}).get("workspace")
+            known = home and self.state.get("home_closed") == info.st_mode & 0o777 or path == (self.state.get("archived") or {}).get("workspace")
+            if not known or not self.state.get("workspace_mode"):   # else ajx gave it this mode, or a command did since the archive
+                self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
+            if home:   # see _open_home
                 self.state["home_closed"] = info.st_mode & 0o700
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
@@ -3125,10 +3128,11 @@ class Run(held_sign_in.Holder):
         get hold of the saved workspace before _archived_open opens it: who holds a closed folder can read it as soon as
         it is open."""
         if not self.environment_profile and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0] \
-                and self._closes_saved() and self._checks_owed():
+                and self._checks_owed():
             with suppress(OSError):
                 self._close_run_dir()
-                self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
+                if closed_folder.admits(self.run_dir.parent)[1] or closed_folder.chosen_group(self.run_dir.parent) not in (-1, os.geteuid()):   # else they cannot now either
+                    self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
 
     def _close_run_dir(self):
         """Close the run folder to other users; _close_archived gives it its mode back."""
@@ -3147,14 +3151,14 @@ class Run(held_sign_in.Holder):
         """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed
         run: no command runs in it, but a container of another user can still hold it, and one that a script or the worker
         started is in no text that ajx reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
-        names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
-        folder already."""
+        names a container program or the run folder was closed all along (_hold_run_dir), or nobody else gets to the
+        reports: else another user can hold the folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
         if saved in ("", (self.state.get("paths") or {}).get("workspace")):   # it is still where it was: see _close_home, or an ajx was killed while it moved it
             self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-            if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
+            if other or "run_dir_mode" in self.state or not closed_folder.admits(self.run_dir.parent)[1] or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
                 with suppress(OSError):
                     if not other:
                         self._close_run_dir()
@@ -3169,10 +3173,9 @@ class Run(held_sign_in.Holder):
     def _close_archived(self, owed=False):
         """End _archived_open, also that of an ajx that was killed. A command can have opened the workspace itself
         (chmod -R a+rX .). owed: the run folder stays closed."""
-        saved, first = (self.state.get("archived") or {}).get("workspace") or "", self.state.get("workspace_mode")
-        if first and saved.startswith(str(self.run_dir)):
+        saved = (self.state.get("archived") or {}).get("workspace") or ""
+        if self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)):
             self._close_workspace(saved)
-            self.state["workspace_mode"] = first
         if not owed and (mode := self.state.get("run_dir_mode")):
             with suppress(OSError):
                 os.chmod(self.run_dir, mode)
@@ -4133,9 +4136,96 @@ class Run(held_sign_in.Holder):
                 and not self._checks_refused():  # one that is not asked again, because its cleanup ran, needs nothing
             waits.append("verify")
         if self.spec["teardown"] and (self.state.get("setup_started") or self.status("execute") in TERMINAL) \
-                and (self.state.get("teardown") or {}).get("status") != "ok" and not render.teardown_gone(self.state):
+                and (self.state.get("teardown") or {}).get("status") != "ok" \
+                and (not render.teardown_gone(self.state) or self.state.get("workspace_promised") is True):
             waits.append("teardown")
         return waits
+
+    def _not_kept(self, workspace):
+        """The paths of the workspace that leftout.left_out finds for this attempt."""
+        origins = {f".ajx-mounts/{i}": mount["source"]
+                   for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
+                   if mount.get("access") == "write"}
+        fixture = self.spec["task"]["fixture_dir"]
+        if fixture and (os.path.isdir(fixture) or self.state.get("fixture_in_git") is not False):   # gone, it had no git to ask
+            origins[""] = fixture
+        leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
+        os.scandir(os.path.join(workspace, ".")).close()  # one that is closed: git would only give no answer
+        return leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
+
+    def _waits_at(self):
+        """The workspace when it is still at its first place and an archive can take it."""
+        home, saved = self._live_root("workspace"), (self.state.get("archived") or {}).get("workspace")
+        if not home or not os.path.isdir(home) or os.path.islink(home) or self.copied or saved and saved != home:
+            return ""
+        return home
+
+    def _compare_workspace(self, stages):
+        """Find what the person changed since the last command: see leftout.changed_folder."""
+        if (self.state.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
+            self.state["workspace_promised"] = True   # ajx said that it stays until the teardown ended well: also when a retry finds the container gone
+        if stages and "teardown" not in stages and ("archive" in stages or "release" in stages):   # the person gives that teardown up
+            self.state.pop("workspace_promised", None)
+        if changed := self._changed_since(self.state.get("workspace_seen")):
+            self.state["workspace_changed"] = changed
+        self.state.pop("workspace_seen", None)
+        self._compared = True   # only now: a stop before this leaves the last note as it was
+        if changed:
+            with suppress(OSError):   # _last_save tries again
+                self.save()
+
+    def _changed_since(self, seen):
+        """The names that the person changed since `seen` was noted, with those of earlier commands; True: ajx cannot tell."""
+        home, changed = self._waits_at(), self.state.get("workspace_changed") or []
+        if not home or changed is True:
+            return changed
+        if seen is None:   # nobody worked there before prepare was done, but a [[setup]]
+            return bool(changed or self.status("execute") or self.done("prepare") or self.state.get("setup_started"))
+        had = set(changed)
+        try:
+            return [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
+                                and (key := leftout.in_state(name)) not in had and seen.get(key) != leftout.look(home, name))]
+        except (leftout.GitSilent, OSError):
+            return True
+
+    def _note_workspace(self):
+        """Write down how what is not kept looks when a command ends."""
+        home = self._waits_at()
+        if not self._compared or not home or not self.status("prepare") or self.state.get("workspace_changed") is True:
+            return
+        with suppress(leftout.GitSilent, OSError):
+            self.state["workspace_seen"] = {leftout.in_state(name): leftout.look(home, name) for name in self._not_kept(home)}
+            self.save()
+
+    def _move_changed(self, workspace, names, copies):
+        """Take what the person changed out of the workspace before the rest of `names` goes, which is returned. Not with the
+        copies of a sign-in that the worker made there: they go first."""
+        changed, to = self.state.get("workspace_changed"), leftout.changed_folder(workspace)
+        if not changed:
+            return names
+        for name in copies:
+            if os.path.lexists(os.path.join(workspace, name)):
+                _drop(os.path.join(workspace, name))
+        copies, changed = set(copies), changed if changed is True else set(changed)
+        moved = [name for name in names if name not in copies and (changed is True or leftout.in_state(name) in changed)]
+        for name in moved:
+            at = os.path.join(to, name)
+            if os.path.lexists(at):
+                raise OSError(errno.EEXIST, "is there already", at)
+            os.makedirs(to, 0o700, exist_ok=True)
+            os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
+            try:
+                leftout.move_out(os.path.join(workspace, name), at)
+            except OSError:
+                with suppress(OSError):
+                    os.rmdir(to)   # when nothing is in it
+                raise
+        if moved:
+            why = "ajx cannot tell whether you changed it" if changed is True else "you or a program changed it there since ajx last worked in it"
+            self.log(f"[{self.run_id}] not deleted, as {why}: {leftout.listing(moved)}. It is now in {to} and can hold secrets; "
+                     "keep what you need of it, then delete that folder")
+        gone = copies.union(moved)
+        return [name for name in names if name not in gone]
 
     def _leave_out(self, copies=(), alike=(), unread=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
@@ -4145,24 +4235,14 @@ class Run(held_sign_in.Holder):
         self.state.pop("workspace_waits", None)
         if not self._live_root("workspace") or not os.path.isdir(workspace) or os.path.islink(workspace):
             return False
-        origins = {f".ajx-mounts/{i}": mount["source"]
-                   for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
-                   if mount.get("access") == "write"}
-        fixture = self.spec["task"]["fixture_dir"]
-        if fixture and (os.path.isdir(fixture) or self.state.get("fixture_in_git") is not False):   # gone, it had no git to ask
-            origins[""] = fixture
         problem, then = "take out what your git ignores", ""
         try:
-            leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
-            def look():
-                os.scandir(os.path.join(workspace, ".")).close()  # one that is closed: git would only give no answer
-                return leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
             try:
-                names = look()
+                names = self._not_kept(workspace)
             except OSError as exc:  # perhaps a file the worker itself closed to everybody
                 if not isinstance(exc, PermissionError) or not _unlock_tree(workspace):
                     raise
-                names = look()
+                names = self._not_kept(workspace)
 
             def goes(path):
                 return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
@@ -4171,10 +4251,17 @@ class Run(held_sign_in.Holder):
             if waits:
                 self.state["workspace_waits"] = waits
                 self.save()
+                if render.teardown_gone(self.state):
+                    raise RuntimeError(
+                        f"{' and '.join(waits)} did not finish well, and the container is gone, so it cannot be repeated. The workspace stays at "
+                        f"{workspace}, with the files that are not kept with the reports ({leftout.listing(names)}). Remove yourself what the attempt "
+                        f"made, then run `ajx run <trial> --runs {self.run_id} --stages {leftout.BY_HAND}`. These files are deleted then, but "
+                        f"those that you change or add first go to {leftout.changed_folder(workspace)}")
                 raise RuntimeError(
                     f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run "
-                    f"`ajx run <trial> --runs {self.run_id} --stages {','.join(waits)},render`")
+                    f"`ajx run <trial> --runs {self.run_id} --stages {','.join(waits)},render`. These files are deleted then, but "
+                    f"those that you change or add first go to {leftout.changed_folder(workspace)}")
             if alike or unread:   # also what git ignores: it would be deleted
                 why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"
@@ -4184,7 +4271,7 @@ class Run(held_sign_in.Holder):
                 first = f" run `{self._take_back(workspace)}`," if foreign else ""
                 then = f". To keep the rest,{first} take that out and run `ajx run <trial> --runs {self.run_id} --stages archive,render`"
                 raise OSError(0, why, workspace)
-            for name in names:
+            for name in self._move_changed(workspace, names, copies):
                 _drop(os.path.join(workspace, name))
         except (leftout.GitSilent, OSError) as exc:
             reason = f"{exc.filename}: {exc.strerror}" if isinstance(exc, OSError) else exc
@@ -4195,8 +4282,7 @@ class Run(held_sign_in.Holder):
                      f"It stays at {workspace} and can hold secrets; delete it when you do not need it{then}")
             return True
         if names:
-            shown = [os.fsencode(name).decode("utf-8", "replace") for name in names]   # state.json holds no broken text
-            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *shown})
+            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *map(leftout.in_state, names)})
             self.save()
             self.log(f"[{self.run_id}] not kept with the reports, as it can hold secrets: {leftout.listing(names)}. The worker "
                      "and the checks had all of it; --keep-workspace keeps it, outside the reports")
@@ -4312,11 +4398,11 @@ class Run(held_sign_in.Holder):
                                  f"or has otherwise; kept it as {aside}")
                 try:
                     try:
-                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
+                        copied = _move_tree(src, target, closed=key == "workspace")
                     except OSError:  # perhaps a file the worker itself closed to everybody
                         if not _unlock_tree(src):
                             raise
-                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
+                        copied = _move_tree(src, target, closed=key == "workspace")
                 except OSError as exc:  # shutil.Error is an OSError
                     if key == "workspace":
                         self._open_workspace(src)
@@ -4576,6 +4662,7 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
+                    self._note_workspace()
                     self._close_home()
                     if (names := self._beside_new()) or self.state.get("left_beside") and self._beside_before is not None:
                         self.state["left_beside"] = names
@@ -4633,6 +4720,7 @@ class Run(held_sign_in.Holder):
             del self.state["workspace_left"]
             self.save()
         first_place.use(self, stages)
+        self._compare_workspace(stages)
         self._keeping = keep_workspace = self._keeps(stages, keep_workspace)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
@@ -4810,7 +4898,8 @@ class Run(held_sign_in.Holder):
         held = held_sign_in.note_of(self.run_dir)
         at = (self.state.get("paths") or {}).get("workspace")
         if at and os.path.exists(at) and not first_place.their_folder(self.state) and (not stages or "archive" in stages):
-            way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
+            way = ("To move it into the reports, without what git ignores and without .git, which are then deleted (what you change or add of "
+                   f"them goes to {leftout.changed_folder(at)}): "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
             if not stages and not self._skip("prepare") and not self._setup_cut():
                 way = "The attempt is prepared again, in a new folder"
@@ -5417,7 +5506,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")

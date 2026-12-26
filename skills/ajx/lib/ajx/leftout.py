@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from fnmatch import fnmatchcase
@@ -298,3 +299,71 @@ def left_out(workspace, origins, skip):
 
 def listing(names):
     return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+# What the person changes in a workspace that waits between two commands, and that the reports leave out (a mended .env, a
+# commit), is not deleted at the archive: it goes into changed_folder(). So at the end of each command ajx notes how these
+# files look, and the next one compares before it runs anything: what a cleanup command changes is not taken for the
+# person's. Without a note (an older ajx, a kill) all of it counts as changed.
+
+def changed_folder(workspace):
+    """Where that goes, beside the workspace and closed to others."""
+    return f"{workspace}-changed"
+
+
+def move_out(source, target):
+    """Rename, also from a folder, or a folder, that nobody may write in (a package cache)."""
+    try:
+        os.rename(source, target)
+        return
+    except PermissionError:
+        parent = os.path.dirname(source)
+        above, info = stat.S_IMODE(os.stat(parent).st_mode), os.lstat(source)
+        os.chmod(parent, above | 0o300)
+    try:
+        if not stat.S_ISDIR(info.st_mode):
+            os.rename(source, target)
+            return
+        os.chmod(source, stat.S_IMODE(info.st_mode) | 0o300)
+        at = source
+        try:
+            os.rename(source, target)
+            at = target
+        finally:
+            os.chmod(at, stat.S_IMODE(info.st_mode))
+    finally:
+        os.chmod(parent, above)
+
+
+# Finishes an attempt whose container is gone before its teardown ended well.
+BY_HAND = "teardown,release,render,archive --cleaned-by-hand"
+
+
+def in_state(name):
+    """A file name as state.json holds it, which takes no broken text."""
+    return os.fsencode(name).decode("utf-8", "replace")
+
+
+def look(workspace, name):
+    """Tells one state of a file or folder from another by names, sizes and times. The content is not read: that is slow,
+    and a digest of a short secret gives it away. What only looking at a folder changes (git's index, .DS_Store) does not
+    count."""
+    lines, waiting = [], [name]
+    while waiting:
+        rel = waiting.pop()
+        path, base = os.path.join(workspace, rel), os.path.basename(rel)
+        try:
+            info = os.lstat(path)
+            folder = stat.S_ISDIR(info.st_mode)
+            if base == ".DS_Store" or base == "index" and "/.git/" in f"/{rel}":
+                continue
+            if folder:
+                lines.append(f"{rel}\0d")
+                waiting += [f"{rel}/{child}" for child in os.listdir(path)]
+            elif stat.S_ISLNK(info.st_mode):
+                lines.append(f"{rel}\0l{os.readlink(path)}")
+            else:
+                lines.append(f"{rel}\0f{info.st_size} {info.st_mtime_ns}")
+        except OSError:
+            lines.append(f"{rel}\0?")
+    return hashlib.sha256(b"\0\n".join(sorted(map(os.fsencode, lines)))).hexdigest()

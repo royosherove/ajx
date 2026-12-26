@@ -188,6 +188,7 @@ type runRow struct {
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
+	changed  string // where the archive put what the person changed in the workspace
 	older    bool   // a worker that an older ajx started may still run
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
@@ -316,6 +317,11 @@ func runRefuses(trial util.M, since *spec.InputCheck) (image, any func() string)
 	}
 }
 
+// goesTo is what becomes then of the files that the reports leave out.
+func goesTo(workspace string) string {
+	return ". What git ignores there and .git are deleted then, but what you change or add of them first goes to " + runner.ChangedFolder(workspace)
+}
+
 func readRun(d string) (runRow, []string, error) {
 	row, out := runRow{dir: d}, filepath.Dir(filepath.Dir(d))
 	inputs := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
@@ -390,6 +396,7 @@ func readRun(d string) (runRow, []string, error) {
 			row.bad = true
 		}
 	}
+	named := false     // the line about the files in the workspace stands
 	elsewhere := false // what its records name belongs to the folder it was copied from
 	owed := ""
 	if stopped { // else nothing is owed yet, and docker is not asked
@@ -409,13 +416,16 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !runner.TheirFolder(state) && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
-			elsewhere = elsewhere || copied != ""
+			elsewhere, named = elsewhere || copied != "", true
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
-					filepath.Base(d) + " --stages teardown,release,render,archive" + render.ByHand(state) + "`"
+					filepath.Base(d) + " --stages teardown,release,render,archive" + render.ByHand(state) + "`" + goesTo(src)
 			} else if state["workspace_kept"] == true {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ", as asked with --keep-workspace"
+			} else if util.Truthy(state["workspace_waits"]) && render.TeardownGone(state) {
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ": its teardown did not end well, and its container is gone. Once you removed yourself " +
+					"what it made: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + runner.ByHandStages + "`" + goesTo(src)
 			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
 				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
 				by := ""
@@ -423,7 +433,7 @@ func readRun(d string) (runRow, []string, error) {
 					by = render.ByHand(state)
 				}
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
-					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render" + by + "`"
+					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render" + by + "`" + goesTo(src)
 			}
 		}
 	}
@@ -445,6 +455,23 @@ func readRun(d string) (runRow, []string, error) {
 	} else if left != "" {
 		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
+	}
+	if !named && copied == "" && older == "" {
+		home := util.S(util.Get(state, "paths", "workspace"))
+		var in []string
+		if isDir(home) && state["workspace_changed"] != nil && util.Get(state, "archived", "workspace") == home { // it could not be moved
+			in = append(in, home)
+		}
+		if to := runner.ChangedFolder(home); isDir(to) {
+			in = append(in, to)
+		}
+		if len(in) > 0 {
+			row.changed = filepath.Base(d) + ": what changed, or may have changed, in its workspace after ajx had worked there is in "
+			if in[0] == home {
+				row.changed = filepath.Base(d) + ": its workspace is not in the reports. To try that again: `ajx run <trial> --runs " + filepath.Base(d) + " --stages archive,render`. All that is left of it is in "
+			}
+			row.changed += strings.Join(in, " and ") + "; keep what you need of it, then delete that folder"
+		}
 	}
 	if row.liveness != "running" {
 		row.servers = runner.LeftRunning(row.state, d)
@@ -727,6 +754,9 @@ func status(path string, tail int, skills bool) (int, error) {
 			}
 			outf("  %s: started %s; elapsed %s (runner: %s)\n",
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
+		}
+		if row.changed != "" {
+			outln("  " + name(row.changed))
 		}
 		if row.note != "" {
 			outln("  " + name(onlyCleansUp(row.note, d, trial, refused)))

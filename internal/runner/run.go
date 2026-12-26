@@ -62,6 +62,7 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	compared        bool   // with the note of the last command: see compareWorkspace
 	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
@@ -911,6 +912,9 @@ func (r *Run) stagePrepare() error {
 	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
 	delete(r.State, "home_closed")
+	delete(r.State, "workspace_seen")
+	delete(r.State, "workspace_changed")
+	delete(r.State, "workspace_promised")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -1676,6 +1680,7 @@ func (r *Run) stageVerify() (err error) {
 		changed, cleaned := r.worldChanged() // before it is asked: its own time limit can end the rest
 		var res M
 		var before map[int]util.PortServer
+		var own map[int]int
 		asked := false
 		servers := len(r.checkLeftovers)
 		removed := unknown == "" && util.Truthy(r.execState()["removed_workspace"])
@@ -1690,6 +1695,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
+			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
@@ -1713,7 +1719,8 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
-			notes := []string{r.judge(check, res, before, ctx), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
+			said := r.judge(check, res, before, ctx)
+			notes := []string{said, spec.OwnServerNote(r.Spec, check, r.Cell, res, own, said), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
 			note = strings.Join(slices.DeleteFunc(notes, func(text string) bool { return text == "" }), "; ")
 		}
 		if r.interrupted() {
@@ -3141,8 +3148,8 @@ func (r *Run) stageArchive() error {
 			var err error
 			if copied {
 				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
-			} else if copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()); errors.Is(err, os.ErrPermission) && unlockTree(src) {
-				copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()) // a file the worker itself closed to everybody
+			} else if copied, err = moveTree(src, target, key == "workspace"); errors.Is(err, os.ErrPermission) && unlockTree(src) {
+				copied, err = moveTree(src, target, key == "workspace") // a file the worker itself closed to everybody
 			}
 			if err != nil {
 				if key == "workspace" {
