@@ -379,6 +379,8 @@ func readRun(d string) (runRow, []string, error) {
 				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
 				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
+				} else if by := render.ByHand(row.state); by != "" && row.redo {
+					line, row.redo = line+". When it is gone: `"+runner.CleanupAgain(row.state, d)+"`", false
 				}
 				cleanup = append(cleanup, line)
 			}

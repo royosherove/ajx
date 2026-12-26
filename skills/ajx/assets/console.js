@@ -3352,7 +3352,10 @@
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
       const left = r.still_running || [];
-      const alive = left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` })
+      const hand = left.some((name) => name.includes("cannot tell whether")), retry = (r.recovery || []).find((x) => x.stages.startsWith("teardown"));
+      const alive = hand ? h("div", { class: "small", text: `A command that AJX stopped may have left something at work: ${left.join(", ")}.` },
+        retry ? [" A retry does not confirm it. When it is gone, say so in a terminal: ", h("code", { text: `${retry.command} --cleaned-by-hand` })] : null)
+        : left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` })
         : r.left_behind ? h("div", { class: "small", text: `${r.left_behind[0].toUpperCase()}${r.left_behind.slice(1)}.` }) : null;
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
       if (!bad.length) return alive;
@@ -3377,12 +3380,11 @@
       const n = "teardown_commands" in r && tds === "done" ? r.teardown_commands.length : ((s.plan_model.account || {}).teardown || []).length;
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
-        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : (n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
-          + (r.teardown_unasked ? ". Docker could not be asked whether the container of a stopped command is gone: look with `docker ps`" : ""))
+        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
-                : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.")
+                : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
                   : isCopy(r) ? step("none", "Task cleanup", "belongs to the folder this one was copied from")
                   : crashed ? step("warn", "Task cleanup", `did not run: ${crashed}. Not confirmed; Resume on the Plan tab runs it.`)

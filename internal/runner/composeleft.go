@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -151,48 +150,6 @@ func (r *Run) inDocker(lines []string, of, seen string) string {
 		}
 	}
 	return byID
-}
-
-// runLeft gives the ids of the containers that a cut `docker run` can have left, with a space between; "" for none.
-// seen: what it gave before. Else they are found by what the client was asked: see Fits.
-// sure: it is one, and this attempt's own.
-// shortcut: one that a repair or another docker client left is not found, then only the person knows.
-func (r *Run) runLeft(lines []string, name, seen string) (fits string, sure bool) {
-	var ids, found []string
-	for _, line := range lines {
-		id, _, _ := strings.Cut(line, " ")
-		if ids = append(ids, id); slices.Contains(strings.Fields(seen), id) {
-			found = append(found, id)
-		}
-	}
-	asked, left := util.CutAsked(name), 10*time.Second-r.dockerTook
-	if seen != "" || len(ids) == 0 || len(asked) == 0 || left <= 0 {
-		return strings.Join(found, " "), false
-	}
-	docker, env := r.dockerOf(r.Ctx())
-	began := time.Now()
-	told, _ := askDockerFor(left, docker, env, append([]string{"inspect", "--type", "container", "--format", util.DockerBoxFormat}, ids...)...)
-	r.dockerTook += time.Since(began)
-	var boxes []util.DockerBox
-	for _, line := range told { // one can go meanwhile: then docker tells the others and fails
-		var box util.DockerBox
-		if json.Unmarshal([]byte(line), &box) == nil {
-			boxes = append(boxes, box)
-		}
-	}
-	for _, client := range asked {
-		best := 1
-		for _, box := range boxes {
-			best = max(best, client.Fits(box))
-		}
-		for _, box := range boxes {
-			if client.Fits(box) == best && !slices.Contains(found, box.ID) {
-				found = append(found, box.ID)
-				sure = sure || client.Owns(box, util.S(r.State["run_token"]), util.S(r.paths()["workspace"]))
-			}
-		}
-	}
-	return strings.Join(found, " "), sure && len(found) == 1
 }
 
 func within(path, folder string) bool {

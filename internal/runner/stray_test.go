@@ -93,9 +93,8 @@ func TestAStoppedCommandThatEndsDuringTheTeardownLeavesItInDoubt(t *testing.T) {
 	}
 }
 
-// Nobody can ask about a container that a cut `docker run` may have left. The run that cut it does not confirm the cleanup; one
-// that the person names after they looked does. A plain run after a cut [[setup]] repeats the cleanup too: that proves nothing.
-func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
+// Nobody can ask about a container that a cut `docker run` may have left. No cleanup confirms it, whoever repeats it: only the person does.
+func TestACutDockerRunIsToldUntilThePersonConfirms(t *testing.T) {
 	sp := loadSpec(t, writeTrial(t, t.TempDir(), "[[teardown]]\nrun = \"true\"\n", ""))
 	r := newRun(t, sp, nil)
 	r.Ctx().Stray(util.Stray{Name: "a container of `docker run`"})
@@ -125,19 +124,12 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 	if left := killed.strays(); len(left) != 1 {
 		t.Errorf("after a kill in the cleanup: %v", left)
 	}
-	again := newRun(t, sp, nil)
-	if _, err := again.Go(context.Background(), []string{"teardown"}, true); err != nil {
-		t.Fatal(err)
-	}
-	if td := util.MapOr(again.State["teardown"]); td["status"] != "ok" || again.State["still_running"] != nil {
-		t.Errorf("after the person looked: %v", td)
-	}
 	for _, c := range []struct{ name, begins, starts string }{
-		{"setup", "[[setup]]\nrun = \"exit 3\"\n", ""},
-		{"preflight", "[[preflight]]\nrun = \": $AJX_RUN_TOKEN; exit 3\"\n", "; once that is confirmed, `ajx run <trial> --runs f-r1` starts it."},
+		{"setup", "[[setup]]\nrun = \"exit 3\"\n", "For a fresh attempt"},
+		{"preflight", "[[preflight]]\nrun = \": $AJX_RUN_TOKEN; exit 3\"\n", "Then `ajx run <trial> --runs f-r1` starts it"},
 	} {
 		sp := loadSpec(t, writeTrial(t, t.TempDir(), c.begins+"[[teardown]]\nrun = \"true\"\n", ""))
-		go1 := func(byHand bool, stages ...string) M {
+		next := func(byHand bool, stages ...string) *Run {
 			r := newRun(t, sp, nil)
 			if r.cleanedByHand = byHand; r.Status("prepare") == "" {
 				r.Ctx().Stray(util.Stray{Name: "a container of `docker run`"})
@@ -145,27 +137,27 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 			if _, err := r.Go(context.Background(), stages, true); err != nil {
 				t.Fatal(err)
 			}
-			return util.MapOr(r.State["teardown"])
+			return r
 		}
-		for n := range 3 { // the one that cut it, and two plain ones
-			if td := go1(false); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 {
-				t.Errorf("%s, plain run %d: %v", c.name, n+1, td)
+		for n, stages := range [][]string{nil, nil, {"render"}, {"teardown", "render"}, {"teardown", "render"}} { // the one that cut it, then others
+			if td := util.MapOr(next(false, stages...).State["teardown"]); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 {
+				t.Errorf("%s, call %d: %v", c.name, n+1, td)
 			}
 		}
-		left := WhyNotStarted(sp, util.Maps(sp["cells"])[0], 1)
-		if left == nil || !strings.Contains(left.Way, "`ajx run <trial> --runs f-r1 --stages teardown,render` ") || !strings.Contains(left.Way, c.starts) {
+		way := "`ajx run <trial> --runs f-r1 --stages teardown,render --cleaned-by-hand`"
+		if left := WhyNotStarted(sp, util.Maps(sp["cells"])[0], 1); left == nil || !strings.Contains(left.Way, way) || !strings.Contains(left.Way, c.starts) {
 			t.Errorf("%s, the way on: %v", c.name, left)
 		}
-		if td := go1(false, "render"); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 { // it repeats the cleanup too
-			t.Errorf("%s, a call that does not name the teardown: %v", c.name, td)
+		if said := CleanupAgain(newRun(t, sp, nil).State, "f-r1"); "`"+said+"`" != way {
+			t.Errorf("%s: %s", c.name, said)
 		}
-		cut := newRun(t, sp, nil) // the named one is cut while its commands run: they proved nothing
-		cut.cleanupNamed = true
-		if beside, open := cut.lookBeside(); len(beside) != 0 || len(open) != 1 || len(util.List(cut.State["still_running"])) != 1 {
-			t.Errorf("%s, before the commands: %v %v %v", c.name, beside, open, cut.State["still_running"])
+		cut := newRun(t, sp, nil) // the cleanup itself was cut: the person who names it confirms it at once
+		util.Map(cut.State["teardown"])["status"] = "unfinished"
+		if err := cut.save(); err != nil {
+			t.Fatal(err)
 		}
-		if td := go1(c.name == "setup", "teardown", "render"); td["status"] != "ok" {
-			t.Errorf("%s, by its name: %v", c.name, td)
+		if r := next(true, "teardown", "render"); util.Get(r.State, "teardown", "status") != "ok" || r.State["still_running"] != nil {
+			t.Errorf("%s, by hand: %v", c.name, r.State["teardown"])
 		}
 	}
 }
@@ -236,14 +228,10 @@ func TestACutComposeIsGoneOnlyWhenDockerShowedItBefore(t *testing.T) {
 	}
 	mine := "echo '1f2e t-1 " + filepath.Base(util.S(r.paths()["workspace"])) + " /x'"
 	for _, c := range []struct{ name, before, after, told string }{
-		{"run, still there", "echo '1f2e web  '", "echo '1f2e web  '", "1"}, {"run, gone", "echo '1f2e web  '", "true", ""}, {"run, then silent", "echo '1f2e web  '", "exit 1", "1"},
 		{"silent", "exit 1", "exit 1", "1"}, {"shown, then gone", mine, "true", ""}, {"shown, then silent", mine, mine + "; exit 1", "1"},
 		{"never shown", "true", "true", ""}, {"another stack", "echo '1f2e t-1 other /x'", "true", ""}, {"still there", mine, mine, "1"},
 	} {
 		r.State["still_running"], r.told, r.cut = []any{M{"pid": int64(0), "id": "", "of": "compose:", "name": "it"}}, nil, nil
-		if r.cleanupNamed = strings.HasPrefix(c.name, "run"); r.cleanupNamed { // the retry line does not settle what docker still shows
-			r.State["still_running"] = []any{M{"pid": int64(0), "id": "", "of": "", "name": "it", "seen": "1f2e"}}
-		}
 		delete(r.State, "teardown")
 		for n, script := range []string{c.before, c.after} {
 			docker(script)

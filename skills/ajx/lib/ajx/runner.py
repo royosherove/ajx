@@ -1737,8 +1737,6 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
-    _cleanup_named = False   # the person named the teardown, and stages that only clean up
-    _forgets = ()            # what _strays forgot because of that: see _look_beside
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -2610,7 +2608,7 @@ class Run(held_sign_in.Holder):
 
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
-        if not stray["pid"] and any(cut_docker.same(known["name"], stray["name"]) for known in self.state.get("still_running") or ()):
+        if not stray["pid"] and any(known["name"] == stray["name"] for known in self.state.get("still_running") or ()):
             return
         self.state.setdefault("still_running", []).append(stray)
         if not stray["pid"]:   # cut_docker.named
@@ -2626,53 +2624,38 @@ class Run(held_sign_in.Holder):
                  "End it yourself")
 
     def _strays(self):
-        """The names of those of them that run now; the others are forgotten. The container of a `docker run` is forgotten
-        when docker showed it once and does not any more. When docker never showed it, nobody can ask: it is forgotten when the
-        record of an earlier cleanup named it and the person repeats that by its name, because they were told there to look
-        first. A cleanup that a plain run repeats forgets none of these. A command inside a container stays also then: a cleanup
-        that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
+        """The names of those of them that run now; the others are forgotten. Nobody can ask about the container of a `docker
+        run`, nor about a command inside a container, and a cleanup that ended well says nothing about them: only the person does
+        (--cleaned-by-hand), or docker where it can tell. Of docker compose it can: what it never showed is forgotten when an
+        earlier cleanup named it."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
-        kept, lines, self._forgets = [], "", []   # lines: not asked yet
+        kept, lines = [], ""   # not asked yet
         for stray in self.state.get("still_running") or ():   # it stays there while docker is asked: a stop can come
             runs = stray["pid"] and stray_runs(stray)
             if not stray["pid"]:
                 of = stray.get("of") or ""
-                still_open = of.startswith("exec") or not of and not self._cleanup_named
-                seen = stray.get("seen") or ""
-                if of not in ("", "exec ") or not of and (seen or stray["name"] in cut_docker.asked):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
+                still_open = not of or of.startswith("exec")
+                if of not in ("", "exec "):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
                     lines = compose_left.containers(self) if lines == "" else lines
-                    there = compose_left.in_docker(self, lines, of, seen) if of else ""
-                    if not of:
-                        there, sure = compose_left.run_left(self, lines, stray["name"], seen)
+                    seen = stray.get("seen") or ""
+                    there = compose_left.in_docker(self, lines, of, seen)
                     if lines is not None and seen and not there:
                         self._gone = [*self._gone, stray["name"]]
                         continue
-                    if not of and not seen and (there or lines is None):   # it has another text from now on
-                        self._gone, before = [*self._gone, stray["name"]], stray["name"]
-                        stray["name"] = cut_docker.shown(before, there.split(), sure)
-                        self._told += [stray["name"]] * (before in self._told)
                     if there:
                         stray["seen"] = there
-                    still_open = still_open or bool(there) or lines is None and bool(of or seen)
-                runs = stray["name"] not in self._told or not self.cleaned_by_hand and still_open
+                    still_open = still_open or bool(there) or lines is None
+                runs = stray["name"] not in self._told or still_open
+                if self.cleaned_by_hand:   # what this very call cut, the person does not know yet
+                    runs = stray["name"] in self._cut
             if runs:
                 kept.append(stray)
-            elif not stray["pid"]:
-                self._forgets.append(stray)
         self.state["still_running"] = kept
         if not kept:
             del self.state["still_running"]
         return [stray["name"] for stray in kept]
-
-    def _look_beside(self):
-        """_strays before the cleanup ran: what is forgotten stays on record until it has, for a stop can cut it. Returns the
-        names of what runs, and those with what is forgotten."""
-        names = self._strays()
-        if self._forgets:
-            self.state["still_running"] = [*(self.state.get("still_running") or ()), *self._forgets]
-        return names, [*names, *(stray["name"] for stray in self._forgets)]
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -3617,14 +3600,14 @@ class Run(held_sign_in.Holder):
             return
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
-        beside, still_open = self._look_beside()  # the stopped commands that run beside this cleanup
+        beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
             self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
-                                      **({"still_running": still_open} if still_open else {})}
+                                      **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                     write_record(self.run_dir / "teardown.json", results)
@@ -3647,8 +3630,8 @@ class Run(held_sign_in.Holder):
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
-                if len(self.state.get("still_running") or ()) > len(still_open):   # told just now by a repair: docker is asked before the commands too
-                    self._look_beside()
+                if len(self.state.get("still_running") or ()) > len(beside):   # told just now by a repair: docker is asked before the commands too
+                    self._strays()
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
@@ -3671,7 +3654,7 @@ class Run(held_sign_in.Holder):
             elif self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun {rerun} "
                          f"it; resources the task created may still exist; finish it with "
-                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
+                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`")
             raise
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
@@ -3687,9 +3670,6 @@ class Run(held_sign_in.Holder):
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
             more = self._strays()
-            for stray in (one for one in self._forgets if not one.get("of")):   # docker compose: it was asked
-                summary["unasked"] = True
-                self.log(f"[{self.run_id}] ajx could not ask docker whether this is gone. It counts as gone because you repeat the cleanup by its name: {stray['name']}")
             beside[:] = [name for name in beside if name not in self._gone]
             more = [name for name in more if name not in beside]
             beside.extend(more)
@@ -3732,7 +3712,7 @@ class Run(held_sign_in.Holder):
                      + render.teardown_owed(self.state))
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`"
                      + render.teardown_owed(self.state))
         if cut:
             raise cut
@@ -4594,7 +4574,6 @@ class Run(held_sign_in.Holder):
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
             raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
-        self._cleanup_named = cleanup_only(stages) and "teardown" in stages
         # A release-only request explicitly disposes of the environment. A teardown retry
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)

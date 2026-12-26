@@ -586,7 +586,7 @@ harness = "fake"
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertNotIn("still_running", again.state)
 
-    def test_a_cut_docker_run_is_told_until_the_cleanup_is_repeated(self):
+    def test_a_cut_docker_run_is_told_until_the_person_confirms(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = self._setup_trial(Path(tmp), "exit 3", "true")
             run = runner.Run(spec, spec["cells"][0], 1, [].append)
@@ -599,13 +599,7 @@ harness = "fake"
             killed = runner.Run(spec, spec["cells"][0], 1, [].append)   # in its cleanup: nobody was told
             killed.state["teardown"]["status"] = "unfinished"
             self.assertEqual(killed._strays(), ["a container of `docker run`"])
-            again = runner.Run(spec, spec["cells"][0], 1, [].append)   # the person looked
-            again.go(["teardown"])
-            self.assertEqual(again.state["teardown"]["status"], "ok")
-            self.assertNotIn("still_running", again.state)
-
-    def test_a_plain_run_does_not_confirm_the_cleanup_after_a_cut_docker_run(self):
-        for name, starts in (("setup", ""), ("preflight", "; once that is confirmed, `ajx run <trial> --runs f-r1` starts it.")):
+        for name, starts in (("setup", "For a fresh attempt"), ("preflight", "Then `ajx run <trial> --runs f-r1` starts it")):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 begins = "exit 3" if name == "setup" else ": $AJX_RUN_TOKEN; exit 3"
                 self._trial(Path(tmp), setup=f'[[{name}]]\nrun = "{begins}"\n[[teardown]]\nrun = "true"\n')
@@ -617,21 +611,29 @@ harness = "fake"
                     if not run.status("prepare"):
                         run.ctx()["stray"]({"pid": 0, "id": "", "name": "a container of `docker run`"})
                     run.go(stages)
-                    return run.state["teardown"]
-                for _ in range(3):   # the one that cut it, and two plain ones: they repeat the cleanup, and that proves nothing
-                    teardown = go()
-                    self.assertEqual((teardown["status"], teardown.get("still_running")), ("failed", ["a container of `docker run`"]))
+                    return run.state
+                for stages in (None, None, ["render"], ["teardown", "render"], ["teardown", "render"]):   # the one that cut it, then others
+                    teardown = go(stages)["teardown"]
+                    self.assertEqual((teardown["status"], teardown.get("still_running")), ("failed", ["a container of `docker run`"]), stages)
                 way = leftover.why_not_started(spec, spec["cells"][0], 1)
-                self.assertIn("`ajx run <trial> --runs f-r1 --stages teardown,render` ", way)
+                self.assertIn("`ajx run <trial> --runs f-r1 --stages teardown,render --cleaned-by-hand`", way)
                 self.assertIn(starts, way)
-                self.assertEqual(go(["render"])["status"], "failed")   # it repeats the cleanup too, and the person did not name that
-                cut = runner.Run(spec, spec["cells"][0], 1, [].append)   # the named one is cut while its commands run: they proved nothing
-                cut._cleanup_named = True
-                self.assertEqual(cut._look_beside(), ([], ["a container of `docker run`"]))
-                self.assertEqual(len(cut.state["still_running"]), 1)
                 elsewhere = leftover.why_not_started({**spec, "_own_output_dir": "/x"}, spec["cells"][0], 1)
                 self.assertEqual(elsewhere.count(" --runs "), elsewhere.count(" --output "))
-                self.assertEqual(go(["teardown", "render"], by_hand=name == "setup")["status"], "ok")   # the person looked
+                cut = runner.Run(spec, spec["cells"][0], 1, [].append)   # the cleanup itself was cut: the person who names it confirms it at once
+                cut.state["teardown"]["status"] = "unfinished"
+                cut.save()
+                state = go(["teardown", "render"], by_hand=True)
+                self.assertEqual((state["teardown"]["status"], state.get("still_running")), ("ok", None))
+
+    def test_a_stop_while_docker_is_asked_forgets_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = self._setup_trial(Path(tmp), "true", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+            with mock.patch.object(runner.compose_left, "containers", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                run._strays()
+            self.assertEqual(len(run.state["still_running"]), 1)
 
     def test_a_cut_compose_is_gone_only_when_docker_showed_it_before(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -642,26 +644,13 @@ harness = "fake"
             mine = f"echo '1f2e t-1 {Path(run.state['paths']['workspace']).name} /x'"
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 for name, before, after, told in (("silent", "exit 1", "exit 1", 1), ("shown, then gone", mine, "true", 0), ("shown, then silent", mine, mine + "; exit 1", 1),
-                                                  ("run, still there", "echo '1f2e web  '", "echo '1f2e web  '", 1), ("run, gone", "echo '1f2e web  '", "true", 0),
-                                                  ("run, then silent", "echo '1f2e web  '", "exit 1", 1), ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
+                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
                     run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
-                    run._cleanup_named = name.startswith("run")   # the retry line does not settle what docker still shows
-                    if run._cleanup_named:
-                        run.state["still_running"] = [{"pid": 0, "id": "", "of": "", "name": "it", "seen": "1f2e"}]
                     for script, tells, known in ((before, 1, []), (after, told, ["it"])):   # known: the cleanup before told it
                         (tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
                         (tmp / "docker").chmod(0o755)
                         run.docker_silent, run.docker_took, run._told = False, 0, known
                         self.assertEqual(len(run._strays()), tells, name)
-
-    def test_a_stop_while_docker_is_asked_forgets_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            spec = self._setup_trial(Path(tmp), "true", "true")
-            run = runner.Run(spec, spec["cells"][0], 1, [].append)
-            run.state["still_running"] = [{"pid": 0, "id": "", "of": "", "name": "it", "seen": "1f2e"}]
-            with mock.patch.object(runner.compose_left, "containers", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                run._strays()
-            self.assertEqual(len(run.state["still_running"]), 1)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "ps gives no exact words, so no container is named")
     def test_a_worker_behind_docker_exec_is_told_until_its_container_was_ended(self):

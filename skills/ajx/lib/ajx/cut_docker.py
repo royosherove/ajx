@@ -5,14 +5,10 @@ which container it was: other people's start in the same seconds. So whatever th
 still run and where to look, and ends none.
 shortcut: a client that ended before the stop is not seen, nor a program that speaks to docker without a client.
 (Go: internal/util/cut_docker.go.)"""
-import json
 import os
 import re
 import subprocess
 import sys
-import threading
-import time
-from datetime import datetime
 
 from . import worker_owner
 
@@ -27,102 +23,11 @@ _ELSEWHERE = re.compile(r"(?:^|\0)(?:-[^-\0]*[Hcp]|--(?:host|context|config|proj
 _LEAVES_NOTHING = re.compile(r"-.*|build|buildx|builder|pull|push|images?|search|login|logout|version|info|ps|ls|inspect|history|config|cp|diff|save|load|"
                              r"export|import|commit|tag|manifest|context|volumes?|network|system|plugin|scout|help|compose|container", re.S)
 _ONLY_LOOKS = re.compile("logs|events|stats|top|port|wait|attach")   # at a container that runs without it
+_SAID = re.compile("run|create|start|attach|logs|wait|stop|up")
 _CONTAINER = re.compile(r"(?a)(?:-[dit]*[euw]\0[^\0]*\0|-[dit]*[euw][^\0]+\0|-[dit]+\0|--(?:env|env-file|user|workdir|detach-keys)\0[^\0]*\0|--[a-z-]+=[^\0]*\0|"
                         r"--(?:detach|interactive|tty|privileged)\0)*([A-Za-z0-9][\w.-]*)\0")
 
 _EXACT = sys.platform.startswith("linux")   # else ps gives one line, and a value with a space in it moves every word behind it
-
-
-asked = {}   # name: what the clients of such a stray were asked (verb, words, when they began or 0). In this process only: the words can hold a password
-
-
-_CANNOT_TELL = " (ajx cannot tell which one"
-
-
-def shown(name, ids, sure):
-    """The text of a stray once docker was asked. ids: what fits it; none: docker did not answer. sure: it is this attempt's
-    own. Else it can be the person's or another attempt's, so no command that ends one is printed."""
-    what, short = name.split(_CANNOT_TELL)[0], [one[:12] for one in ids]
-    if not ids:
-        return f"{what} (docker could not be asked, so ajx cannot tell whether it still runs: look with `docker ps`)"
-    if sure:
-        return f"{what} (docker shows it as `{short[0]}`: `docker rm -f {short[0]}` ends it)"
-    return (f"{what} (docker shows what fits the command: `{'`, `'.join(short)}`. ajx cannot tell whether that is this one or another one of yours: look with `docker ps` "
-            "before you end any. When none of them is this one, repeat the cleanup with --cleaned-by-hand)")
-
-
-def same(row, name):
-    """The row of a run that has this text is about that stray, also since docker was asked."""
-    what, found, _ = name.partition(_CANNOT_TELL)
-    return row == name or bool(found) and row.startswith(what + " (docker ")
-
-
-BOX = ('{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"image":{{json .Config.Image}},"cmd":{{json .Config.Cmd}},'
-       '"env":{{json .Config.Env}},"labels":{{json .Config.Labels}},"binds":{{json .HostConfig.Binds}}}')   # `docker inspect` gives each container so
-
-
-def box_of(line):
-    """One line of BOX, or None when docker says something else."""
-    try:
-        raw = json.loads(line)
-        env, binds, labels = raw["env"] or [], raw["binds"] or [], raw["labels"] or {}
-        name = raw["name"].removeprefix("/")
-        return {"id": raw["id"] + "", "name": name, "image": raw["image"] + "", "cmd": [*map(str, raw["cmd"] or [])],
-                "created": datetime.fromisoformat(raw["created"].replace("Z", "+00:00")).timestamp(),
-                "holds": [" ".join(str(one).split()) for one in (*env, *binds, name, *(f"{k}={v}" for k, v in labels.items()))]}   # what it shows of the options of its command
-    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-        return None
-
-
-def _options(words, box):
-    """What stood before the image, None when this image did not run with these words; quotes and line ends can be lost."""
-    ran = " ".join(" ".join(box["cmd"]).split())
-    return next((words[:i] for i, word in enumerate(words) if word == box["image"] and " ".join(words[i + 1:]) in ("", ran)), None)
-
-
-_GIVES_HOLD = re.compile(r"--(name|label|env|volume)(?:=(.*))?|-[dit]*([lev])=?(.*)")
-
-
-def fits(client, box):
-    """How well this container fits what the client was asked, 0: not at all. The client alone knows its number. The one that it
-    left has the name, labels and variables that the command gave, and no other one has more of the rest."""
-    verb, words, since = client
-    if verb not in ("run", "create"):   # `logs`, `wait` and the like only look: one that was there before the whole command is not its own
-        return int((verb == "start" or 0 < since <= box["created"]) and any(word == box["name"] or len(word) > 2 and box["id"].startswith(word) for word in words))
-    options, how = _options(words, box), 1
-    if options is None or box["created"] < since - 10:   # the clocks are read apart
-        return 0
-    for i, (word, after) in enumerate(zip(options, [*options[1:], ""])):
-        if not (found := _GIVES_HOLD.fullmatch(word)):
-            continue
-        value, kind = found[2] or found[4] or after, found[1] or found[3]
-        key, sets, _ = value.partition("=")
-        again = any(key + "=" in later for later in options[i + 2:])   # the last one counts
-        if any(hold in (value, value + "=") or hold.startswith(value + " ") for hold in box["holds"]):
-            how += 1
-        elif kind == "name" or not again and (kind[0] == "l" or kind[0] == "e" and sets):   # `-e K` takes what is set, a volume can have another form
-            return 0
-    return how
-
-
-def owns(client, box, *marks):
-    """No other container can be this one. It holds a mark of the attempt (its run token, its workspace), or it was made since
-    the client began, with the name that the client gave."""
-    verb, words, since = client
-    if any(mark and mark in text for text in [*box["holds"], *box["cmd"]] for mark in marks):
-        return True
-    named = any(word == "--name" or word.startswith("--name=") for word in _options(words, box) or ())   # fits: it is this one
-    return bool(verb in ("run", "create") and named and since and box["created"] >= since)
-
-
-_last, _lock = [0], threading.Lock()
-
-
-def _cut_at():
-    """Now, but never the same twice: two attempts that are cut at once must not have one text."""
-    with _lock:
-        _last[0] = at = max(int(time.time() * 1000), _last[0] + 1)
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at // 1000)) + f".{at % 1000:03d}Z"
 
 
 def _words(pids):
@@ -132,7 +37,7 @@ def _words(pids):
                 with open(f"/proc/{pid}/cmdline", "rb") as fh:
                     yield os.fsdecode(fh.read())
             except OSError:
-                yield ""   # it ended meanwhile
+                pass   # it ended meanwhile
     elif pids:
         try:
             out = subprocess.run(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(map(str, pids))], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -147,8 +52,8 @@ def named(pids, ended=False):
     for. It repeats nothing of their words but the container of an exec: an address can hold a password. `ended`: the command
     itself had ended, and this is what it left in the background. `of`: "compose:", "exec CONTAINER", "exec compose:": what docker
     can be asked about (compose_left.containers). Else "exec " or ""."""
-    cut, at, pids = [], _cut_at(), list(pids)
-    for n, words in enumerate(_words(pids)):
+    cut, at = [], worker_owner._stamp()
+    for words in _words(list(pids)):
         found = _CLIENT.match(words)
         if not found or _LEAVES_NOTHING.fullmatch(found[5]) or ended and _ONLY_LOOKS.fullmatch(found[5]):
             continue
@@ -159,11 +64,11 @@ def named(pids, ended=False):
         client = f"{tool} compose" if compose else tool
         if compose and here:
             of = "compose:"   # no container has such a name
-        text = f"a container of a `{client}` command{away} that was cut at {at}{_CANNOT_TELL}: look with `{tool} ps` at the docker that the command used)"
-        if here and not compose and found[5] != "exec":
-            its = pids[n:n + 1] if found[5] in ("run", "create") and sys.platform.startswith("linux") else pids   # else ps gives them in its own order: the oldest one counts
-            began = [when for pid in its if (when := worker_owner.process_start(pid)[1])]
-            asked.setdefault(text, []).append((found[5], found[6].replace("\0", " ").split(), min(began, default=0)))
+        text = f"a container of a `{client}` command{away} that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` at the docker that the command used)"
+        if not of:   # docker is never asked about it: another container can have the same image, words and name
+            asked = f"{client} {found[5]}" if _SAID.fullmatch(found[5]) else client   # else it can be a value of the person's
+            text = (f"a container of a `{asked}` command{away} that was cut at {at} (ajx cannot tell whether it still runs: look with `{tool} ps` at the docker "
+                    "that the command used, end it, then repeat the cleanup with --cleaned-by-hand)")
         if found[5] == "exec":
             where = f"a container (`{tool} ps` shows which there are)"
             if not compose and _EXACT and (name := _CONTAINER.match(found[6])):

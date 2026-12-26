@@ -427,7 +427,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
-	r.cleanupNamed = CleanupOnly(stages) && util.Contains(stages, "teardown")
 	if !r.copied && exists(r.processRecordPath()) {
 		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
 	}

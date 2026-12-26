@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,10 +110,24 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
+// ByHand is " --cleaned-by-hand" when a repeated cleanup cannot confirm this attempt: a docker client was
+// cut, and ajx cannot tell whether its container still runs (runner.strays). Else "".
+func ByHand(state M) string {
+	for _, s := range util.Maps(state["still_running"]) {
+		if util.Int(s["pid"], 0) == 0 && util.S(s["of"]) == "" {
+			return " --cleaned-by-hand"
+		}
+	}
+	return ""
+}
+
 func teardownWords(status string, teardown M) string {
 	var more []string
 	if left := util.Strings(teardown["still_running"]); len(left) > 0 {
-		more = append(more, "a command that ajx stopped may still run and can still make things: "+strings.Join(left, ", ")+"; end it, then run the teardown again")
+		more = append(more, "a command that ajx stopped may still run and can still make things: "+strings.Join(left, ", "))
+		if slices.ContainsFunc(left, func(name string) bool { return !strings.Contains(name, "cannot tell whether") }) { // else it says so itself
+			more[0] += "; end it, then run the teardown again"
+		}
 	}
 	if left := util.S(teardown["left_behind"]); left != "" {
 		more = append(more, left)
@@ -572,7 +587,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if note := filepath.Join(runDir, "SIGN-IN-MOVED.txt"); isFile(note) { // runner.HeldNote
 		redo = "first do what " + note + " says, then "
 	}
-	redo += spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup))
+	redo += spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup+ByHand(state)))
 	counted := verify
 	if envcheck.WasCut(state) {
 		counted = nil // see authErrorChecks

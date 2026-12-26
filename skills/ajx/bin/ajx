@@ -1570,11 +1570,13 @@ def cmd_status(args):
             if s == "teardown" and st["stages"].get(s, {}).get("status") in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 if not older_worker:
-                    cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}"
-                                   + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else ""))
+                    line = f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}" + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else "")
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    if again and (by := render.by_hand(st)):
+                        line, again = f"{line}. When it is gone: `ajx run <trial> --runs {d.name} --stages {first_place.cleanup_stages(st)}{by}`", False
+                    cleanup.append(line)
                     redo = redo or again
                     if again and (step := leftover.before_cleanup(trial, d.name)):   # the command below is refused before this
                         first.append(step)

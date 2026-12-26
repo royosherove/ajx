@@ -213,7 +213,7 @@ func CleanupAgain(state M, runDir string) string {
 	if !problem || ended != "done" && ended != "interrupted" || render.TeardownGone(state) || util.WorkerMayRun(state) || HeldNote(runDir) != "" {
 		return ""
 	}
-	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state)
+	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + render.ByHand(state)
 }
 
 // noteWorkerLeft records what the worker left running for the checks, so that a

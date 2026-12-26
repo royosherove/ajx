@@ -25,7 +25,7 @@ def cleanup_owed(run_dir, state):
     if not finished or not state.get("teardown"):   # a container (Run._note_stray), else the ended cleanup names it
         owed += [f"{stray['name']} may still run" for stray in state.get("still_running") or () if not stray["pid"]]
     if not util.worker_settled(state):   # a stop that no run made told only the launch record
-        owed += [f"{one['name']} may still run" for one in cut_docker.on_record(Path(run_dir) / "execute.process.json") if not any(cut_docker.same(said.removesuffix(" may still run"), one["name"]) for said in owed)]
+        owed += [text for one in cut_docker.on_record(Path(run_dir) / "execute.process.json") if (text := f"{one['name']} may still run") not in owed]
     if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
     if box := left_worker.container_left(run_dir):
@@ -121,18 +121,19 @@ def why_not_started(spec, cell, rep, changed=False):
     idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
-    finish, starts = f"`ajx run <trial> --runs {run.run_id}`", "the same command"
-    if any(not stray["pid"] and not stray.get("of") for stray in run.state.get("still_running") or ()):   # see Run._strays: a plain run does not confirm it
-        finish, starts = f"`ajx run <trial> --runs {run.run_id} --stages {first_place.cleanup_stages(run)}`", finish
+    if render.by_hand(run.state) and not changed and not render.teardown_gone(run.state):
+        way = f"Its cleanup is yours to confirm: {first_place.by_hand_way(run)}. " + (f"Then `ajx run <trial> --runs {run.run_id}` starts it" if why == runner.PREFLIGHT_OPEN else way)
+        never = "does not start yet" if why == runner.PREFLIGHT_OPEN else "never starts"
+        return f"{run.run_id}: its worker {never}: {why}. {specmod.name_output(spec, way)}"
     if why == runner.PREFLIGHT_OPEN and not changed and not first_place.in_project(run):
-        way = f"{finish} finishes its cleanup, or names the step that comes first; once that is confirmed, {starts} starts it. If it cannot end well, remove yourself what was made under the token {run.state.get('run_token') or ''}, then type {first_place.by_hand_way(run)}"
+        way = f"`ajx run <trial> --runs {run.run_id}` finishes its cleanup, or names the step that comes first; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made under the token {run.state.get('run_token') or ''}, then type {first_place.by_hand_way(run)}"
         return f"{run.run_id}: its worker does not start yet: {why}. {specmod.name_output(spec, way)}"
     if not changed and not idle and not run.cleaned_up():
         if first_place.in_project(run) and first_place.cleans_with_command(run):
             way = (f"Its cleanup is yours, for its folder lies inside {first_place.in_project(run)}: remove what the task made, then type "
                    f"{first_place.by_hand_way(run)}. {way}")
         else:
-            way = f"{finish} only finishes its cleanup. {way}"
+            way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"
     return f"{run.run_id}: its worker never starts: {why}. {specmod.name_output(spec, way)}"
 
 

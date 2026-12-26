@@ -713,7 +713,6 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
 		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")),
-		"teardown_unasked": util.Truthy(util.Get(st, "teardown", "unasked")),
 	}
 }
 

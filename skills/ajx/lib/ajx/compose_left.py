@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 
-from . import compose_name, cut_docker, first_place, util
+from . import compose_name, first_place, util
 from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
@@ -150,28 +150,6 @@ def in_docker(run, lines, of, seen):
         elif not seen and part[0].startswith(name):   # as docker: a name goes before the start of an id
             by_id = part[0]
     return by_id
-
-
-def run_left(run, lines, name, seen):
-    """The ids of the containers that a cut `docker run` can have left, with a space between; "" for none. `seen`: what it gave
-    before. Else they are found by what the client was asked: see cut_docker.fits. And whether it is one, and this attempt's own.
-    shortcut: one that a repair or another docker client left is not found, then only the person knows."""
-    ids = [line.split(" ", 1)[0] for line in lines or ()]
-    clients, most = cut_docker.asked.get(name), 10 - run.docker_took
-    if seen or not ids or not clients or most <= 0:
-        return " ".join(one for one in ids if one in seen.split()), False
-    ctx = run.ctx()
-    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
-    began, found, sure = time.monotonic(), [], False
-    told, _ = ask(docker_in(env), env, "inspect", "--type", "container", "--format", cut_docker.BOX, *ids, most=most)
-    run.docker_took += time.monotonic() - began
-    boxes = [box for line in told if (box := cut_docker.box_of(line))]   # one can go meanwhile: then docker tells the others and fails
-    for client in clients:
-        how = [cut_docker.fits(client, box) for box in boxes]
-        best = [box for box, one in zip(boxes, how) if one and one == max(how) and box["id"] not in found]
-        found += [box["id"] for box in best]
-        sure = len(found) == 1 and (sure or any(cut_docker.owns(client, box, run.state.get("run_token"), run.state["paths"]["workspace"]) for box in best))
-    return " ".join(found), sure
 
 
 def left(run, ctx):
