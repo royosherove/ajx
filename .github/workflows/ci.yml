@@ -19,7 +19,7 @@ jobs:
     name: Python ${{ matrix.python }} / ${{ matrix.os }}
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +35,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Offline regression tests
         env:
-          AJX_TEST_LIMIT_SECONDS: '1800'  # under the job's 40 minutes: a hang prints its stack
+          # Room for one and a half times the longest run (2026-12-26: cut at 30 minutes on a slow
+          # machine, about 34 by estimate), and under the job's 75 minutes: a hang prints its stack.
+          AJX_TEST_LIMIT_SECONDS: '3600'
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: CLI smoke test
         run: |
@@ -46,7 +48,7 @@ jobs:
     name: Go CLI / ubuntu-latest
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -79,11 +81,12 @@ jobs:
           ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/linked"
           TMPDIR="$RUNNER_TEMP/linked/tmp" go test -count=1 ./...
       - name: Parity with the Python CLI
-        # Four parts side by side, each with go test's limit of 25 minutes, which
-        # stays under the job's 45: a hang prints its stack.
+        # Four parts side by side, each with go test's limit of 40 minutes: twice the
+        # longest part seen (2026-12-26: 20 minutes). The steps before take up to 11
+        # minutes, so it stays under the job's 75: a hang prints its stack.
         run: |
           python3 -I .github/scripts/test_run_parity.py
-          python3 -I .github/scripts/run_parity.py --parts 4 --timeout 25m
+          python3 -I .github/scripts/run_parity.py --parts 4 --timeout 40m
       - name: CLI smoke test
         run: |
           "$RUNNER_TEMP/ajx" --help
@@ -100,7 +103,7 @@ jobs:
     name: Container environment integration
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,7 +120,7 @@ jobs:
           echo "AJX_TEST_CONTAINER_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Exercise real container boundaries and lifecycle
         env:
-          AJX_TEST_LIMIT_SECONDS: '1800'  # under the job's 40 minutes: a hang prints its stack
+          AJX_TEST_LIMIT_SECONDS: '3600'  # as in the Python job: under the job's 75 minutes
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: Exercise root coordinator ownership
         shell: bash
@@ -133,7 +136,7 @@ jobs:
     needs: [test, go, containers, security]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -162,7 +165,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Test on the package's native platform
-        # The Intel Mac needs nine minutes for one package, and go test's own limit is ten.
+        # The Intel Mac needs up to eleven minutes for one package, and go test's own limit is ten.
         run: go test -timeout 20m ./...
       - name: Build and smoke-test the installable package
         env:
