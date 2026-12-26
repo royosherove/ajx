@@ -220,7 +220,7 @@ type waysBack struct {
 	called         map[string][]string // see projectNames
 	notebook       string              // the first Jupyter notebook
 	fromHome       []string            // the person's folder as seen from the home folder
-	running        [2][]string         // the files with the number of a process of the person's that runs: left out of the copy, changed in it
+	running        [3][]string         // the files with the number of a process of the person's that runs: left out of the copy, changed in it, as they are
 	working        map[int]int         // see workingIn
 	process        map[string]int      // the number in each of those
 	naming         [][2]string         // the files that name the person's folder, and the path they name
@@ -649,8 +649,12 @@ func (b *waysBack) names(path, rel, own string) {
 		b.runs(0, rel, helper)
 		b.database(path, rel)
 		return
-	} else if _, pid := serversIn(path, path, rel, b.working); pid > 0 {
+	} else if _, pid, said := serversIn(path, rel, b.working); pid > 0 && inGit(path) {
+		// so in the last commit: the copy has it, and most such numbers are none of a process
+	} else if said {
 		b.runs(1, rel, pid)
+	} else if pid > 0 && !b.removed(rel) {
+		b.runs(2, rel, pid)
 	}
 	text := smallText(path)
 	if text == "" {
@@ -701,27 +705,38 @@ func (b *waysBack) runs(how int, rel string, pid int) {
 	}
 }
 
-// sayRunning says it once for all the files that the copy does not have as they are: one of them can be the person's own.
+// sayRunning says it once for all the files that the copy does not have as they are, for one of them can be the person's own, and once for the others.
 func (b *waysBack) sayRunning() {
-	left, changed := b.running[0], b.running[1]
-	slices.Sort(left)
-	slices.Sort(changed)
-	files := slices.Concat(left, changed)
-	if len(files) == 0 {
-		return
+	left, changed, kept := b.running[0], b.running[1], b.running[2]
+	for _, files := range b.running {
+		slices.Sort(files)
 	}
-	in := ""
-	if len(files) > 1 {
-		in = " in the first"
+	say := func(files []string, then string) {
+		in := ""
+		if len(files) > 1 {
+			in = " in the first"
+		}
+		b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now is in %s (%d%s). %s", someOf(files), b.process[files[0]], in, then)})
 	}
-	how := "has " + noProcess + " there instead"
-	if len(changed) == 0 {
-		how = "starts without that"
-	} else if len(left) > 0 {
-		how = "starts without " + someOf(left) + ", and has " + noProcess + " instead in " + someOf(changed)
+	if files := slices.Concat(left, changed); len(files) > 0 {
+		how := "has " + noProcess + " there instead"
+		if len(changed) == 0 {
+			how = "starts without that"
+		} else if len(left) > 0 {
+			how = "starts without " + someOf(left) + ", and has " + noProcess + " instead in " + someOf(changed)
+		}
+		say(files, "The copy "+how+", so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
 	}
-	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now is in %s (%d%s). The copy %s, so that a stop in a workspace does not end yours. "+
-		"If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx", someOf(files), b.process[files[0]], in, how)})
+	if len(kept) > 0 {
+		remove := "rm -f"
+		for _, file := range kept {
+			if strings.HasPrefix(file, "-") { // no option
+				file = "./" + file
+			}
+			remove += " " + util.ShellQuote(file)
+		}
+		say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx")
+	}
 }
 
 // someOf names the first files.
@@ -756,13 +771,7 @@ func bigDatabase(path string) string {
 // stored: an SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
 // person's: a run that goes on in the copy overwrites them there.
 func (b *waysBack) stored(rel, text string) {
-	setup := ""
-	for _, line := range strings.Split(b.setup, "\n") {
-		if !otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
-			setup += line + "\n"
-		}
-	}
-	if quietStores.MatchString(rel) || settledIn(setup, rel) {
+	if quietStores.MatchString(rel) || b.removed(rel) {
 		return
 	}
 	if strings.Contains(text, "artifact_location") && strings.Contains(text, "artifact_uri") {
@@ -783,6 +792,17 @@ func (b *waysBack) stored(rel, text string) {
 			return
 		}
 	}
+}
+
+// removed: a [[setup]] removes the file.
+func (b *waysBack) removed(rel string) bool {
+	setup := ""
+	for _, line := range strings.Split(b.setup, "\n") {
+		if !otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
+			setup += line + "\n"
+		}
+	}
+	return settledIn(setup, rel)
 }
 
 // artifacts is the folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of

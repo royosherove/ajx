@@ -302,18 +302,21 @@ func TestAFileThatTheCopyChangesOrLeavesOutIsNamed(t *testing.T) {
 	defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
 	pid := strconv.Itoa(server.Process.Pid)
 	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
-	var said []string
-	for _, file := range [][2]string{{"run/api", pid + "\n"}, {"tests/status.json", `{"pid": ` + pid + `, "port": 5000}`}} {
-		if err := os.WriteFile(root+"/proj/"+file[0], []byte(file[1]), 0o644); err != nil {
+	for name, text := range map[string]string{"run/api": pid + "\n", "run/web": pid, "run/state": "pid " + pid + "\n", "tests/status.json": `{"pid": ` + pid + `, "port": 5000}`} {
+		if err := os.WriteFile(root+"/proj/"+name, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		said = append(said, StartingFileWarnings(sp)...)
 	}
-	start := "starting files: the number of a process of yours that runs now is in "
-	const end = ", so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx"
-	want := []string{start + "run/api (" + pid + "). The copy has 999999999 there instead" + end,
-		start + "tests/status.json and run/api (" + pid + " in the first). The copy starts without tests/status.json, and has 999999999 instead in run/api" + end}
-	if !slices.Equal(said, want) {
+	const start = "starting files: the number of a process of yours that runs now is in "
+	want := []string{start + "tests/status.json and run/state (" + pid + " in the first). The copy starts without tests/status.json, and has 999999999 instead in run/state, so that a stop in a workspace " +
+		"does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx",
+		start + "run/api and run/web (" + pid + " in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: a" +
+			`dd a [[setup]] with run = "rm -f run/api run/web", or stop them before you start ajx`}
+	if said := StartingFileWarnings(sp); !slices.Equal(said, want) {
+		t.Fatalf("%q", said)
+	}
+	sp["setup"] = []any{M{"run": "rm -f run/api run/web"}}
+	if said := StartingFileWarnings(sp); len(said) != 1 {
 		t.Fatalf("%q", said)
 	}
 }

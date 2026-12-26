@@ -108,14 +108,16 @@ class WaysBackTests(unittest.TestCase):
         self.addCleanup(lambda: (server.kill(), server.wait()))
         spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [], "verify": [], "cells": [],
                 "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
-        said = []
-        for name, text in (("run/api", f"{server.pid}\n"), ("tests/status.json", f'{{"pid": {server.pid}, "port": 5000}}')):
+        for name, text in (("run/api", f"{server.pid}\n"), ("run/web", f"{server.pid}"), ("run/state", f"pid {server.pid}\n"), ("tests/status.json", f'{{"pid": {server.pid}, "port": 5000}}')):
             self.write(f"proj/{name}", text)
-            said += [f.text for f in waysback.starting_files(spec)]
-        end = "so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx"
-        self.assertEqual(said, [
-            f"starting files: the number of a process of yours that runs now is in run/api ({server.pid}). The copy has 999999999 there instead, {end}",
-            f"starting files: the number of a process of yours that runs now is in tests/status.json and run/api ({server.pid} in the first). The copy starts without tests/status.json, and has 999999999 instead in run/api, {end}"])
+        start = "starting files: the number of a process of yours that runs now is in "
+        self.assertEqual([f.text for f in waysback.starting_files(spec)], [
+            f"{start}tests/status.json and run/state ({server.pid} in the first). The copy starts without tests/status.json, and has 999999999 instead in run/state, so that a stop in a workspace "
+            "does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx",
+            f"{start}run/api and run/web ({server.pid} in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: a"
+            'dd a [[setup]] with run = "rm -f run/api run/web", or stop them before you start ajx'])
+        spec["setup"] = [{"run": "rm -f run/api run/web"}]
+        self.assertEqual(len(waysback.starting_files(spec)), 1)
 
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")

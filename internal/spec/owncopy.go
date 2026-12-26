@@ -231,10 +231,6 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := inner.walk(from, to); err != nil {
 				return err
 			}
-		} else if c.rest && !linked && listName.MatchString(e.Name()) {
-			if err := c.ownList(to); err != nil {
-				return err
-			}
 		} else if c.rest && !linked && e.Name() == ".pdm-python" {
 			if err := c.pdmPython(src, dst, to); err != nil {
 				return err
@@ -257,8 +253,12 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := rewrite(to, map[bool]string{true: "pid: "}[e.Name() == "puma.state"]+noProcess+"\n"); err != nil { // there still, for a [[setup]] that removes it
 				return err
 			}
-		} else if text, pid := serversIn(to, from, to[len(c.workspace)+1:], c.working); c.rest && !linked && pid > 0 {
+		} else if text, _, said := serversIn(to, to[len(c.workspace)+1:], c.working); c.rest && !linked && said && !inGit(from) {
 			if err := rewrite(to, text); err != nil {
+				return err
+			}
+		} else if c.rest && !linked && listName.MatchString(e.Name()) {
+			if err := c.ownList(to); err != nil {
 				return err
 			}
 		}
@@ -544,6 +544,7 @@ var (
 	namesPids  = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\z`)
 	number     = regexp.MustCompile(`[0-9]+`)
 	partOfWord = regexp.MustCompile(`[\w.]`)
+	goesOn     = regexp.MustCompile(`\A(?:\.?\w|-)`) // after the number
 )
 
 // workingIn has the numbers of the processes that work in folder, the project, and of their groups (`kill -- -123`), each with one such process.
@@ -563,35 +564,34 @@ func workingIn(folder string) map[int]int {
 }
 
 // serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project, and the first
-// of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, hold nothing but such numbers, or hold
-// few with one that is too large for a port or whose process had just begun; the last does not count when git tracks it. from: the file that it is
-// a copy of; one that is so in the last commit stays. What StartingFiles does not look at stays as it is: nobody would hear of it.
-func serversIn(path, from, rel string, working map[int]int) (string, int) {
+// of them, 0 for none. said: it calls one a pid, so the copy gets that text; any other file is only named, for small numbers are those of processes
+// by chance too. It must hold nothing but such numbers, or few with one that is too large for a port or whose process had just begun.
+func serversIn(path, rel string, working map[int]int) (settled string, first int, said bool) {
 	st, err := os.Stat(path)
 	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || pastFiles.MatchString(rel) || strings.Contains("/"+rel, "/node_modules/") {
-		return "", 0
+		return "", 0, false
 	}
 	text, wrote := smallText(path), util.FormatTS(st.ModTime())
 	numbers := number.FindAllStringIndex(text, -1)
-	settled, done, first, sure, fresh, all := "", 0, 0, false, false, true
+	done, sure, all := 0, false, true
 	for _, at := range numbers {
-		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || partOfWord.MatchString(text[at[1]:min(len(text), at[1]+1)]) || strings.HasPrefix(text[at[1]:], "-") {
+		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || goesOn.MatchString(text[at[1]:min(len(text), at[1]+2)]) {
 			continue
 		}
 		pid, err := strconv.Atoi(text[at[0]:at[1]])
-		said := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-20):at[0]])
-		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !said || !util.SameProcess(working[pid], "", wrote) {
+		called := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-20):at[0]])
+		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !called || !util.SameProcess(working[pid], "", wrote) {
 			all = false
 			continue
 		}
 		settled, done, first = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, pid)
-		sure = sure || said || len(numbers) <= 40 && pid > 65535
-		fresh = fresh || len(numbers) <= 40 && beganWith(working[pid], st)
+		said = said || called
+		sure = sure || len(numbers) <= 40 && (pid > 65535 || beganWith(working[pid], st))
 	}
-	if first == 0 || strings.Contains(text, "\x00") || !sure && !all && !fresh || inGit(from) || !sure && !all && tracked(from) {
-		return "", 0
+	if first == 0 || !said && !sure && !all || strings.Contains(text, "\x00") {
+		return "", 0, false
 	}
-	return settled + text[done:], first
+	return settled + text[done:], first, said
 }
 
 // beganWith: the file is from the first minutes of the process pid, which still runs and which the person may end: none of the system, whose

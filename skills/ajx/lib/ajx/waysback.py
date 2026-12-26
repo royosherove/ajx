@@ -145,7 +145,7 @@ class _WaysBack:
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
         self.notebook = ""   # the first Jupyter notebook
-        self.running = ([], [])   # the files with the number of a process of the person's that runs: left out of the copy, changed in it
+        self.running = ([], [], [])   # the files with the number of a process of the person's that runs: left out of the copy, changed in it, as they are
         self.working = working_in(self.fixture) if texts else None
         self.process = {}   # the number in each of those
         self.naming = []    # the files that name the person's folder, and the path they name
@@ -347,8 +347,13 @@ class _WaysBack:
             self.runs(0, rel, helper)
             self.database(path, rel)
             return   # owncopy settles it
-        if pid := servers_in(path, path, rel, self.working)[1]:
+        _, pid, said = servers_in(path, rel, self.working)
+        if pid and in_git(path):
+            pass   # so in the last commit: the copy has it, and most such numbers are none of a process
+        elif said:
             self.runs(1, rel, pid)
+        elif pid and not self.removed(rel):
+            self.runs(2, rel, pid)
         text = small_text(path)
         if not text or text.startswith(SQLITE):
             if stored := _database_head(path):
@@ -380,21 +385,29 @@ class _WaysBack:
             self.process[rel] = pid
 
     def say_running(self):
-        """Says it once for all the files that the copy does not have as they are: one of them can be the person's own."""
-        left, changed = (sorted(files, key=os.fsencode) for files in self.running)
+        """Says it once for all the files that the copy does not have as they are, for one of them can be the person's own, and once for the others."""
+        left, changed, kept = (sorted(files, key=os.fsencode) for files in self.running)
+
+        def say(files, then):
+            self.found.append(StartingFile(files[0], (
+                f"starting files: the number of a process of yours that runs now is in {_some_of(files)} ({self.process[files[0]]}{' in the first' * (len(files) > 1)}). {then}")))
         if left or changed:
             how = (f"starts without {_some_of(left)}, and has {NO_PROCESS} instead in {_some_of(changed)}" if left and changed
                    else f"has {NO_PROCESS} there instead" if changed else "starts without that")
-            self.found.append(StartingFile((left + changed)[0], (
-                f"starting files: the number of a process of yours that runs now is in {_some_of(left + changed)} ({self.process[(left + changed)[0]]}{' in the first' * (len(left + changed) > 1)}). The copy {how}, so that a stop in a workspace does not end yours. "
-                "If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")))
+            say(left + changed, f"The copy {how}, so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
+        if kept:
+            say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
+                f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx")
+
+    def removed(self, rel):
+        """A [[setup]] removes the file. `cd sub && rm mlflow.db` removes another one."""
+        from .real_things import _settled  # it imports this module
+        return _settled("".join(f"{line}\n" for line in self.setup.split("\n") if not re.search(r"\b(?:cd|pushd)\b", line, re.A)), rel)
 
     def stored(self, path, rel, data):
         """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
         person's: a run that goes on in the copy overwrites them there."""
-        from .real_things import _settled  # it imports this module
-        # `cd sub && rm mlflow.db` removes another one.
-        if QUIET_STORES.search(rel) or _settled("".join(f"{line}\n" for line in self.setup.split("\n") if not re.search(r"\b(?:cd|pushd)\b", line, re.A)), rel):
+        if QUIET_STORES.search(rel) or self.removed(rel):
             return
         if os.path.isfile(f"{path}-wal"):
             data += os.fsencode(small_text(f"{path}-wal"))
