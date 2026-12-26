@@ -161,6 +161,11 @@ replace it. Nothing there is replaced without that answer, and not at all when
 the new trial would use the report folder of attempts that are there: a run refuses a new plan beside them. If the folder holds only a `task-prompt.md`, it can become
 the task of the new trial. The plan shown at the end is always the one on disk.
 
+At "Command to run" Enter goes on. A check of several lines can be pasted there and is saved exactly
+as it is; Ctrl-J types a new line, and a pasted tab shows as `⇥`. In the line-by-line version
+(`ACCESSIBLE=1`, or `TERM=dumb`) only one line can be typed: give a longer check with `--check`, and
+Enter keeps it.
+
 With several `--check` flags the wizard asks about the first one only. The others stay, each
 with its `--check-name`, and the summary lists them all.
 
