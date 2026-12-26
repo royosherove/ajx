@@ -301,21 +301,19 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 }
 
 var (
-	envText = regexp.MustCompile(`\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))`)
+	envText = regexp.MustCompile(`\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z]\w*|_\w+))`)
 	// A shell reads these again and fills them in then; of CODEX_HOME ajx does it.
-	filledLater = regexp.MustCompile(`^(?:BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR|PAGER)|CODEX_HOME)$`)
-	otherInside = []string{"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"}
+	filledLater = regexp.MustCompile(`^(?:BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR)|VISUAL|\w*PAGER|CODEX_HOME)$`)
+	// ajx or the agent sets, drops or moves these: a line that is left out does not leave the shell's value there.
+	notAsInShell = regexp.MustCompile(`^(?:GIT_|CLAUDE|(?:BASH_)?ENV$|` + strings.Join(CacheVars, "|") + ")")
+	otherInside  = []string{"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"}
 )
 
 // textWarnings names values under [env] with a variable that a person expects
 // to be filled in, as under [auth]: the worker gets the text.
 func textWarnings(sp M, plan []PlanItem) (out []string) {
 	known := util.Environ()
-	named := plugin.EnvRefs(util.Compact(sp["auth"]))
-	for _, table := range util.MapOr(sp["auth"]) {
-		named = append(named, util.Strings(util.MapOr(table)["required_env"])...)
-	}
-	for _, name := range named {
+	for _, name := range plugin.EnvRefs(util.Compact(sp["auth"])) {
 		known[name] = ""
 	}
 	var said groups
@@ -346,24 +344,24 @@ func textWarnings(sp M, plan []PlanItem) (out []string) {
 			if _, over := filled[name]; len(texts) == 0 || over || filledLater.MatchString(name) && !whole {
 				continue
 			}
-			place := fmt.Sprintf(`a table [auth.mine] with type = "%s", and auth = "mine" in the cell`, auth.Name())
+			place := fmt.Sprintf(`a table of its own such as [auth.mine], with type = "%s", and auth = "mine" in the cell`, auth.Name())
 			if util.MapOr(sp["auth"])[auth.Base().Profile] != nil {
 				place = "[auth." + auth.Base().Profile + "]"
 			}
 			cure := fmt.Sprintf("Set %s in the env of %s: there ajx fills in %s", name, place, strings.Join(util.Uniq(braced), ", "))
 			_, inShell := os.LookupEnv(name)
-			if inside := EnvironmentFor(sp, cell) != nil; inside && others {
-				cure = "Write the value itself: an environment profile has another one than your shell"
-			} else if r, err := RunnerFor(sp, cell); err == nil && whole && !inside && r.Name() == "local" && inShell && !util.Dropped(name, auth.Unset()) &&
+			_, forAll := util.MapOr(sp["env"])[name]
+			_, mine := own[name]
+			r, err := RunnerFor(sp, cell) // of the environment profile, if any
+			if err == nil && others && (EnvironmentFor(sp, cell) != nil || r.Name() == "docker") {
+				cure = "Write the value itself: the place where the agent runs has another one than your shell"
+			} else if err == nil && whole && EnvironmentFor(sp, cell) == nil && r.Name() == "local" && inShell && !(mine && forAll) &&
+				!notAsInShell.MatchString(name) && !util.Dropped(name, auth.Unset()) &&
 				!slices.Contains(plugin.Withheld(auth, sp, cell, nil, nil, nil), name) {
 				cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell"
 			}
-			table := "[env]"
-			if _, ok := own[name]; ok {
-				table = "its env"
-			}
 			said.add(fmt.Sprintf("%s in %s is taken as written, so the agent and the checks get the text %s, not the value. %s",
-				name, table, strings.Join(util.Uniq(texts), ", "), cure), id)
+				name, map[bool]string{true: "its env", false: "[env]"}[mine], strings.Join(util.Uniq(texts), ", "), cure), id)
 		}
 	}
 	for _, text := range said.order {

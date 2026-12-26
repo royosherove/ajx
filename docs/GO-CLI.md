@@ -992,8 +992,8 @@ in a scratch copy of the starting files, and refuse the folder when the product 
 the recorded attempts had. When they cannot tell, they say so in one line and go on: the command fails or is gone,
 it prints something new each time, it prints something else in an attempt than outside one (it reads what a
 `[[setup]]` makes), the trial itself changes it (attempts of the folder met more than one version), an attempt was cut or failed
-before it was asked again, the cell runs in a container, or an older ajx made the attempts. `ajx ci` puts that line into its result
-files too, as the warning `inputs_unsure`. If your command prints more than the
+before it was asked again, the cell runs in a container, or an older ajx made the attempts. When it goes on to judge the attempts, `ajx ci` puts that line into its
+result files too, as the warning `inputs_unsure`. If your command prints more than the
 version (a date), take it out of the trial file and run again. The version is
 the first line, up to 160 characters: a build id behind that is not compared. When a part of the version is a value that AJX hides (a commit that
 `required_env` hands on too), the record reads `tool 1.0 (<redacted>) [hidden part 1a2b3c...]`: a digest made with the
@@ -1001,7 +1001,7 @@ settings' key (below), so another commit is still another version. Without that 
 ajx cannot tell.
 
 `ajx ci --allow-reuse` answers "passed", so it refuses (exit 2) where `run` and `doctor` only say the line: a hidden part that ajx cannot
-compare, and attempts of an older ajx (1.2.3 and before) when the version is not the recorded one today, or ajx cannot tell (the command
+compare, and a folder that holds an attempt of an older ajx (1.2.3 and before) when the version is not the recorded one today, or ajx cannot tell (the command
 fails or is gone, the cell runs in a container, the image has no recorded id). Take a new `--output`. The same version in such a folder goes on. When `ci`
 refuses because of the version or the image, `ci-result.json`, `junit.xml` and `ci-summary.md` are written with that reason, in place of
 those that an earlier evaluation left there. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in

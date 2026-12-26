@@ -391,12 +391,8 @@ func ReporterUsed(out string) bool {
 }
 
 // Versions are the product's version before the worker of an attempt, after it,
-// and as asked outside the attempt at that time; "" when not recorded. Older: an
-// ajx made the attempt that did not ask outside it (1.2.3 and before).
-type Versions struct {
-	Before, After, Outside string
-	Older                  bool
-}
+// and as asked outside the attempt at that time; "" when not recorded.
+type Versions struct{ Before, After, Outside string }
 
 // RecordedVersions are the Versions, by cell and attempt id, of the attempts of
 // the plan that recorded one.
@@ -415,8 +411,7 @@ func RecordedVersions(sp M) map[string]map[string]Versions {
 		if out[a.Cell] == nil {
 			out[a.Cell] = map[string]Versions{}
 		}
-		_, asked := record["product_version_outside"]
-		out[a.Cell][filepath.Base(a.Dir)] = Versions{before, util.S(record["product_version_after"]), util.S(record["product_version_outside"]), !asked}
+		out[a.Cell][filepath.Base(a.Dir)] = Versions{before, util.S(record["product_version_after"]), util.S(record["product_version_outside"])}
 	}
 	return out
 }

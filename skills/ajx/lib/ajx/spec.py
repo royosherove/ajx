@@ -1232,15 +1232,16 @@ def cell_warnings(spec, plan):
     return out + _text_warnings(spec, plan) + _key_warning(spec, plan)
 
 
-_ENV_TEXT = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))", re.A)
+_ENV_TEXT = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z]\w*|_\w+))", re.A)
 # A shell reads these again and fills them in then; of CODEX_HOME ajx does it.
-_FILLED_LATER = re.compile(r"BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR|PAGER)|CODEX_HOME", re.A)
+_FILLED_LATER = re.compile(r"BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR)|VISUAL|\w*PAGER|CODEX_HOME", re.A)
+# ajx or the agent sets, drops or moves these: a line that is left out does not leave the shell's value there.
+_NOT_AS_IN_SHELL = re.compile(r"GIT_|CLAUDE|(?:BASH_)?ENV$|" + "|".join(CACHE_VARS))
 
 
 def _text_warnings(spec, plan):
     """Values under [env] with a variable that a person expects to be filled in, as under [auth]: the worker gets the text."""
-    tables, said = [t for t in (spec.get("auth") or {}).values() if isinstance(t, dict)], {}
-    known = {*os.environ, *env_refs(json.dumps(tables, default=str)), *(name for t in tables for name in t.get("required_env") or ())}
+    known, said = {*os.environ, *env_refs(json.dumps(spec.get("auth"), default=str))}, {}
     for cell in {c["id"]: c for c, _ in plan}.values():
         auth, inside, own = auth_for(spec, cell), environment_for(spec, cell), cell.get("env") or {}
         filled = auth.env()
@@ -1252,11 +1253,12 @@ def _text_warnings(spec, plan):
                 continue
             braced = ", ".join(dict.fromkeys(f"${{{ref}}}" for ref in refs.values()))
             place = (f"[auth.{auth.profile}]" if auth.profile in (spec.get("auth") or {}) else
-                     f'a table [auth.mine] with type = "{auth.plugin_name}", and auth = "mine" in the cell')
+                     f'a table of its own such as [auth.mine], with type = "{auth.plugin_name}", and auth = "mine" in the cell')
             cure = f"Set {name} in the env of {place}: there ajx fills in {braced}"
-            if inside and {"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"} & set(refs.values()):
-                cure = "Write the value itself: an environment profile has another one than your shell"
+            if (inside or runner_type(spec, cell) == "docker") and {"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"} & set(refs.values()):
+                cure = "Write the value itself: the place where the agent runs has another one than your shell"
             elif (whole and not inside and runner_type(spec, cell) == "local" and name in os.environ
+                  and not (name in own and name in spec["env"]) and not _NOT_AS_IN_SHELL.match(name)
                   and not env_name_matches(name, auth.unset()) and name not in withheld(auth, spec, cell, {})):
                 cure += f". Or leave the line out: on this machine the agent and the checks get {name} from your shell"
             said.setdefault(f"{name} in {'its env' if name in own else '[env]'} is taken as written, so the agent and the checks get the text "

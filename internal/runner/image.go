@@ -17,7 +17,6 @@ type recordedImage struct {
 	runID        string
 	conf         M // of the runner today
 	image, wasID string
-	older        bool // spec.Versions.Older
 }
 
 type dockerCell struct{ cell, conf M }
@@ -49,8 +48,7 @@ func recordedImages(sp M) []recordedImage {
 			continue
 		}
 		record := util.ReadMap(filepath.Join(a.Dir, builtin.ImageRecord))
-		_, asked := util.ReadMap(filepath.Join(a.Dir, "environment.json"))["product_version_outside"]
-		out = append(out, recordedImage{d.cell, filepath.Base(a.Dir), d.conf, util.S(record["image"]), util.S(record["id"]), !asked})
+		out = append(out, recordedImage{d.cell, filepath.Base(a.Dir), d.conf, util.S(record["image"]), util.S(record["id"])})
 	}
 	return out
 }
@@ -81,27 +79,27 @@ func ImageLine(images []string) string {
 func ImageRefused(sp M) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return refuseImage(ctx, sp, func(string) {}, false) != nil && ctx.Err() == nil
+	return refuseImage(ctx, sp, func(string) {}, nil) != nil && ctx.Err() == nil
 }
 
 // refuseImage is an error when the docker runner's image name leads to another
 // image today than when the recorded attempts ran.
-func refuseImage(ctx context.Context, sp M, log func(string), sure bool) error {
+func refuseImage(ctx context.Context, sp M, log func(string), judged []string) error {
 	type answer struct{ id, why string }
 	known := map[string]answer{}
 	var changed, reasons []string
-	unsure, unfit := map[string][]string{}, map[string]bool{}
+	unsure, unfit, old := map[string][]string{}, map[string]bool{}, olderIn(sp)
 	doubt := func(why, id string) {
 		if unsure[why] == nil {
 			reasons = append(reasons, why)
 		}
 		unsure[why] = append(unsure[why], id)
+		unfit[id] = old
 	}
 	recorded := recordedImages(sp)
 	folder := metIn(sp)
 	for _, r := range recorded {
 		if r.wasID == "" {
-			unfit[r.runID] = r.older
 			doubt("its id was not recorded (an older ajx, or docker did not name it)", r.runID)
 			continue
 		}
@@ -135,9 +133,9 @@ func refuseImage(ctx context.Context, sp M, log func(string), sure bool) error {
 		return spec.Errorf("the attempts in this output folder ran in another image (%s), so they are no answer about today's, and nothing "+
 			"was run or checked again; use a new output directory, or give the name back to the old image", spec.InputList(changed))
 	}
-	if left := unfitFor(reasons, unsure, unfit); sure && left != "" {
-		return spec.Errorf("ajx cannot tell whether the image is still the one of %s, so they are no answer about today's image, "+
-			"and nothing was run or checked again. Use a new output directory", left)
+	if left := unfitFor(reasons, unsure, unfit, judged); left != "" {
+		return spec.Errorf("use a new output directory: ajx cannot tell whether the image is still the one of %s, so they are no answer about "+
+			"today's image, and nothing was run or checked again", left)
 	}
 	for _, why := range reasons {
 		log("ajx cannot tell whether the image is still the one in which " + spec.InputList(unsure[why]) + " ran: " + why + ". " + reuse)

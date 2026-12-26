@@ -203,6 +203,15 @@ func TestParityAnotherBuildInAFolderOfAnOlderAjx(t *testing.T) {
 		put(t, trial, original)
 		os.Remove(version)
 		asked("no version", "gives no version here: unavailable (exit 1)")
+		put(t, version, "tool 1.0\n")
+		other := "\n[[cells]]\nid = \"new\"\nharness = \"console-demo\"\nmodel = \"m1\"\n"
+		put(t, trial, original+other)
+		put(t, version, "tool 2.0\n")
+		if ci := runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--skip-doctor", "--no-synthesis", "--cells", "new"); ci.code != 0 {
+			t.Errorf("%s: a new cell is refused for an old attempt of another one: exit %d\n%s", first, ci.code, ci.stdout)
+		}
+		put(t, version, "tool 1.0\n")
+		asked("an attempt of this ajx met another build", "attempts in this folder met both")
 	}
 }
 

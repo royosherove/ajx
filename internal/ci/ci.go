@@ -408,7 +408,7 @@ func (s *Session) run(ctx context.Context) int {
 		return s.refuseOutput(err)
 	}
 	var unsure []string
-	if err := runner.RefuseUnsure(ctx, sp, func(line string) {
+	if err := runner.RefuseUnsure(ctx, sp, util.Strings(planned), func(line string) {
 		s.o.Say("ci: " + line)
 		unsure = append(unsure, line)
 	}); err != nil && !util.Interrupted(err) {
@@ -416,7 +416,11 @@ func (s *Session) run(ctx context.Context) int {
 		s.mu.Lock()
 		s.suppressWrites = false
 		s.mu.Unlock()
-		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
+		text := s.command(err.Error())
+		if worker != nil {
+			text += ". " + worker.Error()
+		}
+		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, text, nil))
 	}
 	sp["_version_asked"] = true // the run does not ask again
 	s.mu.Lock()
