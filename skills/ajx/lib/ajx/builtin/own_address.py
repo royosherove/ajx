@@ -147,6 +147,13 @@ _PROFILE_ARG = re.compile(r"(?:--profile(?:=|\Z)|-p=?)(.*)")
 def _codex_args(conf, args, home):
     """conf with what the options of a command line set over it. A profile is a table of config.toml, in newer versions a file
     beside it (in home, if read)."""
+    def profile(i):
+        of = _PROFILE_ARG.fullmatch(args[i])
+        return of and (of[1] or (args[i + 1] if i + 1 < len(args) else ""))
+    for i in range(len(args)):   # each -c goes over such a file, wherever it stands
+        name = profile(i)
+        if home and name and name == os.path.basename(name):
+            conf = _deep(conf, _toml(_own_settings(os.path.join(home, f"{name}.config.toml"))[0]) or {})
     for i, arg in enumerate(args):
         if arg in ("-c", "--config"):
             value = args[i + 1] if i + 1 < len(args) else ""
@@ -154,11 +161,8 @@ def _codex_args(conf, args, home):
             value = arg.removeprefix("--config=")
         elif arg.startswith("-c"):
             value = arg[2:].removeprefix("=")
-        elif of := _PROFILE_ARG.fullmatch(arg):
-            name = of[1] or (args[i + 1] if i + 1 < len(args) else "")
+        elif (name := profile(i)) is not None:
             value = f"profile={name}"
-            if home and name == os.path.basename(name):
-                conf = _deep(conf, _toml(_own_settings(os.path.join(home, f"{name}.config.toml"))[0]) or {})
         else:
             continue
         found = _toml(value)
@@ -299,7 +303,7 @@ class Call:
                 if of and (known := _given(of[1] or of[2], self.env, self.taken)) and (of[1] or of[2]) == name:
                     handed.add(name)
                 known = known or of[3] or "" if of else value
-                out[name] = known if known or name.endswith("_URL") else value
+                out[name] = known if known or name.endswith("_URL") or "-" in value else value
             if named and re.fullmatch(_NAMES, word) and (value := _given(word, self.env, self.taken)):
                 out[word] = value
                 handed.add(word)
@@ -372,7 +376,7 @@ class Call:
             return "", f"{login}{goes}{_CLAUDE_BASE} in {place}{fine}"
         key, name, _ = self._codex_key()
         shell = os.environ.get("OPENAI_API_KEY", "").strip()
-        if (self.is_codex and isinstance(self.auth, OpenAIApi) and key and shell and shell != key and not self.env.get("OPENAI_BASE_URL")
+        if (self.is_codex and isinstance(self.auth, OpenAIApi) and key and "$" not in key and shell and shell != key and not self.env.get("OPENAI_BASE_URL")
                 and _elsewhere(_given("OPENAI_BASE_URL", self.env, self.taken), _OPENAI_ITSELF)):
             return "", f"the key of auth {self.auth.profile} ({name}){goes}OPENAI_BASE_URL in your shell, which is there for another key{fine}"
         if (not self.is_codex and not self._starts("codex") or isinstance(self.auth, OpenAIApi)
@@ -423,9 +427,8 @@ class Call:
             return ""
         base, key = str(self.auth.env().get("OPENAI_BASE_URL", "")).strip(), self._codex_key()[0]
         beside = str(self.auth.env().get("OPENAI_API_KEY", "")).strip()
-        # Without a key of its own for Codex there, another key: the address is for that one.
-        pair = beside in ("", key) or self.auth.env().get("CODEX_API_KEY")
-        return base if _PLAIN_ADDRESS.fullmatch(base) and key and pair else ""
+        # Beside another key the address is for that one.
+        return base if _PLAIN_ADDRESS.fullmatch(base) and key and beside in ("", key) else ""
 
     def _codex_has_address(self):
         """ajx hands this call the address of its key."""
@@ -480,7 +483,9 @@ class Call:
             return "", _cannot_read(file)
         if setting and key in keys:
             return f"{setting} in {file} sends this key ({name}) to another address, and this agent does not read that file{cure}", ""
-        if key and _elsewhere(base, _OPENAI_ITSELF) and (_given("OPENAI_API_KEY", self.env, self.drop) or key) == key:   # it can be for what the agent works on
+        if key and _elsewhere(base, _OPENAI_ITSELF) and (
+                (_given("OPENAI_API_KEY", self.env, self.drop) or key) == key
+                or self.auth.env().get("CODEX_API_KEY") and self.auth.env().get("OPENAI_BASE_URL")):   # it can be for what the agent works on
             return "", (f"OPENAI_BASE_URL in {self.places.get('OPENAI_BASE_URL') or 'your shell'} is a variable that Codex reads only before "
                         f"0.119.0, and this agent has a key ({name}){cure}{_LEAVE}")
         if setting and not keys and not folder:

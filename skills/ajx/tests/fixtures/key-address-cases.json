@@ -2166,13 +2166,15 @@
  },
  {
   "name": "codex-key-beside-an-unused-one",
-  "want": "go",
+  "want": "note",
   "shell": {
    "GWK": "gwkey-made-up-0001"
   },
   "files": {},
   "trial": "[reporter]\nharness=\"codex\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype=\"env\"\nenv={CODEX_API_KEY=\"${GWK}\",OPENAI_API_KEY=\"unused\",OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
-  "says": []
+  "says": [
+   "OPENAI_BASE_URL in [auth.g] is a variable that Codex reads only before 0.119.0, and this agent has a key (CODEX_API_KEY), so the key of auth g would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${GWK}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider. If that address is not for this key, leave it as it is"
+  ]
  },
  {
   "name": "another-token-to-the-shells-gateway",
@@ -2197,5 +2199,54 @@
   "files": {},
   "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nrunner={type=\"wrapper\",prefix=[\"bash\",\"-c\",'ANTHROPIC_BASE_URL=https://gw.example/v1 ANTHROPIC_AUTH_TOKEN=$GW_TOKEN exec \"$0\" \"$@\"']}\n",
   "says": []
+ },
+ {
+  "name": "codex-key-and-the-products-own-pair",
+  "want": "note",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype=\"env\"\nenv={CODEX_API_KEY=\"${CODEX_API_KEY}\",OPENAI_API_KEY=\"sk-local\",OPENAI_BASE_URL=\"http://127.0.0.1:4000/v1\"}\n",
+  "says": [
+   "OPENAI_BASE_URL in [auth.g] is a variable that Codex reads only before 0.119.0, and this agent has a key (CODEX_API_KEY), so the key of auth g would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in [auth.g] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "codex-option-over-a-profile-file",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"ownkey-made-up-0002\"}",
+   ".codex/corp.config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nbase_url=\"https://gw.example/v1\"\nrequires_openai_auth=true\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nargs=[\"-c\",\"model_provider=openai\",\"-p\",\"corp\"]\n",
+  "says": []
+ },
+ {
+  "name": "codex-provider-over-a-profile-file",
+  "want": "go",
+  "shell": {
+   "MINE": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/corp.config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nbase_url=\"https://gw.example/v1\"\nrequires_openai_auth=true\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nauth=\"m\"\nargs=[\"-p\",\"corp\"]\n[auth.m]\ntype=\"codex-provider\"\nprovider=\"mine\"\nconfig=['model_providers.mine.base_url=\"https://gw.example/v1\"','model_providers.mine.env_key=\"MINE\"']\n",
+  "says": []
+ },
+ {
+  "name": "claude-login-beside-an-empty-default",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\nauth=\"claude-subscription\"\n[adapters.x]\nexecute=[\"env\",\"ANTHROPIC_API_KEY=${X_KEY:-}\",\"claude\",\"-p\",\"{prompt}\"]\n",
+  "says": [
+   "your Claude login would go to the ANTHROPIC_BASE_URL of your shell, which is there for its ANTHROPIC_API_KEY: auth claude-subscription takes only that key away. Write [auth.claude-subscription] with type = \"claude-subscription\" and unset = [\"ANTHROPIC_BASE_URL\"]"
+  ]
  }
 ]

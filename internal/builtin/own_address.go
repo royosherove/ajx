@@ -173,7 +173,7 @@ func (c Call) wordsGive(words []string) (out map[string]string, handed map[strin
 			if of := shellRef.FindStringSubmatch(at[2]); of != nil { // else it keeps its $, and ajx cannot tell
 				v := givenKey(of[1]+of[2], c.Env, c.taken)
 				handed[at[1]] = v != "" && of[1]+of[2] == at[1]
-				if v = util.OrStr(v, of[3]); v != "" || strings.HasSuffix(at[1], "_URL") {
+				if v = util.OrStr(v, of[3]); v != "" || strings.HasSuffix(at[1], "_URL") || strings.Contains(at[2], "-") {
 					out[at[1]] = v
 				}
 			}
@@ -285,7 +285,7 @@ func (c Call) loginElsewhere() (why, note string) {
 	}
 	_, api := c.Auth.(*OpenAIAPI)
 	key, name, _ := c.codexKeyOf()
-	if shell := strings.TrimSpace(os.Getenv(openaiKey)); isCodex && api && key != "" && shell != "" && shell != key && c.Env[openaiBase] == "" &&
+	if shell := strings.TrimSpace(os.Getenv(openaiKey)); isCodex && api && key != "" && !strings.Contains(key, "$") && shell != "" && shell != key && c.Env[openaiBase] == "" &&
 		elsewhere(givenKey(openaiBase, c.Env, c.taken), openaiAddress) {
 		return "", "the key of auth " + c.Auth.Base().Profile + " (" + name + ")" + goes + openaiBase + " in your shell, which is there for another key" + fine
 	}
@@ -354,8 +354,8 @@ func (c Call) CodexAddress() string {
 		return ""
 	}
 	base := strings.TrimSpace(c.Auth.Env()[openaiBase])
-	beside := strings.TrimSpace(c.Auth.Env()[openaiKey]) // without a key of its own for Codex there, another key than Codex's: the address is for that one
-	if key, _, _ := c.codexKeyOf(); key == "" || beside != "" && beside != key && c.Auth.Env()[codexKey] == "" || !plainAddress.MatchString(base) {
+	beside := strings.TrimSpace(c.Auth.Env()[openaiKey]) // another key than Codex's: the address is for that one
+	if key, _, _ := c.codexKeyOf(); key == "" || beside != "" && beside != key || !plainAddress.MatchString(base) {
 		return ""
 	}
 	return base
@@ -409,7 +409,8 @@ func (c Call) codexElsewhere() (why, note string) {
 		return "", cannotRead(file)
 	case setting != "" && util.Contains(keys, key):
 		return setting + " in " + file + " sends this key (" + name + ") to another address, and this agent does not read that file" + cure, ""
-	case key != "" && elsewhere(c.openaiVariable(), openaiAddress) && util.OrStr(givenKey(openaiKey, c.Env, c.Drop), key) == key: // it can be for what the agent works on
+	case key != "" && elsewhere(c.openaiVariable(), openaiAddress) && (util.OrStr(givenKey(openaiKey, c.Env, c.Drop), key) == key ||
+		c.Auth.Env()[codexKey] != "" && c.Auth.Env()[openaiBase] != ""): // it can be for what the agent works on
 		return "", openaiBase + " in " + util.OrStr(c.places[openaiBase], "your shell") + " is a variable that Codex reads only before 0.119.0, and this agent has a key (" + name + ")" + cure + leave
 	case setting != "" && len(keys) == 0 && folder == "":
 		return "", setting + " in " + file + " names another address, and this agent, which has a key (" + name + "), does not read that file" + cure + leave
@@ -487,6 +488,21 @@ var profileArg = regexp.MustCompile(`^(?:--profile(?:=|$)|-p=?)(.*)$`)
 // codexArgs is conf with what the options of a command line set over it. A profile
 // is a table of config.toml, in newer versions a file beside it (in home, if read).
 func codexArgs(conf M, args []string, home string) M {
+	profile := func(i int) (string, bool) {
+		of := profileArg.FindStringSubmatch(args[i])
+		if of != nil && of[1] == "" && i+1 < len(args) {
+			of[1] = args[i+1]
+		}
+		return strings.Join(of[min(len(of), 1):], ""), of != nil
+	}
+	for i := range args { // each -c goes over such a file, wherever it stands
+		var file M
+		if name, one := profile(i); one && home != "" && name == filepath.Base(name) {
+			text, _ := ownSettings(filepath.Join(home, name+".config.toml"))
+			_, _ = toml.Decode(util.TOMLText(text), &file)
+		}
+		conf = deep(conf, file)
+	}
 	for i, arg := range args {
 		value, one := strings.CutPrefix(arg, "--config=")
 		if arg == "-c" || arg == "--config" {
@@ -497,16 +513,8 @@ func codexArgs(conf M, args []string, home string) M {
 		} else if !one && strings.HasPrefix(arg, "-c") {
 			value, one = strings.TrimPrefix(arg[2:], "="), true
 		}
-		if of := profileArg.FindStringSubmatch(arg); of != nil {
-			if value, one = "profile="+of[1], true; of[1] == "" && i+1 < len(args) {
-				value += args[i+1]
-			}
-			var file M
-			if name := strings.TrimPrefix(value, "profile="); home != "" && name == filepath.Base(name) {
-				text, _ := ownSettings(filepath.Join(home, name+".config.toml"))
-				_, _ = toml.Decode(util.TOMLText(text), &file)
-			}
-			conf = deep(conf, file)
+		if name, named := profile(i); named {
+			value, one = "profile="+name, true
 		}
 		name, text, _ := strings.Cut(value, "=")
 		var set M
