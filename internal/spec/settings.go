@@ -38,74 +38,97 @@ func MissingKeys(sp, cell M, stages []string) []string {
 	return openaiProblems(sp, cell, stages, func(auth *builtin.OpenAIAPI) string { return auth.MissingKey(nil, auth.Unset()) })
 }
 
-// keyProblem is why the key of the worker would go to an address that is not its
-// own, and a settings file that ajx cannot read.
-func keyProblem(sp, cell M) (why, unread string) {
+// callOf is the call of a cell's agent, or of the reporter.
+func callOf(sp, cell M, reporter bool) (c builtin.Call, h plugin.Harness, ok bool) {
 	h, err := HarnessFor(sp, util.S(cell["harness"]))
 	if err != nil {
-		return "", ""
+		return c, h, false
 	}
 	auth, err := AuthFor(sp, cell, "")
 	if err != nil { // whoever needs it says the error
+		return c, h, false
+	}
+	c = builtin.Call{Cell: cell, Auth: auth, Drop: auth.Unset(), Direct: true}
+	if reporter {
+		c.Env = plugin.AuthEnv(auth)
+		return builtin.NewCall(sp, c, h), h, true
+	}
+	rn, err := RunnerFor(sp, cell)
+	c.Env, c.Direct = WorkerEnv(sp, cell, auth), EnvironmentFor(sp, cell) != nil || err == nil && rn.Name() == "local"
+	c.Boxed = !SharesHome(sp, cell)
+	return builtin.NewCall(sp, c, h), h, true
+}
+
+// keyProblem is why the key of the worker would go to an address that is not its
+// own, and a line for what ajx cannot tell.
+func keyProblem(sp, cell M) (why, note string) {
+	c, h, ok := callOf(sp, cell, false)
+	if !ok {
 		return "", ""
 	}
-	env, drop := WorkerEnv(sp, cell, auth), auth.Unset()
-	if !SharesHome(sp, cell) { // the caller's own does not get there
-		drop = builtin.NoCallersKey
-	}
 	if _, codex := h.(*builtin.Codex); codex {
-		if why := builtin.KeyWithoutProvider(cell, auth, env, drop); why != "" {
+		if why := builtin.KeyWithoutProvider(cell, c.Auth, c.Env, c.Drop); why != "" {
 			return why, ""
 		}
 	}
-	return builtin.KeyElsewhere(cell, h, auth, env, drop)
+	if why, note = c.KeyElsewhere(); why == "" && !declared(sp, util.S(cell["harness"])) { // the args of an [adapters.*] agent reach each of its calls
+		why, _ = c.KeyOfAnother(c.Uses(), "")
+	}
+	return why, note
+}
+
+// addressUses are the addresses that the trial names for its workers, but for
+// the cell but. One can be out of this run, so a plugin's sign-in is not asked.
+func addressUses(sp M, but any) (uses []builtin.Use) {
+	for _, cell := range util.Maps(sp["cells"]) {
+		if auth, err := AuthFor(sp, cell, ""); err != nil || cell["id"] == but || plugin.Source("auth", auth.Name()) != "builtin" {
+			continue
+		}
+		if c, _, ok := callOf(sp, cell, false); ok {
+			uses = append(uses, c.Uses()...)
+		}
+	}
+	return uses
 }
 
 // ReporterKeyProblem is why no report call may start with this trial; "" for
 // none, and for stages without one. A run whose worker is done asks it too.
-func ReporterKeyProblem(sp M, stages []string) (why, unread string) {
+// note is a line for what ajx cannot tell.
+func ReporterKeyProblem(sp M, stages []string) (why, note string) {
 	if len(stages) > 0 && !util.Contains(stages, "extract") {
 		return "", ""
 	}
 	reporter := util.Copy(util.MapOr(sp["reporter"]))
 	reporter["id"], reporter["config"] = "reporter", "clean" // reporter.reporterCtx
-	h, err := HarnessFor(sp, util.S(reporter["harness"]))
-	if err != nil {
+	c, _, ok := callOf(sp, reporter, true)
+	if !ok {
 		return "", ""
 	}
-	auth, err := AuthFor(sp, reporter, "")
-	if err != nil {
-		return "", ""
-	}
-	why, unread = builtin.KeyElsewhere(reporter, h, auth, plugin.AuthEnv(auth), auth.Unset())
-	if _, claude := h.(*builtin.ClaudeCode); claude && why == "" {
-		why = workersKeyElsewhere(sp, reporter, auth)
+	if why, note = c.KeyElsewhere(); why == "" {
+		of, doubt := c.KeyOfAnother(addressUses(sp, nil), "the reporter")
+		why, note = of, util.OrStr(note, doubt)
 	}
 	if why != "" {
-		why = "reporter: " + why
+		return "reporter: " + why, ""
 	}
-	return why, unread
+	return "", note
 }
 
-// workersKeyElsewhere asks builtin.WorkersKeyElsewhere for each Claude Code cell.
-func workersKeyElsewhere(sp, reporter M, auth plugin.Auth) string {
-	for _, c := range util.Maps(sp["cells"]) {
-		if h, err := HarnessFor(sp, util.S(c["harness"])); err == nil {
-			if _, claude := h.(*builtin.ClaudeCode); claude {
-				if of, err := AuthFor(sp, c, ""); err == nil {
-					drop := of.Unset()
-					if !SharesHome(sp, c) { // shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
-						drop = builtin.NoCallersKey
-					}
-					if why := builtin.WorkersKeyElsewhere(reporter, auth, plugin.AuthEnv(auth), auth.Unset(), WorkerEnv(sp, c, of), drop,
-						SharesHome(sp, c) && (c["config"] == "user" || !of.Base().IsolatesConfig)); why != "" {
-						return why
-					}
-				}
-			}
+// keyWarning is the one line about addresses that may or may not be for a key.
+func keyWarning(sp M, plan []PlanItem) []string {
+	_, first := ReporterKeyProblem(sp, nil)
+	for _, it := range plan {
+		if first == "" {
+			_, first = keyProblem(sp, it.Cell)
+		}
+		if c, _, ok := callOf(sp, it.Cell, false); ok && first == "" {
+			_, first = c.KeyOfAnother(addressUses(sp, it.Cell["id"]), "another cell")
 		}
 	}
-	return ""
+	if first == "" {
+		return nil
+	}
+	return []string{first}
 }
 
 // SettingProblems names what a cell asks for and ajx would drop, so the worker

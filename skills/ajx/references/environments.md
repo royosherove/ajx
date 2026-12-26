@@ -238,11 +238,28 @@ the `env` of the auth profile, with a profile of its own for each address (OpenA
 profile has none and the trial names one anywhere else (`OPENAI_BASE_URL`, a `base_url`, `--env-file`). AJX does not see an address that is only in an
 image, or in a script that a runner starts. A command of your own from `[adapters.*]` gets the second name only when there is no address.
 
-The reporter and a clean cell do not read your own settings, so an address that stands only there does not reach them. When
-`~/.codex/config.toml` (`openai_base_url`, or the provider of `model_provider`) or the `env` of `~/.claude/settings.json`
-(`ANTHROPIC_BASE_URL`) sends the same key to another address, AJX refuses before the start and names the setting and the file,
-never its value. So it does when the trial names `ANTHROPIC_BASE_URL` for the worker only and the reporter has the same key. Give the
-reporter a sign-in of its own, as a copy of the old one with the address added; a finished attempt gets its report that way too:
+A key and the address it is for stay together. The reporter and a clean cell do not read your own settings, so an address that stands only
+there does not reach them. AJX compares the key itself, and never tells it, with each place that sends it to an address:
+
+| The address stands in | What AJX does when a call gets the same key without it |
+|---|---|
+| `~/.codex/config.toml` (`openai_base_url`, or the provider of `model_provider`), also for a key that `codex login` saved | refuses before the start |
+| the `env` of `~/.claude/settings.json` (`ANTHROPIC_BASE_URL`) | refuses |
+| what the trial gives a worker that uses it (its cell, `[auth.*]` or `[adapters.*]` table, runner, `--settings`), for the reporter; a cell's own `args`, for the call in which the agent tells how the work went | refuses |
+| `[env]` or a cell's `env`, for a worker that does not use it itself: it can be for your product | says it in one line, and runs |
+| your shell, but `unset` or a container keeps it out; the starting files; another cell; a file that cannot be read | says it in one line, and runs |
+
+`OPENAI_BASE_URL` in the `env` of a Codex sign-in goes to Codex as `openai_base_url` too, when it uses an API key and runs on this machine. A ChatGPT
+sign-in beside a `model_provider` of your own gets a line: the ChatGPT account is used. AJX does not see an address that a script, an image, a
+sign-in plugin or an option of your own agent sets, or that a prefix such as `env -u` takes away.
+
+It holds for a login too. When a sign-in such as `claude-subscription` takes your shell's key away but not the `ANTHROPIC_BASE_URL` beside it, your
+Claude login would go to that address: AJX refuses, and `unset = ["ANTHROPIC_BASE_URL"]` in the sign-in is the way out. Any other login (Claude,
+ChatGPT, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_ACCESS_TOKEN`) that goes to an address which is not its own, as with a gateway that takes your Claude
+login, gets one line. So does a key of the trial's own that would go to the gateway your shell names for another key. An `OPENAI_BASE_URL` in your shell or in `[env]` gets none beside a ChatGPT login: only a Codex before 0.119.0 reads it.
+
+A refusal names the setting and the file, never a value. Give the reporter a sign-in of its own, as a copy of the old one with the address
+added; a finished attempt gets its report that way too:
 
 ```toml
 [reporter]
@@ -254,7 +271,14 @@ type = "anthropic-api"
 env = { ANTHROPIC_BASE_URL = "https://gateway.example.com" }
 ```
 
-For Codex the type is `openai-api` and the variable `OPENAI_BASE_URL`. A settings file that AJX cannot read is named in one line and stops nothing.
+For Codex the type is `openai-api` and the variable `OPENAI_BASE_URL`. For a key that `codex login` saved:
+
+```toml
+[auth.report]
+type = "codex-chatgpt"
+env = { OPENAI_BASE_URL = "https://gateway.example.com/v1" }
+args = ["-c", 'openai_base_url="https://gateway.example.com/v1"']
+```
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
 key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
