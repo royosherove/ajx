@@ -1,0 +1,33 @@
+name: Mac probe (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The Go package that go test's own limit cut in run 51948237295, and the change's
+        env:
+          GOFLAGS: -mod=vendor
+        run: go test -count=1 -timeout 40m ./internal/runner ./internal/spec ./internal/util
+      - name: The Python tests that the time limit cut there, and those of the change
+        if: ${{ !cancelled() }}
+        env:
+          AJX_TEST_LIMIT_SECONDS: '2700'
+        run: |
+          set -e
+          for name in 'test_ou*.py' 'test_ow*.py' 'test_[p-z]*.py'; do
+            python -I -m unittest discover -s skills/ajx/tests -p "$name"
+          done
