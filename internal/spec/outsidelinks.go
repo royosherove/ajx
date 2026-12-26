@@ -207,8 +207,8 @@ func OutsideLinkWarnings(sp M) []string {
 			} else if here != link.text {
 				when = "Your folder does not have it now, but after `git reset --hard` or `git checkout .` in the workspace"
 			}
-			tracked = append(tracked, fmt.Sprintf("starting files: git tracks the link %s with a full path (%s). %s the link leads to your own files, "+
-				"and the worker can change them. %s", name, link.text, when, cure))
+			tracked = append(tracked, util.AsksFirst(fmt.Sprintf("starting files: git tracks the link %s with a full path (%s). %s the link leads to your own files, "+
+				"and the worker can change them. %s", name, link.text, when, cure)))
 		}
 	}
 	var out []string
@@ -220,13 +220,13 @@ func OutsideLinkWarnings(sp M) []string {
 	}
 	for _, why := range []string{"owner", "time", "unread"} {
 		if at := unseen[why]; len(at) > 0 {
-			out = append(out, fmt.Sprintf("starting files: ajx could not look for all links with a full path in the git repository %s: %s. "+
-				"When the worker checks such a link out, it leads to your own files, and the worker can change them. %s", strings.Join(firstOf(at), ", "), unseenWhy[why][0], unseenWhy[why][1]))
+			out = append(out, util.AsksFirst(fmt.Sprintf("starting files: ajx could not look for all links with a full path in the git repository %s: %s. "+
+				"When the worker checks such a link out, it leads to your own files, and the worker can change them. %s", strings.Join(firstOf(at), ", "), unseenWhy[why][0], unseenWhy[why][1])))
 		}
 	}
 	if len(hooks) > 0 {
-		out = append(out, fmt.Sprintf("starting files: git takes its hooks from %s (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "+
-			"and it then runs for you too. %s", strings.Join(firstOf(hooks), ", "), way))
+		out = append(out, util.AsksFirst(fmt.Sprintf("starting files: git takes its hooks from %s (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "+
+			"and it then runs for you too. %s", strings.Join(firstOf(hooks), ", "), way)))
 	}
 	return append(out, l.sharedRepositories(sp)...)
 }
@@ -300,7 +300,7 @@ func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
 		}
 		what := "In the workspace " + program + " does not find it."
 		if full {
-			what = "What the worker commits with " + program + " lands in it, so in your own, and other attempts can meet it there."
+			what = util.AsksFirst("What the worker commits with " + program + " lands in it, so in your own, and other attempts can meet it there.")
 		}
 		out = append(out, fmt.Sprintf(`starting files: the %s repository of %s lies elsewhere (%s). %s To give each workspace its own, add before any other [[setup]]: run = "%s"`,
 			kind, at.path, place, what, strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(into+cure)))
