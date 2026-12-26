@@ -192,9 +192,13 @@ class ArchiveSafetyTest(unittest.TestCase):
         if not original.exists():
             self.skipTest("a read-only folder can be renamed here; nothing is left behind")
         original.chmod(0o755)
-        shutil.rmtree(original)
-        (self.run_dir / "workspace").chmod(0o755)
-        os.rename(self.run_dir / "workspace", original)
+        saved = self.run_dir / "workspace"
+        saved.chmod(0o755)
+        for path_ in list(saved.iterdir()):   # into the same folder: another one there would be the person's
+            old = original / path_.name
+            shutil.rmtree(old) if old.is_dir() else old.unlink(missing_ok=True)
+            os.rename(path_, old)
+        saved.rmdir()
         os.symlink(original, self.run_dir / "workspace")
         self.go(path, ["archive"])
         self.assertFalse((self.run_dir / "workspace").is_symlink())

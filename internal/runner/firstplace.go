@@ -27,6 +27,19 @@ func (r *Run) savedApart() bool {
 	return saved != "" && saved != util.S(r.paths()["workspace"])
 }
 
+// TheirFolder: the worker's files are in the reports, and what is at their first place is not
+// the original that ajx could not remove then ("workspace_left"). So the person made it, or
+// ajx cannot tell, and no command of ajx takes, changes or removes it.
+func TheirFolder(state M) bool {
+	home, saved := util.S(util.Get(state, "paths", "workspace")), util.S(util.Get(state, "archived", "workspace"))
+	if st, err := os.Lstat(home); saved == "" || saved == home || err != nil || !st.IsDir() {
+		return false
+	}
+	dev, ino := util.FileID(home)
+	left := util.Map(state["workspace_left"])
+	return ino == "" || left["ino"] != ino || left["dev"] != dev
+}
+
 // around is what of the person's the first place of the workspace lies in. No new attempt
 // starts below what stops there (spec.RootInside), and no command of one that an older ajx
 // made. One of this ajx was asked before it began: there only a compose file that came later
@@ -199,8 +212,20 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
-	return why + "Put them back at their first place with this command, then try again:\n  " + backCommand(saved, home, util.S(r.paths()["workspace_parent"])) + "\n" +
+	return why + r.notUsed(home, saved) + "Put them back at their first place with this command, then try again:\n  " + backCommand(saved, home, util.S(r.paths()["workspace_parent"])) + "\n" +
 		orByHand("ajx works there then, and leaves that folder to you.", byHand), asks, cleans
+}
+
+// notUsed says why a folder at the first place does not do, and what the command does with it.
+func (r *Run) notUsed(home, saved string) string {
+	if st, err := os.Lstat(home); err != nil || !st.IsDir() {
+		return ""
+	}
+	why := lacks(home, saved) + " is missing there, or is not as it was saved (a copy that was cut looks the same; a change of yours counts after the first try there)"
+	if _, ino := util.FileID(home); util.Get(r.State, "first_place", "ino") == ino {
+		why = "it has fewer files than the last command left there"
+	}
+	return "The folder that is there now is not used: " + why + ". The command renames it to " + freeName(home+".old-") + ", with all that is in it. "
 }
 
 // backCommand puts the files back, closed to other users of the machine from the first moment to
@@ -244,7 +269,8 @@ func backCommand(saved, home, parent string) string {
 		}
 		return nil
 	})
-	if _, more := util.Admits(filepath.Dir(home)); parent == "" && more && st.Mode().Perm()&0o077 != 0 { // "cp -a saved/." would give its mode to the new folder
+	around, err := os.Stat(parent)
+	if (parent == "" || err == nil && around.Mode().Perm()&0o007 != 0) && st.Mode().Perm()&0o077 != 0 { // "cp -a saved/." would give its mode to the new folder
 		return first + " && " + sudo + "find " + quote(saved) + ` -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' ` + quote(home) + "/ {} +"
 	}
 	return first + " && " + sudo + "cp -a " + quote(saved) + "/. " + quote(home) + "/"
@@ -263,7 +289,7 @@ func (r *Run) atFirstPlace() bool {
 		return known["entries"] == nil || entries(home) >= util.Int(known["entries"], 0)
 	}
 	saved := util.S(r.archived()["workspace"])
-	return !exists(saved) || holdsAll(home, saved)
+	return !exists(saved) || lacks(home, saved) == ""
 }
 
 func entries(folder string) (n int) {
@@ -276,27 +302,30 @@ func entries(folder string) (n int) {
 	return n
 }
 
-// holdsAll: each name under old is under src too, as the same kind of thing and as large.
-// What the person may not list is taken as copied: cp says when it was not.
-func holdsAll(src, old string) bool {
+// lacks is the first name under old that is not under src as the same kind of thing and as
+// large; "": all are. What the person may not list is taken as copied: cp says when it was not.
+func lacks(src, old string) string {
 	st, err := os.Lstat(old)
 	if err != nil {
-		return false
+		return src
 	}
 	in, err := os.Lstat(src)
-	if err != nil {
-		return holdsNothing(st)
+	if err != nil && holdsNothing(st) {
+		return ""
 	}
-	if in.Mode().Type() != st.Mode().Type() || st.Mode().IsRegular() && in.Size() != st.Size() {
-		return false
+	if err != nil || in.Mode().Type() != st.Mode().Type() || st.Mode().IsRegular() && in.Size() != st.Size() {
+		return src
 	}
 	if !st.IsDir() {
-		return true
+		return ""
 	}
 	files, _ := os.ReadDir(old)
-	return !slices.ContainsFunc(files, func(f os.DirEntry) bool {
-		return !holdsAll(filepath.Join(src, f.Name()), filepath.Join(old, f.Name()))
-	})
+	for _, f := range files {
+		if name := lacks(filepath.Join(src, f.Name()), filepath.Join(old, f.Name())); name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 // mustPutBack is putBack for stages that stop here: those that were asked for by name and need
@@ -334,12 +363,32 @@ func (r *Run) useFirstPlace(stages []string) error {
 		}
 		slices.Sort(owned)
 	}
-	r.State["owned_paths"] = anyList(slices.DeleteFunc(owned, func(path string) bool { return path == home }))
-	if _, more := util.Admits(filepath.Dir(home)); util.S(r.paths()["workspace_parent"]) != "" || !more {
-		r.openWorkspace(home) // a container of another user can need it, as the first time
+	r.State["owned_paths"] = anyList(without(owned, home))
+	delete(r.State, "workspace_left") // also when it is the original: it is the person's now
+	if err := r.openFirstPlace(home); err != nil {
+		return err
 	}
 	r.firstPlace = home
 	return r.save()
+}
+
+// openFirstPlace: a container of another user can need the folder open, as the first time. Without
+// a closed folder around it that ends with closeHome, and where others can get to it ajx opens nothing.
+func (r *Run) openFirstPlace(home string) error {
+	was, saved := syscall.Stat_t{}, syscall.Stat_t{}
+	if syscall.Stat(home, &was) != nil {
+		return nil
+	}
+	_, more := util.Admits(filepath.Dir(home))
+	if util.S(r.paths()["workspace_parent"]) == "" {
+		r.State["first_place_mode"] = int64(was.Mode & 0o7777)
+		if err := r.save(); err != nil || more {
+			return err
+		}
+	}
+	_ = syscall.Stat(util.S(r.archived()["workspace"]), &saved)
+	_ = syscall.Chmod(home, uint32(was.Mode)&0o7777|uint32(util.Int(r.State["workspace_mode"], int(saved.Mode)))&0o7777)
+	return nil
 }
 
 // inFirstPlace notes what the commands of a stage leave in the folder that was put back.

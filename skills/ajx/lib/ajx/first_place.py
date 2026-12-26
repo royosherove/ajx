@@ -8,7 +8,7 @@ and removes nothing itself. (Go: internal/runner/firstplace.go.)"""
 import os
 import shlex
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from . import closed_folder, root_inside
 from . import spec as specmod
@@ -20,6 +20,20 @@ def saved_apart(run):
     """The workspace is in the reports, and not where the worker had it."""
     saved = (run.state.get("archived") or {}).get("workspace")
     return bool(saved) and saved != (run.state.get("paths") or {}).get("workspace")
+
+
+def their_folder(state):
+    """The worker's files are in the reports, and what is at their first place is not the original that ajx could not remove
+    then ("workspace_left"). So the person made it, or ajx cannot tell, and no command of ajx takes, changes or removes it."""
+    home, saved = ((state.get(key) or {}).get("workspace") for key in ("paths", "archived"))
+    if not home or not saved or saved == home or os.path.islink(home) or not os.path.isdir(home):
+        return False
+    return (state.get("workspace_left") or {}) != _mark(home)
+
+
+def _mark(folder):
+    info = os.stat(folder)
+    return {"dev": str(info.st_dev), "ino": str(info.st_ino)}
 
 
 def around(run):
@@ -148,8 +162,27 @@ def put_back(run, stages):
         return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none.") + _or_by_hand(_move(run) + verdict, by_hand), asks, cleans
     if files:
         why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
-    return (why + f"Put them back at their first place with this command, then try again:\n  {back_command(saved, home, (run.state.get('paths') or {}).get('workspace_parent') or '')}\n"
+    return (why + _not_used(run, home, saved) + f"Put them back at their first place with this command, then try again:\n  {back_command(saved, home, (run.state.get('paths') or {}).get('workspace_parent') or '')}\n"
             + _or_by_hand("ajx works there then, and leaves that folder to you.", by_hand)), asks, cleans
+
+
+def _free_name(home):
+    n = 1
+    while os.path.lexists(f"{home}.old-{n}"):
+        n += 1
+    return f"{home}.old-{n}"
+
+
+def _not_used(run, home, saved):
+    """Why a folder at the first place does not do, and what the command does with it."""
+    if os.path.islink(home) or not os.path.isdir(home):
+        return ""
+    if (run.state.get("first_place") or {}).get("ino") == str(os.stat(home).st_ino):
+        why = "it has fewer files than the last command left there"
+    else:
+        why = (f"{_lacks(home, saved)} is missing there, or is not as it was saved (a copy that was cut looks the same; a change of yours counts "
+               "after the first try there)")
+    return f"The folder that is there now is not used: {why}. The command renames it to {_free_name(home)}, with all that is in it. "
 
 
 def back_command(saved, home, parent=""):
@@ -160,10 +193,7 @@ def back_command(saved, home, parent=""):
     if os.path.islink(home):   # by an older ajx that was killed
         first = f"rm {quote(home)} && "
     elif os.path.lexists(home):
-        n = 1
-        while os.path.lexists(f"{home}.old-{n}"):
-            n += 1
-        first = f"mv {quote(home)} {quote(f'{home}.old-{n}')} && "
+        first = f"mv {quote(home)} {quote(_free_name(home))} && "
     above, folder = "", os.path.dirname(home)
     while folder != os.path.dirname(folder) and not (closed_folder.own(folder) if folder == parent else os.path.exists(folder)):
         above = f"mkdir -m {'700' if folder == parent else '755'} {quote(folder)} && {above}"
@@ -172,7 +202,7 @@ def back_command(saved, home, parent=""):
     if not os.path.isdir(saved):
         return first
     sudo = "" if _readable(saved) else "sudo "
-    if not parent and closed_folder.admits(os.path.dirname(home))[1] and os.stat(saved).st_mode & 0o077:
+    if (not parent or os.path.exists(parent) and os.stat(parent).st_mode & 0o007) and os.stat(saved).st_mode & 0o077:
         # "cp -a saved/." would give its mode to the new folder
         return f"""{first} && {sudo}find {quote(saved)} -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' {quote(home)}/ {{}} +"""
     return f"{first} && {sudo}cp -a {quote(saved)}/. {quote(home)}/"
@@ -206,34 +236,34 @@ def at_first_place(run):
     if known.get("ino") == str(info.st_ino) and known.get("dev") == str(info.st_dev):
         return known.get("entries") is None or _entries(home) >= known["entries"]
     saved = run.state["archived"]["workspace"]
-    return not os.path.exists(saved) or _holds_all(home, saved)
+    return not os.path.exists(saved) or not _lacks(home, saved)
 
 
 def _entries(folder):
     return 1 + sum(len(folders) + len(files) for _, folders, files in os.walk(folder))
 
 
-def _holds_all(src, old):
-    """Each name under old is under src too, as the same kind of thing and as large. What the person may not list is taken as
-    copied: cp says when it was not."""
+def _lacks(src, old):
+    """The first name under old that is not under src as the same kind of thing and as large; "": all are. What the person
+    may not list is taken as copied: cp says when it was not."""
     try:
         was = os.lstat(old)
     except OSError:
-        return False
+        return src
     kind = stat.S_IFMT(was.st_mode)
     try:
         now = os.lstat(src)
     except OSError:
-        return kind in (stat.S_IFSOCK, stat.S_IFIFO)
+        return "" if kind in (stat.S_IFSOCK, stat.S_IFIFO) else src
     if stat.S_IFMT(now.st_mode) != kind or stat.S_ISREG(kind) and now.st_size != was.st_size:
-        return False
+        return src
     if not stat.S_ISDIR(kind):
-        return True
+        return ""
     try:
-        names = os.listdir(old)
+        names = sorted(os.listdir(old))
     except OSError:
-        return True
-    return all(_holds_all(os.path.join(src, name), os.path.join(old, name)) for name in names)
+        return ""
+    return next(filter(None, (_lacks(os.path.join(src, name), os.path.join(old, name)) for name in names)), "")
 
 
 def must_put_back(run, stages):
@@ -259,10 +289,23 @@ def use(run, stages):
     run._make_workspace_parent()
     owned = run.state.get("owned_paths")
     run.state["owned_paths"] = [path for path in (sorted(run.state["paths"].values()) if owned is None else owned) if path != home]
-    if run.state["paths"].get("workspace_parent") or not closed_folder.admits(os.path.dirname(home))[1]:
-        run._open_workspace(home)   # a container of another user can need it, as the first time
+    run.state.pop("workspace_left", None)   # also when it is the original: it is the person's now
+    _open(run, home)
     run.first_place = home
     run.save()
+
+
+def _open(run, home):
+    """A container of another user can need the folder open, as the first time. Without a closed folder around it that ends
+    with Run._close_home, and where others can get to it ajx opens nothing."""
+    mode, saved = stat.S_IMODE(os.stat(home).st_mode), run.state["archived"]["workspace"]
+    if not run.state["paths"].get("workspace_parent"):
+        run.state["first_place_mode"] = mode
+        run.save()
+        if closed_folder.admits(os.path.dirname(home))[1]:
+            return
+    with suppress(OSError):
+        os.chmod(home, mode | (run.state.get("workspace_mode") or (stat.S_IMODE(os.stat(saved).st_mode) if os.path.exists(saved) else 0)))
 
 
 @contextmanager
@@ -284,8 +327,7 @@ def noted(run):
     if not home:
         yield
         return
-    info = os.stat(home)
-    mark = {"dev": str(info.st_dev), "ino": str(info.st_ino)}
+    mark = _mark(home)
     run.state["first_place"] = mark   # no number: it can be cut
     run.save()
     try:

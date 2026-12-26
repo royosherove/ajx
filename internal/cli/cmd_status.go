@@ -405,7 +405,7 @@ func readRun(d string) (runRow, []string, error) {
 			cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
 		}
 	}
-	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
+	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !runner.TheirFolder(state) && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
 			elsewhere = elsewhere || copied != ""
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
