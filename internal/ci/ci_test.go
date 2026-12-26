@@ -643,4 +643,8 @@ func TestJUnitConfirmsNoCleanupWithoutAnAttempt(t *testing.T) {
 			t.Errorf("skipped is not %v:\n%s", want, text)
 		}
 	}
+	owed := reason("cleanup_not_confirmed", SevFailure, "a-r1: cleanup is not run", nil)
+	if text := JUnit(util.M{"trial": util.M{"id": "t"}, "runs": []any{missing}, "reasons": []any{owed}}); strings.Contains(text, "<skipped ") || !strings.Contains(text, `<failure type="cleanup_not_confirmed"`) {
+		t.Errorf("an owed cleanup is not told:\n%s", text)
+	}
 }
