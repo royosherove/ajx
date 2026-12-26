@@ -120,7 +120,8 @@
                    headers: { "X-AJX-Token": TOKEN } };
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
+      // The tick is a yes to the lines this page shows, not to one that a check elsewhere found a moment ago.
+      init.body = JSON.stringify(body.accept_warnings ? { ...body, own_things: ui.acceptOwn } : body);
     }
     const res = await fetch(path, init);
     let data = {};

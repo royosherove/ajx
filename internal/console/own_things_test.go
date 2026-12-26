@@ -77,6 +77,29 @@ func TestNothingStartsPastAnUnseenLineAboutThePersonsOwnThings(t *testing.T) {
 	try("a warning that is only to know", "same-folder", "console", false, "")
 }
 
+// A check that another shell or an older ajx made says nothing about the variables of this one, and a tick is no yes
+// to a line that the page did not show.
+func TestAStartTrustsOnlyACheckOfItsOwnShellAndATickWhatThePageShowed(t *testing.T) {
+	d := newDemo(t, "0")
+	try := func(accept bool, seen []string) (err error) {
+		_, err = start(d.trial, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept, seen: seen}, d.plan(), "", func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() })
+		return err
+	}
+	if res, err := check(nil, d.trial, "user"); err != nil || res["needs_ack"] != false {
+		t.Fatal(res, err)
+	}
+	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+ownLine)
+	if err := try(false, nil); err == nil || !strings.Contains(err.Error(), ownLine) {
+		t.Fatalf("a check of another shell: %v", err)
+	}
+	if err := try(true, ownSeen(M{"own_things": []any{}})); err == nil || !strings.Contains(err.Error(), ownLine) {
+		t.Fatalf("the page did not show it: %v", err)
+	}
+	if err := try(true, []string{ownLine}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // None of these lines is cut from a long list. The record on disk is as an older ajx writes it: what stands in one counts too.
 func TestALineAboutThePersonsOwnThingsIsNeverCut(t *testing.T) {
 	d := newDemo(t, "0")

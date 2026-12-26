@@ -527,6 +527,17 @@ var ownThings = regexp.MustCompile("reach real things outside it|works on your o
 	"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|" +
 	"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment")
 
+// shellID stands for the variables of this process. Some warnings come from them, and a plan does not hold them:
+// a start from another shell checks again, as it does after a check of an older ajx, which kept no such id.
+func shellID() string {
+	vars := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return name == "PWD" || name == "OLDPWD" || name == "SHLVL" || name == "_"
+	})
+	slices.Sort(vars)
+	return sha256Hex([]byte(strings.Join(vars, "\x00")))
+}
+
 // ownLines are the warnings of a check that say so.
 func ownLines(ready M) (own []string) {
 	for _, w := range util.Strings(ready["warnings"]) {
@@ -685,7 +696,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note}
+		"warnings": warnings, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note, "shell": shellID()}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {

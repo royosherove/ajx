@@ -1406,7 +1406,7 @@ class SettingsAndErrorsTest(DemoCase):
         plan = console.plan_sha(self.trial, console.load(self.trial)[0])
         console._write_private(console.state_dir(self.trial) / "readiness.json", {
             "status": "ready", "plan": plan, "checked_at": now(), "steps": [], "problems": [],
-            "warnings": ["an aws command without --profile acts in the model's account"], "needs_ack": True})
+            "warnings": ["an aws command without --profile acts in the model's account"], "needs_ack": True, "shell": console._shell_id()})
         with self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
             console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go", on_launch=self.capture)
         console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go, I accept the warning",
@@ -1461,6 +1461,17 @@ class SettingsAndErrorsTest(DemoCase):
             runs_once("the new line was seen", "same-folder", "chat", True)
             said[:] = ["a port is used twice"]
             runs_once("a warning that is only to know", "same-folder", "console", False)
+            # A check that another shell or an older ajx made says nothing about the variables of this one.
+            said[:] = []
+            self.trial.write_text(self.trial.read_text() + "# x\n")
+            self.assertFalse(console.check(self.trial)["needs_ack"])
+            said[:] = [line]
+            with mock.patch.dict(os.environ, {"H628": "x"}):
+                refused("a check of another shell", "fresh-folder", "console", False, "works on your own data")
+            self.trial.write_text(self.trial.read_text() + "# y\n")
+            self.assertTrue(console.check(self.trial)["needs_ack"])   # found elsewhere, and the page does not show it yet
+            with self.assertRaisesRegex(console.ConsoleError, "works on your own data"):
+                console.run_again(self.trial, actor="user", via="console", mode="fresh-folder", plan=self.plan(), accept_warnings=True, seen=[])
             said[:] = [*map(str, range(12)), line]
             result = console.check(self.trial)
             self.assertEqual((len(result["warnings"]), result["warnings"][0], result["needs_ack"]), (12, line, True))

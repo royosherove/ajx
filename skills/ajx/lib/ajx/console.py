@@ -942,6 +942,13 @@ _OWN_THINGS = re.compile(
     r"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment", re.A)
 
 
+def _shell_id():
+    """Stands for the variables of this process. Some warnings come from them, and a plan does not hold them: a start from
+    another shell checks again, as it does after a check of an older ajx, which kept no such id."""
+    found = sorted(name + b"=" + value for name, value in os.environb.items() if name not in (b"PWD", b"OLDPWD", b"SHLVL", b"_"))
+    return hashlib.sha256(b"\0".join(found)).hexdigest()
+
+
 def _own_lines(ready):
     """The warnings of a check that say so."""
     warnings, notes = ([w for w in found if isinstance(w, str)] if isinstance(found := ready.get(key), list) else []
@@ -1027,7 +1034,7 @@ def _check(trial, actor, plan, env, stop):
         elif res["exit_code"] != 0:
             ok = False
             break
-    lines = [line.strip() for s in steps for line in s["output"].splitlines()]
+    lines = [line.strip() for s in steps for line in re.split("\r\n|\r|\n", s["output"])]   # a name can hold another line end
     said = list(dict.fromkeys(line for line in lines if line.startswith(("WARNING ", "NOTE "))))  # validate and doctor say some both
     warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
     accept = bool(warnings)
@@ -1043,7 +1050,7 @@ def _check(trial, actor, plan, env, stop):
     note = f"Not checked: {left}" if left else ""  # what READY did not prove
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
               "problems": problems, "warnings": warnings, "notes": notes, "needs_ack": accept and (account or unchecked),
-              "unchecked": unchecked, "note": note}
+              "unchecked": unchecked, "note": note, "shell": _shell_id()}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
     return _with_own(trial, result)
@@ -2305,8 +2312,11 @@ def preflight_chat_start(trial, plan):
         raise
 
 
-def _known_own(ready):
-    """The lines about the person's own things that a yes to the last check of this plan covers."""
+def _known_own(ready, seen):
+    """The lines about the person's own things that a yes covers: those the page showed (seen), or else those of the last
+    check of this plan."""
+    if seen is not None:
+        return seen if isinstance(seen, list) else []
     return _own_lines(ready) if ready.get("current") else []
 
 
@@ -2346,17 +2356,18 @@ def _approve_and_launch(trial, current, ready, actor, via, quote, accept_warning
 
 
 def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None, gate=None,
-          stop=None):
+          stop=None, seen=None):
     """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`. `gate`
-    and the event `stop` are of the console that starts it.
+    and the event `stop` are of the console that starts it. `seen`: the own_things that the page showed when
+    accept_warnings was ticked; None: those of the last check.
     The run itself refuses to start if the plan changes after approval (--expect-plan). On a task that
     acts in an account, readiness warnings must be accepted explicitly."""
     trial = trial_file(trial)
     try:
         _, current = preflight_start(trial, plan)
         ready = readiness(trial, current)
-        known = _known_own(ready)
-        if not (ready["current"] and ready.get("status") == "ready"):
+        known = _known_own(ready, seen)
+        if not (ready["current"] and ready.get("status") == "ready" and ready.get("shell") == _shell_id()):
             ready = check(trial, actor, stop=stop)
         _may_start(ready, accept_warnings, known, via)
         with gate or contextlib.nullcontext():
@@ -2373,7 +2384,7 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
 
 
 def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings=False, on_launch=None, left=False,
-              told=None, gate=None, stop=None):
+              told=None, gate=None, stop=None, seen=None):
     """Start a new attempt of the same task: 'same-folder' adds one attempt for each worker to this output
     folder (the settings must be unchanged, so the attempts stay comparable) and starts only that; attempts
     that were left stay left, unless `left` (Restart here). 'fresh-folder' points output_dir at a new, empty
@@ -2381,7 +2392,7 @@ def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings
     trial file is not changed. `told`: what the page said it starts; None: nobody was told."""
     trial = trial_file(trial)
     try:
-        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, gate, stop)
+        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, gate, stop, seen)
     except ConsoleError as exc:
         # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
@@ -2424,7 +2435,7 @@ def _again_preflight(trial, mode, plan):
     return current, file_sha, rest
 
 
-def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, gate, stop):
+def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, gate, stop, seen):
     """Check the new attempt first, and edit the trial file only when it starts. That edit changes the plan id,
     so it proves the new id is the plan the caller named plus the edit and nothing else: the file it edits is
     the one whose id matched, the file on disk afterwards is the one it wrote, and everything else the id
@@ -2448,7 +2459,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
             named = [rid for rid in named if rid not in untold]
             runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold]
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
-    known = _known_own(readiness(trial, current))
+    known = _known_own(readiness(trial, current), seen)
     ready = _check_again(trial, actor, current, text, stop)
     _may_start(ready, accept_warnings, known, via)
     changed = Conflict("the plan changed while the new attempt was being set up; nothing was started. "
@@ -3504,7 +3515,7 @@ def _handler(app):
                     try:
                         start(t, actor="user", via="console", plan=body.get("plan"),
                               accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, gate=app.gate,
-                              stop=app.closing)
+                              stop=app.closing, seen=body.get("own_things"))
                     finally:
                         app.checking.clear()
                 app.background(run_start)
@@ -3611,7 +3622,7 @@ def _handler(app):
                         raise Closing
                     run_again(t, actor="user", via="console", mode=mode, plan=plan,
                               accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, left=restart, told=body.get("starts"),
-                              gate=waits.gate if restart else app.gate, stop=waits or app.closing)
+                              gate=waits.gate if restart else app.gate, stop=waits or app.closing, seen=body.get("own_things"))
                 finally:
                     app.restart = None
                     app.checking.clear()

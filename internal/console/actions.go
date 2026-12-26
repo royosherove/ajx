@@ -147,8 +147,8 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 		return nil, nil, err
 	}
 	ready := readiness(trial, current)
-	known := knownOwn(ready)
-	if !(ready["current"] == true && ready["status"] == "ready") {
+	known := knownOwn(ready, o.seen)
+	if !(ready["current"] == true && ready["status"] == "ready" && ready["shell"] == shellID()) {
 		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
 			return nil, nil, err
 		}
@@ -171,10 +171,11 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	return approveAndLaunch(trial, current, again, ready, o)
 }
 
-// knownOwn are the lines about the person's own things that a yes to the last check of this plan covers.
-func knownOwn(ready M) []string {
-	if ready["current"] != true {
-		return nil
+// knownOwn are the lines about the person's own things that a yes covers: those the page showed (seen), or else
+// those of the last check of this plan.
+func knownOwn(ready M, seen []string) []string {
+	if seen != nil || ready["current"] != true {
+		return seen
 	}
 	return ownLines(ready)
 }
@@ -366,7 +367,7 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		}
 	}
 	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
-	known := knownOwn(readiness(trial, from))
+	known := knownOwn(readiness(trial, from), o.seen)
 	ready, err := checkAgain(o.Ctx, trial, o.Actor, from, edit)
 	if err != nil {
 		return nil, nil, err
