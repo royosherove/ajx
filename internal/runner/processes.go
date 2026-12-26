@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
@@ -182,6 +183,31 @@ func (r *Run) preflightOwes(cmd M, workspace string) error {
 	delete(r.stages(), "teardown")
 	r.State["setup_started"], r.State["preflight_made"] = true, true
 	return r.save()
+}
+
+// olderPreflightOwes: v1.2.3 prepared an attempt again after a failed or cut [[preflight]] and forgot the token under
+// which that had made something. Until the next prepare the token is still on record, so the cleanup is owed as above.
+func olderPreflightOwes(state, sp M, runDir string) bool {
+	prepare := util.S(util.Get(state, "stages", "prepare", "status"))
+	if util.OlderKeyKnown(state, "setup_started") || prepare == "" || prepare == "done" || util.S(state["run_token"]) == "" ||
+		len(util.List(sp["teardown"])) == 0 || prepare == "interrupted" && len(util.List(sp["setup"])) > 0 { // see cleanupCounts
+		return false
+	}
+	cleaned := util.SecondsBetween(util.S(util.Get(state, "stages", "prepare", "at")), util.S(util.Get(state, "stages", "teardown", "at")))
+	if util.Get(state, "teardown", "status") == "ok" && cleaned != nil && *cleaned >= 0 {
+		return false
+	}
+	began, key := util.Maps(sp["preflight"]), "run"
+	if prepare == "error" { // what ran is on record, also when the trial file has another command by now
+		recorded, _ := util.ReadJSON(filepath.Join(runDir, "preflight.json"), nil)
+		began, key = util.Maps(recorded), "cmd"
+		// It can be of a try before, whose token is still the one on record when the last try stopped early. ajx cannot tell, so it is owed.
+	} else if state["owned_paths"] == nil {
+		return false
+	}
+	return slices.ContainsFunc(began, func(cmd M) bool {
+		return spec.UsesRunToken(sp, util.S(cmd[key]), filepath.Join(runDir, "workspace"))
+	})
 }
 
 // preflightCleaned: what such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again.

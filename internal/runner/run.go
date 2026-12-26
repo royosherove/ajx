@@ -55,6 +55,7 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
+	olderOwes       bool     // an older ajx left the mark preflight_made to this one
 	workerRan       bool     // by this process
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
@@ -259,9 +260,17 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		return nil, spec.Errorf("%s: state.json is missing stage history for an existing attempt; refusing to replay it", r.RunID)
 	}
 	r.State = state
+	if state["setup_started"] == false && !util.OlderKeyKnown(state, "setup_started") {
+		delete(state, "setup_started") // of a try before an older ajx prepared the attempt again: that one wrote none
+		util.DropOlderTeardown(state, r.RunDir)
+	}
 	if util.OlderSetupBegan(state, sp, r.RunDir) {
 		state["setup_started"], state["setup_by_older"] = true, true
 		util.DropOlderTeardown(state, r.RunDir)
+	} else if spec.EnvironmentFor(sp, cell) == nil && olderPreflightOwes(state, sp, r.RunDir) { // a named environment has its own way
+		delete(state, "teardown") // of an earlier prepare, or one that did not end well
+		delete(stages, "teardown")
+		state["setup_started"], state["preflight_made"], r.olderOwes = true, true, true
 	}
 	r.settlePlace()
 	if util.Truthy(sp["_cleanup_only"]) && util.Truthy(state["paths"]) {

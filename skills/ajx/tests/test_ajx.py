@@ -1992,6 +1992,28 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertEqual(code, 1, out)
             self.assertIn("    preflight acct: FAILED (exit 4)\n", out)
 
+    def test_doctor_leaves_a_preflight_that_uses_the_run_token_to_the_run(self):
+        """What it makes only the cleanup of an attempt removes."""
+        made = self.tmp / "made"
+        made.mkdir()
+        (self.tmp / "pre.sh").write_text('mkdir "$1/script-$AJX_RUN_TOKEN"\n')
+        body = "".join(f"[[preflight]]\nname = '{name}'\nrun = '{run}'\n" for name, run in {
+            "early": "exit 0", "makes": f'mkdir "{made}/$AJX_RUN_TOKEN"', "script": f'sh "{self.tmp}/pre.sh" "{made}"',
+            "looks": 'cd "$AJX_TRIAL_DIR" && test -f pre.sh', "program": f'cd "$SCRIPTS" && cd made/.. && nice sh pre.sh "{made}"', "named": f'sh $SCRIPTS/pre.sh "{made}"', "folder": f'cd "$SCRIPTS" && sh pre.sh "{made}"',
+            "needs": f'test -n "$(ls "{made}")"', "plain": "true"}.items()) + f"[[teardown]]\nrun = 'touch \"{made}/teardown\"'\n[env]\nSCRIPTS = '{self.tmp}'\n"
+        cell = '[[cells]]\nid = "%s"\nharness = "fake"\n'
+        for cells in (cell % "a", cell % "a" + cell % "b"):
+            code, out = self._doctor_with(body, cells)
+            self.assertEqual(code, 4, out)
+            self.assertNotIn("\nREADY", out)
+            for said in (": preflight makes. Its text, or that of a file that it names, has $AJX_RUN_TOKEN", ": preflight script. Its text, or that of a file",
+                         ": preflight needs. It failed here (exit 1), but an earlier preflight, which has $AJX_RUN_TOKEN, runs first",
+                         ": preflight program. Its text", ": preflight named. Its text", ": preflight folder. Its text",
+                         "preflight early: ok", "preflight looks: ok", "preflight plain: ok"):
+                self.assertIn(said, out)
+            self.assertEqual("There are several cells" in out, cells.count("id") == 2, out)
+            self.assertEqual(list(made.iterdir()), [])
+
     def test_doctor_is_not_ready_about_what_only_the_container_can_answer(self):
         from ajx import environments
         mark, image = self.tmp / "asked-on-this-machine", '[environments.here]\nbackend = "container"\nimage = "sha256:%s"\n' % ("a" * 64)

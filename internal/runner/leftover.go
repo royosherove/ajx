@@ -168,7 +168,7 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 	if why == preflightOpen && r.inProject() == "" {
-		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made, then type %s", r.RunID, r.byHandWay())
+		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup, or names the step that comes first; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made under the token %s, then type %s", r.RunID, util.S(r.State["run_token"]), r.byHandWay())
 	} else if !r.cleanedUp() && !idle {
 		if r.inProject() != "" && r.cleansWithCommand() {
 			way = "Its cleanup is yours, for its folder lies inside " + r.inProject() + ": remove what the task made, then type " + r.byHandWay() + ". " + way

@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "ff750a4fc5edf5b7da47d733080b05c0c6f8f27c",
+  "sync_commit": "4daeeeb14216a83ab923141a45c0d3bf6a4a0f40",
   "checks": [
     {
       "id": "go",
@@ -488,7 +488,7 @@
     {
       "file": "internal/runner/driver.go",
       "function": "Run.detectInterrupted",
-      "sha256": "9d392fc9828b414edf2dbefd8c1b9565583ac26d4776844c3c71b17db5bb030d"
+      "sha256": "2fabdf116067ec45b3a9991c5f894202a8e907254c587b474f04f814d885bf9e"
     },
     {
       "file": "internal/runner/driver.go",
@@ -503,7 +503,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "loadRun",
-      "sha256": "fe8c8d025df9ae248a7d6d688cc0aa417a7af67a5a7c340ae5f5df8236c17be4"
+      "sha256": "b0bea5a8f2c337d32e6034437e84a776e3241b556630b61a7c937ab6829f2a53"
     },
     {
       "file": "internal/runner/run.go",
@@ -523,7 +523,7 @@
     {
       "file": "internal/runner/processes.go",
       "function": "Run.ensureWorkerStopped",
-      "sha256": "751095d5877ca86ab95b28b4c3486ea3a7154e251007ed66844e418512cd1988"
+      "sha256": "e69decd4d92625555fa59b007b105e047ca1b3faf8b031ae043d5666cfc79ebc"
     },
     {
       "file": "internal/runner/runner.go",
@@ -603,7 +603,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.__init__",
-      "sha256": "98ef09838daec6a816d0fe309b210f3952c2bf0b0d7dad3e7d6cbcb2c1adaa1e"
+      "sha256": "f6b355f9488af149896d4d7ebe656d24e9832a2bd25994261f08efae1203fcb0"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -623,7 +623,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._detect_interrupted",
-      "sha256": "af4142ff41cf0b83c149da808046b2e56797bec19f07732584b7c175c2809168"
+      "sha256": "eba38cf457ed1c8a925e5b4d7b40d8951b2b26fbeb7e28c0b0e14869fad65365"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
