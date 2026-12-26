@@ -75,24 +75,13 @@ func AskAWS(argv []string, env map[string]string) []string {
 	return append(slices.Clone(argv), "--profile", env["AWS_PROFILE"])
 }
 
-// givenBeforeLogin are the credentials that the trial itself gives the agent,
-// wherever it does, beside a type that means the saved login.
-func givenBeforeLogin(auth Auth, env map[string]string) (out []string) {
-	if PayerOf[auth.Name()] == "login" {
-		for _, order := range Payers[AgentOf(auth)] {
-			for _, name := range order {
-				if strings.TrimSpace(env[name]) != "" {
-					out = append(out, name)
-				}
-			}
-		}
+// GivenBeforeLogin are the credentials that the trial itself gives the agent,
+// wherever it does, beside a type that means the saved login (one order each).
+func GivenBeforeLogin(auth Auth, env map[string]string) []string {
+	if PayerOf[auth.Name()] != "login" {
+		return nil
 	}
-	return out
-}
-
-// LoginPays: the trial names the saved login and gives no credential beside it.
-func LoginPays(auth Auth, env map[string]string) bool {
-	return PayerOf[auth.Name()] == "login" && len(givenBeforeLogin(auth, env)) == 0
+	return slices.DeleteFunc(slices.Clone(Payers[AgentOf(auth)][0]), func(name string) bool { return strings.TrimSpace(env[name]) == "" })
 }
 
 // outranked are the variables of the caller's shell with which the agent would
@@ -112,7 +101,7 @@ func outranked(auth Auth, env map[string]string) (out []string) {
 			named = append(named, name)
 		}
 	}
-	if given := givenBeforeLogin(auth, env); typed != "" && len(given) > 0 { // the login is not what pays
+	if given := GivenBeforeLogin(auth, env); typed != "" && len(given) > 0 { // the login is not what pays
 		named, typed = append(named, given...), ""
 	}
 	for _, order := range Payers[AgentOf(auth)] {

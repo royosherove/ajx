@@ -191,7 +191,8 @@ func SignInOf(q SignInQuery) SignIn {
 	case "kiro-cli":
 		if v := isSet(env, "KIRO_API_KEY"); v != "" { // a saved login goes before it
 			if q.Run != nil {
-				q.Env = SavedKiro(env)
+				q.Env = util.MergeEnv(env)
+				delete(q.Env, "KIRO_API_KEY")
 				if in := statusSignIn(q, "kiro-cli", "whoami"); in.State == SignInGiven {
 					in.Text += ". Kiro CLI takes this saved login before " + v
 					return in
@@ -214,13 +215,6 @@ func SignInOf(q SignInQuery) SignIn {
 		return SignIn{SignInOpen, "GitHub Copilot CLI has no command that says whether it is signed in"}
 	}
 	return SignIn{State: SignInUnknown}
-}
-
-// SavedKiro is env for a question about Kiro's saved login alone.
-func SavedKiro(env map[string]string) map[string]string {
-	env = util.MergeEnv(env)
-	delete(env, "KIRO_API_KEY")
-	return env
 }
 
 func statusSignIn(q SignInQuery, argv ...string) SignIn {

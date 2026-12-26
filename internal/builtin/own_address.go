@@ -250,7 +250,7 @@ const LoginAlone = " names the login that the agent itself saved, and "
 // whether there is one, and until now a key of the shell paid.
 func (c Call) onlyLogin() string {
 	kept := plugin.Kept(c.Auth, c.withheld)
-	if c.Boxed || len(kept) == 0 || !plugin.LoginPays(c.Auth, c.Env) {
+	if c.Boxed || len(kept) == 0 || plugin.PayerOf[c.Auth.Name()] != "login" || len(plugin.GivenBeforeLogin(c.Auth, c.Env)) > 0 {
 		return ""
 	}
 	return "auth " + c.Auth.Base().Profile + LoginAlone + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
