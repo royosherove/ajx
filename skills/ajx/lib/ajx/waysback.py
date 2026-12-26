@@ -18,7 +18,7 @@ import shutil
 import urllib.parse
 from dataclasses import dataclass
 
-from . import spec as specmod
+from . import doctor_compose, spec as specmod
 from .owncopy import ABS_LITERAL, GIT_OWN, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, site_entries, site_files, site_links, small_text, tracked, venv_made_at
 from .spec import _inside
 
@@ -805,7 +805,7 @@ MAKE_NAME = re.compile(r"(?:makefile|\.mk|\.make)$", re.I)
 LINE_COMMENT = re.compile(r"""^[ \t]*#(?:[^!\n].*)?$|[ \t]#[# \t].*$|\$\((?:info|warning|error)[ \t][^)\n]*\)|(^|[;&|{]|\b(?:then|else|do)[ \t])[ \t@2-]*(?:echo|printf|e?grep)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*""", re.M | re.A)
 WORD = re.compile(r"""(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>`])*|(?:\\.|[^\s"'\\;&|()<>`])+|[;&|()\n]""", re.A)
 RUNS_FILE = re.compile(r"(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)\Z", re.A)
-MAKE_OPTION = re.compile(r"^(-[a-eg-zBRS]*C|-f|--directory|--file|--makefile)[=\n]?(.+)$", re.M)
+MAKE_OPTION = re.compile(r"^(-[a-eg-zBRS]*C|-f|--directory|--file|--makefile)[=\n]*(.+)$", re.M)
 
 
 def _unquoted(text):
@@ -850,15 +850,41 @@ def _with_values(text, makefile, env, fixed):
 
 def uses_run_token(spec, command, workspace):
     """A command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN. A path counts whatever
-    variable stands before it. shortcut: what that file runs in turn is not read."""
-    trial, folder, given = str(spec["path"]), os.path.dirname(str(spec["path"])), command
-    for name in ("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR"):
-        given = given.replace(name, folder)
-    files = _files_run(str(workspace), given)
-    for path in re.findall(r"[\w./@%+-]+", re.sub(r"""["']|\$\{?\w+\}?""", "", command), re.ASCII):
-        files += [path, f"{folder}/{path}", f"{workspace}/{path}"]
-    return "AJX_RUN_TOKEN" in command or any(
-        "AJX_RUN_TOKEN" in small_text(file) for file in files if os.path.isabs(file) and os.path.normpath(file) != trial)
+    variable, folder or program stands before it. shortcut: what that file runs in turn is not read, nor a program without
+    its path, nor a path that the command puts together itself (a loop, a $(...))."""
+    if "AJX_RUN_TOKEN" in command:
+        return True
+    if doctor_compose.LOOKS.fullmatch(command):
+        return False   # it runs none of the files that it names
+    trial, folder = str(spec["path"]), os.path.dirname(str(spec["path"]))
+    seen = {trial}
+
+    def names(file):
+        file = os.path.normpath(file)
+        if file in seen or not os.path.isabs(file):
+            return False
+        seen.add(file)
+        return "AJX_RUN_TOKEN" in small_text(file)
+
+    def within(text):   # each path in it, as seen from each folder in it
+        words = re.findall(r"[\w./@%+-]+", text, re.ASCII)
+        folders = [folder, str(workspace)]
+        for word in words:   # cd tools && ...
+            for place in [word, *(os.path.normpath(os.path.join(above, word.lstrip("/"))) for above in folders)]:
+                if len(folders) < 64 and os.path.isabs(place) and place != "/" and place not in folders and os.path.isdir(place):
+                    folders.append(place)
+        return any(names(word) or any(names(os.path.join(above, word.lstrip("/"))) for above in folders) for word in words)
+    if within(re.sub(r"""["']|\$\{?\w+\}?""", "", command, flags=re.A)):
+        return True
+    alone, texts = re.sub(r"(^|\s)~(\s|[;&|)]|$)", r"\1$HOME\2", command), set()
+    for cell in (*(spec.get("cells") or []), {}):   # each cell can have other variables
+        env = {name: str(value) for name, value in {**os.environ, **(spec.get("env") or {}), **(cell.get("env") or {})}.items() if name not in OTHER_VARS}
+        text = _with_values(alone, False, {**env, "AJX_TRIAL_DIR": folder}, {})[0]
+        if text not in texts:
+            texts.add(text)
+            if "AJX_RUN_TOKEN" in text or within(_unquoted(text)) or any(map(names, _files_run(str(workspace), text))):
+                return True
+    return False
 
 
 def _files_run(root, command):

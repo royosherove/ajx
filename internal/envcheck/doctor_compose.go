@@ -43,19 +43,13 @@ ask && exit 0
 
 var saysDocker = regexp.MustCompile(`\b(docker|compose)\b`)
 
-// Commands that start no program of the trial, so no stack: only then docker is not asked. Any other one can
-// start compose without a word of it: a script, a Makefile, a tool of the person's.
-const look = "\\s*(?:true|(?:test|\\[|command -v) (?:[^;&|<`(\\\\\\n]|>&)*)\\s*"
-
-var onlyLooks = regexp.MustCompile("^" + look + "(?:&&" + look + ")*$")
-
 // RemoveCompose removes the docker compose stack that these preflight commands left in doctor's own project: it
 // would hold the ports that the run needs. run runs a command where they ran; cut: a stop or a time limit ended
 // one. It says what is wrong when that did not work; left: docker still has containers of it.
 // silenced: docker did not answer this doctor in time. From then on it is asked in full only when it
 // answers one question in a second: it can be another docker, or one that is back.
 func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M, silenced *bool) (problem string, left bool) {
-	if !slices.ContainsFunc(commands, func(cmd M) bool { return !onlyLooks.MatchString(util.S(cmd["run"])) }) {
+	if !slices.ContainsFunc(commands, func(cmd M) bool { return !spec.OnlyLooks.MatchString(util.S(cmd["run"])) }) { // these start no stack; any other one can, without a word of it: a script, a Makefile, a tool of the person's
 		return "", false
 	}
 	first := `ask && [ -z "$i" ]`

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 import _testenv  # noqa: F401  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import runner
+from ajx import runner, spec as specmod
 from ajx.util import read_json
 
 HERE = Path(__file__).resolve().parent
@@ -102,6 +102,52 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                     self.assertEqual(self.status("a-r1", "execute"), "done" if i == len(cleaned) - 1 else None, res.stdout)
                     (self.tmp / "stuck").unlink(missing_ok=True)
                     self.block.unlink(missing_ok=True)
+
+    def test_what_a_failed_preflight_of_an_older_ajx_made_is_cleaned_up_first(self):
+        """v1.2.3 forgot its token when it prepared the attempt again. It is on record until then."""
+        makes, looks = "mkdir made-$AJX_RUN_TOKEN", "test -f ready"
+        self.make()
+        text = self.trial.read_text()
+        start, end = text.index("[[preflight]]"), text.index("[[verify]]")
+        run_dir = self.out / "runs" / "a-r1"
+        run_dir.mkdir(parents=True)
+        for name, (prepare, ran, now, cleaned, owed) in {   # cleaned: when a [[teardown]] ended well
+                "preflight a failed": ("error", makes, makes, 0, True), "preflight a failed, another command by now": ("error", makes, looks, 0, True),
+                "cut": ("interrupted", "", makes, 0, True),
+                "preflight a failed, cleaned up before": ("error", makes, makes, 1, True), "preflight a failed, cleaned up since": ("error", makes, makes, 9, False),
+                "it only looks": ("error", looks, looks, 0, False), "it failed before any [[preflight]]": ("error", "", makes, 0, False),
+                "no agent program, after a try that failed": ("error", makes, makes, 0, True),
+                "prepared": ("done", makes, makes, 0, False)}.items():
+            with self.subTest(name):
+                self.trial.write_text(text[:start] + f"[[preflight]]\nrun = '{now}'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n" + text[end:])
+                state = {"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": False, "owned_paths": [], "paths": {}, "stages": {"prepare": {"status": prepare, "at": "2026-12-01T10:00:05.000Z", "error": f"RuntimeError: {name}"}}}
+                if cleaned:
+                    state["teardown"] = {"status": "ok"}
+                    state["stages"]["teardown"] = {"status": "done", "at": f"2026-12-01T10:00:0{cleaned}.000Z"}
+                (run_dir / "state.json").write_text(json.dumps(state))
+                (run_dir / "preflight.json").write_text(json.dumps([{"cmd": ran, "passed": False}] if ran else []))
+                said = self.cli("status", self.trial).stdout
+                self.assertEqual("a-r1: its worker does not start yet" in said and "under the token 0ldt0ken" in said, owed, said)
+                if owed:   # the mark is not dropped as one of that earlier try
+                    spec = specmod.load(self.trial)
+                    run = runner.Run(spec, spec["cells"][0], 1, lambda line: None)
+                    run._detect_interrupted()
+                    self.assertEqual(run.why_not_started(), runner.PREFLIGHT_OPEN)
+
+    def test_an_older_ajx_cut_with_a_setup_is_not_taken_for_the_try_before(self):
+        """What is on record of a try of this ajx before, a confirmed cleanup too, says nothing."""
+        self.make()
+        text = self.trial.read_text()
+        self.trial.write_text(text.replace("[[verify]]", "[[setup]]\nrun = 'true'\n[[teardown]]\nrun = 'true'\n[[verify]]"))
+        run_dir = self.out / "runs" / "a-r1"
+        run_dir.mkdir(parents=True)
+        (run_dir / "state.json").write_text(json.dumps({
+            "run_token": "b", "prepare_token": "a", "setup_started": False, "owned_paths": [], "paths": {}, "teardown": {"status": "ok"}, "stages": {
+                "prepare": {"status": "interrupted", "at": "2026-12-01T10:00:05.000Z"}, "teardown": {"status": "done", "at": "2026-12-01T10:00:01.000Z"}}}))
+        spec = specmod.load(self.trial)
+        run = runner.Run(spec, spec["cells"][0], 1, lambda line: None)
+        self.assertNotIn("teardown", run.state)
+        self.assertTrue(run.why_not_started())
 
     def cli(self, *args, fail=""):
         return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180,

@@ -295,7 +295,7 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 		out = append(out, fmt.Sprintf("%s start the same command%s: a difference between their results is chance, not a setting",
 			namedCells(ids), why))
 	}
-	return out
+	return append(out, keyWarning(sp, plan)...)
 }
 
 // AccountWarnings names cells whose args reach the worker and not the call that
@@ -312,18 +312,6 @@ func AccountWarnings(sp M, plan []PlanItem) (out []string) {
 		if auth, err := AuthFor(sp, it.Cell, ""); err == nil && !util.Contains(lost.cells[auth.Base().Profile+"\n"+auth.Name()], util.Str(it.Cell["id"])) {
 			lost.add(auth.Base().Profile+"\n"+auth.Name(), util.Str(it.Cell["id"]))
 		}
-	}
-	_, file := ReporterKeyProblem(sp, nil)
-	unread := []string{file}
-	for _, it := range plan {
-		_, file := keyProblem(sp, it.Cell)
-		unread = append(unread, file)
-	}
-	for _, file := range util.Uniq(unread) {
-		if file == "" {
-			continue
-		}
-		out = append(out, "ajx cannot read your own settings in "+file+", so it cannot tell whether they name another address for the key of this trial")
 	}
 	for _, key := range lost.order {
 		profile, typ, _ := strings.Cut(key, "\n")
