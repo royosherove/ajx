@@ -1,0 +1,95 @@
+{
+ "about": "The files that docker's --env-file and --label-file name. The Go and the Python tests both read this. text: one character for each byte. line and wrong: what ajx says, 0 when docker takes the file (each was asked of docker 25).",
+ "files": [
+  {
+   "name": "right",
+   "text": "\u00ef\u00bb\u00bf# a comment, b\n\nA=1\r\n  B= two words # and more \nC\nD==x=y\n\tE=\"q\"\nF.g-h=\n \n",
+   "line": 0,
+   "wrong": ""
+  },
+  {
+   "name": "yaml",
+   "text": "A=1\nPASSWORD: GSECRET73\n",
+   "line": 2,
+   "wrong": "it has a space or a tab, and no `=`"
+  },
+  {
+   "name": "yaml with an equals sign",
+   "text": "PASSWORD: GSECRET73=x\n",
+   "line": 1,
+   "wrong": "it has a space or a tab before the first `=`"
+  },
+  {
+   "name": "export",
+   "text": "export PASSWORD=GSECRET73\n",
+   "line": 1,
+   "wrong": "it has a space or a tab before the first `=`"
+  },
+  {
+   "name": "space before the sign",
+   "text": "PASSWORD = GSECRET73\n",
+   "line": 1,
+   "wrong": "it has a space or a tab before the first `=`"
+  },
+  {
+   "name": "tab",
+   "text": "PASSWORD\t=GSECRET73\n",
+   "line": 1,
+   "wrong": "it has a space or a tab before the first `=`"
+  },
+  {
+   "name": "a second line",
+   "text": "KEY=a\n  GSECRET73 more\n",
+   "line": 2,
+   "wrong": "it has a space or a tab, and no `=`"
+  },
+  {
+   "name": "a second line that ends with a space",
+   "text": "KEY=a\nGSECRET73 \n",
+   "line": 2,
+   "wrong": "it has a space or a tab, and no `=`"
+  },
+  {
+   "name": "a second line of one word",
+   "text": "KEY=a\nGSECRET73\n",
+   "line": 0,
+   "wrong": ""
+  },
+  {
+   "name": "no name",
+   "text": "\n=GSECRET73\n",
+   "line": 2,
+   "wrong": "it has no name before the `=`"
+  },
+  {
+   "name": "not UTF-8",
+   "text": "A=1\nP=GSECRET73\u00e9\n",
+   "line": 2,
+   "wrong": "it is not UTF-8 text"
+  },
+  {
+   "name": "UTF-16",
+   "text": "\u00ff\u00feP\u0000=\u0000G\u0000\n\u0000",
+   "line": 1,
+   "wrong": "it is not UTF-8 text"
+  },
+  {
+   "name": "UTF-16 without a mark",
+   "text": "P\u0000=\u0000G\u0000\n\u0000",
+   "line": 1,
+   "wrong": "it has a zero byte in the name (is the file UTF-16?)"
+  },
+  {
+   "name": "no line end at the end",
+   "text": "A=1\nP GSECRET73",
+   "line": 2,
+   "wrong": "it has a space or a tab, and no `=`"
+  },
+  {
+   "name": "empty",
+   "text": "",
+   "line": 0,
+   "wrong": ""
+  }
+ ]
+}
