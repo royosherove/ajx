@@ -454,10 +454,11 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if err := toldOther(body["starts"], wouldStart(t, mode, true), "Not restarted, and the run goes on: "); err != nil {
 				return err
 			}
+			from := leftFolder(t, outputDir(t, sp)) // asked before the stop: then the trial file can name another one
 			if _, err := stopRun(t, "user", nil, body["unplaced_ok"]); err != nil {
 				return err
 			}
-			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
+			record(t, "user", "restart_requested", M{"mode": mode, "from": from, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 		} else {
 			if _, err := ensureIdle(t, nil); err != nil {
 				return err

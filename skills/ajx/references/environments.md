@@ -61,7 +61,7 @@ Each attempt gets separate workspace, home, harness configuration and cache
 directories. The worker receives a minimal environment plus explicitly declared
 variables and the selected auth profile's required variables. Other caller
 credentials, proxies and startup variables are not inherited. Declare any extra
-provider or task variables in the trial or auth profile. An explicit `PATH` can
+provider or task variables in the trial or auth profile ([`[env]` is taken as written](#variables-for-the-agent-and-the-checks)). An explicit `PATH` can
 select additional local tools; otherwise the environment uses its own install
 paths and a small system path. An agent installed in `~/.local/bin` is not on that
 path: `doctor` says so, and prints the `PATH` line that cures it.
@@ -342,6 +342,28 @@ type = "env"
 isolates_config = true
 required_env = ["KIRO_API_KEY"]
 ```
+
+### Variables for the agent and the checks
+
+`[env]` and a cell's `env` give plain values to the agent, the setup, the checks and the cleanup. They are taken as written: `TOKEN = "${TOKEN}"`
+there is the text `${TOKEN}`, not your token. AJX fills in `${VAR}` in the `env` and `args` of an `[auth.*]` table:
+
+```toml
+[auth.mine]                          # the cell says auth = "mine"
+type = "inherit"                     # the sign-in type that the cell uses anyway
+env = { SHOP_TOKEN = "${SHOP_TOKEN}" }
+```
+
+| Where the agent runs | A variable of your shell |
+|---|---|
+| this machine, no environment profile | the agent and the checks have it anyway: write nothing. Not when `unset` of the sign-in names it, and not `GIT_*`, `CLAUDE*`, `BASH_ENV` or a cache folder: ajx or the agent can drop or set those |
+| `[runner] type = "docker"` | the checks have it; for the agent name it in `[auth.*]` as above. A path such as `$HOME` is another one in there: write it out |
+| `[runner] type = "wrapper"` | it depends on the prefix: `ssh`, `sudo` and `docker exec` pass nothing on, `nice` and the like all |
+| an `[environments.*]` profile, local or container | name it in `[auth.*]` as above. A path such as `$HOME` is another one in there: write it out |
+
+`validate`, `doctor` and `run` say it in one line when a value under `[env]` holds `${NAME}` or `$NAME` of a variable that your shell has or an
+`[auth.*]` table fills in. They say nothing of `EDITOR`, `VISUAL`, `PAGER`, `BASH_ENV`, `PS1` or a name that ends in `_COMMAND` or `_CMD`: a shell
+reads such a value again and fills it in then.
 
 ### The Codex sign-in
 
