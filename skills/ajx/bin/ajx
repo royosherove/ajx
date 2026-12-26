@@ -1574,7 +1574,7 @@ def cmd_status(args):
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
-                    if again and (by := render.by_hand(st)):
+                    if (by := render.by_hand(st)) and not (copied or held or lost or render.teardown_gone(st)):
                         line, again = f"{line}. When it is gone: `ajx run <trial> --runs {d.name} --stages {first_place.cleanup_stages(st)}{by}`", False
                     cleanup.append(line)
                     redo = redo or again
@@ -1640,13 +1640,13 @@ def cmd_status(args):
                     print(f"  {d.name}: the worker's files are held: your sign-in was moved or changed. First do what {held} says")
                 elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
                     print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
-                                f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
+                                f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive{render.by_hand(st)}`"))
                 elif st.get("workspace_kept") is True:
                     print(f"  {d.name}: the worker's files stay in {files}, as asked with --keep-workspace")
                 elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
                     needs = needs if isinstance(needs, list) else ["teardown"]
                     print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
-                                f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`"))
+                                f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render{render.by_hand(st)}`"))
                 else:
                     print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`", d.name))
         if trial and not left and not older_worker and stopped:

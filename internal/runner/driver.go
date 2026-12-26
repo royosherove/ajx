@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -487,7 +488,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		r.Log(r.waits)
 		return r.State, err
 	}
-	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" && !r.cleanedByHand {
+	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" && !(r.cleanedByHand && r.setupStarted()) {
+		if r.cleanedByHand && render.ByHand(r.State) != "" { // what a cut preflight left; the rest is as ever
+			if err := r.safeOrInterrupt("teardown", keepWorkspace); err != nil {
+				return r.State, err
+			}
+		}
 		// As with failed preparation, release before archiving and purging credentials.
 		// Retry unconfirmed cleanup against the same paths, even with --stages prepare.
 		if !r.done("archive") {

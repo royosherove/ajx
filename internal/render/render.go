@@ -47,7 +47,7 @@ func LeftContainer(state M, runID string) string {
 		return ""
 	}
 	if cleanup["status"] == "deferred_teardown" {
-		return keptContainer(name, environment, runID)
+		return keptContainer(name, environment, runID, ByHand(state))
 	}
 	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
 		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
@@ -71,7 +71,7 @@ func RemoveContainer(environment M) string {
 
 // keptContainer: its [[teardown]] is not done, and only that container can run
 // it again. "" once its lifetime is over.
-func keptContainer(name string, environment M, runID string) string {
+func keptContainer(name string, environment M, runID, byHand string) string {
 	expires, timed := util.Num(environment["expires_at"])
 	if util.S(environment["backend"]) != "container" || timed && float64(time.Now().Unix()) >= expires {
 		return ""
@@ -81,7 +81,7 @@ func keptContainer(name string, environment M, runID string) string {
 		until = " It ends by itself at " + time.Unix(int64(expires), 0).UTC().Format("2006-01-02 15:04") + " UTC."
 	}
 	return "container " + name + " was left running on purpose: its [[teardown]] did not succeed, and only this container can run it again. " +
-		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive`. To end the container " +
+		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive" + byHand + "`. To end the container " +
 		"without that cleanup: `ajx run <trial> --runs " + runID + " --stages release,render,archive`." + until
 }
 

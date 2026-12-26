@@ -364,14 +364,14 @@ def teardown_problem(status, state):
     return words + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
-def _kept_container(name, environment, run_id):
+def _kept_container(name, environment, run_id, hand):
     """Its [[teardown]] is not done, and only that container can run it again. "" once its lifetime is over."""
     expires = environment.get("expires_at")
     if environment.get("backend") != "container" or expires and time.time() >= expires:
         return ""
     until = f" It ends by itself at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(expires))} UTC." if expires else ""
     return (f"container {name} was left running on purpose: its [[teardown]] did not succeed, and only this container can run it "
-            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive`. To end "
+            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive{hand}`. To end "
             f"the container without that cleanup: `ajx run <trial> --runs {run_id} --stages release,render,archive`.{until}")
 
 
@@ -383,7 +383,7 @@ def left_container(state, run_id):
     if not name or not cleanup or cleanup.get("confirmed") is True:
         return ""
     if cleanup.get("status") == "deferred_teardown":
-        return _kept_container(name, environment, run_id)
+        return _kept_container(name, environment, run_id, by_hand(state))
     if "ownership labels do not match" in (cleanup.get("error") or ""):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")
