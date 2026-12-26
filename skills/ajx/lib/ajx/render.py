@@ -352,6 +352,8 @@ def cleanup_way(state, command):
     if teardown_gone(state):
         return f"Remove what is left yourself, then type {hand}: no teardown runs then"
     if by_hand(state):
+        if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
+            return f"A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: {hand}"
         return f"When that is gone, and nothing that it used is left: {hand}"
     if client_cut(state):
         return (f"First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `{command}` runs the teardown again and names the last step. Only if it cannot end well, remove what "
@@ -426,10 +428,16 @@ def left_container(state, run_id):
             f"or let ajx try again: `ajx run <trial> --runs {run_id}{again}`")
 
 
+def _not_run_count(teardown):
+    """not_run without the text of the commands, which can hold a secret: reports are shared."""
+    left = teardown.get("not_run")
+    return len(left) if isinstance(left, list) else left
+
+
 def teardown_record(state, spec):
     summary = state.get("teardown")
     # A cleanup that is not confirmed stays so when its command has left the trial file.
-    if not spec["teardown"] and (summary or {}).get("status") not in TEARDOWN_PROBLEMS:
+    if not spec["teardown"] and (summary or {}).get("status") not in TEARDOWN_PROBLEMS and not (summary or {}).get("not_run"):
         return {"status": "none defined"}
     if not summary:  # never ran, or ran before ajx recorded a teardown summary
         stage = (state.get("stages", {}).get("teardown") or {}).get("status")
@@ -438,7 +446,7 @@ def teardown_record(state, spec):
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
             | {k: summary[k] for k in ("owed", "by_hand", "still_running", "left_behind") if summary.get(k)}
-            | ({"not_run": len(summary["not_run"])} if summary.get("not_run") else {}))   # no text of a command: reports are shared
+            | ({"not_run": _not_run_count(summary)} if summary.get("not_run") else {}))
 
 
 def credential_limitations(env, verify, teardown, redo):
@@ -449,7 +457,7 @@ def credential_limitations(env, verify, teardown, redo):
         redo = _CONTAINER_GONE if teardown_gone(env) else redo + teardown_owed({"teardown": teardown})
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")
-    elif note := envcheck.not_run(teardown):
+    elif note := envcheck.not_run({"not_run": _not_run_count(teardown or {})}):
         out.append(f"cleanup: {note}")
     if text := _verify_limitation(verify):
         out.append(text)
@@ -826,7 +834,7 @@ def _cell_row(run_dir):
         "extraction_status": asks.get("extraction_status"),
         "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in stages.items()},
         "errors": [f"{k}: {v.get('error')}" for k, v in stages.items() if v.get("status") == "error"],
-        "teardown": teardown, "teardown_not_run": len(left) if isinstance(left := cleanup.get("not_run"), list) else left,
+        "teardown": teardown, "teardown_not_run": _not_run_count(cleanup),
         "cleanup_not_confirmed": _teardown_words(teardown, cleanup) if teardown in TEARDOWN_PROBLEMS else leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),

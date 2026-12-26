@@ -660,6 +660,11 @@ harness = "fake"
                 said = way(go(["teardown", "render"]))
                 self.assertNotIn(again, said)
                 self.assertIn(hand, said)
+                self.assertIn("failed when it was repeated", said)
+                later = runner.Run(spec, spec["cells"][0], 1, logs.append)   # prepared again: a preflight can have made something since
+                later.state["stages"]["prepare"] = {"status": "interrupted", "at": runner.now()}
+                del later.state["teardown"]
+                self.assertEqual(len(later._not_ended_well()), 2)
                 teardown = go(["teardown", "render"], True)["teardown"]
                 self.assertEqual((teardown["status"], teardown.get("not_run")), ("ok", None))
 

@@ -1934,8 +1934,12 @@ func (r *Run) endedWellOnce() []string {
 		return nil
 	}
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	began := util.OrStr(util.S(util.Get(r.stages(), "prepare", "started_at")), util.S(util.Get(r.stages(), "prepare", "at")))
 	var well, bad []string
 	for _, rec := range util.Maps(saved) {
+		if util.S(rec["started_at"]) < began {
+			continue // of an earlier prepare: a preflight has made something since
+		}
 		if run := util.S(spec.AsToday(r.Spec, rec["cmd"])); exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"]) {
 			well = append(well, run)
 		} else {

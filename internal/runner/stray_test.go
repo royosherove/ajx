@@ -198,8 +198,14 @@ func TestAFailedTeardownRunsAgainBeforeThePersonConfirms(t *testing.T) {
 		if err := os.WriteFile(free, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if said := CleanupAgain(next(false, "teardown", "render"), "f-r1"); strings.Contains(said, again) || !strings.Contains(said, hand) {
+		if said := CleanupAgain(next(false, "teardown", "render"), "f-r1"); strings.Contains(said, again) || !strings.Contains(said, hand) || !strings.Contains(said, "failed when it was repeated") {
 			t.Errorf("once it ended well: %s", said)
+		}
+		later := newRun(t, sp, nil) // it is prepared again: a preflight can have made something since
+		later.stages()["prepare"] = M{"status": "interrupted", "at": util.Now()}
+		delete(later.State, "teardown")
+		if open := later.notEndedWell(util.Maps(sp["teardown"]), nil); len(open) != 2 {
+			t.Errorf("of an earlier prepare: %v", open)
 		}
 		if td := util.MapOr(next(true, "teardown", "render")["teardown"]); td["status"] != "ok" || td["not_run"] != nil {
 			t.Errorf("at the end: %v", td)

@@ -3570,7 +3570,10 @@ class Run(held_sign_in.Holder):
         if before.get("status") == "ok":   # the next one is about something else
             return []
         well, bad = set(), set()
+        prepare = self.state["stages"].get("prepare") or {}
         for rec in self._teardown_records():
+            if (rec.get("started_at") or "") < (prepare.get("started_at") or prepare.get("at") or ""):
+                continue   # of an earlier prepare: a preflight has made something since
             good = rec.get("exit_code") == 0 and not rec.get("timed_out") and not rec.get("auth_errors")
             (well if good else bad).add(specmod.as_today(self.spec, rec.get("cmd")))
         return sorted(well - bad | set(before.get("ended_well") or ()))

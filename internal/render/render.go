@@ -142,6 +142,9 @@ func CleanupWay(state M, command string) string {
 	case TeardownGone(state):
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
 	case ByHand(state) != "":
+		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
+			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand
+		}
 		return "When that is gone, and nothing that it used is left: " + hand
 	case ClientCut(state):
 		return "First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `" + command + "` runs the teardown again and names the last step. Only if it cannot end well, remove what is left " +
@@ -832,11 +835,19 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	return run, nil
 }
 
+// notRunCount is not_run without the text of the commands, which can hold a secret: reports are shared.
+func notRunCount(teardown M) any {
+	if list := util.List(teardown["not_run"]); len(list) > 0 {
+		return int64(len(list))
+	}
+	return teardown["not_run"] // a count already, or nil
+}
+
 // TeardownRecord summarizes the task teardown for run.json.
 func TeardownRecord(state, sp M) M {
 	summary := rec(state["teardown"])
 	// A cleanup that is not confirmed stays so when its command has left the trial file.
-	if _, problem := TeardownProblems[util.S(summary["status"])]; !util.Truthy(sp["teardown"]) && !problem {
+	if _, problem := TeardownProblems[util.S(summary["status"])]; !util.Truthy(sp["teardown"]) && !problem && !util.Truthy(summary["not_run"]) {
 		return M{"status": "none defined"}
 	}
 	if !util.Truthy(state["teardown"]) {
@@ -856,8 +867,8 @@ func TeardownRecord(state, sp M) M {
 			record[k] = summary[k]
 		}
 	}
-	if n := len(util.List(summary["not_run"])); n > 0 {
-		record["not_run"] = int64(n) // no text of a command: reports are shared
+	if n := notRunCount(summary); n != nil {
+		record["not_run"] = n
 	}
 	return record
 }
@@ -874,7 +885,7 @@ func CredentialLimitations(env, verify, teardown M, redo string) []string {
 		}
 		out = append(out, "cleanup: "+problem+"; resources the task created outside the workspace may still exist "+
 			"(see teardown.json; "+redo+")")
-	} else if note := envcheck.NotRun(rec(teardown)); note != "" {
+	} else if note := envcheck.NotRun(M{"not_run": notRunCount(rec(teardown))}); note != "" {
 		out = append(out, "cleanup: "+note)
 	}
 	if text := verifyLimitation(rec(verify), nil); text != "" {
@@ -1549,10 +1560,6 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		cleanup = rec(state["teardown"])
 		teardown = cleanup["status"]
 	}
-	notRun := cleanup["not_run"]
-	if list := util.List(notRun); len(list) > 0 { // from the state
-		notRun = int64(len(list))
-	}
 	var notConfirmed any
 	if status := util.S(teardown); TeardownProblems[status] != "" {
 		notConfirmed = teardownWords(status, cleanup)
@@ -1585,7 +1592,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"extraction_status":     asks["extraction_status"],
 		"review_status":         run["review_status"], "stages": stages,
 		"errors":   errs,
-		"teardown": teardown, "cleanup_not_confirmed": notConfirmed, "teardown_not_run": notRun,
+		"teardown": teardown, "cleanup_not_confirmed": notConfirmed, "teardown_not_run": notRunCount(cleanup),
 		"artifacts":          ProfileArtifacts(runDir),
 		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
 		"verify_auth_errors": int64(authErrors), "verify_without_program": int64(len(checksWithoutProgram(verify, state))),
