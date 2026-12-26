@@ -1566,6 +1566,10 @@ def _remove_own_tree(path):
     shutil.rmtree(path)
 
 
+# In the cache folder, the workspace of a named environment until all starting files are in it. A kill leaves it there.
+_COPY_BEGUN = ".ajx-starting-files"
+
+
 def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
     link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
@@ -2293,6 +2297,10 @@ class Run(held_sign_in.Holder):
             cleaned["of_earlier"] = True   # it does not answer for what a preflight makes from now on
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
+        if gone and os.path.isdir(gone) and (self.state.get("archived") or {}).get("workspace") in (None, gone) \
+                and not self.copied and not self._keeping and not self._as_at_start(gone):   # else _keeps names it
+            self.log(f"[{self.run_id}] this attempt is prepared again, in a new folder. The one of the try before stays at {gone}: it is not "
+                     "the same as your starting files. It can hold secrets; keep what you need of it, then delete it")
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
@@ -2332,7 +2340,7 @@ class Run(held_sign_in.Holder):
                 environment_fixture(self.spec, paths["workspace"])
             into = paths["workspace"]
             if self.environment_profile:   # it is closed itself then, and never open before that
-                into = os.path.join(paths["cache_dir"], "workspace")
+                into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
             shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             if into != paths["workspace"]:
@@ -4179,14 +4187,22 @@ class Run(held_sign_in.Holder):
         home, changed = self._waits_at(), self.state.get("workspace_changed") or []
         if not home or changed is True:
             return changed
-        if seen is None:   # nobody worked there before prepare was done, but a [[setup]]
-            return bool(changed or self.status("execute") or self.done("prepare") or self.state.get("setup_started"))
+        if seen is None:
+            return True
         had = set(changed)
         try:
             return [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
                                 and (key := leftout.in_state(name)) not in had and seen.get(key) != leftout.look(home, name))]
         except (leftout.GitSilent, OSError):
             return True
+
+    def _as_at_start(self, at, name=""):
+        """All that is in the folder `at` is also in the starting files, under `name`."""
+        with suppress(OSError):
+            if not os.listdir(at):
+                return True
+        fixture = self.spec["task"]["fixture_dir"]
+        return bool(fixture) and _tree_covers(os.path.join(fixture, name) if name else fixture, at)
 
     def _note_workspace(self):
         """Write down how what is not kept looks when a command ends."""
@@ -4207,7 +4223,8 @@ class Run(held_sign_in.Holder):
             if os.path.lexists(os.path.join(workspace, name)):
                 _drop(os.path.join(workspace, name))
         copies, changed = set(copies), changed if changed is True else set(changed)
-        moved = [name for name in names if name not in copies and (changed is True or leftout.in_state(name) in changed)]
+        moved = [name for name in names if name not in copies and (
+            not self._as_at_start(os.path.join(workspace, name), name) if changed is True else leftout.in_state(name) in changed)]
         for name in moved:
             at = os.path.join(to, name)
             if os.path.lexists(at):
@@ -4342,7 +4359,8 @@ class Run(held_sign_in.Holder):
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
-            if key == "workspace" and first_place.their_folder(self.state):
+            if key == "workspace" and (first_place.their_folder(self.state) or os.path.isdir(src or "") and not self._live_root(key)
+                                       and not self._as_at_start(src)):   # or killed before it was noted as ajx's
                 self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
                          "tell, so it is yours. Keep what you need of it, then delete it")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
@@ -4433,10 +4451,13 @@ class Run(held_sign_in.Holder):
                     left.append(f"{src} ({reason}; copy: {target})")
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
-            try:
-                _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
-            except OSError:
-                pass
+            half = os.path.join(paths["cache_dir"], _COPY_BEGUN)
+            if os.path.isdir(half) and not self._as_at_start(half):
+                self.log(f"[{self.run_id}] ajx was killed while it copied your starting files. What it had copied stays at {half}: it is not the "
+                         "same as your files. It can hold secrets; keep what you need of it, then delete it")
+            else:
+                with suppress(OSError):
+                    _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
         self._drop_workspace_parent()
         self._remove_host_context()
         if not os.path.lexists(paths.get("workspace") or ""):   # what comes there now is the person's

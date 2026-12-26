@@ -8,7 +8,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -185,6 +187,64 @@ func TestParityAFailedRetryKeepsTheWorkspace(t *testing.T) {
 			run(append([]string{"--runs", "a-r1", "--stages"}, end...)...)
 			if here(home) || here(home+"-changed") {
 				t.Errorf("%s %v: %s is still there", which, end, home)
+			}
+		}
+	}
+}
+
+// TestParityFilesOfThePersonAfterAKillInThePreflightAreKept: ajx is killed before the worker
+// started. What the person then changes or adds in that workspace is still there after the next
+// command, which says where; an untouched one leaves nothing behind and no word.
+func TestParityFilesOfThePersonAfterAKillInThePreflightAreKept(t *testing.T) {
+	for name, more := range map[string]string{"none": "", "an environment": inEnvironment, "half a copy": inEnvironment} {
+		for _, mended := range []bool{true, false} {
+			for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+				dir := printedTrial(t, "true", "true", "true", more)
+				put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "[[verify]]",
+					"[[preflight]]\nrun = '''test -e "+dir+"online || { echo $$ > "+dir+"ready; exec sleep 60; }'''\n[[verify]]", 1))
+				put(t, dir+"fixture/.gitignore", "*.env\n.env\ndist/\n")
+				put(t, dir+"fixture/.env", "KEY=1\n")
+				put(t, dir+"fixture/dist/b", "b\n")
+				cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+				appears(t, dir+"ready")
+				for pidIn(dir+"ready") == 0 {
+					time.Sleep(20 * time.Millisecond)
+				}
+				_, _, _ = cmd.Process.Kill(), cmd.Wait(), syscall.Kill(pidIn(dir+"ready"), syscall.SIGKILL)
+				put(t, dir+"online", "")
+				home := workspaceOf(dir)
+				at, kept := home, home+"-changed"
+				switch name {
+				case "none":
+					kept = home
+				case "half a copy": // the kill came earlier
+					at = util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "cache_dir")) + "/.ajx-starting-files"
+					if err := errors.Join(os.Rename(home, at), os.Mkdir(home, 0o700)); err != nil {
+						t.Fatal(err)
+					}
+					kept = at
+				}
+				if mended {
+					put(t, at+"/.env", "KEY=mine\n")
+					put(t, at+"/local.env", "KEY=mine\n")
+				}
+				r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
+				said := r.stdout + r.stderr
+				if !mended {
+					if strings.Contains(said, kept) || name != "none" && here(kept) {
+						t.Errorf("%s %v, untouched: %s is there %v\n%s", name, order, kept, here(kept), said)
+					}
+					continue
+				}
+				if readFile(kept+"/.env") != "KEY=mine\n" || readFile(kept+"/local.env") != "KEY=mine\n" || !strings.Contains(said, kept) {
+					t.Errorf("%s %v: kept %q\n%s", name, order, filesBelow(kept), said)
+				}
+				if name == "an environment" && filesBelow(kept) != ".env local.env" {
+					t.Errorf("%s %v: kept %q", name, order, filesBelow(kept))
+				}
+				if saved := filesBelow(dir + "own/runs/a-r1/workspace"); strings.Contains(saved, ".env") {
+					t.Errorf("%s %v: in the reports: %s", name, order, saved)
+				}
 			}
 		}
 	}
