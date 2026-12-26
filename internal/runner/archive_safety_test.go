@@ -5,6 +5,7 @@ package runner
 // however often the same command is run again.
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -395,13 +396,17 @@ func TestArchiveRerunDoesNotTrustALinkWhereTheCopyWas(t *testing.T) {
 	if err := os.Chmod(original, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeOwnTree(original); err != nil {
+	saved := filepath.Join(runDir, "workspace")
+	if err := os.Chmod(saved, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(runDir, "workspace"), 0o755); err != nil {
-		t.Fatal(err)
+	files, _ := os.ReadDir(saved)
+	for _, f := range files { // into the same folder: another one there would be the person's
+		if err := errors.Join(removeOwnTree(filepath.Join(original, f.Name())), os.Rename(filepath.Join(saved, f.Name()), filepath.Join(original, f.Name()))); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Rename(filepath.Join(runDir, "workspace"), original); err != nil {
+	if err := os.Remove(saved); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(original, filepath.Join(runDir, "workspace")); err != nil {

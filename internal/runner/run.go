@@ -62,6 +62,7 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
@@ -823,6 +824,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.leaveNoSignIn()
+		r.closeHome()
 	}
 	if err := r.watchSignIns(); err != nil {
 		return err
@@ -904,8 +906,11 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "first_place")
+	delete(r.State, "first_place_mode")
+	delete(r.State, "workspace_left")
 	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
+	delete(r.State, "home_closed")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -1366,6 +1371,7 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 }
 
 func (r *Run) stageExecute() error {
+	r.openHome()
 	ctx := r.Ctx()
 	if err := r.filesGone(ctx, "The worker was not started"); err != nil {
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true, "reason": "the workspace was gone before the worker started"}
@@ -2216,6 +2222,7 @@ func (r *Run) writeJourney(text, provenance string) error {
 }
 
 func (r *Run) stageNarrate() error {
+	r.openHome()
 	r.remade = true
 	ctx := r.Ctx()
 	telV, err := ReadJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), nil)
@@ -2582,8 +2589,12 @@ func (r *Run) stageRender() error {
 }
 
 // ownedPath reports whether p may be touched: owned_paths absent (old
-// states) or listing it.
+// states) or listing it. The folder that a person put back at the first place of the
+// workspace is not ajx's any more, whatever the list says.
 func (r *Run) ownedPath(p string) bool {
+	if p != "" && p == util.S(r.paths()["workspace"]) && TheirFolder(r.State) {
+		return false
+	}
 	owned, present := r.State["owned_paths"]
 	if !present || owned == nil {
 		return true
@@ -2987,7 +2998,8 @@ func (r *Run) stageArchive() error {
 	}
 	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
-	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
+	st, _ := os.Lstat(oldCopy)
+	if !(util.S(moved["workspace"]) == oldCopy && st != nil && st.IsDir()) && !holds(oldCopy, util.S(paths["workspace"])) {
 		found := r.found // just now, before ajx's own copy went
 		if found == nil {
 			now, err := r.signInCopies(copied)
@@ -3005,6 +3017,10 @@ func (r *Run) stageArchive() error {
 		src := util.S(paths[key])
 		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
+		}
+		if key == "workspace" && TheirFolder(r.State) {
+			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. It is not the folder that ajx took into the reports, or ajx cannot tell, so it is "+
+				"yours. Keep what you need of it, then delete it", r.RunID, src))
 		}
 		if src == "" || !r.ownedPath(src) {
 			continue
@@ -3092,6 +3108,9 @@ func (r *Run) stageArchive() error {
 		if util.S(moved[key]) != target {
 			moved[key] = target
 			r.State["archived"] = util.Copy(moved)
+			if dev, ino := util.FileID(src); key == "workspace" && copied { // see TheirFolder
+				r.State["workspace_left"] = M{"dev": dev, "ino": ino}
+			}
 			if err := r.save(); err != nil { // Keep moved evidence findable even if a later cleanup step fails.
 				return err
 			}
@@ -3114,6 +3133,9 @@ func (r *Run) stageArchive() error {
 	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {
 		return err
+	}
+	if !lexists(util.S(paths["workspace"])) { // what comes there now is the person's
+		delete(r.State, "workspace_left")
 	}
 	r.State["archived"] = moved
 	if err := r.save(); err != nil {

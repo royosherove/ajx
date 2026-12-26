@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import console as consolemod, older, runner, spec as specmod, util  # noqa: E402
+from ajx import console as consolemod, first_place, older, runner, spec as specmod, util  # noqa: E402
 from ajx.util import read_json, write_json  # noqa: E402
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "console-demo"
@@ -266,6 +266,7 @@ class OlderAjxTest(unittest.TestCase):
         run = runner.Run(spec, spec["cells"][0], 1, lambda text: None)
         source = Path(run.state["paths"]["workspace"])
         source.mkdir(parents=True)
+        run.state["workspace_left"] = first_place._mark(source)   # else it is a folder of the person
         telemetry = read_json(self.run_dir / "run.json")
         write_json(self.run_dir / "run.json", {**telemetry, "transcript_path": "/somewhere"})
         run.state["stages"]["archive"]["status"] = "error"
