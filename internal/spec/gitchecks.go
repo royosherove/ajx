@@ -37,7 +37,16 @@ var (
 	aCommit = regexp.MustCompile(`^(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?$`)
 	// Where git's answer is only shown, or may be none.
 	onlyShown = regexp.MustCompile(`(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|$)`)
+	// A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
+	changedID     = regexp.MustCompile(`\bsed\s[^\n]*project_id[^\n]*?((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b`)
+	settles       = regexp.MustCompile(`\bgit\b[^\n]*\b(?:commit|update-index)\b`)
+	bareInit      = regexp.MustCompile(`\bgit\s+init(?:\s+-\S+)*\s*(?:&&|;|\n)\s*git\s+add\s`)
+	bringsIgnored = regexp.MustCompile(`ignore|info/exclude`)
+	plainPath     = regexp.MustCompile(`^[\w./@ +-]+$`) // fits between the quotes of a printed line
+	inBrackets    = regexp.MustCompile(`[.+]`)
 )
+
+const startCommit = "git -c core.hooksPath=/dev/null -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start"
 
 // longCheck: a longer command is not looked at for what decides it.
 const longCheck = 10000
@@ -104,6 +113,74 @@ func repositoryAbove(sp M) (above string, own bool) {
 	}
 }
 
+// whereRun is how the inside of a printed [[setup]] begins. A container may have no git, and does not have the person's folders.
+func whereRun(sp M) string {
+	for _, profile := range util.MapOr(sp["environments"]) {
+		if util.MapOr(profile)["backend"] == "container" {
+			return `location = "host", run = `
+		}
+	}
+	return "run = "
+}
+
+// settledEnd is the end of a [[setup]] command that changed path, so that git calls nothing changed, and what it does not do.
+func settledEnd(sp M, path string, backup bool) (end, limit string) {
+	if backup {
+		end = " && rm -f " + path + ".bak"
+	}
+	if len(AsksWhatChanged(sp)) > 0 {
+		limit = ". This [[setup]] makes a commit in the workspace: a check against an older commit or another branch (`git diff origin/main`) still sees the change, so leave the file out there (':!" + path + "')"
+	}
+	return end + " && if git ls-files --error-unmatch " + path + " >/dev/null 2>&1; then " + startCommit + " -- " + path + "; fi", limit
+}
+
+type ignoreFile struct {
+	path  string
+	parts []string // the folders from there to the starting files
+}
+
+// ignoredAbove are the .gitignore files between the top of the repository and the starting files.
+func ignoredAbove(sp M, above string) (files []ignoreFile, names string) {
+	if above == "" {
+		return nil, ""
+	}
+	rel, _ := filepath.Rel(above, Resolve(util.S(util.Get(sp, "task", "fixture_dir"))))
+	parts, paths := strings.Split(rel, "/"), []string{}
+	for i := range parts {
+		path := filepath.Join(above, filepath.Join(parts[:i]...), ".gitignore")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			files, paths = append(files, ignoreFile{path, parts[i:]}), append(paths, path)
+		}
+	}
+	return files, strings.Join(paths, ", ")
+}
+
+// makeOne is the command that makes a repository of the workspace, and what to know about it.
+func makeOne(sp M, above string) (command, know string) {
+	files, names := ignoredAbove(sp, above)
+	fixture, brings, more := Resolve(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/")), "", ""
+	if len(files) > 0 && plainPath.MatchString(fixture) {
+		var reads []string
+		for _, file := range files { // a line without a path means every folder; one with a path means this one, or goes
+			here, deep := "", ""
+			for i := range file.parts {
+				here += "(" + inBrackets.ReplaceAllString(file.parts[i], "[$0]") + `|\*)/`
+				deep = "(" + inBrackets.ReplaceAllString(file.parts[len(file.parts)-1-i], "[$0]") + "/" + deep + ")?"
+			}
+			reads = append(reads, `sed -E -e "s,^(!?)/?`+here+`,\1/," -e t -e "s,^(!?)/?`+deep+`\*\*/,\1**/," -e t -e "/\/[^[:space:]]/d" "`+file.path+`"`)
+		}
+		// What is ignored and tracked all the same stays tracked.
+		brings = "mkdir -p .git/info && { " + strings.Join(reads, "; echo; ") + "; } > .git/info/exclude && " +
+			`git -C "` + fixture + `" -c core.fsmonitor=false ls-files -ci --exclude-standard -z | git update-index --add --remove -z --stdin && `
+	} else if len(files) > 0 {
+		more = " Before its `git add`, write what " + names + " ignores there into .git/info/exclude: else git counts what the tests leave as work."
+	} else if info, err := os.Stat(filepath.Join(fixture, ".gitignore")); err != nil || !info.Mode().IsRegular() {
+		more = " Nothing is ignored there: name what the tests leave (`__pycache__`, `coverage`) in a .gitignore, else git counts it as work."
+	}
+	return "git init -q && " + brings + "git add -A && " + startCommit,
+		" It holds one commit: a check against another one (`git diff origin/main`) finds none there, so ask for HEAD." + more
+}
+
 // noRepositoryCure says why there is none, and the way out.
 func noRepositoryCure(sp M) string {
 	above, own := repositoryAbove(sp)
@@ -119,18 +196,36 @@ func noRepositoryCure(sp M) string {
 		why, make = why+", they are a part of the one in "+above, "Make one"
 		or = fmt.Sprintf(", or set task.fixture_dir to %s and let the task and the checks work in %s", above, rel)
 	}
-	return why + ". " + make + " before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost " +
-		"commit -q --no-verify --no-gpg-sign -m start'" + or
+	command, know := makeOne(sp, above)
+	return why + ". " + make + " before the worker starts, with [[setup]] " + whereRun(sp) + "'" + command + "'" + or + "." + know
 }
 
 // GitCheckWarnings are for validate, doctor and a run before its worker starts.
-func GitCheckWarnings(sp M) []string {
-	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
-	if _, own := repositoryAbove(sp); fixture == "" || own || gitMade.MatchString(util.S(util.Get(sp, "task", "prompt_text"))) ||
-		slices.ContainsFunc(util.Maps(sp["setup"]), func(c M) bool { return gitMade.MatchString(util.S(c["run"])) }) {
+func GitCheckWarnings(sp M) (out []string) {
+	fixture, checks, setup := util.S(util.Get(sp, "task", "fixture_dir")), AsksWhatChanged(sp), ""
+	if fixture == "" || len(checks) == 0 {
 		return nil
 	}
-	for _, c := range AsksWhatChanged(sp) {
+	for _, c := range util.Maps(sp["setup"]) {
+		setup += util.S(c["run"]) + "\n"
+	}
+	above, own := repositoryAbove(sp)
+	asks := "the check " + Repr(util.Str(checks[0]["name"])) + " asks git about the files, and "
+	if at := changedID.FindStringSubmatchIndex(setup); at != nil && (own || gitMade.MatchString(setup[:at[0]])) && !settles.MatchString(setup[at[0]:]) {
+		path := setup[at[2]:at[3]]
+		end, limit := settledEnd(sp, path, strings.Contains(setup[at[0]:at[1]], ".bak"))
+		out = append(out, asks+"the [[setup]] that changes "+path+" leaves that for git to see before the worker starts: right work can fail, and no work can pass. "+
+			"Write at the end of that run, in the same quotes: `"+end+"`"+limit)
+	}
+	if files, names := ignoredAbove(sp, above); len(files) > 0 && bareInit.MatchString(setup) && !bringsIgnored.MatchString(setup) {
+		command, know := makeOne(sp, above)
+		out = append(out, asks+"the [[setup]] that makes a repository does not know "+names+": what the tests leave and what you have built count as work, "+
+			"so right work can fail, and no work can pass. Write it as [[setup]] "+whereRun(sp)+"'"+command+"'."+know)
+	}
+	if own || gitMade.MatchString(util.S(util.Get(sp, "task", "prompt_text"))) || gitMade.MatchString(setup) {
+		return out
+	}
+	for _, c := range checks {
 		inOne := func(m []string) bool { // a repository in a folder of the starting files
 			at := m[1]
 			if !filepath.IsAbs(at) {
@@ -144,7 +239,7 @@ func GitCheckWarnings(sp M) []string {
 				Repr(util.Str(c["name"])), noRepositoryCure(sp))}
 		}
 	}
-	return nil
+	return out
 }
 
 // FoundNoRepository are the git commands that found no repository, by git's event
