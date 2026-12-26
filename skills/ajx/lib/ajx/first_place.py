@@ -163,6 +163,10 @@ def put_back(run, stages):
         return why + "Their first place is not on record, so ajx cannot name it." + _or_by_hand(" For a verdict use a new output_dir.", by_hand), asks, cleans
     if project:
         return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none.") + _or_by_hand(_move(run) + verdict, by_hand), asks, cleans
+    if _anothers(run, home):
+        return (why + f"The folder at their first place ({home}) belongs to another user of this machine, so ajx runs nothing there."
+                + _or_by_hand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the "
+                              "files back." + verdict, by_hand)), asks, cleans
     if files:
         why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
     return (why + _not_used(run, home, saved) + f"Put them back at their first place with this command, then try again:\n  {back_command(saved, home, (run.state.get('paths') or {}).get('workspace_parent') or '')}\n"
@@ -239,7 +243,17 @@ def at_first_place(run):
     if known.get("ino") == str(info.st_ino) and known.get("dev") == str(info.st_dev):
         return known.get("entries") is None or _entries(home) >= known["entries"]
     saved = run.state["archived"]["workspace"]
-    return not os.path.exists(saved) or not _lacks(home, saved)
+    return not _anothers(run, home) and (not os.path.exists(saved) or not _lacks(home, saved))
+
+
+def _anothers(run, home):
+    """The folder at the first place is another user's. A closed folder of ajx around it lets nobody do that. The original,
+    and a folder where commands ran, can have been given away by a container (chown): these are known by their inode."""
+    if run.state["paths"].get("workspace_parent") or os.path.islink(home) or not os.path.isdir(home) \
+            or os.lstat(home).st_uid in (0, os.geteuid()) or not their_folder(run.state):
+        return False
+    known = run.state.get("first_place") or {}
+    return _mark(home) != {key: known.get(key) for key in ("dev", "ino")}
 
 
 def _entries(folder):
@@ -293,6 +307,8 @@ def use(run, stages):
     owned = run.state.get("owned_paths")
     run.state["owned_paths"] = [path for path in (sorted(run.state["paths"].values()) if owned is None else owned) if path != home]
     run.state.pop("workspace_left", None)   # also when it is the original: it is the person's now
+    if (mark := _mark(home))["ino"] != (run.state.get("first_place") or {}).get("ino"):   # a stop can come before the first command
+        run.state["first_place"] = mark
     _open(run, home)
     run.first_place = home
     run.save()

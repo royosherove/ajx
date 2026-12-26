@@ -209,6 +209,10 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 		return why + "Their first place (" + home + ") is inside " + project + ", so a command there can reach them too, and ajx runs none." +
 			orByHand(r.move()+verdict, byHand), asks, cleans
 	}
+	if r.anothers(home) {
+		return why + "The folder at their first place (" + home + ") belongs to another user of this machine, so ajx runs nothing there." +
+			orByHand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the files back."+verdict, byHand), asks, cleans
+	}
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
@@ -289,7 +293,24 @@ func (r *Run) atFirstPlace() bool {
 		return known["entries"] == nil || entries(home) >= util.Int(known["entries"], 0)
 	}
 	saved := util.S(r.archived()["workspace"])
-	return !exists(saved) || lacks(home, saved) == ""
+	return !r.anothers(home) && (!exists(saved) || lacks(home, saved) == "")
+}
+
+// anothers: the folder at the first place is another user's. A closed folder of ajx around it lets
+// nobody do that. The original, and a folder where commands ran, can have been given away by a
+// container (chown): these are known by their inode.
+func (r *Run) anothers(home string) bool {
+	st, err := os.Lstat(home)
+	if err != nil || !st.IsDir() || util.S(r.paths()["workspace_parent"]) != "" {
+		return false
+	}
+	own, _ := st.Sys().(*syscall.Stat_t)
+	if own == nil || own.Uid == 0 || int(own.Uid) == os.Geteuid() || !TheirFolder(r.State) {
+		return false
+	}
+	dev, ino := util.FileID(home)
+	known := util.Map(r.State["first_place"])
+	return known["ino"] != ino || known["dev"] != dev
 }
 
 func entries(folder string) (n int) {
@@ -364,7 +385,10 @@ func (r *Run) useFirstPlace(stages []string) error {
 		slices.Sort(owned)
 	}
 	r.State["owned_paths"] = anyList(without(owned, home))
-	delete(r.State, "workspace_left") // also when it is the original: it is the person's now
+	delete(r.State, "workspace_left")                                                  // also when it is the original: it is the person's now
+	if dev, ino := util.FileID(home); util.Get(r.State, "first_place", "ino") != ino { // a stop can come before the first command
+		r.State["first_place"] = M{"dev": dev, "ino": ino}
+	}
 	if err := r.openFirstPlace(home); err != nil {
 		return err
 	}
