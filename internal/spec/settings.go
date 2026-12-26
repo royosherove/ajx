@@ -78,10 +78,13 @@ func keyProblem(sp, cell M) (why, note string) {
 }
 
 // addressUses are the addresses that the trial names for its workers, but for
-// the cell but.
+// the cell but. One can be out of this run, so a plugin's sign-in is not asked.
 func addressUses(sp M, but any) (uses []builtin.Use) {
 	for _, cell := range util.Maps(sp["cells"]) {
-		if c, _, ok := callOf(sp, cell, false); ok && cell["id"] != but {
+		if auth, err := AuthFor(sp, cell, ""); err != nil || cell["id"] == but || plugin.Source("auth", auth.Name()) != "builtin" {
+			continue
+		}
+		if c, _, ok := callOf(sp, cell, false); ok {
 			uses = append(uses, c.Uses()...)
 		}
 	}

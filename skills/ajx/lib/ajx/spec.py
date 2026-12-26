@@ -798,11 +798,14 @@ def missing_keys(spec, cell, stages=None):
     return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
 
 
-def _call_of(spec, cell, reporter=False):
-    """The call of a cell's agent, or of the reporter; None when a setting of it is wrong."""
+def _call_of(spec, cell, reporter=False, other=False):
+    """The call of a cell's agent, or of the reporter; None when a setting of it is wrong. other: a cell that may not be in this run,
+    so a sign-in of a plugin is not asked: that can start one."""
     from .builtin.own_address import Call
     try:
         harness, auth = harness_for(spec, cell["harness"]), auth_for(spec, cell)
+        if other and not type(auth).__module__.startswith("ajx."):
+            return None
         if reporter:
             return Call(spec, cell, harness, auth, auth_env(auth), auth.unset(), True, False)
         try:
@@ -830,7 +833,7 @@ def _key_problem(spec, cell):
 
 def _address_uses(spec, but=None):
     """The addresses that the trial names for its workers, but for the cell but."""
-    return [use for cell in spec.get("cells") or () if cell["id"] != but and (call := _call_of(spec, cell)) for use in call.uses()]
+    return [use for cell in spec.get("cells") or () if cell["id"] != but and (call := _call_of(spec, cell, other=True)) for use in call.uses()]
 
 
 def reporter_key_problem(spec, stages=None):

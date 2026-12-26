@@ -250,8 +250,8 @@ there does not reach them. AJX compares the key itself, and never tells it, with
 | your shell, but `unset` or a container keeps it out; the starting files; another cell; a file that cannot be read | says it in one line, and runs |
 
 `OPENAI_BASE_URL` in the `env` of a Codex sign-in goes to Codex as `openai_base_url` too, when it uses an API key and runs on this machine. A ChatGPT
-sign-in beside a `model_provider` of your own gets a line: the ChatGPT account is used. AJX does not see an address that a script, an image or an
-option of your own agent sets, or that a prefix such as `env -u` takes away.
+sign-in beside a `model_provider` of your own gets a line: the ChatGPT account is used. AJX does not see an address that a script, an image, a
+sign-in plugin or an option of your own agent sets, or that a prefix such as `env -u` takes away.
 
 It holds for a login too. When a sign-in such as `claude-subscription` takes your shell's key away but not the `ANTHROPIC_BASE_URL` beside it, your
 Claude login would go to that address: AJX refuses, and `unset = ["ANTHROPIC_BASE_URL"]` in the sign-in is the way out. Any other login (Claude,
