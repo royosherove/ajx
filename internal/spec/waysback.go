@@ -226,7 +226,7 @@ type waysBack struct {
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
-	inner          bool                   // with copied: also what a link in the workspace leads to in it, by the link's name
+	inner          func(rel string) bool  // with copied: also what a link in the workspace leads to in it, by the link's name; behind other links where this says so
 }
 
 // look walks dir. The copy has what is behind a link as its own.
@@ -251,20 +251,20 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
-			if isVenv(path) && !(b.inner && !isVenv(filepath.Join(b.fixture, rel))) { // `python3 -m venv .` in a folder of the project
+			if isVenv(path) && !(b.inner != nil && !isVenv(filepath.Join(b.fixture, rel))) { // `python3 -m venv .` in a folder of the project
 				if !b.copied && len(b.links) == 0 {
 					b.environment(path, rel)
 				}
 				return filepath.SkipDir
 			}
-			if !b.inner && b.build(path, rel) {
+			if b.inner == nil && b.build(path, rel) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
-		} else if to := Resolve(path); b.inner && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) == 0 {
+		} else if to := Resolve(path); b.inner != nil && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && (len(b.links) == 0 || len(b.links) < 3 && b.inner(rel)) {
 			if isDir(path) {
 				b.links = append(b.links, to)
 				b.look(path)

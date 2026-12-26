@@ -32,11 +32,16 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 	if fixture == "" || len(setup) == 0 {
 		return nil
 	}
+	text := ""
+	for _, cmd := range setup {
+		text += util.S(cmd["run"]) + "\n"
+	}
+	named := func(rel string) bool { return strings.Contains(text, rel) || settledIn(text, rel) } // links in a ring make very many ways
 	list, set := realThings(), map[string]string{}
 	if auth, err := AuthFor(sp, cell, ""); err == nil {
 		set = WorkerEnv(sp, cell, auth)
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, inner: true, leaveOut: func(string) bool { return false }}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, inner: named, leaveOut: func(string) bool { return false }}
 	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
 	b.seen = func(path, rel string) {

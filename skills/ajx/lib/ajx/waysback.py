@@ -154,7 +154,7 @@ class _WaysBack:
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.seen = lambda path, rel: None  # gets each file, for real_things
-        self.inner = False  # with copied: also what a link in the workspace leads to in it, by the link's name
+        self.inner = None   # with copied: also what a link in the workspace leads to in it, by the link's name; behind other links where this says so
 
     def walk(self):
         self.visit(self.root, ".")
@@ -180,7 +180,7 @@ class _WaysBack:
                     self.packages(entry.path, name)
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
-            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and not self.links:
+            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and (not self.links or len(self.links) < 3 and self.inner(name)):
                 if entry.is_dir():
                     self.links.append(to)
                     self.visit(entry.path, name)

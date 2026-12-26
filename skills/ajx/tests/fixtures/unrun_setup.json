@@ -616,6 +616,42 @@
    "live": [
     ".env"
    ]
+  },
+  {
+   "name": "a file behind two links",
+   "files": {
+    "shared/.env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    "envs/prod/a": ""
+   },
+   "links": {
+    "current": "envs/prod",
+    "envs/prod/.env": "../../shared/.env"
+   },
+   "setup": [
+    "rm -f current/.env"
+   ],
+   "live": [
+    "current/.env"
+   ]
+  },
+  {
+   "name": "a file behind three links",
+   "files": {
+    "d/.env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    "b1/a": "",
+    "c1/a": ""
+   },
+   "links": {
+    "a": "b1",
+    "b1/c": "../c1",
+    "c1/d": "../d"
+   },
+   "setup": [
+    "rm a/c/d/.env"
+   ],
+   "live": [
+    "a/c/d/.env"
+   ]
   }
  ]
 }

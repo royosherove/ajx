@@ -58,7 +58,8 @@ def still_leads(spec, cell, workspace, since, done):
             leads = place != "" and place == theirs
         if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))):
             out.append((rel, cmd, remove))
-    look.seen, look.inner = seen, True
+    text = "\n".join(cmd["run"] for cmd in setup)
+    look.seen, look.inner = seen, lambda rel: rel in text or _settled(text, rel)   # links in a ring make very many ways
     look.walk()
     return out
 
