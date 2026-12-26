@@ -430,8 +430,7 @@ doctor names the folder, which can hold copies of your starting files, and print
   fixed, `down -v` deletes the data of your own stack of that name. So `ajx validate`, `ajx doctor` and `ajx run` say before a
   start where a name is fixed: a `name:` in a compose file, a value of `COMPOSE_PROJECT_NAME` in a file of settings, script or
   Makefile, `-p`, and a compose file in a subfolder, which has the name of its folder. They look three folders down, in files up
-  to 256 KB, in source code only in scripts (`.py`, `.js`, `.rb` and the like). A path in a command to a compose project
-  outside the starting files is not looked at.
+  to 256 KB, not in source code. A path in a command to a compose project outside the starting files is not looked at.
   Where such a name is there and a script, a Makefile or any other file works with docker, AJX cannot tell which name docker gets.
   The line then says where to look, and the console starts nothing before you accept it.
   A `container_name:` is not changed either.

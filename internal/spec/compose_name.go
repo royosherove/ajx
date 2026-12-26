@@ -109,9 +109,9 @@ var (
 	worksWithDocker = regexp.MustCompile(`(?i)docker|podman|nerdctl|\bcompose\b|\bsail\b|\bdc\b`)
 	runsNothing     = regexp.MustCompile(`(?i)(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)$`)
 	ofCI            = regexp.MustCompile(`(?i)(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker|azure|semaphore|cirrus)|azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile|buildspec|appveyor|codefresh)`)
-	sourceScript    = regexp.MustCompile(`\.(?:py|rb|pl|php|ps1|[cm]?[jt]s)$`)
 	// sudoCompose: then also the name that compose takes from a subfolder is the person's.
 	sudoCompose  = regexp.MustCompile(`\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)`)
+	inSource     = regexp.MustCompile(`(?i)docker|podman`)
 	noCode       = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
 	ownAgain     = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
 	namesEnv     = regexp.MustCompile(`\.env\b|dotenv`)
@@ -232,15 +232,12 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 			}
 		}
 	}
-	for _, name := range sources { // a script can have the name itself; of the others the first counts
-		if first := (named || aside) && len(asDocker) == 0; first || sourceScript.MatchString(name) && strings.Count(name, "/") <= 3 {
-			if text := smallText(filepath.Join(fixture, name)); strings.Contains(strings.ToLower(text), "docker") {
-				if fixesName.MatchString(text) {
-					found, users, named = append(found, name), append(users, name), true
-				} else if first {
-					uses(name, text)
-				}
-			}
+	for _, name := range sources { // read only while nothing else tells. A name in them is not looked for: text and code there look the same.
+		if named && len(asDocker) > 0 || !named && (!aside || readsEnv && len(asDocker) > 0) {
+			break
+		}
+		if text := smallText(filepath.Join(fixture, name)); inSource.MatchString(text) {
+			uses(name, text)
 		}
 	}
 	if named || aside && readsEnv || sudo && local {

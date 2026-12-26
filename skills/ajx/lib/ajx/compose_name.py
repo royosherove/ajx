@@ -71,8 +71,8 @@ _USES_FIXED = re.compile(r"(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|t
 _WORKS_WITH_DOCKER = re.compile(r"docker|podman|nerdctl|\bcompose\b|\bsail\b|\bdc\b", re.A | re.I)
 _RUNS_NOTHING = re.compile(r"(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)\Z", re.A | re.I)
 _OF_CI = re.compile(r"(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker|azure|semaphore|cirrus)|azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile|buildspec|appveyor|codefresh)", re.A | re.I)
-_SOURCE_SCRIPT = re.compile(r"\.(?:py|rb|pl|php|ps1|[cm]?[jt]s)\Z")
 _SUDO_COMPOSE = re.compile(r"\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
+_IN_SOURCE = re.compile("docker|podman", re.I)
 _NO_CODE = re.compile(r"\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)\Z", re.A | re.I)   # read by people, or data
 _OWN_AGAIN = re.compile(r"""(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})""", re.A)   # passes ajx's name on
 _NAMES_ENV = re.compile(r"\.env\b|dotenv", re.A)
@@ -161,14 +161,11 @@ def fixed_names(spec):
                     for names in (found, users, named):
                         names.append(name)
                 uses(name, text)
-    for name in sources:   # a script can have the name itself; of the others the first counts
-        first = (named or aside) and not docker
-        if (first or _SOURCE_SCRIPT.search(name) and name.count("/") <= 3) and "docker" in (text := small_text(os.path.join(fixture, name))).lower():
-            if _FIXES.search(text):
-                for names in (found, users, named):
-                    names.append(name)
-            elif first:
-                uses(name, text)
+    for name in sources:   # read only while nothing else tells. A name in them is not looked for: text and code there look the same.
+        if named and docker or not named and (not aside or docker and any(map(_NAMES_ENV.search, texts_of))):
+            break
+        if _IN_SOURCE.search(text := small_text(os.path.join(fixture, name))):
+            uses(name, text)
     if named or aside and any(map(_NAMES_ENV.search, texts_of)) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
         users += docker
     found, users = list(dict.fromkeys(found)), list(dict.fromkeys(users))

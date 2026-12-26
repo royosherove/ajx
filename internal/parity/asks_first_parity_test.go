@@ -65,6 +65,7 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 		{map[string]string{"dev.yml": "services:\n  db:\n    image: pg\n    environment:\n      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}\n", "Makefile": "up:\n\tdocker compose up\n"}, false},
 		{map[string]string{"azure-pipelines/ci.yml": "x: docker compose -p ci up\n", "buildspec.yml": "x: docker compose -p ci up\n", "Makefile": "up:\n\tdocker compose up\n"}, false},
 		{map[string]string{"app.py": "import docker\nparser.add_argument('-p')\n"}, false},
+		{map[string]string{"test/setup.ts": "execSync(`docker compose -p ${project} up -d`)\n", "env.d.ts": "// docker\ninterface Env { COMPOSE_PROJECT_NAME: string }\n"}, false},
 		// a name that something can use
 		{map[string]string{"Makefile": "up:\n\tCOMPOSE_PROJECT_NAME=shop docker compose up\n"}, true}, {map[string]string{"Taskfile.yml": "tasks:\n  down: docker compose -p shop down -v\n"}, true},
 		{map[string]string{"lefthook.yml": "pre-push:\n  run: docker compose -p shop down -v\n"}, true}, {map[string]string{"tox.ini": "commands = docker compose -p shop down\n"}, true},
@@ -78,7 +79,7 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 		{map[string]string{"docker/compose.yml": "services:\n  db:\n    image: pg\n", "reset.sh": "cd docker && sudo -n docker compose down -v\n"}, true},
 		{map[string]string{".env": env, "packages/api/scripts/db/reset.sh": "docker compose down -v\n"}, true}, {map[string]string{".env": env, "Procfile.dev": "db: docker compose up\n"}, true}, {map[string]string{".env": env, "scripts/reset.local": ". ./.env\ndocker compose down -v\n"}, true},
 		{map[string]string{".env": env, "build.gradle": "exec { commandLine 'docker', 'compose', 'down' }\n"}, true}, {map[string]string{".env": env, ".justfile": "set dotenv-override\ndown:\n  docker compose down\n"}, true},
-		{map[string]string{"tasks.py": "os.system('docker compose -p shop down -v')\n"}, true}, {map[string]string{"scripts/reset.js": "run('docker', ['compose', '-p', 'shop', 'down'])\n"}, true},
+		{map[string]string{"infra/.env": env, "Makefile": "x:\n\tdocker build .\n", "r.py": "load_dotenv('infra/.env')\nrun('docker compose down')\n"}, true},
 		{map[string]string{"backend/.env": env, "reset.py": "load_dotenv('backend/.env', override=True)\nrun('docker compose down')\n"}, true},
 		{map[string]string{"docker/compose.yml": "services:\n  db:\n    image: pg\n", "reset.sh": "sudo --user app DOCKER_BUILDKIT=1 \\\n  docker compose -f docker/compose.yml down -v\n"}, true},
 	} {
