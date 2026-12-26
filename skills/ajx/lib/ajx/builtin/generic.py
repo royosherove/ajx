@@ -676,8 +676,6 @@ def _without_removal(argv, args, image):
 
 # Docker's words for a line of an --env-file or --label-file that it does not take. They repeat the line, value and all.
 _REPEATS_LINE = re.compile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
-# The whole sentence, of docker's client 20 to 29. A worker can print the words above for reasons of its own.
-_ANSWER = re.compile(r"^.*(?:poorly formatted environment: |env file .* contains invalid utf8 bytes at line |invalid env file \().*$", re.M)
 _RIGHT_LINE = "A line reads NAME=VALUE or NAME, with no space in or behind the name, and a value ends with its line"
 
 
@@ -695,17 +693,16 @@ def _hidden_answer(files):
     return f"docker may not take a line of {' or '.join(files)}: its answer can repeat the line, so ajx does not show it. {_RIGHT_LINE}"
 
 
-def _refuse_wrong_line(files, base=""):
+def _refuse_wrong_line(files):
     """Raise for the first line that docker does not take, by docker's own rules (opts/file.go, pkg/kvfile of its client), and
-    without a word of the line. True: ajx cannot read one of the files, which docker may (a pipe, root's own behind sudo)."""
+    without a word of the line. True: ajx cannot read one of the files, which docker may (a pipe, or docker is a script with other rights)."""
     unread = False
     for name in files:
-        path = os.path.join(base, name)
         try:
-            if not stat.S_ISREG(os.stat(path).st_mode):   # a pipe can be read once, and that is docker's
+            if not stat.S_ISREG(os.stat(name).st_mode):   # a pipe can be read once, and that is docker's
                 unread = True
                 continue
-            lines = Path(path).read_bytes().split(b"\n")
+            lines = Path(name).read_bytes().split(b"\n")
         except FileNotFoundError:   # docker says so, and reads no further
             return True
         except (OSError, ValueError):
@@ -801,25 +798,6 @@ class WrapperRunner(Runner):
 
     def wrap(self, argv, ctx, env):
         return self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})
-
-    def settle_worker(self, ctx, argv, err_path, proc, until):
-        """A prefix that starts docker with an --env-file: docker's answer about a line that it does not take leaves the record.
-        shortcut: only an option that is a word of the prefix, not one in the text of `sh -c`, until a shell's text is read here."""
-        files = _line_files([word.replace("{workspace}", str(ctx["workspace"])) for word in _list_of(self.conf.get("prefix"))])
-        err_path = Path(err_path)
-        out = err_path.with_name(err_path.name.replace(".stderr.txt", ".raw.jsonl"))
-        if not files or proc["exit_code"] == 0 or out.is_file() and out.stat().st_size or not err_path.is_file():
-            return ""   # a worker started
-        said = err_path.read_bytes().decode("utf-8", "surrogateescape")
-        if not _ANSWER.search(said):
-            return ""
-        try:
-            _refuse_wrong_line(files, str(ctx["workspace"]))
-            problem = _hidden_answer(files)
-        except RuntimeError as exc:
-            problem = str(exc)
-        err_path.write_bytes(_ANSWER.sub(lambda _: problem, said).encode("utf-8", "surrogateescape"))
-        return problem
 
 
 # ----------------------------------------------------------------------------- checks

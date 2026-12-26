@@ -19,36 +19,23 @@ CASES = json.loads((ROOT / "tests" / "fixtures" / "env-file-cases.json").read_te
 
 
 class WrongLineTest(unittest.TestCase):
-    def refused(self, files, base=""):
+    def refused(self, files):
         try:
-            return generic._refuse_wrong_line(files, base)
+            return generic._refuse_wrong_line(files)
         except RuntimeError as exc:
             return str(exc)
 
     def test_a_wrong_line_is_named_and_not_shown(self):
         for case in CASES["files"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
-                (Path(tmp) / "box.env").write_bytes(case["text"].encode("latin-1"))
-                want = case["line"] and (f"docker does not take line {case['line']} of box.env: {case['wrong']}. {generic._RIGHT_LINE}. "
+                file = Path(tmp) / "box.env"
+                file.write_bytes(case["text"].encode("latin-1"))
+                want = case["line"] and (f"docker does not take line {case['line']} of {file}: {case['wrong']}. {generic._RIGHT_LINE}. "
                                          "ajx does not show the line, because it can hold a secret")
-                self.assertEqual(self.refused(["box.env"], tmp), want or False)
+                self.assertEqual(self.refused([str(file)]), want or False)
                 # docker stops at one that is not there, and not at one that ajx leaves to it
-                self.assertIs(self.refused(["none.env", "box.env"], tmp), True)
-                self.assertEqual(self.refused([os.devnull, "box.env"], tmp), want or True)
-                prefix = ["docker", "run", "--env-file", "{workspace}/box.env", "img"]
-                # where the file is right, docker had another one
-                want = want.replace("box.env", f"{tmp}/box.env") if want else generic._hidden_answer([f"{tmp}/box.env"])
-                said = "note\ndocker: poorly formatted environment: variable 'x: GSECRET73' contains whitespaces.\nSee help"
-                self.assertEqual(self.settled(prefix, said, workspace=tmp), (want, f"note\n{want}\nSee help"))
-
-    def settled(self, prefix, said, out="", code=125, workspace="/ws"):
-        """What a wrapper says after its command, and what is left of the command's errors."""
-        with tempfile.TemporaryDirectory() as tmp:
-            errors = Path(tmp) / "execute.stderr.txt"
-            errors.write_text(said)
-            (Path(tmp) / "execute.raw.jsonl").write_text(out)
-            problem = generic.WrapperRunner({"prefix": prefix}).settle_worker({"workspace": workspace}, [], errors, {"exit_code": code}, 0)
-            return problem, errors.read_text()
+                self.assertIs(self.refused([f"{tmp}/none.env", str(file)]), True)
+                self.assertEqual(self.refused([os.devnull, str(file)]), want or True)
 
     def test_a_link_and_two_dots_lead_where_docker_goes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -57,23 +44,16 @@ class WrongLineTest(unittest.TestCase):
             (root / "link").symlink_to(Path("real") / "deep")
             (root / "real" / "e").write_text("A B\n")
             (root / "e").write_text("A=1\n")
-            self.assertIn("line 1 of link/../e", self.refused(["link/../e"], tmp))
+            self.assertIn(f"line 1 of {tmp}/link/../e", self.refused([f"{tmp}/link/../e"]))
 
     def test_docker_reads_a_line_of_65535_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             for size, end, wrong in ((65535, "\n", False), (65535, "", False), (65536, "\n", True), (65536, "", True)):
                 (Path(tmp) / "long.env").write_text("A=".ljust(size, "x") + end)
-                self.assertEqual("longer than" in str(self.refused(["long.env"], tmp)), wrong, (size, end))
+                self.assertEqual("longer than" in str(self.refused([f"{tmp}/long.env"])), wrong, (size, end))
 
-    def test_a_wrapper_keeps_no_answer_about_a_line(self):
-        docker = "docker: poorly formatted environment: variable 'x: GSECRET73' contains whitespaces.\n"
-        for case in CASES["prefixes"]:
-            want = generic._hidden_answer(case["files"]) if case["files"] else ""
-            self.assertEqual(self.settled(case["prefix"], docker), (want, want + "\n" if want else docker), case["prefix"])
-        prefix = ["docker", "run", "--env-file", "none.env", "img"]
-        for said, out, code in ((docker, "", 0), (docker, "{}", 1), ("docker: open none.env: no such file or directory.", "", 125), ("", "", 1),
-                                ("config.yaml is poorly formatted: a name contains whitespaces", "", 3)):
-            self.assertEqual(self.settled(prefix, said, out, code), ("", said))   # not docker's words about a line
+    def test_which_words_name_such_a_file(self):
+        self.assertEqual(generic._line_files(["--env-file", "a", "-e", "X", "--env-file=b", "--label-file", "l", "--env-file"]), ["a", "b", "l"])
 
 
 class DockerRunnerEnvFileTest(stand_in.StandInDockerCase):

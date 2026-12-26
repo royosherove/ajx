@@ -1,5 +1,5 @@
 {
- "about": "The files that docker's --env-file and --label-file name. The Go and the Python tests both read this. text: one character for each byte. line and wrong: what ajx says, 0 when docker takes the file (each was asked of docker 25). prefix: a wrapper's, files: what ajx names when docker does not take a line, none in the text of a shell.",
+ "about": "The files that docker's --env-file and --label-file name. The Go and the Python tests both read this. text: one character for each byte. line and wrong: what ajx says, 0 when docker takes the file (each was asked of docker 25).",
  "files": [
   {
    "name": "right",
@@ -90,108 +90,6 @@
    "text": "",
    "line": 0,
    "wrong": ""
-  }
- ],
- "prefixes": [
-  {
-   "prefix": [
-    "docker",
-    "run",
-    "--rm",
-    "--env-file",
-    "a",
-    "--env-file=b",
-    "--label-file",
-    "l",
-    "img"
-   ],
-   "files": [
-    "a",
-    "b",
-    "l"
-   ]
-  },
-  {
-   "prefix": [
-    "/usr/bin/sudo",
-    "-u",
-    "me",
-    "docker",
-    "exec",
-    "--env-file",
-    "a",
-    "box"
-   ],
-   "files": [
-    "a"
-   ]
-  },
-  {
-   "prefix": [
-    "env",
-    "A=1",
-    "timeout",
-    "60",
-    "docker",
-    "run",
-    "--env-file",
-    "{workspace}/a",
-    "img"
-   ],
-   "files": [
-    "/ws/a"
-   ]
-  },
-  {
-   "prefix": [
-    "docker",
-    "run",
-    "--env-file",
-    "my file",
-    "img"
-   ],
-   "files": [
-    "my file"
-   ]
-  },
-  {
-   "prefix": [
-    "sh",
-    "-c",
-    "exec docker run \"$@\"",
-    "sh",
-    "--env-file",
-    "a",
-    "img"
-   ],
-   "files": [
-    "a"
-   ]
-  },
-  {
-   "prefix": [
-    "sh",
-    "-c",
-    "exec docker run --env-file 'a' img \"$@\"",
-    "sh"
-   ],
-   "files": []
-  },
-  {
-   "prefix": [
-    "docker",
-    "run",
-    "img"
-   ],
-   "files": []
-  },
-  {
-   "prefix": [
-    "docker",
-    "run",
-    "--env-file"
-   ],
-   "files": []
   }
  ]
 }
