@@ -30,7 +30,8 @@ check the account after a cloud trial.
 A workspace holds copies of your starting files with the modes they have, and
 `trial.workspace_root` is `/tmp` when you set nothing. Where other users of the
 machine can get to that folder, AJX makes each workspace inside one more folder
-that only you can enter, and closes the copy in the reports too. They cannot read
+that only you can enter. It closes the copy in the reports always, also when the
+reports lie in a folder that is closed now. They cannot read
 the files, also with `--keep-workspace`, and also when a folder above that is closed
 now is opened later. The copies that `validate` and `doctor`
 make lie in closed folders as well. Containers that have the workspace mounted are
@@ -62,15 +63,18 @@ It stays open, or open to some, in these cases:
   then can too, if they know the random path, or while owed checks or a cleanup run
   in the saved workspace. `validate`, `doctor` and `run` say so before a worker
   starts.
-- A `workspace_root` or an output folder that you gave to a group, and that others
-  cannot enter: your choice counts, for that group and nobody else.
-  AJX reads the modes, not access lists (`setfacl`). When others can enter it too, the group can
-  still enter the workspaces of a `workspace_root` with the setgid bit
-  (`chmod g+s`), but not the saved workspaces in the output folder.
+- A `workspace_root` that you gave to a group, and that others cannot enter: your
+  choice counts, for that group and nobody else. An output folder that you gave to a
+  group lets it read the reports, but not the saved workspaces: `validate`, `doctor`
+  and `run` say so, with the command that lets the group into one.
+  AJX reads the modes, not access lists (`setfacl`). When others can enter a
+  `workspace_root` too, the group can still enter the workspaces in it when it has the
+  setgid bit (`chmod g+s`).
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
 - An attempt that an older AJX made: a workspace of it that stays under
-  `workspace_root` is open until the next `ajx run` ends.
+  `workspace_root` is open until the next `ajx run` ends. A saved one that it left
+  open stays open: `chmod 700 <run folder>/workspace` closes it.
 - A saved workspace while checks that a stop (Ctrl-C) cut are made in it: a container
   of another user can need its modes. AJX closes the folder of that run before the
   workspace goes into it, and until the checks are made, so nobody else reads
@@ -78,7 +82,7 @@ It stays open, or open to some, in these cases:
   `ajx status` of that output folder tells them so instead of an answer.
 - A saved workspace while you ask the checks of a finished attempt again, or repeat
   a cleanup, and one of these commands names `docker`, `podman`, `nerdctl` or
-  `devcontainer`. AJX closes the folder of that run meanwhile, but a user who
+  `devcontainer`, or nobody else can get to the output folder. AJX closes the folder of that run meanwhile, but a user who
   prepared for it (who held the saved folder open since before) can read it then,
   and files in its subfolders also later. In other commands the workspace stays
   closed, so a container of another user that only a script of yours starts is
@@ -86,13 +90,15 @@ It stays open, or open to some, in these cases:
 
 When something that AJX cannot see works as another user, such as a script that
 calls `sudo -u`, a database or web server that reads files of the workspace
-itself, or a container of another user that has all of `workspace_root`, or the
+or of a saved one in your reports, or a container of another user that has all of `workspace_root`, or the
 folder around a workspace, mounted, it is refused ("Permission denied"). Set `workspace_root` to a folder
 that only you and that user's group can enter, or open the workspace yourself with
 `[[setup]] run = "chmod a+x .."`. The second holds while the attempt runs. It does
 not hold for checks that are owed after a stop, which run in the saved workspace: a
 script that works as another user is refused there, and its check fails. A container
-is not.
+is not, but for one case: only a script of yours names it, others can get to the output
+folder, and an `ajx run` ended since the stop without making the checks. Then run
+`chmod 755 <run folder>/workspace` before the next `ajx run`, which closes it again.
 
 The other files of a run (logs, reports, the event stream) have the ordinary modes
 of new files. Keep the output folder where others cannot enter.

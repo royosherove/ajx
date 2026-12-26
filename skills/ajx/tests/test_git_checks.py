@@ -1,6 +1,7 @@
 """A check that asks git says something about the work, and no attempt sees what another left (Go: internal/runner/git_checks_test.go)."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,12 @@ class GitChecksTests(unittest.TestCase):
             f'[adapters.sh1]\nversion = ["true"]\nexecute = ["/bin/sh", "-c", {json.dumps(case["worker"])}]\n[[cells]]\nid = "a"\nharness = "sh1"\n'
             + "".join(f'[[verify]]\nname = {json.dumps(one["name"])}\nrun = {json.dumps(one["check"])}\n' for one in group))
         spec = specmod.load(root / "trial/trial.toml")
+        if case["setup"] == "as printed":   # each printed line, word for word, in the printed order
+            printed = re.findall(r"\[\[setup\]\] (?:with )?run = ('[^'\n]+')", "\n".join([*git_checks.warnings(spec), *specmod.runner_warnings(spec, specmod.run_plan(spec, None))]))
+            self.assertTrue(printed)
+            trial = root / "trial/trial.toml"
+            trial.write_text(trial.read_text().replace('[[setup]]\nrun = "as printed"\n', "".join(f"[[setup]]\nrun = {line}\n" for line in printed)))
+            spec = specmod.load(trial)
         warned = git_checks.warnings(spec)
         warn = next((one["warn"] for one in group if one["warn"]), "")
         self.assertEqual(len(warned), bool(warn), warned)
