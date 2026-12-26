@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import known_values, worker_owner
+from . import known_values, payers, worker_owner
 from .util import check_stop, child_env, end_session, fill, loads, now, read_jsonl, run_streaming, say, tell_sign_in
 
 
@@ -413,6 +413,7 @@ class Harness:
             # The provider owns cancellation and must not silently recreate the worker.
             proc["environment_abort"] = ctx["runner"].abort(ctx)
         proc["argv"] = self.safe_argv(ctx, argv, hide=(stdin_data,))
+        note_kept(ctx, proc)
         return proc
 
     def safe_argv(self, ctx, argv, hide=()):
@@ -487,6 +488,8 @@ class Auth:
             self.isolates_config = bool(self.conf["isolates_config"])
         self.profile = self.plugin_name
         self.harness = None       # set by spec.auth_for to the cell's harness
+        self.execute = ()         # the command of an [adapters.*] agent
+        self.named = False        # the trial chose this sign-in: it is not the default of the agent
         self.environment_check = None  # optional readiness callback bound by spec.auth_for
         self.identity_probe = None     # how the last identity command ended (probe_command), if one ran
 
@@ -522,6 +525,7 @@ class Auth:
 
     def prepare(self, ctx):
         """Hook to copy credentials into an isolated config dir, etc. Never log secret values."""
+        note_kept(ctx, ctx.get("state"))
 
     def cleanup(self, ctx):
         """Hook to remove what prepare() placed in the per-run dirs before they are archived."""
@@ -574,7 +578,7 @@ class Auth:
         if not argv:
             return None
         env = child_env(self.env(), self.unset()) if env is None else env
-        self.identity_probe = probe = probe_command(argv, 30, env)  # doctor reads how the command ended
+        self.identity_probe = probe = probe_command(payers.ask_aws(argv, env), 30, env)  # doctor reads how the command ended
         out = excerpt(probe["output"], 400)
         return out if probe["ok"] else f"identity check failed ({probe_failure(probe)}): {out}".strip()
 
@@ -605,15 +609,21 @@ def for_agent(auth, env, drop):
 def withheld(auth, spec, cell, env, state=None, runner=None):
     """The caller's own variables that the launch of the agent drops for auth. What the trial hands over stays: in env, or by
     name in the words of its runner (docker's -e NAME). runner: that table."""
-    keep = getattr(auth, "withhold", None)
-    words = "\n".join(word for key in ("prefix", "args") for word in (runner or {}).get(key) or () if isinstance(word, str))
-    return tuple(name for name in keep(spec or {}, cell, state or {}) if name not in env and name not in words) if keep else ()
+    names = [*payers.outranked(auth, env), *(auth.withhold(spec or {}, cell, state or {}) if hasattr(auth, "withhold") else ())]
+    words = set(re.findall(r"[A-Za-z0-9_]+", "\n".join(word for key in ("prefix", "args") for word in (runner or {}).get(key) or () if isinstance(word, str))))
+    return tuple(name for name in dict.fromkeys(names) if name not in env and name not in words)
 
 
 def withheld_from(ctx, env):
     """withheld for the call that ctx starts."""
     conf = getattr(ctx.get("runner"), "conf", None)
     return withheld(ctx.get("auth"), ctx.get("spec"), ctx.get("cell") or {}, env, ctx.get("state"), conf if isinstance(conf, dict) else None)
+
+
+def note_kept(ctx, record):
+    """Put them on record for the call that ctx starts: an attempt of an older ajx has none (Call.payer_changes)."""
+    if isinstance(record, dict) and not ctx.get("environment_profile") and (kept := payers.kept(ctx.get("auth"), withheld_from(ctx, ctx.get("env") or {}))):
+        record["kept_from_agent"] = kept
 
 
 def auth_redactor(auth):

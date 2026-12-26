@@ -167,8 +167,8 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	idle := unprepared && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] != "" ||
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
-	if by := render.ByHand(r.State); by != "" && !render.TeardownGone(r.State) {
-		way = "Its cleanup is yours to confirm: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + by + "`. "
+	if render.ClientCut(r.State) && !render.TeardownGone(r.State) {
+		way = "Its cleanup is yours to confirm. " + render.CleanupWay(r.State, "ajx run <trial> --runs "+r.RunID+" --stages "+cleanupStages(r.State)) + ". "
 		if why == preflightOpen {
 			way += "Then `ajx run <trial> --runs " + r.RunID + "` starts it"
 		} else {

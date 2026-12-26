@@ -533,6 +533,30 @@
    ]
   },
   {
+   "name": "git tracks Gradle's configuration cache, and right work",
+   "make": "mkdir -p proj/.gradle/configuration-cache/k && cd proj && echo 'v = 1' > a.py && echo c | tee .gradle/configuration-cache/configuration-cache.lock > .gradle/configuration-cache/k/work.bin && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "echo 'v = 2' > a.py && git add -A && git commit -qm two",
+   "check": "git diff --exit-code && git diff-index --quiet HEAD && test -z \"$(git status --porcelain)\" && test \"$(git diff --name-only HEAD~1 HEAD)\" = a.py",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the work is to take Gradle's configuration cache out of git",
+   "make": "mkdir -p proj/.gradle/configuration-cache/k && cd proj && echo 'v = 1' > a.py && echo c | tee .gradle/configuration-cache/configuration-cache.lock > .gradle/configuration-cache/k/work.bin && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "git rm -rq --cached .gradle && git commit -qm two",
+   "check": "test -z \"$(git ls-files .gradle)\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
    "name": "the work is to take __pycache__ out of git",
    "make": "mkdir -p proj/pkg/__pycache__ && cd proj && echo 'v = 1' > pkg/a.py && echo c > pkg/__pycache__/a.pyc && git init -q -b main && git add -f . && git commit -qm i",
    "setup": "true",

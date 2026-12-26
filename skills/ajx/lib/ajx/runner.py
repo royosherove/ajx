@@ -3569,15 +3569,42 @@ class Run(held_sign_in.Holder):
             return False
         return self._all_ran()
 
-    def _all_ran(self):
-        """Each [[teardown]] command that the trial has now is on record."""
-        try:
-            saved = read_json(self.run_dir / "teardown.json", []) or []
-        except (OSError, ValueError):
-            saved = []
-        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
+    def _all_ran(self, commands=None):
+        """Each [[teardown]] command that the trial has now (or each of commands) is on record."""
         by_hand = [specmod.as_today(self.spec, text) for text in (self.state.get("teardown") or {}).get("by_hand_for") or ()]
-        return all(cmd["run"] in (*ran, *by_hand) for cmd in self.spec["teardown"])
+        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in self._teardown_records()]
+        return all(cmd["run"] in (*ran, *by_hand) for cmd in (self.spec["teardown"] if commands is None else commands))
+
+    def _teardown_records(self):
+        try:
+            return [rec for rec in read_json(self.run_dir / "teardown.json", []) or [] if isinstance(rec, dict)]
+        except (OSError, ValueError):
+            return []
+
+    def _ended_well_once(self):
+        """The commands that ended well at some run of this cleanup: a removal that is repeated can fail because it had worked."""
+        before = self.state.get("teardown") or {}
+        if before.get("status") == "ok":   # the next one is about something else
+            return []
+        well, bad = set(), set()
+        prepare = self.state["stages"].get("prepare") or {}
+        for rec in self._teardown_records():
+            if (rec.get("started_at") or "") < (prepare.get("started_at") or prepare.get("at") or ""):
+                continue   # of an earlier prepare: a preflight has made something since
+            good = rec.get("exit_code") == 0 and not rec.get("timed_out") and not rec.get("auth_errors")
+            (well if good else bad).add(specmod.as_today(self.spec, rec.get("cmd")))
+        return sorted(well - bad | set(before.get("ended_well") or ()))
+
+    def _not_ended_well(self, owed=()):
+        """The commands of a cleanup that never ended well, or never ran."""
+        if self._nothing_started():
+            return []
+        before, well = self.state.get("teardown") or {}, self._ended_well_once()
+        still_open = {*(before.get("not_run") or ()), *owed}
+        for cmd in self.spec["teardown"]:
+            if not self._all_ran([cmd]) if before.get("status") == "ok" else cmd["run"] not in well:
+                still_open.add(cmd["run"])
+        return sorted(still_open)
 
     def _asked_again(self, ctx):
         """Docker is asked again, and no command is repeated."""
@@ -3634,14 +3661,20 @@ class Run(held_sign_in.Holder):
     def _clean_up_now(self, ctx):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+
+        def again():
+            return render.cleanup_way(self.state, f"ajx run <trial> --runs {self.run_id} --stages {retry}")
         if self.cleaned_by_hand:
+            still_open = self._not_ended_well(owed)
             if self.done("prepare") and self.status("execute") not in TERMINAL and not first_place.in_project(self):   # there no worker starts any more
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             if left := self._strays():
                 record = self.state.get("teardown") or {}
                 if record.get("status") in (None, "ok", "skipped"):
-                    record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
+                    never = record.get("status") != "ok" and self.spec["teardown"]   # its commands never ran
+                    record = {"status": "skipped" if never else "failed", "commands": 0, "failed": [], "auth_errors": []}
                 self.state["teardown"] = {**record, "still_running": left}
                 self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} may still run, of a command that ajx stopped, "
                          "and can still make things. End it, look again at what it made, then repeat this")
@@ -3651,9 +3684,11 @@ class Run(held_sign_in.Holder):
                                       "by_hand_for": [cmd["run"] for cmd in self.spec["teardown"]]}
             self.state.pop("older_shell", None)
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
+            if still_open:
+                self.state["teardown"]["not_run"] = still_open
+                self.log(f"[{self.run_id}] {envcheck.not_run(self.state['teardown'])}")
             self.save()
             return
-        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         if self._nothing_started():
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": []}
             self.log(f"[{self.run_id}] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran")
@@ -3663,11 +3698,12 @@ class Run(held_sign_in.Holder):
         earlier = self.state.get("teardown")
         beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
+            well = self._ended_well_once()
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra, **({"ended_well": well} if well else {}),
                                       **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
@@ -3714,8 +3750,7 @@ class Run(held_sign_in.Holder):
                          "container may still exist: see teardown.json")
             elif self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun {rerun} "
-                         f"it; resources the task created may still exist; finish it with "
-                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`")
+                         f"it; resources the task created may still exist{render.follows('; finish it with ', again())}")
             raise
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
@@ -3727,6 +3762,8 @@ class Run(held_sign_in.Holder):
             if left:
                 summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
                 self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
+        if summary["status"] != "ok":
+            summary.update(ended_well=self._ended_well_once(), each_ended_well=bool(self.spec["teardown"]) and not self._not_ended_well())
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
@@ -3773,7 +3810,7 @@ class Run(held_sign_in.Holder):
                      + render.teardown_owed(self.state))
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`"
+                     f"still exist; see teardown.json{render.follows(', then ', again())}"
                      + render.teardown_owed(self.state))
         if cut:
             raise cut

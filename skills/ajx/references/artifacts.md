@@ -54,6 +54,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
+| `state.json` | `teardown.not_run` | The `[[teardown]]` commands that had not ended well when a person confirmed the cleanup (`--cleaned-by-hand`): they were not run again. In `run.json` their number |
+| `state.json` | `teardown.ended_well`, `teardown.each_ended_well` | The `[[teardown]]` commands that ended well at some run of a cleanup that is not confirmed yet, and whether each one did: a removal that is repeated can fail because it had worked |
 | `state.json` | `teardown.of_earlier` | The confirmed cleanup is from before the attempt was prepared again, and says nothing about what was made since |
 | `state.json` | `preflight_made` | A `[[preflight]]` that uses `$AJX_RUN_TOKEN` was started, and no `[[setup]]`: once its cleanup is confirmed the attempt can be prepared again |
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
@@ -432,6 +434,9 @@ doctor names the folder, which can hold copies of your starting files, and print
   start where a name is fixed: a `name:` in a compose file, a value of `COMPOSE_PROJECT_NAME` in a file of settings, script or
   Makefile, `-p`, and a compose file in a subfolder, which has the name of its folder. They look three folders down, in files up
   to 256 KB, not in source code. A path in a command to a compose project outside the starting files is not looked at.
+  Where such a name is there and a script, a Makefile or any other file works with docker, AJX cannot tell which name docker gets.
+  The line then says where to look, and the console starts nothing before you accept it. For
+  a compose file in a subfolder that holds only where `sudo docker compose` is used.
   A `container_name:` is not changed either.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put

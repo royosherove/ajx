@@ -330,10 +330,40 @@ def teardown_gone(record):
     return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
 
 
+def client_cut(state):
+    """No repeated cleanup confirms this attempt by itself, only the person does. A docker client was cut, and ajx cannot tell
+    whether its container, or the command in it, still runs (Run._strays)."""
+    return any(not stray["pid"] and (not stray.get("of") or stray["of"].startswith("exec")) for stray in state.get("still_running") or ())
+
+
 def by_hand(state):
-    """" --cleaned-by-hand" when a repeated cleanup cannot confirm this attempt: a docker client was cut, and ajx cannot tell
-    whether its container still runs (Run._strays). Else ""."""
-    return " --cleaned-by-hand" if any(not stray["pid"] and not stray.get("of") for stray in state.get("still_running") or ()) else ""
+    """" --cleaned-by-hand" when only the person's word is missing after client_cut. Not while the teardown itself failed, was
+    cut or never ran: with the flag it would not run again. (One that had ended well before can fail when it is repeated: what
+    it removes is gone.) Else ""."""
+    record = state.get("teardown") or {}
+    still_open = record.get("status") not in ("failed", "ok") or record.get("failed") or record.get("auth_errors")
+    still_open = still_open and record.get("each_ended_well") is not True or record.get("owed") or record.get("left_behind")
+    return " --cleaned-by-hand" if client_cut(state) and not still_open else ""
+
+
+def cleanup_way(state, command):
+    """The way on for a cleanup that is not confirmed, in the order that works: command repeats it."""
+    hand = f"`{command} --cleaned-by-hand`"
+    if teardown_gone(state):
+        return f"Remove what is left yourself, then type {hand}: no teardown runs then"
+    if by_hand(state):
+        if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
+            return f"A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: {hand}"
+        return f"When that is gone, and nothing that it used is left: {hand}"
+    if client_cut(state):
+        return (f"First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `{command}` runs the teardown again and names the last step. Only if it cannot end well, remove what "
+                f"is left yourself and type {hand}: no teardown runs then, and what you did not remove stays")
+    return f"`{command}`"
+
+
+def follows(words, way):
+    """Puts a cleanup_way behind a sentence: the bare command after words, else a sentence of its own."""
+    return (words if way.startswith("`") else ". ") + way
 
 
 def _teardown_words(status, teardown):
@@ -359,20 +389,23 @@ def teardown_owed(state):
 
 def teardown_problem(status, state):
     words = _teardown_words(status, state.get("teardown") or {})
-    if by_hand(state):   # also a text of an older ajx, and one beside it
+    if client_cut(state):   # also a text of an older ajx, and one beside it
         words = words.replace("; end it, then run the teardown again", "; end it", 1)
     return words + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
-def _kept_container(name, environment, run_id, hand):
+def _kept_container(name, environment, run_id, state):
     """Its [[teardown]] is not done, and only that container can run it again. "" once its lifetime is over."""
     expires = environment.get("expires_at")
     if environment.get("backend") != "container" or expires and time.time() >= expires:
         return ""
     until = f" It ends by itself at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(expires))} UTC." if expires else ""
-    return (f"container {name} was left running on purpose: its [[teardown]] did not succeed, and only this container can run it "
-            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive{hand}`. To end "
-            f"the container without that cleanup: `ajx run <trial> --runs {run_id} --stages release,render,archive`.{until}")
+    why = ("its [[teardown]] did not succeed, and only this container can run it again. After fixing the cause: "
+           f"`ajx run <trial> --runs {run_id} --stages teardown,release,render,archive`")
+    if client_cut(state):   # the line about the cleanup has the way on
+        why = "its cleanup is not confirmed yet"
+    return (f"container {name} was left running on purpose: {why}. To end the container without that cleanup: "
+            f"`ajx run <trial> --runs {run_id} --stages release,render,archive`.{until}")
 
 
 def left_container(state, run_id):
@@ -383,7 +416,7 @@ def left_container(state, run_id):
     if not name or not cleanup or cleanup.get("confirmed") is True:
         return ""
     if cleanup.get("status") == "deferred_teardown":
-        return _kept_container(name, environment, run_id, by_hand(state))
+        return _kept_container(name, environment, run_id, state)
     if "ownership labels do not match" in (cleanup.get("error") or ""):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")
@@ -395,10 +428,16 @@ def left_container(state, run_id):
             f"or let ajx try again: `ajx run <trial> --runs {run_id}{again}`")
 
 
+def _not_run_count(teardown):
+    """not_run without the text of the commands, which can hold a secret: reports are shared."""
+    left = teardown.get("not_run")
+    return len(left) if isinstance(left, list) else left
+
+
 def teardown_record(state, spec):
     summary = state.get("teardown")
     # A cleanup that is not confirmed stays so when its command has left the trial file.
-    if not spec["teardown"] and (summary or {}).get("status") not in TEARDOWN_PROBLEMS:
+    if not spec["teardown"] and (summary or {}).get("status") not in TEARDOWN_PROBLEMS and not (summary or {}).get("not_run"):
         return {"status": "none defined"}
     if not summary:  # never ran, or ran before ajx recorded a teardown summary
         stage = (state.get("stages", {}).get("teardown") or {}).get("status")
@@ -406,7 +445,8 @@ def teardown_record(state, spec):
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
-            | {k: summary[k] for k in ("owed", "by_hand", "still_running", "left_behind") if summary.get(k)})
+            | {k: summary[k] for k in ("owed", "by_hand", "still_running", "left_behind") if summary.get(k)}
+            | ({"not_run": _not_run_count(summary)} if summary.get("not_run") else {}))
 
 
 def credential_limitations(env, verify, teardown, redo):
@@ -417,6 +457,8 @@ def credential_limitations(env, verify, teardown, redo):
         redo = _CONTAINER_GONE if teardown_gone(env) else redo + teardown_owed({"teardown": teardown})
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")
+    elif note := envcheck.not_run({"not_run": _not_run_count(teardown or {})}):
+        out.append(f"cleanup: {note}")
     if text := _verify_limitation(verify):
         out.append(text)
     out += [f"verify: {note}" for note in verify.get("check_notes") or []]
@@ -792,7 +834,7 @@ def _cell_row(run_dir):
         "extraction_status": asks.get("extraction_status"),
         "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in stages.items()},
         "errors": [f"{k}: {v.get('error')}" for k, v in stages.items() if v.get("status") == "error"],
-        "teardown": teardown,
+        "teardown": teardown, "teardown_not_run": _not_run_count(cleanup),
         "cleanup_not_confirmed": _teardown_words(teardown, cleanup) if teardown in TEARDOWN_PROBLEMS else leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),

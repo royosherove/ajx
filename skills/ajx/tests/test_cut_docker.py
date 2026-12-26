@@ -11,7 +11,7 @@ import _guard  # noqa: E402  (no test starts a real agent program)
 
 from ajx import cut_docker, util  # noqa: E402
 
-LOOK = "look with `docker ps`"
+LOOK = "look with `docker ps"
 
 
 class CutDockerTest(unittest.TestCase):
@@ -41,7 +41,7 @@ class CutDockerTest(unittest.TestCase):
                 "docker ps": "", "docker build run": "", "docker compose build": "", "docker compose -f a pull": "", "npm run docker": "",
                 "grep docker run": "", "docker --help": ""}.items():
             said = self._named(line)
-            self.assertEqual((len(said), f"`{look}`" in "".join(said)), (bool(look), bool(look)), line)
+            self.assertEqual((len(said), f"`{look}" in "".join(said)), (bool(look), bool(look)), line)
         self.assertEqual(self._named("docker logs -f x", ended=True), [])   # a log that a command left open
 
     def test_each_cut_client_is_told_and_what_docker_can_be_asked(self):
@@ -60,7 +60,7 @@ class CutDockerTest(unittest.TestCase):
             for one, says in zip(cut_docker.named([]), ("`docker run`", "`docker`"), strict=True):   # the command is named, but no word that can be a value
                 self.assertIn(says, one["name"])
                 self.assertIn("cannot tell whether", one["name"])
-                self.assertIn("--cleaned-by-hand", one["name"])
+                self.assertIn("and end it", one["name"])
                 self.assertNotIn("part", one["name"])
         with mock.patch.object(cut_docker, "_EXACT", False), mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0exec\0-e\0AUTH=Bearer\0part\0box\0x\0"]):
             [one] = cut_docker.named([])

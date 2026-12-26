@@ -410,6 +410,11 @@ def simulated_notice(run):
     return f'<div class="notice"><strong>Simulated run.</strong> {esc(" ".join(notes))}</div>' if notes else ""
 
 
+def _hand_notice(teardown):
+    note = envcheck.not_run(teardown)
+    return f'<div class="notice warn"><strong>Cleaned up by hand:</strong> {esc(note)}.</div>' if note else ""
+
+
 def review_notice(run, data):
     out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run")), project_notice(run.get("project_folder"))]
     stages, told = run.get("stages") or {}, run.get("journey_provenance") not in (None, "unavailable")
@@ -429,6 +434,8 @@ def review_notice(run, data):
     if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped", "unfinished"):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')
+    else:
+        out.append(_hand_notice(run.get("teardown")))
     return "".join(out) + environment_cleanup_notice(run)
 
 
@@ -837,6 +844,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         elif row.get("cleanup_not_confirmed"):   # it never ended, so it has no record
             out.append(f'<div class="notice bad">Cleanup not confirmed: {esc(row["cleanup_not_confirmed"])}. Resources may still exist; '
                        '<code>ajx status</code> says what is left now.</div>')
+        else:
+            out.append(_hand_notice({"not_run": row.get("teardown_not_run")}))
         out.append(environment_cleanup_notice(row, prefix))
         if row.get("check_side"):
             out.append(f'<p class="small muted">Verdict: {esc(row["check_side"])}.</p>')

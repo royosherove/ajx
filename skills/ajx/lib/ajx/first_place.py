@@ -133,7 +133,7 @@ def _move(run):
 
 def _or_by_hand(ways, by_hand):
     """Adds the last way on, for an owed cleanup, to the other ones."""
-    return f"{ways} {'Or remove' if ways else 'Remove'} yourself what the task made, and say so: {by_hand}" if by_hand else ways
+    return f"{ways} {'Or remove' if ways else 'Remove'} yourself what the task made, and say so (no teardown runs then): {by_hand}" if by_hand else ways
 
 
 def put_back(run, stages):
