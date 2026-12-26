@@ -19,7 +19,7 @@ One registry (`plugins.py`) with four kinds, all discovered from `lib/ajx/builti
 | runner | `wrap(argv, ctx, env)` | local, docker, wrapper |
 | check | `run(check, ctx) -> {passed, detail}` | shell, file_exists, http |
 
-Auth values reference the caller's environment as `${VAR}`; only variable names are ever recorded.
+Auth values reference the caller's environment as `${VAR}` (`[env]` and a cell's `env` are taken as written); only variable names are ever recorded.
 In the recorded worker command (`state.json`) every value a `${VAR}` of the profile's `env` or `args`
 resolved to is written as `<redacted>`, in any spelling: `--key=${VAR}` is recorded as `--key=<redacted>`,
 so the flag name stays readable. An `env` value of 8 or more characters is hidden the same way, typed or resolved.

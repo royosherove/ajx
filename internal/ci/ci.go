@@ -407,8 +407,20 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
 		return s.refuseOutput(err)
 	}
-	if err := runner.RefuseUnsure(ctx, sp, func(line string) { s.o.Say("ci: " + line) }); err != nil && !util.Interrupted(err) {
-		return s.refuseOutput(err)
+	unsure := []any{} // the result files are read without the log
+	if err := runner.RefuseUnsure(ctx, sp, util.Strings(planned), func(line string) {
+		s.o.Say("ci: " + line)
+		unsure = append(unsure, reason("inputs_unsure", SevWarning, line, nil))
+	}); err != nil && !util.Interrupted(err) {
+		// The result files that are there can say "passed", of another build: a job that keeps them gets this answer.
+		s.mu.Lock()
+		s.suppressWrites = false
+		s.mu.Unlock()
+		text := s.command(err.Error())
+		if worker != nil {
+			text += ". " + worker.Error()
+		}
+		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, text, nil))
 	}
 	sp["_version_asked"] = true // the run does not ask again
 	s.mu.Lock()
@@ -426,7 +438,7 @@ func (s *Session) run(ctx context.Context) int {
 		s.mu.Unlock()
 		return code
 	}
-	s.result["reasons"] = []any{}
+	s.result["reasons"] = unsure
 	s.mu.Unlock()
 	id := "plan " + util.Clip(planSha, 12)
 	if noID != nil {
