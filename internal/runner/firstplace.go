@@ -270,7 +270,7 @@ func backCommand(saved, home, parent string) string {
 		return nil
 	})
 	around, err := os.Stat(parent)
-	if (parent == "" || err == nil && around.Mode().Perm()&0o007 != 0) && st.Mode().Perm()&0o077 != 0 { // "cp -a saved/." would give its mode to the new folder
+	if parent == "" || err == nil && around.Mode().Perm()&0o007 != 0 { // "cp -a saved/." would give its mode and group to the new folder
 		return first + " && " + sudo + "find " + quote(saved) + ` -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' ` + quote(home) + "/ {} +"
 	}
 	return first + " && " + sudo + "cp -a " + quote(saved) + "/. " + quote(home) + "/"
