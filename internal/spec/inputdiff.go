@@ -2,6 +2,8 @@ package spec
 
 import (
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -50,7 +52,7 @@ func CompareInputs(before, after string) (checked, starting InputDiff) {
 }
 
 // SettingsDiff is what the records say about settings that no run keeps.
-type SettingsDiff struct{ Differ, Unknown []string }
+type SettingsDiff struct{ Differ, Unknown, Same []string } // Same: those that not every trial sets
 
 // The names of these settings in a compare. Their values are secret or long: only that they differ is said.
 const (
@@ -59,7 +61,25 @@ const (
 	OwnFolders    = "own agent folders"
 	OtherInputs   = "setup and task inputs"
 	ShellStart    = "shell_startup"
+	// What an older ajx did not record, so it cannot be named one by one.
+	SignInSettings   = "[auth] and other cell settings"
+	ReporterSettings = "reporter's [auth] settings"
 )
+
+// signInVar is a variable that chooses the account or the provider: no setting of the agent.
+var signInVar = regexp.MustCompile(`(_|^)(API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)$|_BASE_URL$|_USE_(BEDROCK|VERTEX|FOUNDRY|VERTEXAI)$` +
+	`|^AWS_|^(ANTHROPIC|CLAUDE_CODE_SKIP)_(BEDROCK|VERTEX|FOUNDRY)_|^(CLOUD_ML|VERTEX)_REGION|^(GOOGLE|CLOUDSDK|AZURE)_`)
+
+// signInOnly: all that the sign-in's table does with this list of variables
+// (env_names, unset) is to choose the account. false when that is not recorded.
+func signInOnly(dir, list string) bool {
+	names := util.Get(util.ReadMap(filepath.Join(dir, "environment.json")), "auth", list)
+	if names == nil { // ajx export leaves that file out
+		names = util.Get(util.ReadMap(filepath.Join(dir, "run.json")), "auth", list)
+	}
+	all := util.Strings(names)
+	return len(all) > 0 && !slices.ContainsFunc(all, func(name string) bool { return !signInVar.MatchString(name) })
+}
 
 // SettingsSide is one side of a compare: an output folder ("" when it is not
 // known) and the attempts of it that are compared.
@@ -119,32 +139,120 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		cells := util.MapOr(util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])["cells"])
 		return cells[attemptCell(attempt)] != nil
 	}
-	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}} {
+	// digests compares one setting. sameFile: the digest of an attempt for which of gives a name says no more than that name.
+	digests := func(sameFile bool, of func(i int, attempt string) string, read func(i int, attempt string) any) (known, same, set bool) {
 		tag := func(i int, attempt string) any {
-			cell, ok := util.MapOr(settings[i]["cells"])[attemptCell(attempt)].(M)
-			if !ok {
-				return nil
-			}
-			value := util.S(cell[setting[0]])
+			value := read(i, attempt)
 			switch {
-			case value != "" && sameCells && inPlan(i, attempt):
-				return "of " + attemptCell(attempt)
-			case value == "set": // there was no key to make a digest with
+			case value == nil || value == any(""):
+				return value
+			case sameFile && of(i, attempt) != "":
+				return "of " + of(i, attempt)
+			case value == any("set"): // there was no key to make a digest with
 				return nil
 			}
 			return value
 		}
-		known, same := compared(tag)
-		if known && !sameKey && !(sameCells && same) { // only whether it is set can be told
-			var set bool
-			_, same = compared(func(i int, attempt string) any {
-				v := tag(i, attempt) != any("")
-				set = set || v
-				return v
-			})
-			known = !set
+		known, same = compared(tag)
+		_, sameSet := compared(func(i int, attempt string) any {
+			v := tag(i, attempt) != any("")
+			set = set || v
+			return v
+		})
+		if known && !sameKey && !(sameFile && same) { // only whether it is set can be told
+			known, same = !set, sameSet
 		}
+		return known, same, set
+	}
+	ofCell := func(i int, attempt string) string {
+		if inPlan(i, attempt) {
+			return attemptCell(attempt)
+		}
+		return ""
+	}
+	tags := func(i int, attempt string) M {
+		cell, _ := util.MapOr(settings[i]["cells"])[attemptCell(attempt)].(M)
+		return cell
+	}
+	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}} {
+		known, same, _ := digests(sameCells, ofCell, func(i int, attempt string) any {
+			if cell := tags(i, attempt); cell != nil {
+				return util.S(cell[setting[0]])
+			}
+			return nil
+		})
 		add(setting[1], known, same)
+	}
+	reporter := func(i int, _ string) M { return util.Map(settings[i]["reporter"]) }
+	sameTrial := util.S(settings[0]["trial_sha256"]) != "" && util.S(settings[0]["trial_sha256"]) == util.S(settings[1]["trial_sha256"])
+	for _, who := range []struct {
+		tags          func(i int, attempt string) M
+		sameFile      bool
+		of            func(i int, attempt string) string
+		name, unknown string
+	}{{tags, sameCells, ofCell, "", SignInSettings},
+		{reporter, sameTrial && !sameKey, func(int, string) string { return "the reporter" }, "reporter's ", ReporterSettings}} {
+		recorded, names := true, map[string]bool{}
+		for i, side := range sides {
+			for _, attempt := range side.Attempts {
+				_, ok := who.tags(i, attempt)["auth"] // the mark of an ajx that records them
+				if who.name == "" && ok {             // the folder's record can be newer than this attempt
+					state := util.ReadMap(filepath.Join(side.Out, "runs", attempt, "state.json"))
+					_, ok = util.MapOr(util.Get(state, "command_values", "values"))["auth"]
+				}
+				recorded = recorded && ok
+				for name := range who.tags(i, attempt) {
+					names[name] = true
+				}
+			}
+		}
+		if !recorded {
+			d.Unknown = append(d.Unknown, who.unknown)
+			continue
+		}
+		noNames := false // of the reporter's variables no name is recorded, unless its cell has the same ones
+		read := func(name, list string) func(i int, attempt string) any {
+			return func(i int, attempt string) any {
+				value := util.S(who.tags(i, attempt)[name])
+				if value == "" || list == "" {
+					return value
+				} else if value != util.S(tags(i, attempt)[name]) {
+					noNames = true
+				} else if signInOnly(filepath.Join(sides[i].Out, "runs", attempt), list) {
+					return ""
+				}
+				return value
+			}
+		}
+		_, sameType, _ := digests(who.sameFile, who.of, read("auth type", ""))
+		for _, name := range util.SortedKeys(names) {
+			what, list := "", ""
+			switch key, cell := strings.CutPrefix(name, "cell "); {
+			case cell:
+				what = "cell key " + key
+			case name == "auth args":
+				what = "[auth] args"
+			case name == "auth env":
+				what, list = "[auth] env values", "env_names"
+			case name == "auth unset":
+				what, list = "[auth] unset", "unset"
+			case name == "auth isolates_config" && sameType: // with another type of sign-in it belongs to that
+				what = "[auth] isolates_config"
+			default: // the sign-in itself, which no compare looks at, or no setting of the agent
+				continue
+			}
+			noNames = false
+			known, same, set := digests(who.sameFile, who.of, read(name, list))
+			if !same && noNames { // it can be the account alone
+				known, same = false, true
+			}
+			if set {
+				add(who.name+what, known, same)
+				if known && same {
+					d.Same = append(d.Same, who.name+what)
+				}
+			}
+		}
 	}
 	known, same := compared(func(i int, attempt string) any {
 		if sides[i].Out == "" {

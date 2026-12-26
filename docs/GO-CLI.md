@@ -512,7 +512,14 @@ because your own agent settings are never fully compared, and the `harness versi
 The two output folders' records
 also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
 inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
-differ. A runner's other settings (its `args`, for example) are `runner settings`: the setting
+differ. So they do for the `[auth.NAME]` table of the worker and of the reporter: `[auth] args`, `[auth] env values`,
+`[auth] unset` and `[auth] isolates_config` (`reporter's [auth] args`), and for a key of the cell that a plugin reads (`cell key speed`).
+A pair that differs there is not fair, and its agent settings are not called the same. The sign-in itself is never compared: its `type`,
+`region` and other keys, `isolates_config` when the types differ, and `env` or `unset` when each variable in it is one that chooses the account
+or the provider (`ANTHROPIC_API_KEY`, `AWS_PROFILE`, `*_BASE_URL`). ajx keeps no value, so `args` that only choose an account count as different.
+It does not know the names of a reporter's own `env`: one that differs is `not_checked[]`. For attempts of an ajx that did not record these keys,
+`not_checked[]` holds `[auth] and other cell settings` and `reporter's [auth] settings`.
+A runner's other settings (its `args`, for example) are `runner settings`: the setting
 is named, never its value. A `[runner]` image given by a name is compared by
 the id it had then (`runner.image.json`). When some attempt has no recorded id, `image` is
 `not_checked[]` when the names are the same, for a name can be given to another image, and when they cannot tell (a tag beside a digest).
