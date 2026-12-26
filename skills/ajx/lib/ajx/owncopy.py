@@ -17,7 +17,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
-from .spec import _inside
+from .spec import _inside, fixture_leaves_out
 from .util import same_process
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
@@ -44,14 +44,14 @@ def own_copy(spec, workspace, links=True, rest=True):
         if rest:
             from . import waysback  # it imports this module
             waysback.take_out(spec, workspace)
-        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest).walk()
+        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest, fixture_leaves_out(spec)).walk()
 
 
 class _OwnCopy:
-    def __init__(self, fixture, workspace, typed, links, rest):
+    def __init__(self, fixture, workspace, typed, links, rest, leaves_out):
         self.fixture, self.workspace, self.typed = fixture, workspace, typed  # resolved; the fixture as the trial names it
-        self.links, self.rest = links, rest
-        self.made, self.repos = [], []   # (link, the text of the one it is a copy of); the folders with a .git
+        self.links, self.rest, self.leaves_out = links, rest, leaves_out
+        self.made, self.repos = [], []   # (link, the text of the one it is a copy of); (folder, its copy), with a .git
 
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
@@ -80,7 +80,7 @@ class _OwnCopy:
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
                 if entry.name == ".git":
-                    self.repos.append(dst)
+                    self.repos.append((src, dst))
                 if entry.name == ".git" and not entry.is_dir():
                     if self.rest:
                         with _unsafe(source):
@@ -111,7 +111,11 @@ class _OwnCopy:
             there = os.path.dirname(path) + "/" + text
             if not os.path.isabs(text) and os.path.exists(path) and os.path.exists(there) and os.path.samefile(path, there):
                 _replace_by_link(path, text)
-        for top in self.repos if self.links else ():
+        for source, top in self.repos:
+            if self.rest:
+                self.tracked_caches(source, top)
+            if not self.links:
+                continue
             # No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
             named = ask_git(top, None, "", "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$")[0].split("\0")
             off = [arg for name in named if name for arg in ("-c", name + ("=false" if name.endswith(".required") else "="))]
@@ -119,6 +123,22 @@ class _OwnCopy:
             if lock := ask_git(top, None, "", "rev-parse", "--git-path", "index.lock")[0].strip():   # it took too long
                 with suppress(OSError):
                     os.remove(_resolve_from(top, lock))
+
+    def tracked_caches(self, source, top):
+        """Brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them
+        deleted. What cannot be brought is said by git_checks.changed_by_the_copy."""
+        for name in filter(None, ask_git(top, None, "", "ls-files", "-d", "-z")[0].split("\0")):
+            folder, path, cache, other = os.path.dirname(name), f"{source}/{name}", False, False
+            while folder:   # on the way to it: a folder of that name, another one that the copy leaves out
+                if os.path.basename(folder) == "__pycache__":
+                    cache = True
+                elif self.leaves_out(os.path.dirname(f"{source}/{folder}"), [os.path.basename(folder)]):
+                    other = True
+                folder = os.path.dirname(folder)
+            if cache and not other and os.path.isfile(path) and not os.path.islink(path):
+                with suppress(OSError):
+                    os.makedirs(os.path.dirname(f"{top}/{name}"), exist_ok=True)
+                    shutil.copy2(path, f"{top}/{name}")
 
     def pdm_python(self, src, dst, path):
         """Points the Python that each pdm command works with at the workspace's environment: also when the file names
