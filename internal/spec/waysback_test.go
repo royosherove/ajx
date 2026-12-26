@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -22,6 +24,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 		Cases []struct {
 			Name   string
 			Files  map[string]string
+			Aged   []string
 			Setup  []string
 			Old    []string
 			Links  map[string]string
@@ -45,7 +48,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
-			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root).Replace
+			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root, "@PID@", strconv.Itoa(os.Getpid())).Replace
 			write := func(path, text string) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
@@ -61,6 +64,11 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, text := range c.Files {
 				write(filepath.Join(root, "proj", name), text)
 				write(filepath.Join(root, "ws", name), text)
+			}
+			for _, name := range c.Aged {
+				if err := os.Chtimes(filepath.Join(root, "proj", name), time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, name := range c.Old {
 				write(filepath.Join(root, "old", name), c.Files[name])

@@ -6,6 +6,7 @@ git or pip in such a copy works on the person's own repository or environment. o
 stand alone right after the fixture was copied; it writes in the workspace only. The Go CLI does the same
 (internal/spec/owncopy.go)."""
 
+import datetime
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ from pathlib import Path
 
 from . import ownvars
 from .spec import _inside
+from .util import same_process
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
 # A worktree's copy takes the rest, also what other tools keep there; git's own list is in its path.c.
@@ -95,6 +97,11 @@ class _OwnCopy:
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
                 if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
                     self.pdm_python(src, dst, entry.path)
+                if self.rest and f"{dst}/{entry.name}".endswith("/project/target/active.json") and not entry.is_dir():
+                    os.chmod(dst, 0o755)
+                    os.remove(entry.path)   # sbt's client goes to the server that it names
+                elif self.rest and not os.path.islink(entry.path) and server_of(entry.path) and not in_git(source):
+                    _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
         self.settled()
 
     def settled(self):
@@ -493,6 +500,28 @@ def venv_made_at(folder, rel):
     """made_at for a Python environment, which names its place in its activate script."""
     places = (value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
     return next(filter(None, (made_at(place, rel) for place in places)), "")
+
+
+# A server that runs keeps its process id in such a file: a start in the copy would say that it runs already, and a stop
+# there would end the person's.
+PID_FILE = re.compile(r"(?:(?:\A|\.)(?i:pid)(?:\.oldbin|\.\d+)?|\Amongod\.lock|\Apuma\.state|\ARUNNING_PID)\Z", re.A)
+NO_PROCESS = 999999999   # no system gives such a number
+
+
+def server_of(path, wrote=False):
+    """The living process that the file names, 0 for none. wrote: only one that began before the file was written."""
+    # shortcut: a number of the person's own in such a file counts too, when a process has it by chance.
+    m = re.match(r"(?:(?:---\n)?pid:)?[ \t]*([0-9]{1,9})[ \t\r]*(?:\n|\Z)", small_text(path), re.A) if PID_FILE.search(os.path.basename(path)) else None
+    with suppress(OSError):
+        at = wrote and datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
+        return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1], "at": at}) else 0
+    return 0
+
+
+def in_git(path):
+    """Whether the last commit has the file just as it is: the index can hide a change. From "/", for ask_git looks for no repository above its folder."""
+    folder, name = os.path.split(os.path.realpath(path))
+    return ask_git("/", None, "", "-C", folder, "cat-file", "blob", f"HEAD:./{name}")[0] == small_text(path)
 
 
 def same_venv(folder, env):

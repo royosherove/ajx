@@ -30,7 +30,7 @@ class WaysBackTests(unittest.TestCase):
     def fill(self, text):
         for name, folder in (("@P@", "proj"), ("@OLD@", "old"), ("@FAR@", "far"), ("@ROOT@", "")):
             text = text.replace(name, str(self.root / folder))
-        return text
+        return text.replace("@PID@", str(os.getpid()))
 
     def write(self, name, text):
         path = Path(os.path.normpath(self.root / name))
@@ -57,6 +57,8 @@ class WaysBackTests(unittest.TestCase):
                     self.write(f"ws/{name}", text)
                 for folder in ("old", "far", "proj/lib", "proj/src"):
                     (self.root / folder).mkdir(parents=True, exist_ok=True)
+                for name in case.get("aged", ()):
+                    os.utime(self.root / "proj" / name, (1e9, 1e9))
                 for name in case.get("old", ()):
                     self.write(f"old/{name}", case["files"].get(name, ""))
                 for name, text in case.get("around", {}).items():
