@@ -126,7 +126,7 @@ func (b *waysBack) cameBack(path string, ended time.Time) bool {
 		slices.ContainsFunc([]string{string(data), strings.ReplaceAll(string(data), "\r\n", "\n")}, func(text string) bool {
 			id := ask(text, "hash-object", "--stdin")
 			return id != "" && (strings.Contains(tracked, id) ||
-				ask("", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=x", "--no-show-signature", "--find-object="+id, "--", rel) != "")
+				ask("", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", "--find-object="+id, "--", rel) != "")
 		})
 }
 

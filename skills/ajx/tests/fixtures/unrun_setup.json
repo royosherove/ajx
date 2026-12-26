@@ -1,5 +1,5 @@
 {
- "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project. ended: all setups had, and what is not old was written since.",
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project; older: the one before. ended: all setups had, and what is not old was written since.",
  "cases": [
   {
    "name": "notes of servers",
@@ -1195,6 +1195,31 @@
    },
    "teardown": [
     "supabase stop --project-id ajx-$AJX_RUN_TOKEN --project-id shop"
+   ]
+  },
+  {
+   "name": "git brought back an older commit's file",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nB=1\n"
+   },
+   "older": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nB=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "ended": true,
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "live": [
+    ".env"
    ]
   }
  ]

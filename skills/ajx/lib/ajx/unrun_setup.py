@@ -90,7 +90,7 @@ def _came_back(look, path, ended):
     except OSError:
         pass
     ids = [ask(text, "hash-object", "--stdin") for text in (data, data.replace(b"\r\n", b"\n"))]
-    return any(one and (one in tracked or ask(b"", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=x", "--no-show-signature", f"--find-object={one}", "--", rel) != "") for one in ids)
+    return any(one and (one in tracked or ask(b"", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", f"--find-object={one}", "--", rel) != "") for one in ids)
 
 
 def _stops_own_stack(spec):

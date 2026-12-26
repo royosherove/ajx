@@ -19,7 +19,8 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 	var shared struct {
 		Cases []struct {
 			Name                   string
-			Files, Links, Head     map[string]string
+			Files, Links           map[string]string
+			Older, Head            map[string]string
 			Workspace              map[string]*string
 			Setup, Live, Old, Done []string
 			Step                   *string
@@ -49,10 +50,13 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			put := func(path, text string) {
 				must(errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(fill(text)), 0o644)))
 			}
-			for name, text := range c.Head {
-				put(filepath.Join(project, name), text)
-			}
-			if c.Head != nil {
+			for _, commit := range []map[string]string{c.Older, c.Head} {
+				for name, text := range commit {
+					put(filepath.Join(project, name), text)
+				}
+				if commit == nil {
+					continue
+				}
 				out, err := exec.Command("sh", "-c", `cd "$0" && git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a`, project).CombinedOutput()
 				if err != nil {
 					t.Fatalf("%v: %s", err, out)
