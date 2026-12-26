@@ -89,6 +89,7 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 		{map[string]string{".env": env, "reset.sh": "sudo docker compose down -v\n"}, true},
 		{map[string]string{".env": env, "reset.sh": "sudo -E docker compose down -v\n"}, false},
 		{map[string]string{".env": env, "reset.sh": "unset COMPOSE_PROJECT_NAME\ndocker compose down -v\n"}, true},
+		{map[string]string{".env": env, "Makefile": "reset:\n\texport $$(cat .env | xargs) && docker compose down -v\n"}, true},
 		{map[string]string{".env": env, "reset.sh": "source backend/.env\n"}, false},
 		{map[string]string{".env": env, "reset.sh": "cp .env.example .env\necho \"Now run: source .env\"\n. .venv/bin/activate\ntar czf x . --exclude=.env\nsource .envrc\n"}, false},
 		{map[string]string{".env": env, ".github/workflows/ci.yml": "x:\n  run: source .env\n"}, false},

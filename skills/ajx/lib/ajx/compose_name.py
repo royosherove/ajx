@@ -67,7 +67,7 @@ _GIVES_TO = re.compile(_GIVES, re.A)
 _KEEPS = re.compile(r"\$\{COMPOSE_PROJECT_NAME(?::?[-=][^{}]*)?\}|\$COMPOSE_PROJECT_NAME\b", re.A)   # ajx's own, for that is set
 _OF_CI = re.compile(r"^\.(?:github|gitlab|circleci|buildkite|travis)|(?:^|/)(?:azure-pipelines|bitbucket-pipelines|cloudbuild)[^/]*\Z")
 # A script or a makefile takes the variables of a .env, which then win over those of ajx. What follows can name it.
-_READS_ENV = re.compile(r"""(?:^|[;&|({"'`:]|\b(?:then|do|else)\b)[ \t@-]*(?:\.|source)[ \t]+((?:[$<]\([^\n]*\)|[^\n;&|])*)|^[ \t]*-?s?include[ \t]+([^\n]*)|\b(?:export|eval|env)[ \t]+["']?(?:\$\(|`)([^\n]*)""", re.A | re.M)
+_READS_ENV = re.compile(r"""(?:^|[;&|({"'`:]|\b(?:then|do|else)\b)[ \t@-]*(?:\.|source)[ \t]+((?:[$<]\([^\n]*\)|[^\n;&|])*)|^[ \t]*-?s?include[ \t]+([^\n]*)|\b(?:export|eval|env)[ \t]+["']?(?:\$?\$\(|`)([^\n]*)""", re.A | re.M)
 # ajx's name does not reach docker compose, so any fixed one counts. Not when sudo is told to keep it.
 _DROPS = re.compile(r"\bsudo[ \t]+[^\n;&|]*\bcompose\b|\benv[ \t]+-i[ \t][^\n;&|]*\bcompose\b|\b(?:unset|env[ \t]+-u)[ \t]+COMPOSE_PROJECT_NAME\b", re.A)
 _KEEPS_IT = re.compile(r"[ \t](?:-\w*E\w*|--preserve-env)\b|COMPOSE_PROJECT_NAME=", re.A)
