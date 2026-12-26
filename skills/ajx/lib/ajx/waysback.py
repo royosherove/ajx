@@ -58,7 +58,7 @@ MADE_BY = ("dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml
 HIVE_PLACE = re.compile(rb'(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]{1,1000}?) ?(?:[\x00-\x1f]|\Z)')
 # A command that only takes things out of the workspace, or a cure that ajx prints beside those. And one of a [[preflight]] that only looks.
 _ONLY_REMOVES = re.compile(r"(?:rm|sed -i\S*|git ls-files|git update-index)[ \t](?:[^\x60$]|\$[^(])*|find[ \t].* -delete", re.A)
-_ONLY_LOOKS = re.compile(r"(?:command -v|which|test|\[|\S+ (?:-v|-V|--?version|version|info))(?:[ \t].*)?|true", re.A)
+_ONLY_LOOKS = re.compile(r"(?:command -v|which|test|\[)[ \t][^\x60(]*|[\w./-]+ --version|(?:java|javac) -version|(?:docker|podman|go) (?:info|version)|true", re.A)
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
