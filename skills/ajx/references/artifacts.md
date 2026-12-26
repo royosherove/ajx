@@ -314,6 +314,16 @@ in every later run of that attempt, which names it. Only an archive without a cl
 - While a check or the teardown has not finished well, the workspace stays under
   `workspace_root`, because they may need those files. The archive stage says so
   as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.
+- What you change or add in a workspace that waits, among the files listed above (a mended
+  `.env`, a commit in `.git`), is not deleted then. AJX moves it to `<workspace>-changed`, closed
+  to others, and `status` names that folder until you delete it. An ignored folder goes there
+  whole when one file in it changed. AJX compares names, sizes and times (`workspace_seen` in
+  `state.json`), which it noted when its last command ended, so what the teardown itself
+  writes does not count. A program that still runs there does. Of a workspace that an older AJX left,
+  all of these files are moved.
+- When the container of an environment profile is gone before its teardown ended well, a retry
+  fails and the workspace stays. `status` prints the command for after you cleaned up by
+  hand; `--stages release,render,archive` gives the teardown up.
 - When git cannot be asked, for example because it is not installed, the whole
   workspace stays there, and a line says so.
 

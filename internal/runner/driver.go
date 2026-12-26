@@ -423,6 +423,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	defer r.projectCloses()
 	defer r.noteBeside()
 	defer r.closeHome()
+	defer r.noteWorkspace()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -474,6 +475,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if err := r.useFirstPlace(stages); err != nil {
 		return r.State, err
 	}
+	r.compareWorkspace(stages)
 	keepWorkspace = r.keeps(stages, keepWorkspace)
 	r.keeping = keepWorkspace
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {

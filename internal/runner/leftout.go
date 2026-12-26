@@ -633,10 +633,181 @@ func (r *Run) stillNeeded() (waits []string) {
 	if len(util.List(r.Spec["verify"])) > 0 && ran && r.Status("verify") != "done" && r.checksRefused() == "" {
 		waits = append(waits, "verify")
 	}
-	if len(util.List(r.Spec["teardown"])) > 0 && (r.setupStarted() || ran) && util.Get(r.State, "teardown", "status") != "ok" && !render.TeardownGone(r.State) {
+	if len(util.List(r.Spec["teardown"])) > 0 && (r.setupStarted() || ran) && util.Get(r.State, "teardown", "status") != "ok" &&
+		(!render.TeardownGone(r.State) || r.State["workspace_promised"] == true) {
 		waits = append(waits, "teardown")
 	}
 	return waits
+}
+
+// notKept are the paths of the workspace that leftOut finds for this attempt.
+func (r *Run) notKept(ctx context.Context, workspace string) ([]string, error) {
+	origins := map[string]string{}
+	for i, mount := range util.Maps(util.Get(r.State, "environment", "mounts")) {
+		if mount["access"] == "write" {
+			origins[filepath.Join(".ajx-mounts", fmt.Sprint(i))] = util.S(mount["source"])
+		}
+	}
+	skip := func(string) bool { return false }
+	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" && (isDir(fixture) || r.State["fixture_in_git"] != false) { // gone, it had no git to ask
+		origins[""] = fixture
+		skip = spec.FixtureLeavesOut(r.Spec)
+	}
+	return leftOut(ctx, workspace, origins, skip)
+}
+
+// What the person changes in a workspace that waits between two commands, and that the reports
+// leave out (a mended .env, a commit), is not deleted at the archive: it goes into the folder
+// ChangedFolder names. So at the end of each command ajx notes how these files look, and the next
+// one compares before it runs anything: what a cleanup command changes is not taken for the
+// person's. Without a note (an older ajx, a kill) all of it counts as changed when a line of ajx
+// had named the folder.
+
+// ChangedFolder is where that goes, beside the workspace and closed to others.
+func ChangedFolder(workspace string) string { return workspace + "-changed" }
+
+// ByHandStages finishes an attempt whose container is gone before its teardown ended well.
+const ByHandStages = "teardown,release,render,archive --cleaned-by-hand"
+
+// inState is a file name as state.json holds it.
+func inState(name string) string { return string([]rune(name)) }
+
+// look tells one state of a file or folder from another by names, sizes and times. The content is
+// not read: that is slow, and a digest of a short secret gives it away. What only looking at a
+// folder changes (git's index, .DS_Store) does not count.
+func look(workspace, name string) string {
+	var lines []string
+	_ = filepath.WalkDir(filepath.Join(workspace, name), func(path string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(workspace, path)
+		if err != nil {
+			lines = append(lines, rel+"\x00?")
+			return nil
+		}
+		st, err := d.Info()
+		switch {
+		case d.Name() == ".DS_Store" || d.Name() == "index" && strings.Contains("/"+rel, "/.git/"):
+		case err != nil:
+			lines = append(lines, rel+"\x00?")
+		case d.IsDir():
+			lines = append(lines, rel+"\x00d")
+		case st.Mode()&os.ModeSymlink != 0:
+			to, _ := os.Readlink(path)
+			lines = append(lines, rel+"\x00l"+to)
+		default:
+			lines = append(lines, fmt.Sprintf("%s\x00f%d %d", rel, st.Size(), st.ModTime().UnixNano()))
+		}
+		return nil
+	})
+	sort.Strings(lines)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(lines, "\x00\n"))))
+}
+
+// waitsAt is the workspace when it is still at its first place and an archive can take it.
+func (r *Run) waitsAt() string {
+	home, saved := r.liveRoot("workspace"), util.S(r.archived()["workspace"])
+	if st, err := os.Lstat(home); home == "" || err != nil || !st.IsDir() || r.copied || saved != "" && saved != home {
+		return ""
+	}
+	return home
+}
+
+// compareWorkspace finds what the person changed since the last command.
+func (r *Run) compareWorkspace(stages []string) {
+	r.compared = true
+	if util.Get(r.State, "environment_cleanup", "status") == "deferred_teardown" { // ajx said that it stays until the teardown ended well: also when a retry finds the container gone
+		r.State["workspace_promised"] = true
+	}
+	if !util.Contains(stages, "teardown") && (util.Contains(stages, "archive") || util.Contains(stages, "release")) { // the person gives that teardown up
+		delete(r.State, "workspace_promised")
+	}
+	seen, noted := r.State["workspace_seen"].(M)
+	delete(r.State, "workspace_seen")
+	home := r.waitsAt()
+	if home == "" || r.State["workspace_kept"] == true || r.State["workspace_changed"] == true {
+		return
+	}
+	names, err := []string(nil), error(nil)
+	if noted {
+		names, err = r.notKept(r.goctx, home)
+	}
+	if named := util.Truthy(r.State["workspace_waits"]) || util.Get(r.State, "environment_cleanup", "status") == "deferred_teardown" ||
+		r.archived()["workspace"] != nil; err != nil || !noted && named {
+		r.State["workspace_changed"] = true
+		_ = r.save()
+		return
+	}
+	changed := util.Strings(r.State["workspace_changed"])
+	for _, name := range names {
+		if key := inState(name); filepath.Base(name) != ".DS_Store" && seen[key] != look(home, name) && !slices.Contains(changed, key) {
+			changed = append(changed, key)
+		}
+	}
+	if len(changed) > 0 {
+		r.State["workspace_changed"] = anyList(changed)
+		_ = r.save()
+	}
+}
+
+// noteWorkspace writes down how what is not kept looks when a command ends.
+func (r *Run) noteWorkspace() {
+	home := r.waitsAt()
+	if !r.compared || home == "" || r.keeping || r.Status("prepare") == "" || r.State["workspace_changed"] == true {
+		return
+	}
+	names, err := r.notKept(context.WithoutCancel(r.goctx), home)
+	if err != nil {
+		return
+	}
+	seen := M{}
+	for _, name := range names {
+		seen[inState(name)] = look(home, name)
+	}
+	r.State["workspace_seen"] = seen
+	_ = r.save()
+}
+
+// moveChanged takes what the person changed out of the workspace before the rest of names goes.
+// Not with the copies of a sign-in that the worker made there: they go first.
+func (r *Run) moveChanged(workspace string, names, copies []string) (rest []string, err error) {
+	changed, to := util.Strings(r.State["workspace_changed"]), ChangedFolder(workspace)
+	if r.State["workspace_changed"] == nil {
+		return names, nil
+	}
+	for _, name := range copies {
+		if at := filepath.Join(workspace, name); lexists(at) {
+			if err := drop(at); err != nil {
+				return nil, err
+			}
+		}
+	}
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(copies, name) })
+	var moved []string
+	for _, name := range names {
+		if r.State["workspace_changed"] != true && !slices.Contains(changed, inState(name)) {
+			rest = append(rest, name)
+			continue
+		}
+		at := filepath.Join(to, name)
+		if lexists(at) {
+			return nil, &fs.PathError{Path: at, Err: errors.New("is there already")}
+		}
+		if err := errors.Join(os.MkdirAll(to, 0o700), os.MkdirAll(filepath.Dir(at), 0o700)); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(filepath.Join(workspace, name), at); err != nil {
+			return nil, &fs.PathError{Path: filepath.Join(workspace, name), Err: errors.Unwrap(err)}
+		}
+		moved = append(moved, name)
+	}
+	if len(moved) > 0 {
+		why := "you or a program changed it there since ajx last worked in it"
+		if r.State["workspace_changed"] == true {
+			why = "ajx cannot tell whether you changed it"
+		}
+		r.Log(fmt.Sprintf("[%s] not deleted, as %s: %s. It is now in %s and can hold secrets; keep what you need of it, then delete that folder",
+			r.RunID, why, leftOutListing(moved), to))
+	}
+	return rest, nil
 }
 
 var errUnread = errors.New("cannot be read")
@@ -650,26 +821,13 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 	if st, err := os.Lstat(workspace); workspace == "" || err != nil || !st.IsDir() || !r.ownedPath(workspace) {
 		return false, nil
 	}
-	origins := map[string]string{}
-	for i, mount := range util.Maps(util.Get(r.State, "environment", "mounts")) {
-		if mount["access"] == "write" {
-			origins[filepath.Join(".ajx-mounts", fmt.Sprint(i))] = util.S(mount["source"])
-		}
-	}
-	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" && (isDir(fixture) || r.State["fixture_in_git"] != false) { // gone, it had no git to ask
-		origins[""] = fixture
-	}
 	ctx := r.goctx
 	if r.interrupted() { // a stop is being answered: this is part of the clean-up
 		ctx = context.WithoutCancel(ctx)
 	}
-	skip := func(string) bool { return false }
-	if origins[""] != "" {
-		skip = spec.FixtureLeavesOut(r.Spec)
-	}
-	names, err := leftOut(ctx, workspace, origins, skip)
+	names, err := r.notKept(ctx, workspace)
 	if errors.Is(err, os.ErrPermission) && unlockTree(workspace) { // perhaps a file the worker itself closed to everybody
-		names, err = leftOut(ctx, workspace, origins, skip)
+		names, err = r.notKept(ctx, workspace)
 	}
 	goes := func(path string) bool {
 		return slices.ContainsFunc(names, func(name string) bool {
@@ -686,9 +844,16 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		if err := r.save(); err != nil {
 			return false, err
 		}
+		if render.TeardownGone(r.State) {
+			return false, runtimeErr("%s did not finish well, and the container is gone, so it cannot be repeated. The workspace stays at %s, with the files "+
+				"that are not kept with the reports (%s). Remove yourself what the attempt made, then run `ajx run <trial> --runs %s --stages %s`. "+
+				"These files are deleted then, but those that you change or add first go to %s",
+				strings.Join(waits, " and "), workspace, leftOutListing(names), r.RunID, ByHandStages, ChangedFolder(workspace))
+		}
 		return false, runtimeErr("%s did not finish well and may need files that are not kept with the reports (%s), so the "+
-			"workspace stays at %s until then. Run `ajx run <trial> --runs %s --stages %s,render`",
-			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
+			"workspace stays at %s until then. Run `ajx run <trial> --runs %s --stages %s,render`. These files are deleted then, but "+
+			"those that you change or add first go to %s",
+			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","), ChangedFolder(workspace))
 	}
 	not, then := "take out what your git ignores", ""
 	unsure := func(paths []string, why error) {
@@ -705,7 +870,11 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 	} else if err == nil && len(found.unread) > 0 { // also what git ignores: it would be deleted
 		unsure(found.unread, errUnread)
 	}
-	for _, name := range names {
+	rest := names
+	if err == nil {
+		rest, err = r.moveChanged(workspace, names, found.copies)
+	}
+	for _, name := range rest {
 		if err == nil {
 			err = drop(filepath.Join(workspace, name))
 		}
