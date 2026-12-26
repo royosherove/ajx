@@ -7,6 +7,7 @@ stand alone right after the fixture was copied; it writes in the workspace only.
 (internal/spec/owncopy.go)."""
 
 import datetime
+import json
 import os
 import re
 import shutil
@@ -17,7 +18,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
-from .spec import _inside, fixture_leaves_out
+from .spec import _inside, bazel_link, fixture_leaves_out, mill_output
 from .util import same_process
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
@@ -38,13 +39,14 @@ def own_copy(spec, workspace, links=True, rest=True):
     where they came from, and makes a link from one starting file to another a link inside the workspace. After an
     error the workspace may still lead there: no worker may start in it.
     An environment profile takes no link in its starting folder: there links is False, and a second call with rest=False
-    makes them once the environment is prepared."""
+    makes them once the environment is prepared. Returns the records of the person's running helpers, which it left out."""
     fixture = spec["task"].get("fixture_dir")
     if fixture:
         if rest:
             from . import waysback  # it imports this module
             waysback.take_out(spec, workspace)
-        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest, fixture_leaves_out(spec)).walk()
+        return _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest, fixture_leaves_out(spec)).walk()
+    return []
 
 
 class _OwnCopy:
@@ -52,6 +54,7 @@ class _OwnCopy:
         self.fixture, self.workspace, self.typed = fixture, workspace, typed  # resolved; the fixture as the trial names it
         self.links, self.rest, self.leaves_out = links, rest, leaves_out
         self.made, self.repos = [], []   # (link, the text of the one it is a copy of); (folder, its copy), with a .git
+        self.left = []   # see own_copy
 
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
@@ -77,7 +80,9 @@ class _OwnCopy:
                 todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path, self.linked) for entry in os.scandir(dst)
                          if entry.is_dir() and entry.name not in ("objects", "refs", "worktrees")]
                 continue
-            for entry in sorted(os.scandir(dst), key=lambda e: e.name):
+            # record: when that of a process of the person's was written, in this folder.
+            record, entries = None, sorted(os.scandir(dst), key=lambda e: os.fsencode(e.name))
+            for entry in entries:
                 source = os.path.join(src, entry.name)
                 if entry.name == ".git":
                     self.repos.append((src, dst))
@@ -97,12 +102,56 @@ class _OwnCopy:
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
                 if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
                     self.pdm_python(src, dst, entry.path)
-                if self.rest and f"{dst}/{entry.name}".endswith("/project/target/active.json") and not entry.is_dir():
-                    os.chmod(dst, 0o755)
-                    os.remove(entry.path)   # sbt's client goes to the server that it names
-                elif self.rest and not os.path.islink(entry.path) and server_of(entry.path) and not in_git(source):
+                plain = self.rest and not os.path.islink(entry.path) and entry.is_file()
+                if self.rest and not entry.is_dir() and (f"{dst}/{entry.name}".endswith("/project/target/active.json") or entry.name == ".nrepl-port" and not tracked(source)):
+                    self.leave(dst, entry.path)   # sbt's client, and what talks to a Clojure REPL, goes to the server that it names
+                elif plain and entry.name == "kernel.json":
+                    self.kernel(src, dst, entry.path)
+                elif plain and helper_of(entry.path) and not tracked(source):
+                    record = os.path.getmtime(entry.path)
+                    self.leave(dst, entry.path)
+                elif plain and server_of(entry.path) and not in_git(source):
+                    record = os.path.getmtime(entry.path)
                     _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
+            for entry in entries if record is not None and dst != self.workspace else ():
+                if PORT_NAME.search(entry.name) and os.path.isfile(entry.path) and not os.path.islink(entry.path) and abs(os.path.getmtime(entry.path) - record) < 60 \
+                        and HELPER_PORT.fullmatch(small_text(entry.path)) and not tracked(os.path.join(src, entry.name)):
+                    self.leave(dst, entry.path)
         self.settled()
+        return sorted(self.left)
+
+    def leave(self, folder, path):
+        """Removes path, a file in a folder that may be read-only, and notes it."""
+        self.left.append(os.path.relpath(path, self.workspace))
+        mode = stat.S_IMODE(os.stat(folder).st_mode)
+        os.chmod(folder, mode | 0o700)
+        os.remove(path)
+        os.chmod(folder, mode)
+
+    def kernel(self, src, dst, path):
+        """Points a Jupyter kernel that was made from the project's environment at the workspace's: a notebook would run the
+        person's source. shortcut: such a kernel stops working when the workspace is archived."""
+        text = small_text(path)
+        paths, old, own = ownvars.PathMap(self.typed, self.workspace, lambda folder, names: ()), kernel_env(text), ""
+        if not old or tracked(f"{src}/kernel.json"):
+            return
+        if paths.below(old) is None:   # the place that a link leads to, or one from before a copy by hand
+            own = self.counterpart(os.path.realpath(old))
+            while not own and dst != self.workspace and not (self.linked and src == self.linked[0]):
+                src, dst = os.path.dirname(src), os.path.dirname(dst)
+                if (name := same_venv(src, old)) and is_venv(f"{dst}/{name}"):
+                    own = f"{dst}/{name}"
+
+        def settled(m):
+            try:
+                said = json.loads(m[0])
+            except ValueError:
+                return m[0]
+            now = paths.value(said)
+            if own and _inside(now, old):
+                now = own + now[len(old):]
+            return m[0] if now == said else json.dumps(now)
+        _rewrite(path, re.sub(r'"(?:[^"\\\n]|\\.)*"', settled, text))
 
     def settled(self):
         """Done when every link is in its place. A link gets the text it has in the starting files where that leads to the
@@ -175,6 +224,12 @@ class _OwnCopy:
             return False
         # The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
         step = os.path.normpath(os.path.join(os.path.dirname(source), text))
+        at = step
+        while at != self.fixture and _inside(at, self.fixture):
+            if bazel_link(at) or mill_output(at):   # dist -> bazel-bin/dist: it leads nowhere until the tool builds here
+                _replace_by_link(path, os.path.relpath(step, os.path.dirname(source)))
+                return True
+            at = os.path.dirname(at)
         for target in (os.path.realpath(source), os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step)), step):
             own = self.counterpart(target)
             if not os.path.exists(target) or not os.path.samefile(source, target):
@@ -536,6 +591,75 @@ def server_of(path, wrote=False):
         at = wrote and datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
         return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1], "at": at}) else 0
     return 0
+
+
+# A helper that a tool keeps running for the project (mypy's daemon, eslint_d, shadow-cljs, Mill) writes down how it is reached. With a
+# copy of that record the tool in the workspace asks the person's helper, which works in the person's folder: broken work passes there. No
+# tool needs a name here: the record holds the number of a process that lived when it was written and lives still.
+HELPER_KEY = re.compile(r'"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]', re.A)
+# Where it is reached; an object with a pid alone is a record too, other JSON with a pid can be the person's own notes.
+HELPER_PLACE = re.compile(r'[_"](?:port|sock|socket|socketPath|socket_path|address|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Endpoint)"\s*:|\A\{[^,]*\}\Z', re.A)
+HELPER_NAME = re.compile(r"(?i:pid|process|daemon|server|lock)", re.A)
+PORT_NAME = re.compile(r"(?:\A|[^A-Za-z])(?i:port)\Z|[a-z]Port\Z", re.A)
+HELPER_PORT = re.compile(r"(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*", re.A)   # all that a file beside it holds
+
+
+def helper_of(path):
+    """The process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four
+    words with a port among them or in a file whose name tells, its id among them, from the time when it began: another number is that of a living process by chance too.
+    shortcut: a record of another form, one written anew later, or with a port alone, is not seen; add its file name beside .nrepl-port
+    when a tool has one."""
+    if not os.path.isfile(path) or os.path.islink(path) or not 0 < os.path.getsize(path) <= 4096:
+        return 0
+    text = small_text(path).strip(" \t\r\n")
+    if text.startswith("{"):
+        if not HELPER_PLACE.search(text):
+            return 0
+        with suppress(ValueError, RecursionError):
+            return next((int(pid) for pid in HELPER_KEY.findall(text) if _began_with(int(pid), path) and json.loads(text, parse_constant=int)), 0)   # int: NaN is no JSON
+        return 0
+    words = re.findall(r"[^ \t]+", text)
+    named = HELPER_NAME.search(os.path.basename(path))
+    if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)) or not named and (len(words) < 3 or not any(map(HELPER_PORT.fullmatch, words))):
+        return 0   # a number alone can be anything
+    return next((int(word) for word in words if re.fullmatch("[0-9]{3,18}", word) and int(word) > 100 and _began_with(int(word), path)), 0)   # in a container each small number is a process
+
+
+def _began_with(pid, path):
+    """Whether the file is from the first minutes of the process, which still runs and which the person may end: none of the system,
+    whose numbers are low, and not ajx itself."""
+    from .worker_owner import process_start
+    wrote = os.path.getmtime(path)
+    at = datetime.datetime.fromtimestamp(int(wrote), datetime.timezone.utc).isoformat()
+    if pid < 2 or pid >= 1 << 31 or pid == os.getpid() or not same_process({"pid": pid, "at": at}):
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    began, since = process_start(pid)
+    return bool(began) and since - 2 < wrote < since + 300
+
+
+def kernel_env(text):
+    """The Python environment that the text of a kernel.json names, "" for none."""
+    try:
+        for word in json.loads(text)["argv"]:
+            if os.path.isabs(word) and re.search(r"/(?:bin|Scripts)/python[0-9.]*\Z", word):
+                return os.path.dirname(os.path.dirname(os.path.normpath(word)))
+            m = re.search(r"""(/[^\s"'`;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'`;]|\Z)""", word, re.A)   # in a command
+            if m and is_venv(m[1]):
+                return os.path.normpath(m[1])
+        return ""
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return ""
+
+
+def tracked(path):
+    """Whether git has the file, changed or not, or cannot tell."""
+    folder, name = os.path.split(os.path.realpath(path))
+    said, problem = ask_git("/", None, "", "-C", folder, "--literal-pathspecs", "ls-files", "--", name)
+    return bool(said) or problem in ("owner", "time")
 
 
 def in_git(path):

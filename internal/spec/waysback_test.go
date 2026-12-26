@@ -121,7 +121,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				t.Fatalf("found %+v", found)
 			}
 			ws := root + "/ws"
-			if err := OwnCopy(sp, ws, false); err != nil {
+			if _, err := OwnCopy(sp, ws, false); err != nil {
 				t.Fatal(err)
 			}
 			first := LeadsBack(sp, ws, "setup")
@@ -238,7 +238,7 @@ func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
 			if len(found) != 1 || !found[0].Stops || found[0].Cured == (c.Stops || c.Said) {
 				t.Fatalf("found %+v", found)
 			}
-			if err := OwnCopy(sp, root+"/ws", true); err != nil {
+			if _, err := OwnCopy(sp, root+"/ws", true); err != nil {
 				t.Fatal(err)
 			}
 			if LeadsBack(sp, root+"/ws", "worker") == "" {

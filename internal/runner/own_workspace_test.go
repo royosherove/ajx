@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +23,7 @@ type ownWorkspaceCases struct {
 		Name, Make, Fixture, Work, Trial string
 		WorkspaceRoot                    string `json:"workspace_root"`
 		Persons                          []string
+		Left                             []string // helpers_left_out
 		Env                              map[string]string
 	}
 }
@@ -97,6 +99,9 @@ func TestTheWorkerNeverReachesThePersonsOwn(t *testing.T) {
 			setup, err := os.ReadFile(filepath.Join(run, "setup.json"))
 			if err != nil || !strings.Contains(string(setup), `"exit_code": 0`) {
 				t.Errorf("the worker's commands failed: %v %s", err, setup)
+			}
+			if left := util.Strings(util.ReadMap(filepath.Join(run, "state.json"))["helpers_left_out"]); !slices.Equal(left, c.Left) {
+				t.Errorf("left out: %q", left)
 			}
 			// Doctor's own copy stands alone too.
 			if ws, err := envcheck.ScratchWorkspace(sp, scratch); err != nil {

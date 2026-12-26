@@ -269,7 +269,7 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 		if err := CopyTree(fixture, ws, leaveOut); err != nil {
 			return ws, err
 		}
-		if err := spec.OwnCopy(sp, ws, true); err != nil {
+		if _, err := spec.OwnCopy(sp, ws, true); err != nil {
 			return ws, err
 		}
 	}
@@ -300,12 +300,12 @@ func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 		if spec.GitLock(s) {
 			continue
 		}
+		if (e.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
+			continue
+		}
 		st, err := os.Stat(s)
 		if err != nil {
 			errs = append(errs, err.Error())
-			continue
-		}
-		if (st.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
 			continue
 		}
 		if st.IsDir() {
