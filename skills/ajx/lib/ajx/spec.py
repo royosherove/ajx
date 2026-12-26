@@ -1546,8 +1546,9 @@ def fixture_problem(spec, copying=False):
 def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
     inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
-    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), and dst, the copy's
-    own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), what Mill builds (its
+    notes name the person's folder in full, and a build in the copy would remove the classes there), the links
+    that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
     target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
@@ -1564,13 +1565,15 @@ def _fixture_rule(spec, fixture, dst=None):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
+                or os.path.isfile(f"{real}/mill-runner-state.json") and any(
+                    os.path.isfile(f"{os.path.dirname(real)}/{name}") for name in ("build.mill", "build.sc", "build.mill.scala", "build.mill.yaml"))
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if git_lock(path):
+            if git_lock(path) or bazel_link(path):
                 out.append(name)
                 continue
             link = os.path.islink(path)
@@ -1584,6 +1587,18 @@ def _fixture_rule(spec, fixture, dst=None):
         return out
 
     return left_out, ignore
+
+
+# Where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.
+BAZEL_PLACE = re.compile(r"(/.+)/execroot/[^/]+(?:/bazel-out(?:/[^/]+/(?:bin|testlogs|genfiles))?)?/?")
+
+
+def bazel_link(path):
+    """Whether Bazel made the link path (with --symlink_prefix it has another name). It makes new ones for each folder it
+    builds in, but not where a real folder has the name: with a copy of what the link leads to, `./bazel-bin/app` in the
+    workspace would run the person's old build."""
+    m = BAZEL_PLACE.fullmatch(os.readlink(path)) if os.path.islink(path) else None
+    return bool(m) and (os.path.basename(path).startswith("bazel-") or os.path.isfile(m[1] + "/DO_NOT_BUILD_HERE"))
 
 
 def git_lock(path):
@@ -1632,7 +1647,7 @@ def fixture_filter(spec, dst=None):
                         if not entry.is_dir():
                             continue
                         target = os.path.realpath(entry.path, strict=True)
-                        if _own_above(target, fixture):
+                        if _own_above(target, fixture) or bazel_link(entry.path):
                             continue
                     elif not entry.is_dir():
                         continue

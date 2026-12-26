@@ -568,12 +568,40 @@
   },
   {
    "name": "process ids of servers that run",
-   "make": "git init -q proj && cd proj && mkdir -p tmp/pids data m project/target sub/project/target && printf 'tmp\\n' > .gitignore && echo $PPID > kept.pid && mkdir -p test/fix && echo $PPID > test/fix/a.pid && echo 5 > was.pid && echo 5 > hid.pid && echo 5 > new.pid && mkdir ../out && echo $PPID > ../out/o.pid && ln -s ../out/o.pid out.pid && git add . && git commit -qm one && echo $PPID > was.pid && echo $PPID > hid.pid && git update-index --assume-unchanged hid.pid && echo $PPID > new.pid && git add new.pid && echo $PPID > RUNNING_PID && printf %s $PPID > tmp/pids/server.pid && printf -- '---\\npid: %s\\n' $PPID > tmp/pids/puma.state && printf '%s\\n@R@/proj/data\\n' $PPID > data/postmaster.pid && echo $PPID > m/mongod.lock && echo $PPID > pid && echo '{}' | tee project/target/active.json > sub/project/target/active.json && chmod 555 project/target && echo '{}' > active.json && echo $PPID > pid.txt && echo $PPID > a.pids && echo 999999999 > old.pid && echo none > notes.pid && echo 1 > one.pid && printf ' %s ' $PPID > S.PID && echo $PPID > g.pid.2 && echo $PPID > u.pid.oldbin && printf '%s 0.5\\n' $PPID > tune.pid && printf 'gain\\n%s\\n' $PPID > tuning.pid && echo $PPID > ro.pid && chmod 444 ro.pid && mkdir d.pid && ln -s ../old.pid tmp/link.pid",
+   "make": "git init -q proj && cd proj && mkdir -p tmp/pids data m project/target sub/project/target && printf 'tmp\\n' > .gitignore && echo $PPID > kept.pid && mkdir -p test/fix && echo $PPID > test/fix/a.pid && echo 5 > was.pid && echo 5 > hid.pid && echo 5 > new.pid && mkdir ../out && echo $PPID > ../out/o.pid && ln -s ../out/o.pid out.pid && git add . && git commit -qm one && echo $PPID > was.pid && echo $PPID > hid.pid && git update-index --assume-unchanged hid.pid && echo $PPID > new.pid && git add new.pid && echo $PPID > RUNNING_PID && printf %s $PPID > tmp/pids/server.pid && printf -- '---\\npid: %s\\n' $PPID > tmp/pids/puma.state && printf '%s\\n@R@/proj/data\\n' $PPID > data/postmaster.pid && echo $PPID > m/mongod.lock && echo $PPID > pid && echo '{}' | tee project/target/active.json > sub/project/target/active.json && chmod 555 project/target && echo '{}' > active.json && echo 1 > pid.txt && echo 2 > a.pids && echo 999999999 > old.pid && echo none > notes.pid && echo 1 > one.pid && printf ' %s ' $PPID > S.PID && echo $PPID > g.pid.2 && echo $PPID > u.pid.oldbin && printf '%s 0.5\\n' $PPID > tune.pid && printf 'gain\\n%s\\n' $PPID > tuning.pid && echo $PPID > ro.pid && chmod 444 ro.pid && mkdir d.pid && ln -s ../old.pid tmp/link.pid",
    "fixture": "proj",
    "persons": [
     "proj"
    ],
    "work": "for f in tmp/pids/server.pid tmp/pids/puma.state data/postmaster.pid m/mongod.lock pid S.PID g.pid.2 u.pid.oldbin ro.pid was.pid hid.pid new.pid RUNNING_PID out.pid; do grep -q 999999999 $f && test $(wc -l < $f) = 1 || { echo $f; exit 1; }; done; test ! -e project/target/active.json && test ! -e sub/project/target/active.json && test -z \"$(git status --short kept.pid test)\" && grep -q '^pid: 9' tmp/pids/puma.state && grep -qx 1 one.pid && grep -q 0.5 tune.pid && grep -q g tuning.pid && test $(wc -l < tuning.pid) = 2 && ! grep 999999999 tune.pid tuning.pid pid.txt a.pids && for f in kept.pid active.json pid.txt a.pids old.pid notes.pid one.pid d.pid tmp/link.pid data; do test -e $f || { echo $f; exit 1; }; done"
+  },
+  {
+   "name": "records of helpers that run",
+   "make": "git init -q proj && cd proj && (sleep 300 > /dev/null 2>&1 & echo $! > ../live) && L=$(cat ../live) && mkdir -p a b tool node_modules/x && printf 'node_modules\\n' > .gitignore && printf '{\"pid\": %s, \"connection_name\": \"/x/dmypy.sock\"}\\n' $L > kept.json && echo 8 > changed.txt && git add . && git commit -qm one && echo $L > changed.txt && printf '{\"pid\": %s}' $L > new.json && git add new.json && printf '{\"pid\": %s, \"connection_name\": \"/x/dmypy.sock\"}\\n' $L > .dmypy.json && printf '{\\n \"dev\": {\\n  \"serverPid\": \"%s\"\\n }\\n}\\n' $L > a/b.json && printf '4ed6db 36999 %s 1B2M==\\n' $L > node_modules/x/.eslint_d && printf %s $L > tool/processId && printf 37797 > tool/socketPort && printf '[::1]:42485' > tool/command_port && printf 80 > tool/terminfo && printf 99999 > tool/size && echo PORT=3000 > tool/.env && echo 3000 > b/PORT && echo 4001 > .nrepl-port && echo 1 > one && echo 2 > two && echo 100 > hundred && printf '{\"pid\": 1}' > one.json && printf '{\"pid\": 2}' > two.json && printf '{\"rapid\": %s, \"ppid\": %s}' $L $L > rapid.json && printf '{\"pid\": %s}\\n{\"pid\": %s}\\n' $L $L > lines.json && printf 'a b c d %s\\n' $L > five && printf 'n: 1\\n%s\\n' $L > text && printf %s $L > old && touch -t 2001010000 old && printf v%s $L > version && printf 'PID=%s' $L > .env && ln -s ../b/PORT tool/link",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "work": "kill $(cat @R@/live); for f in .dmypy.json a/b.json node_modules/x/.eslint_d tool/processId tool/socketPort tool/command_port .nrepl-port; do test ! -e $f || { echo $f; exit 1; }; done; for f in kept.json changed.txt new.json tool/terminfo tool/size tool/.env tool/link b/PORT one two hundred one.json two.json rapid.json lines.json five text old version .env; do test -s $f || { echo $f; exit 1; }; done"
+  },
+  {
+   "name": "what Bazel and Mill made",
+   "make": "B=@R@/base/execroot/_main/bazel-out && mkdir -p $B/k8-fastbuild/bin $B/k8-fastbuild/testlogs proj far/x && echo old > $B/k8-fastbuild/bin/app && touch base/DO_NOT_BUILD_HERE && cd proj && ln -s $B bazel-out && ln -s $B/k8-fastbuild/bin bazel-bin && ln -s $B/k8-fastbuild/testlogs bazel-testlogs && ln -s @R@/base/execroot/_main bazel-proj && mkdir .bz bazel-rules tools && ln -s $B/k8-fastbuild/bin .bz/bin && echo 1 > bazel-rules/a && ln -s ../far/x bazel-far && ln -s @R@/gone/execroot/_main bazel-old && ln -s $B/k8-fastbuild/bin/app app && ln -s ../bazel-bin/app tools/app && ln -s @R@/proj/bazel-bin/app full && mkdir -p out m/out n/out && echo '{}' | tee out/mill-runner-state.json m/out/mill-runner-state.json n/out/a.js > n/build.sc && echo > m/build.mill",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "work": "for f in bazel-out bazel-bin bazel-testlogs bazel-proj bazel-old .bz/bin m/out; do test ! -e $f && test ! -L $f || { echo $f; exit 1; }; done; test \"$(readlink tools/app)\" = ../bazel-bin/app && test \"$(readlink full)\" = bazel-bin/app && test -s bazel-rules/a && test -d bazel-far && test -s app && test -s out/mill-runner-state.json && test -s n/out/a.js"
+  },
+  {
+   "name": "Jupyter kernels of the project's environment",
+   "make": "mkdir -p \"proj\" far && cd proj && git init -q && mkdir -p src .jup/kernels/t .jup/kernels/o && for e in .venv ../far/env; do @PYTHON@ -m venv --without-pip $e && mkdir -p $e/share/jupyter/kernels/k; done && ln -s ../far/env linked && printf '{\\n \"argv\": [\\n  \"@R@/proj/.venv/bin/python\",\\n  \"-m\",\\n  \"ipykernel_launcher\",\\n  \"{connection_file}\"\\n ],\\n \"env\": {\"PYTHONPATH\": \"@R@/proj/src:/other\"},\\n \"display_name\": \"caf\\\\u00e9 <1>\"\\n}' | tee .jup/kernels/t/kernel.json > .venv/share/jupyter/kernels/k/kernel.json && printf '{\"argv\": [\"@R@/far/env/bin/python3\", \"-m\", \"x\"]}' > ../far/env/share/jupyter/kernels/k/kernel.json && printf '{\"argv\": [\"/usr/bin/python3\", \"-m\", \"x\"]}' > .jup/kernels/o/kernel.json && git add -f .jup/kernels/t && git commit -qm one",
+   "fixture": "proj",
+   "persons": [
+    "proj",
+    "far"
+   ],
+   "work": "at() { @PYTHON@ -c 'import json,sys; k=json.load(open(sys.argv[1])); print(k[\"argv\"][0], k.get(\"env\", {}).get(\"PYTHONPATH\"), ascii(k.get(\"display_name\")))' $1; }; test \"$(at .venv/share/jupyter/kernels/k/kernel.json)\" = \"$PWD/.venv/bin/python $PWD/src:/other 'caf\\xe9 <1>'\" && test \"$(at linked/share/jupyter/kernels/k/kernel.json)\" = \"$PWD/linked/bin/python3 None None\" && grep -q /usr/bin/python3 .jup/kernels/o/kernel.json && git diff --quiet"
   }
  ]
 }

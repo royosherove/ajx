@@ -932,8 +932,12 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
+		left, err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil)
+		if err != nil {
 			return err
+		}
+		if delete(r.State, "helpers_left_out"); len(left) > 0 {
+			r.State["helpers_left_out"] = anyList(left) // only for who wonders where they are
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 		r.State["link_copies"] = spec.LinkCopies(r.Spec)
