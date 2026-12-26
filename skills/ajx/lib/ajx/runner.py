@@ -3061,19 +3061,18 @@ class Run(held_sign_in.Holder):
             with suppress(OSError):
                 os.rmdir(parent)
 
-    def _closes_saved(self):
-        return closed_folder.admits(self.run_dir.parent)[1]   # else the output folder itself says who gets in
-
     def _close_workspace(self, path):
-        """Close the folder of a workspace that goes into the reports, where no closed folder is above it.
-        _open_workspace gives it its mode back."""
+        """Close the folder of a workspace that goes into the reports, also where a folder above is closed now: a person can
+        open or copy that later. _open_workspace gives it its mode back."""
         with suppress(OSError):
             info = os.lstat(path)
-            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
-                    or not self._closes_saved():
+            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077:
                 return
-            self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
-            if path == self.state.get("paths", {}).get("workspace"):   # see _open_home
+            home = path == (self.state.get("paths") or {}).get("workspace")
+            known = home and self.state.get("home_closed") == info.st_mode & 0o777 or path == (self.state.get("archived") or {}).get("workspace")
+            if not known or not self.state.get("workspace_mode"):   # else ajx gave it this mode, or a command did since the archive
+                self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
+            if home:   # see _open_home
                 self.state["home_closed"] = info.st_mode & 0o700
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
@@ -3121,10 +3120,11 @@ class Run(held_sign_in.Holder):
         get hold of the saved workspace before _archived_open opens it: who holds a closed folder can read it as soon as
         it is open."""
         if not self.environment_profile and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0] \
-                and self._closes_saved() and self._checks_owed():
+                and self._checks_owed():
             with suppress(OSError):
                 self._close_run_dir()
-                self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
+                if closed_folder.admits(self.run_dir.parent)[1] or closed_folder.chosen_group(self.run_dir.parent) not in (-1, os.geteuid()):   # else they cannot now either
+                    self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
 
     def _close_run_dir(self):
         """Close the run folder to other users; _close_archived gives it its mode back."""
@@ -3143,14 +3143,14 @@ class Run(held_sign_in.Holder):
         """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed
         run: no command runs in it, but a container of another user can still hold it, and one that a script or the worker
         started is in no text that ajx reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
-        names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
-        folder already."""
+        names a container program or the run folder was closed all along (_hold_run_dir), or nobody else gets to the
+        reports: else another user can hold the folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
         if saved in ("", (self.state.get("paths") or {}).get("workspace")):   # it is still where it was: see _close_home, or an ajx was killed while it moved it
             self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-            if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
+            if other or "run_dir_mode" in self.state or not closed_folder.admits(self.run_dir.parent)[1] or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
                 with suppress(OSError):
                     if not other:
                         self._close_run_dir()
@@ -3165,10 +3165,9 @@ class Run(held_sign_in.Holder):
     def _close_archived(self, owed=False):
         """End _archived_open, also that of an ajx that was killed. A command can have opened the workspace itself
         (chmod -R a+rX .). owed: the run folder stays closed."""
-        saved, first = (self.state.get("archived") or {}).get("workspace") or "", self.state.get("workspace_mode")
-        if first and saved.startswith(str(self.run_dir)):
+        saved = (self.state.get("archived") or {}).get("workspace") or ""
+        if self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)):
             self._close_workspace(saved)
-            self.state["workspace_mode"] = first
         if not owed and (mode := self.state.get("run_dir_mode")):
             with suppress(OSError):
                 os.chmod(self.run_dir, mode)
@@ -4308,11 +4307,11 @@ class Run(held_sign_in.Holder):
                                  f"or has otherwise; kept it as {aside}")
                 try:
                     try:
-                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
+                        copied = _move_tree(src, target, closed=key == "workspace")
                     except OSError:  # perhaps a file the worker itself closed to everybody
                         if not _unlock_tree(src):
                             raise
-                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
+                        copied = _move_tree(src, target, closed=key == "workspace")
                 except OSError as exc:  # shutil.Error is an OSError
                     if key == "workspace":
                         self._open_workspace(src)

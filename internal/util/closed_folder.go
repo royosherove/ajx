@@ -45,7 +45,7 @@ func ClosedMode(root string, otherUser bool) (fs.FileMode, int) {
 	if otherUser {
 		return 0o711, -1 // its random names cannot be listed
 	}
-	if gid := chosenGroup(root); gid >= 0 {
+	if gid := ChosenGroup(root); gid >= 0 {
 		return 0o750, gid
 	}
 	if st, err := os.Stat(root); err == nil && st.Mode()&fs.ModeSetgid != 0 && st.Mode().Perm()&0o022 == 0o020 {
@@ -54,9 +54,9 @@ func ClosedMode(root string, otherUser bool) (fs.FileMode, int) {
 	return 0o700, -1
 }
 
-// chosenGroup is the group that a person let into root, or into a folder above it, and
+// ChosenGroup is the group that a person let into root, or into a folder above it, and
 // nobody else; -1: every user gets there, or only the caller.
-func chosenGroup(root string) int {
+func ChosenGroup(root string) int {
 	if _, more := Admits(root); more {
 		return -1
 	}
