@@ -3539,7 +3539,7 @@
     try {
       await Promise.race([refresh(true), new Promise((done) => setTimeout(done, 2000))]);
       const s = ui.snap, now = s.process.state;
-      if (!ACTIVE.includes(now) && !leftRunning(s).length) return toast("Nothing was stopped: the run ended a moment ago.");
+      if (!ACTIVE.includes(now) && !leftRunning(s).length) return toast("Nothing was stopped: AJX is not at work any more. This page shows what is left.");
       if (now === "running" || now === "stopping") ask = stopWords(s).ask;  // else a restart waits, or ajx was killed and its worker runs
       if (confirm(ask)) actStop("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits.");
     } finally {
@@ -3601,7 +3601,7 @@
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), s.output.run_again && !againIds(s, "same_folder").length ? " is off: this output folder has as many attempts as it can hold. "
           : ` starts ${agentsText(here)}${left.length ? `: the new attempt, and ${left.length} with no worker yet (${someIds(left)})` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. `
           + callsPer(s)),
-        s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current ? "The last setup check of this plan failed." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
+        s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current && s.readiness.status === "not_ready" ? "The last setup check of this plan did not pass." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.

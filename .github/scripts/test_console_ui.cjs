@@ -578,7 +578,7 @@ test("Stop looks once more, then asks and stops, also when only the worker of a 
   assert.deepEqual(await press("running", []), ["new", "/api/stop"]);
   assert.deepEqual(await press("idle", [{}]), ["old", "/api/stop"], "its worker runs on");
   assert.deepEqual(await press("checking", []), ["old", "/api/stop"], "a restart waits");
-  assert.deepEqual(await press("idle", []), ["Nothing was stopped: the run ended a moment ago."]);
+  assert.deepEqual(await press("idle", []), ["Nothing was stopped: AJX is not at work any more. This page shows what is left."]);
 });
 
 test("a restart whose new attempt did not start says so until a run starts", () => {
