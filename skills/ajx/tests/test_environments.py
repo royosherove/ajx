@@ -141,7 +141,7 @@ class FakeDocker:
             }
             self.containers[name] = {
                 "Id": identity, "Name": "/" + name, "Image": IMAGE, "HostConfig": host, "Mounts": actual_mounts,
-                "Config": {"Labels": labels, "User": self._option(args, "--user"),
+                "Config": {"Labels": labels, "User": self._option(args, "--user"), "Env": self._options(args, "--env"),
                            "Entrypoint": [self._option(args, "--entrypoint")],
                            "Cmd": args[args.index(IMAGE) + 1:]},
                 "State": {"Running": True, "Paused": False, "Restarting": False},
@@ -833,12 +833,20 @@ class ContainerEnvironmentTest(TempTest):
         self.assertIn("DECLARED_TOKEN", self.engine._options(argv, "--env"))
         self.assertNotIn("DISCARD", self.engine._options(argv, "--env"))
         self.assertNotIn("IMAGE_SECRET", self.engine._options(argv, "--env"))
-        self.assertIn("/usr/bin/env -i", argv[-4])
-        self.assertIn('"DECLARED_TOKEN=${DECLARED_TOKEN}"', argv[-4])
+        # The shell puts no value into the arguments of env, which any user of the machine can read.
+        self.assertRegex(argv[-4], r'\A[^$]* -- "\$@"\Z')
+        self.assertNotIn("DECLARED_TOKEN", argv[-4])
         self.assertEqual(argv[0], "/synthetic/docker")
         self.assertEqual(self.engine._option(argv, "--host"), "unix:///var/run/docker.sock")
         self.assertEqual(self.engine._option(argv, "--user"), handle["worker_user"])
         self.assertEqual(worker_env["DECLARED_TOKEN"], supplied)
+        # What Docker gives the shell: the container's own variables, Docker's, and the values.
+        worker_env.update(ODD="a\nB=c'\"$(id)`id`\\ =\udcff\n", EMPTY="")
+        argv = runner.wrap(["/usr/bin/env"], ctx, worker_env)
+        seen = subprocess.run(argv[-5:], env={**worker_env, "IMAGE_SECRET": "", "BASH_ENV": "", "HOSTNAME": "box"},
+                              stdout=subprocess.PIPE, check=True).stdout
+        self.assertEqual(sorted(seen.split(b"\n")), sorted(
+            os.fsencode("".join(f"{key}={value}\n" for key, value in worker_env.items())).split(b"\n")))
 
     def test_write_mount_is_attempt_copy_and_read_source_is_untouched(self):
         source = self.fixture("writable-start")
