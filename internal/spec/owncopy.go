@@ -73,7 +73,8 @@ func (c ownCopy) settled() error {
 		if c.links {
 			args := []string{"-c", "core.hooksPath=" + os.DevNull}
 			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
-			for _, name := range strings.Split(askGit(top, soon(), "", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|required)$`), "\x00") {
+			named, _ := askGit(top, soon(), "", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|required)$`)
+			for _, name := range strings.Split(named, "\x00") {
 				if strings.HasSuffix(name, ".required") {
 					name += "=false"
 				} else if name != "" {
@@ -84,7 +85,8 @@ func (c ownCopy) settled() error {
 				}
 			}
 			askGit(top, soon(), "", append(args, "update-index", "-q", "--refresh")...)
-			if lock := strings.TrimSpace(askGit(top, soon(), "", "rev-parse", "--git-path", "index.lock")); lock != "" { // it took too long
+			said, _ := askGit(top, soon(), "", "rev-parse", "--git-path", "index.lock")
+			if lock := strings.TrimSpace(said); lock != "" { // it took too long
 				_ = os.Remove(resolveFrom(top, lock))
 			}
 		}
@@ -134,6 +136,9 @@ func (c ownCopy) walk(src, dst string) error {
 		if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
 			return unsafe(src, err)
 		}
+		if err := c.ownHooks(src, dst, filepath.Dir(dst)); err != nil {
+			return unsafe(src, err)
+		}
 		// Below it: the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
 		parts, err := os.ReadDir(dst)
 		if err != nil {
@@ -162,7 +167,12 @@ func (c ownCopy) walk(src, dst string) error {
 			if !c.rest {
 				continue
 			}
-			if err := c.gitFile(src, dst); err != nil {
+			gitdir := gitDirOf(src)
+			err := c.gitFile(src, dst)
+			if err == nil {
+				err = c.ownHooks(gitdir, gitDirOf(dst), dst)
+			}
+			if err != nil {
 				return unsafe(from, err)
 			}
 		} else if linked, err := c.relink(from, to); err != nil {
@@ -410,21 +420,89 @@ func gitCommon(gitdir string) string {
 	return gitdir
 }
 
-// checkoutOf is the folder around place that the repository src has its files in, a worktree's too; "" for none.
-func checkoutOf(place, src string) string {
-	for top := place; top != filepath.Dir(top); top = filepath.Dir(top) {
-		repo := filepath.Join(top, ".git")
-		if text, err := os.ReadFile(repo); err == nil {
-			repo = resolveFrom(top, strings.TrimSpace(strings.TrimPrefix(string(text), "gitdir:")))
-		}
-		if isDir(repo) {
-			if gitCommon(Resolve(repo)) == gitCommon(src) {
-				return top
-			}
-			break
+// gitDirOf is the folder of the repository that has its files in top, "" for none.
+func gitDirOf(top string) string {
+	repo := filepath.Join(top, ".git")
+	if text, err := os.ReadFile(repo); err == nil {
+		named, ok := strings.CutPrefix(string(text), "gitdir:")
+		if repo = resolveFrom(top, strings.TrimSpace(named)); !ok {
+			return ""
 		}
 	}
-	return ""
+	if !isDir(repo) {
+		return ""
+	}
+	return Resolve(repo)
+}
+
+const inShell = "command line:" // the origin of a setting in GIT_CONFIG_COUNT: it wins over each file
+
+// hooksPath is the full path that git takes core.hooksPath for in the repository gitdir, "" for none, and the file that sets it.
+func hooksPath(gitdir string) (place, origin string) {
+	if gitdir == "" {
+		return "", ""
+	}
+	said, _ := askGit(gitdir, time.Now().Add(20*time.Second), "", "--git-dir="+gitdir, "config", "--show-origin", "-z", "--path", "--get", "core.hooksPath")
+	origin, place, _ = strings.Cut(strings.TrimSuffix(said, "\x00"), "\x00")
+	if !filepath.IsAbs(place) {
+		return "", ""
+	}
+	return filepath.Clean(place), strings.TrimPrefix(origin, "file:")
+}
+
+// hooksIn says in what the hooks folder place of the repository gitdir lies that the workspace has a copy of: "git", the
+// repository; "fixture"; "checkout", a folder that the repository has its files in, a worktree's too. rel is the path in it.
+func (c ownCopy) hooksIn(place, gitdir string) (what, rel string) {
+	for _, place := range []string{place, Resolve(place)} { // the folder, or the way to it, may be a link
+		if inside(place, gitCommon(gitdir)) {
+			return "git", strings.TrimPrefix(place, gitCommon(gitdir))
+		} else if inside(place, c.fixture) {
+			return "fixture", strings.TrimPrefix(place, c.fixture)
+		}
+		for top := place; top != filepath.Dir(top); top = filepath.Dir(top) {
+			if repo := gitDirOf(top); repo != "" {
+				if gitCommon(repo) == gitCommon(gitdir) {
+					return "checkout", strings.TrimPrefix(place, top)
+				}
+				break
+			}
+		}
+	}
+	return "", ""
+}
+
+// ownHooks makes core.hooksPath in dst, the copy of the repository gitdir with its files in top, lead to the workspace's own
+// folder. Git says what the setting is: it can stand in any file. A hooks folder that is elsewhere stays (OutsideLinkWarnings).
+func (c ownCopy) ownHooks(gitdir, dst, top string) error {
+	place, origin := hooksPath(dst)
+	what, rel := c.hooksIn(place, gitdir)
+	if place == "" || what == "" || origin == inShell || inside(Resolve(place), c.workspace) {
+		return nil
+	}
+	common := gitCommon(dst)
+	_, problem := askGit(dst, time.Now().Add(20*time.Second), "", "--git-dir="+dst, "rev-parse", "--git-dir")
+	if problem != "" || !inside(Resolve(dst), c.workspace) || !inside(common, c.workspace) {
+		return nil // git takes it for no repository, or a file in it (commondir) names one of the person's: nothing is written there
+	}
+	own := filepath.Join(map[string]string{"git": common, "fixture": c.workspace, "checkout": top}[what], rel)
+	if !inside(Resolve(own), c.workspace) { // a bare repository has no files around it
+		own = filepath.Join(common, "hooks")
+	} else if what == "checkout" && !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
+		hooksFolder(place, own, rel, filepath.Join(common, "info", "exclude"))
+	}
+	if !inside(Resolve(origin), common) && !inside(Resolve(origin), Resolve(dst)) { // the person's own file, or one of the project: a setting that comes after it
+		origin = filepath.Join(common, "config")
+		text, err := os.ReadFile(origin)
+		if os.IsNotExist(err) {
+			_ = os.WriteFile(origin, nil, 0o644)
+		}
+		if err := rewrite(origin, string(text)+"\n[core]\n\thooksPath = x\n"); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(origin + ".lock") // of a git that was at work in the starting files
+	askGit(dst, time.Now().Add(20*time.Second), "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
+	return nil
 }
 
 func resolveFrom(dir, path string) string {
@@ -481,19 +559,10 @@ func copyRepo(common, gitdir, base, file string, leaveOut func(rel string) bool)
 
 var (
 	gitSection = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*\[([^\]\n]*)\]`)
-	gitQuoted  = regexp.MustCompile(`(?s)^(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?$`)
-	gitInclude = regexp.MustCompile(`(?im)^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$`)
-	gitCore    = regexp.MustCompile(`(?im)^(\x{FEFF}?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
+	gitCore    = regexp.MustCompile(`(?im)^(\x{FEFF}?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
 )
 
-func quotedPath(path string) string {
-	if strings.ContainsAny(path, "#;") {
-		return `"` + path + `"`
-	}
-	return path
-}
-
-// settleCore gives core.worktree, core.bare and core.hooksPath in the text of a git config the
+// settleCore gives core.worktree and core.bare in the text of a git config the
 // values that change returns; "" leaves one as it is.
 func settleCore(text string, change func(key, value string) string) string {
 	out, last := "", 0
@@ -514,24 +583,18 @@ func settleCore(text string, change func(key, value string) string) string {
 }
 
 // settleGit makes the settings of dst, the copy of the repository src, describe
-// the copy: its files and hooks are in the workspace, and an object store it
+// the copy: its files are in the workspace, and an object store it
 // borrows from is still found. moved: dst has another place in the workspace
 // than src has in the fixture, and its files are in worktree (seen from dst). Where no setting leads elsewhere, as in
 // a normal clone, nothing is written.
 func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
-	names := []string{"config", "config.worktree"}
-	for i := 0; i < len(names); i++ {
-		path := filepath.Join(dst, names[i])
+	for _, name := range []string{"config", "config.worktree"} {
+		path := filepath.Join(dst, name)
 		text, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
 			continue
 		} else if err != nil {
 			return err
-		}
-		for _, m := range gitInclude.FindAllStringSubmatch(string(text), -1) { // a file beside it that it takes settings from
-			if more := filepath.Clean(m[1]); filepath.IsLocal(more) && isFile(filepath.Join(dst, more)) && !util.Contains(names, more) {
-				names = append(names, more)
-			}
 		}
 		settled := settleCore(string(text), func(key, value string) string {
 			if key == "bare" {
@@ -540,39 +603,8 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 				}
 				return ""
 			}
-			if key == "hookspath" { // what stands behind it is a comment
-				if m := gitQuoted.FindStringSubmatch(value); m != nil {
-					value = m[1] + m[2]
-				}
-			}
 			value = strings.Trim(value, `"`)
 			place := filepath.Clean(value)
-			if key == "hookspath" {
-				if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(value, "~/") {
-					place = filepath.Join(home, value[2:])
-				}
-				if !filepath.IsAbs(place) {
-					return ""
-				}
-				for _, place := range []string{place, Resolve(place)} { // the folder, or the way to it, may be a link
-					if inside(place, src) {
-						return quotedPath(filepath.Join(dst, strings.TrimPrefix(place, src)))
-					} else if inside(place, c.fixture) {
-						return quotedPath(filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture)))
-					} else if top := checkoutOf(place, src); top != "" { // the main checkout, seen from a worktree
-						files := ".."
-						if moved {
-							files = worktree
-						}
-						own := filepath.Join(dst, files, strings.TrimPrefix(place, top))
-						if !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
-							hooksFolder(place, own, strings.TrimPrefix(place, top), filepath.Join(dst, "info", "exclude"))
-						}
-						return quotedPath(own)
-					}
-				}
-				return ""
-			}
 			if !moved {
 				if worktree = ".."; inside(place, c.fixture) {
 					if rel, err := filepath.Rel(dst, filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))); err == nil {

@@ -177,6 +177,131 @@
    "outcome": "succeeded"
   },
   {
+   "name": "a link with a full path in a tag only",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git tag -a -m v v1 && git reset -q --hard HEAD~1",
+   "setup": "true",
+   "worker": "git checkout -q v1 && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "It is in the tag v1: "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a link with a full path in the stash only, one that git did not track",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git stash -q -u && echo b > a && git stash -q",
+   "setup": "true",
+   "worker": "git stash pop -q stash@{1} && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "It is in stash@{1}: "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a partial clone that has not fetched the link",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && git checkout -q -b other && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git checkout -q main && git config uploadpack.allowFilter true && cd .. && mv proj up && git clone -q --filter=blob:none \"file://$PWD/up\" proj",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "are not here in full"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a partial clone without the files of a branch",
+   "make": "mkdir proj && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && git checkout -q -b other && echo b > b && git add . && git commit -qm b && git checkout -q main && git config uploadpack.allowFilter true && cd .. && mv proj up && git clone -q --filter=tree:0 \"file://$PWD/up\" proj",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "are not here in full"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a branch whose name reads like an option",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && echo \"${PWD%/proj}/lib/f\" > where && git branch \"x\u00a0x\u00a0x\u00a0--output=${PWD%/proj}/lib/f\" $(git commit-tree -p HEAD -m x HEAD~0^{tree})",
+   "setup": "true",
+   "worker": "true",
+   "check": "test \"$(cat \"$(cat where)\")\" = 1",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a damaged index",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && echo x > .git/index",
+   "setup": "true",
+   "worker": "rm .git/index && git reset -q --hard",
+   "check": "test -e l/f",
+   "warn": [
+    "git tracks the link l with a full path (",
+    "are not here in full"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a repository of another user",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "it belongs to another user"
+   ],
+   "note": "",
+   "outcome": "succeeded",
+   "env": {
+    "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"
+   }
+  },
+  {
+   "name": "hooks in a folder outside the project",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && mkdir ../hooks && git config core.hooksPath \"$PWD/../hooks\"",
+   "setup": "true",
+   "worker": "test \"$(git rev-parse --git-path hooks)\" != .git/hooks",
+   "check": "true",
+   "warn": [
+    "git takes its hooks from "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "hooks in the project and the setting in the shell",
+   "make": "mkdir proj proj/hk && cd proj && git init -q && git worktree list",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS in your shell says so"
+   ],
+   "note": "",
+   "outcome": "succeeded",
+   "env": {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.hooksPath",
+    "GIT_CONFIG_VALUE_0": "@R@/proj/hk"
+   }
+  },
+  {
+   "name": "hooks in a folder that is not there, and in one of the project",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && mkdir .hk && git config core.hooksPath \"$PWD/.hk\" && git init -q in && git -C in config core.hooksPath /nowhere/hooks",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
    "name": "a link with a full path on a remote branch only",
    "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git update-ref refs/remotes/origin/far HEAD && git reset -q --hard HEAD~1",
    "setup": "true",
