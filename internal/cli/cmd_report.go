@@ -48,9 +48,6 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if _, note := spec.ReporterKeyProblem(sp, nil); !ns.Bool("no_synthesis") && strings.HasPrefix(note, builtin.PayerChanges) {
-		log("WARNING " + note)
-	}
 	var rendered []any
 	for _, d := range runDirs(out) {
 		if ctx.Err() != nil {
@@ -66,7 +63,15 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 	}
 	unlock()
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: ctx, ChangedSince: changed}); err != nil {
+	calls := func(m string) {
+		if strings.HasPrefix(m, "synthesis: one reporter model call") {
+			if _, note := spec.ReporterKeyProblem(sp, nil); strings.HasPrefix(note, builtin.PayerChanges) {
+				log("WARNING " + note)
+			}
+		}
+		log(m)
+	}
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: calls, Ctx: ctx, ChangedSince: changed}); err != nil {
 		return 1, err
 	}
 	index := filepath.Join(out, "index.html")

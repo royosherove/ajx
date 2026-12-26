@@ -15,7 +15,7 @@ import shlex
 import tempfile
 from pathlib import Path
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event, withheld_from
+from ..base import _ENV_REF, auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event, withheld_from
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
@@ -77,6 +77,7 @@ class Codex(Harness):
         with _provider_in_folder(ctx) as key:
             proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env={**self.clean_env(ctx), **key})
         proc["session_id"] = self._thread(ctx["run_dir"] / "execute.raw.jsonl")
+        proc["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         return proc
 
     @staticmethod
@@ -205,47 +206,50 @@ class CodexChatGPT(Auth):
 
     def withhold(self, spec, cell, state):
         """The caller's own key and token when there is a ChatGPT account that has to pay: Codex would take them before it.
-        Who names no account and had none saved when the attempt began goes on with the key."""
+        Who names no account and had none saved when the attempt began (an API key is none) goes on with the key."""
         # A CODEX_HOME in some env can be there for its settings alone. ajx does not know a folder that only the attempt has.
         home = str(((spec.get("auth") or {}).get(self.profile) or {}).get("codex_home") or "")
-        named, copied = home and "{" not in home, state.get("sign_in_copied")
-        if not named and not copied and (copied is False or not self._signed_in()):
+        named, copied = home and "{" not in _ENV_REF.sub("", home), state.get("sign_in_copied")
+        if not self.sign_in_source():   # a plugin's own
+            return ()
+        key = _saved_key(self.sign_in_source().parent)[0]
+        if not named and (key or not copied and (copied is False or not self._signed_in())):
             return ()
         if self._elsewhere(cell):   # a ChatGPT token is not for that address, a saved key can be
-            return ("CODEX_ACCESS_TOKEN",) if _saved_key(self.sign_in_source().parent)[0] else ()
+            return ("CODEX_ACCESS_TOKEN",) if key else ()
         return "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"
 
     def no_account(self, call):
         """Why the call of a named account may not start: nobody signed in there, and until now a key of the caller's paid in
         its place."""
-        name, home = withheld_key(call.env, self.unset()), str(self.sign_in_source().parent)
+        name = withheld_key(call.env, self.unset())
         if (not name or name not in call.withheld or self._signed_in() or call.state.get("sign_in_copied")
                 or type(self).prepare is not CodexChatGPT.prepare):   # a plugin's own sign-in
             return ""
+        home = str(self.sign_in_source().parent)
         return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
                 f"Sign in with `mkdir -p {shlex.quote(home)} && {login_at(home)}`, or {pay_with(name)}")
 
     def payer_changes(self, spec, call):
-        """A key of the caller's, which this call does not get, paid for calls like it in the trial's output folder: an older ajx
-        handed it over, or nobody was signed in then."""
+        """An older ajx handed a key of the caller's, which this call does not get, to calls like it in the trial's output folder.
+        What this ajx made says kept_from_agent."""
         name, reporter = withheld_key(call.env, self.unset()), call.reporter
         if not name or name not in call.withheld:
             return ""
-        runs = Path((spec.get("trial") or {}).get("output_dir") or os.devnull) / "runs"
-        for file in sorted(runs.glob("*/state.json")):
-            run = file.parent
-            if not reporter and not run.name.startswith(f"{call.cell['id']}-r"):
+        runs = os.path.join((spec.get("trial") or {}).get("output_dir") or os.devnull, "runs")
+        for run in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
+            if not reporter and not re.fullmatch(re.escape(f"{call.cell['id']}-r") + "[0-9]+", run):
                 continue
-            try:
-                had, state = read_json(run / "environment.json", {}), read_json(file, {})
-            except (OSError, ValueError):   # it says nothing
+            text = _own_settings(os.path.join(runs, run, "state.json"))[0]
+            if not text or '"kept_from_agent"' in text:
                 continue
-            record = (state.get("extract") or {}) if reporter else state
-            paid = (record.get("harness") == "codex" if reporter else
-                    ((state.get("stages") or {}).get("execute") or {}).get("status") in ("done", "error", "interrupted", "running"))
-            if paid and name in (had.get("caller_env_names") or ()) and name not in (record.get("kept_from_agent") or ()):
-                return (f"{PAYER_CHANGES}{self.sign_in_source().parent} pays. Earlier calls of this trial ({run.name}) got {name} from your "
-                        f"shell. To go on with the key, start a new output folder and {pay_with(name)}")
+            with contextlib.suppress(OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):   # a damaged one says nothing
+                state = json.loads(text)
+                paid = (state["extract"]["harness"] == "codex" if reporter else
+                        state["stages"]["execute"]["status"] in ("done", "error", "interrupted", "running"))
+                if paid and name in read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ()):
+                    return (f"{PAYER_CHANGES}{self.sign_in_source().parent} pays. Earlier calls of this trial ({run}) got {name} from your "
+                            f"shell. To go on with the key, start a new output folder and {pay_with(name)}")
         return ""
 
     def prepare(self, ctx):

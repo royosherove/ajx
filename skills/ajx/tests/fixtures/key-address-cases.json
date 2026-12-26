@@ -1248,7 +1248,7 @@
  },
  {
   "name": "access-token-beside-a-saved-key",
-  "want": "go",
+  "want": "note",
   "shell": {
    "CODEX_ACCESS_TOKEN": "login"
   },
@@ -1256,11 +1256,13 @@
    ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}"
   },
   "trial": "[reporter]\nharness=\"codex\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype=\"codex-chatgpt\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
-  "says": []
+  "says": [
+   "the login in CODEX_ACCESS_TOKEN goes to another address by OPENAI_BASE_URL in [auth.g] when Codex is older than 0.119.0; a newer one does not read it. Leave it as it is when you mean that; else take the address away"
+  ]
  },
  {
   "name": "access-token-and-the-config-file",
-  "want": "stop",
+  "want": "go",
   "shell": {
    "CODEX_ACCESS_TOKEN": "login"
   },
@@ -1269,10 +1271,7 @@
    ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
   },
   "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
-  "says": [
-   "openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']",
-   "reporter: openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
-  ]
+  "says": []
  },
  {
   "name": "another-sign-in-in-the-file",

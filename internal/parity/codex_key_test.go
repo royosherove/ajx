@@ -333,10 +333,11 @@ func TestParityChatGPTAccountPays(t *testing.T) {
 				if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(data), "kept_from_agent", "x")), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				for _, command := range []string{"run", "report"} {
-					if _, out = ajx(command); strings.Count(out, says) != 1 || !strings.Contains(out, "/home/.codex-work pays. Earlier calls of this trial (c-r1) got CODEX_API_KEY from your shell.") {
-						t.Errorf("%s: no word about the payer:\n%s", command, out)
-					}
+				if _, out = ajx("run"); strings.Count(out, says) != 1 || !strings.Contains(out, "/home/.codex-work pays. Earlier calls of this trial (c-r1) got CODEX_API_KEY from your shell.") {
+					t.Errorf("no word about the payer:\n%s", out)
+				}
+				if _, out = ajx("report"); strings.Contains(out, says) { // of one run it makes no call
+					t.Errorf("report makes no call:\n%s", out)
 				}
 			})
 		}

@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/render"
@@ -481,6 +482,12 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: doctor ready")
 	}
 
+	for _, line := range dlines {
+		if strings.Contains(line, builtin.PayerChanges) {
+			s.o.Say("ci: " + strings.TrimSpace(line))
+			break
+		}
+	}
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1

@@ -1972,14 +1972,18 @@ def _report(args):
 
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])
-    if not args.no_synthesis and (note := specmod.reporter_key_problem(spec)[1]).startswith(PAYER_CHANGES):
-        log(f"WARNING {note}")
     with render.report_lock(out, log):
         for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
             if (d / "run.json").exists():
                 with render.naming_run(d):
                     render.run_report(d, changed)
-    render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=log,
+
+    def calls(message):
+        if message.startswith("synthesis: one reporter model call") and (note := specmod.reporter_key_problem(spec)[1]).startswith(PAYER_CHANGES):
+            log(f"WARNING {note}")
+        log(message)
+
+    render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=calls,
                          changed_since=changed)
     if changed:
         log(_changed_line(changed))

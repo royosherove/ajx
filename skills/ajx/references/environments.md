@@ -366,7 +366,7 @@ A `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in your shell would go before that acc
 cleanup still get them), and `ajx doctor` says that it is not used. The account pays for each call, unless:
 
 - the trial gives the key itself, in `[env]` or in the `env` of the cell or the sign-in: then the key pays;
-- no sign-in names a `codex_home`, and there is no saved sign-in when the attempt begins: then the key goes on to pay;
+- no sign-in names a `codex_home`, and no ChatGPT sign-in is saved when the attempt begins (an API key that `codex login` saved is none): then the key goes on to pay;
 - the settings or options that this Codex reads choose another model provider or address: then all stays as you set it up;
 - the words of the runner name the key (docker's `args = ["-e", "CODEX_API_KEY"]`);
 - `codex_home` names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.

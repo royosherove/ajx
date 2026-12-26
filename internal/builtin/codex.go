@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -123,6 +124,7 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: util.MergeEnv(env, key)})
 	if proc != nil {
 		proc["session_id"] = codexThread(rawPath(ctx.RunDir, "execute"))
+		proc["kept_from_agent"] = anyList(plugin.WithheldFrom(ctx, ctx.Env))
 	}
 	return proc, err
 }
@@ -359,18 +361,19 @@ func (a *CodexChatGPT) signedIn() bool {
 // attempt has.
 func (a *CodexChatGPT) named(sp M) bool {
 	home := util.S(util.Get(sp, "auth", a.Profile, "codex_home"))
-	return home != "" && !strings.Contains(home, "{")
+	return home != "" && !strings.Contains(util.EnvRef.ReplaceAllString(home, ""), "{")
 }
 
 // Withhold are the caller's own key and token when there is a ChatGPT account
 // that has to pay: Codex would take them before it. Who names no account and
-// had none saved when the attempt began goes on with the key.
+// had none saved when the attempt began (an API key is none) goes on with the key.
 func (a *CodexChatGPT) Withhold(sp, cell, state M) []string {
-	if copied, known := state["sign_in_copied"].(bool); !a.named(sp) && !copied && (known || !a.signedIn()) {
+	key, _ := savedKey(filepath.Dir(a.SignInSource()))
+	if copied, known := state["sign_in_copied"].(bool); !a.named(sp) && (key != "" || !copied && (known || !a.signedIn())) {
 		return nil
 	}
 	if a.elsewhere(cell) {
-		if key, _ := savedKey(filepath.Dir(a.SignInSource())); key != "" { // a ChatGPT token is not for that address, a saved key can be
+		if key != "" { // a ChatGPT token is not for that address, a saved key can be
 			return []string{codexToken}
 		}
 		return nil
@@ -393,37 +396,37 @@ func (a *CodexChatGPT) noAccount(c Call) string {
 // PayerChanges begins what payerChanges says.
 const PayerChanges = "from here on the ChatGPT account in "
 
-// payerChanges: a key of the caller's, which this call does not get, paid for
-// calls like it in the trial's output folder: an older ajx handed it over, or
-// nobody was signed in then.
+// payerChanges: an older ajx handed a key of the caller's, which this call does
+// not get, to calls like it in the trial's output folder. What this ajx made
+// says kept_from_agent.
 func (a *CodexChatGPT) payerChanges(c Call) string {
 	name := withheldKey(c.Env, a.Unset())
 	if name == "" || c.Boxed || !util.Contains(c.withheld, name) {
 		return ""
 	}
-	pattern := util.Str(c.Cell["id"]) + "-r*"
-	if isReporter(c.Cell) {
-		pattern = "*"
-	}
-	files, _ := filepath.Glob(filepath.Join(globQuoted.Replace(c.output), "runs", pattern, "state.json"))
-	for _, file := range files {
-		run := filepath.Dir(file)
-		had := util.Strings(util.ReadMap(filepath.Join(run, "environment.json"))["caller_env_names"])
-		state := util.ReadMap(file)
-		record, paid := state, util.Contains([]string{"done", "error", "interrupted", "running"}, util.S(util.Get(state, "stages", "execute", "status")))
-		if isReporter(c.Cell) {
-			record = util.MapOr(state["extract"])
-			paid = record["harness"] == "codex"
+	runs, _ := os.ReadDir(filepath.Join(c.output, "runs"))
+	for _, run := range runs {
+		number, mine := strings.CutPrefix(run.Name(), util.Str(c.Cell["id"])+"-r")
+		if _, err := strconv.Atoi(number); !isReporter(c.Cell) && (!mine || err != nil) {
+			continue
 		}
-		if paid && util.Contains(had, name) && !util.Contains(util.Strings(record["kept_from_agent"]), name) {
-			return PayerChanges + filepath.Dir(a.SignInSource()) + " pays. Earlier calls of this trial (" + filepath.Base(run) + ") got " + name +
+		folder := filepath.Join(c.output, "runs", run.Name())
+		text, _ := ownSettings(filepath.Join(folder, "state.json"))
+		if text == "" || strings.Contains(text, `"kept_from_agent"`) {
+			continue
+		}
+		v, _ := newScope().decode([]byte(text))
+		paid := util.Contains([]string{"done", "error", "interrupted", "running"}, util.S(util.Get(util.MapOr(v), "stages", "execute", "status")))
+		if isReporter(c.Cell) {
+			paid = util.Get(util.MapOr(v), "extract", "harness") == "codex"
+		}
+		if paid && util.Contains(util.Strings(util.ReadMap(filepath.Join(folder, "environment.json"))["caller_env_names"]), name) {
+			return PayerChanges + filepath.Dir(a.SignInSource()) + " pays. Earlier calls of this trial (" + run.Name() + ") got " + name +
 				" from your shell. To go on with the key, start a new output folder and " + payWith(name)
 		}
 	}
 	return ""
 }
-
-var globQuoted = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
 // loginAt is the command that signs in to the account in this folder.
 func loginAt(home string) string {
