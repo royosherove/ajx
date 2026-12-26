@@ -16,8 +16,9 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// Both CLIs hide the same in random texts that hold made-up values in base64
-// and hex: one or two layers, with line breaks, columns and prefixes, cut or not.
+// Both CLIs hide the same in random texts that hold made-up values in quotes, in
+// codes, and in base64 and hex: one or two layers, with line breaks, columns and
+// prefixes, cut or not.
 func TestParityCodedSecrets(t *testing.T) {
 	r := rand.New(rand.NewSource(20))
 	word := func(n int) string {
@@ -39,6 +40,30 @@ func TestParityCodedSecrets(t *testing.T) {
 		func(s string) string {
 			return regexp.MustCompile(`.{4}`).ReplaceAllString(wrap(hex.EncodeToString([]byte(s)), 32), "$0 ")
 		},
+	}
+	each := func(pattern, with string) func(string) string {
+		return func(s string) string { return regexp.MustCompile(pattern).ReplaceAllString(s, with) }
+	}
+	bytesAs := func(format string) func(string) string { // those of a letter that is not ASCII, or each
+		return func(s string) string {
+			var out strings.Builder
+			for _, c := range []byte(s) {
+				if c < 0x80 && c != '/' && c != '$' {
+					out.WriteByte(c)
+				} else {
+					fmt.Fprintf(&out, format, c)
+				}
+			}
+			return out.String()
+		}
+	}
+	twice := func(s string) string {
+		data, _ := json.Marshal(s)
+		data, _ = json.Marshal(string(data))
+		return string(data)
+	}
+	for range 2 { // as often as the others
+		codes = append(codes, each(`.`, `\$0`), each(`[$]`, `$$$$`), bytesAs(`\%03o`), bytesAs(`\x%02x`), bytesAs(`%%%02X`), each(`/`, `&#x2F;`), twice)
 	}
 	around := []func(string) string{
 		func(s string) string { return s },

@@ -1,11 +1,13 @@
 package util
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"iter"
 	"maps"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -48,16 +50,22 @@ const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@#?", "\x00 \t\r\n\"'`,;
 
 var known struct {
 	sync.Mutex
-	values  map[string]bool
-	sure    map[string]int // those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
-	ready   bool           // the lists below are made when first needed
-	forms   []string
-	uncoded []string // those that are no base64 or hex
-	short   []string
-	short4  []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
-	lines   []string           // of the values that have more than one
-	plain   map[string][]probe // of the forms of the long values that are no base64 or hex
-	keys    map[string][]probe // of private keys, whose lines can be broken anew
+	values map[string]bool
+	sure   map[string]int // those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
+	ready  bool           // what secretLists holds is made when first needed
+	lists  secretLists
+}
+
+type secretLists struct {
+	long        []needle // the long values, with their base64 and hex
+	plain       []needle // without these
+	short       []string
+	shortQuoted []needle
+	short4      []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
+	lines       []needle           // of the values that have more than one
+	quoted      []needle           // what a decoded text can hold in quotes
+	probes      map[string][]probe // of the long values, for decoded bytes
+	keys        map[string][]probe // of private keys, whose lines can be broken anew
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -90,7 +98,7 @@ var (
 	noSignIn    = regexp.MustCompile(`^([0-9]{1,5}[/?#,\s\v]|[\s\v])`)                                  // a port
 	userFirst   = regexp.MustCompile(`^([^:/@\s\v"'{]{1,64}):([^\s\v]+)@[A-Za-z0-9.-]*(\(|:[0-9]|/|$)`) // app:x@tcp(db:3306)/shop
 	offsetFirst = regexp.MustCompile(`(?m)^([0-9a-f]{4,8}): `)
-	sourceLine  = regexp.MustCompile(`[ \t][^\s\v:]{1,100}:[0-9]{1,6}$`)
+	sourceLine  = regexp.MustCompile(`([^\s\v\x{2502}|])[ \t]+[^\s\v:@]{1,100}:[0-9]{1,6}$`) // behind a text: alone in its line, or behind an "@", it is the end of an address
 )
 
 // TypedSecret is stricter than NamesASecret, for a value typed into the trial
@@ -200,26 +208,438 @@ func NoteSecret(name, value string, least int) {
 }
 
 var (
-	percentPair  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
-	structured   = regexp.MustCompile(`[\n"]|://`) // a file or an address
-	percentCode  = regexp.MustCompile(`%..`)
-	shellDoubled = regexp.MustCompile("[$\"`\\\\]")
-	shellEscaped = regexp.MustCompile(`[^A-Za-z0-9_@%+=:,./-]`)
-	bashEscaped  = regexp.MustCompile("[\\s!\"$&'()*,;<>?\\[\\\\\\]^`{|}]")
+	percentPair = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	eachByte    = regexp.MustCompile(`[^\x00-\x7f]`)
+	noSignsIn   = regexp.MustCompile(`^[\w.-]*$`)
 )
 
-// percent is Python's urllib.parse.quote(value, safe=safe).
-func percent(value, safe string) string {
-	var b strings.Builder
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("_.-~"+safe, c) >= 0 {
-			b.WriteByte(c)
-		} else {
-			b.WriteString("%" + strings.ToUpper(hex.EncodeToString([]byte{c})))
+// codedForms are value in base64 and hex: how programs print it so. In all other
+// forms spelled finds it.
+func codedForms(value string) []string {
+	out := []string{hex.EncodeToString([]byte(value)), strings.ToUpper(hex.EncodeToString([]byte(value)))}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+		for _, whole := range []string{enc.EncodeToString([]byte(value)), enc.EncodeToString([]byte(value + "\n"))} {
+			out = append(out, whole, strings.TrimRight(whole, "="))
+			for _, width := range []int{64, 76} { // openssl and base64 break the line
+				for i := 0; len(whole) > width && len(whole)-i >= 16; i += width {
+					out = append(out, whole[i:min(i+width, len(whole))])
+				}
+			}
+		}
+		for before := range 3 { // inside a longer text, as in "user:password": the characters that are value alone
+			text := enc.EncodeToString([]byte(strings.Repeat("\x00", before) + value))
+			out = append(out, text[(before*8+5)/6:(before+len(value))*8/6])
 		}
 	}
-	return b.String()
+	return slices.DeleteFunc(out, func(f string) bool { return len(f) < LongSecret })
+}
+
+// A program that prints a value puts signs of quoting into it (\, ', ", `, and $
+// and % twice) or writes a character as a code: \n, \303, \xc3, \u00fc of a
+// shell, C, Python and JSON, %C3 of an address, &quot; of a page, and each of them
+// once more for a text inside a text. So a value and a text are compared without
+// those signs, once as they stand (bash's `\n` for a quoted n) and once with the
+// codes read.
+const quoteSigns = "\\'\"$`%"
+
+func isSign(c byte) bool { return strings.IndexByte(quoteSigns, c) >= 0 }
+
+var (
+	namedCodes = map[string]string{"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "amp": "&", "lt": "<", "gt": ">", "quot": `"`, "apos": "'"}
+	// What is left of a code that was cut: at the end of a text, and at the start.
+	codeBegun = regexp.MustCompile(`\\+(?:[uUx]\{?[0-9a-fA-F]{0,7}|[0-7]{0,2})\z|%(?:25)*[0-9a-fA-F]?\z|&(?:amp;)*#?[a-z0-9]{0,6}\z`)
+	codeEnded = regexp.MustCompile(`^(?:[uUx]?\{?[0-9a-fA-F]{1,8}\}?(?:\x{FFFD})?|[nrtv]|(?:#?[a-z0-9]{0,5};){1,3})$`)
+)
+
+// readCode is a code: from where to where it stands in the text that was read,
+// and in the one that holds it.
+type readCode struct{ begin, end, from, to int }
+
+// hexAt is the number that the hex digits at the start of text say, least to most
+// of them, and where it ends; 0 when there are too few.
+func hexAt(text string, least, most int) (number, end int) {
+	for end < most && end < len(text) {
+		digit := strings.IndexByte("0123456789abcdef", text[end]|0x20)
+		if digit < 0 || text[end] < '0' {
+			break
+		}
+		number, end = number<<4+digit, end+1
+	}
+	if end < least {
+		return 0, 0
+	}
+	return number, end
+}
+
+func letter(number int) string { return string(rune(min(number, utf8.MaxRune+1))) }
+
+// codeAt is what the code at the start of text says, and where it ends; 0 when
+// there is none. What it takes is _CODE in known_values.py.
+func codeAt(text string) (string, int) {
+	switch at := 1; text[0] {
+	case '%':
+		for n := 0; n < 8 && strings.HasPrefix(text[at:], "25"); n++ {
+			at += 2
+		}
+		number, end := hexAt(text[at:], 2, 2)
+		if end == 0 && at > 1 {
+			return "%", at
+		}
+		if end > 0 {
+			return string([]byte{byte(number)}), at + end
+		}
+	case '&':
+		for n := 0; n < 4 && strings.HasPrefix(text[at:], "amp;"); n++ {
+			at += 4
+		}
+		rest := text[at:]
+		for _, name := range []string{"amp", "lt", "gt", "quot", "apos"} {
+			if strings.HasPrefix(rest, name) && strings.HasPrefix(rest[len(name):], ";") {
+				return namedCodes[name], at + len(name) + 1
+			}
+		}
+		if number, end := 0, 1; strings.HasPrefix(rest, "#") {
+			if len(rest) > 1 && rest[1]|0x20 == 'x' {
+				number, end = hexAt(rest[2:], 1, 6)
+				end += 2
+			} else {
+				for end < len(rest) && end < 8 && '0' <= rest[end] && rest[end] <= '9' {
+					number, end = number*10+int(rest[end]-'0'), end+1
+				}
+			}
+			if end > 1 && rest[end-1] != '#' && rest[end-1]|0x20 != 'x' && strings.HasPrefix(rest[end:], ";") {
+				return letter(number), at + end + 1
+			}
+		}
+		if at > 1 {
+			return "&", at
+		}
+	case '\\':
+		for at < len(text) && text[at] == '\\' {
+			at++
+		}
+		before, rest := text[:at/2], text[at:]
+		if rest == "" {
+			return "", 0
+		}
+		if char := namedCodes[rest[:1]]; char != "" {
+			return before + char, at + 1
+		}
+		number, end := 0, 0
+		for end < 3 && end < len(rest) && '0' <= rest[end] && rest[end] <= '7' {
+			number, end = number<<3+int(rest[end]-'0'), end+1
+		}
+		if end > 0 && (end == 3 || end < len(rest)) { // at the end of the text it can go on
+			return before + string([]byte{byte(number)}), at + end
+		}
+		inner := rest[1:]
+		if (rest[0] == 'u' || rest[0] == 'x') && strings.HasPrefix(inner, "{") {
+			if number, end = hexAt(inner[1:], 1, 6); end > 0 && strings.HasPrefix(inner[1+end:], "}") {
+				return before + letter(number), at + end + 3
+			}
+		}
+		switch rest[0] {
+		case 'x':
+			if number, end = hexAt(inner, 1, 2); end == 2 || end == 1 && len(inner) > 1 {
+				return before + string([]byte{byte(number)}), at + 1 + end
+			}
+		case 'U':
+			if number, end = hexAt(inner, 8, 8); end > 0 {
+				return before + letter(number), at + 9
+			}
+		case 'u':
+			if number, end = hexAt(inner, 4, 4); end == 0 {
+				break
+			}
+			next := inner[4:]
+			signs := len(next) - len(strings.TrimLeft(next, `\`))
+			if number>>10 == 0xd800>>10 && signs > 0 && signs <= 16 && strings.HasPrefix(next[signs:], "u") { // the two halves of UTF-16
+				if low, end := hexAt(next[signs+1:], 4, 4); end > 0 && low>>10 == 0xdc00>>10 {
+					return before + letter(0x10000+(number-0xd800)<<10+low-0xdc00), at + 5 + signs + 5
+				}
+			}
+			return before + letter(number), at + 5
+		}
+	}
+	return "", 0
+}
+
+// readCodes is text with its codes read, each behind the backslashes that are
+// none of its own. kept: those that begin so stay.
+func readCodes(text, kept string) (string, []readCode) {
+	if !strings.ContainsAny(text, `\%&`) {
+		return text, nil
+	}
+	var out strings.Builder
+	var codes []readCode
+	end := 0
+	for i := 0; i < len(text); {
+		if c := text[i]; c != '\\' && c != '%' && c != '&' || strings.IndexByte(kept, c) >= 0 {
+			i++
+			continue
+		}
+		char, size := codeAt(text[i:])
+		if size == 0 {
+			for i++; text[i-1] == '\\' && i < len(text) && text[i] == '\\'; i++ {
+			}
+			continue
+		}
+		out.WriteString(text[end:i])
+		codes = append(codes, readCode{out.Len(), out.Len() + len(char), i, i + size})
+		out.WriteString(char)
+		i += size
+		end = i
+	}
+	return out.String() + text[end:], codes
+}
+
+// unsigned is text without the signs of quoting; a form writes a space as "+".
+func unsigned(text string) string {
+	if !strings.ContainsAny(text, quoteSigns+"+") {
+		return text
+	}
+	out := make([]byte, 0, len(text))
+	for i := range len(text) {
+		if c := text[i]; c == '+' {
+			out = append(out, ' ')
+		} else if !isSign(c) {
+			out = append(out, c)
+		}
+	}
+	return string(out)
+}
+
+// needle is what spelled looks for: a value without the signs, the value, those
+// before it, those behind it, and how long it has to stand there. One of nothing
+// but signs is looked for as it is: its bare is "".
+type needle struct {
+	bare, value, before, behind string
+	bareBack, valueBack         string // read backwards
+	least                       int
+	eaten                       string // what stands before it: the rest is looked for
+}
+
+func needles(values map[string]bool, least int) (out []needle) {
+	add := func(text string, long int, eaten string) {
+		bare, enough := unsigned(text), 4
+		if least == LongSecret {
+			enough = 1
+		}
+		if len(bare) >= enough {
+			before := text[:len(text)-len(strings.TrimLeft(text, quoteSigns))]
+			one := needle{bare: bare, value: text, before: before, behind: text[len(strings.TrimRight(text, quoteSigns)):], least: long, eaten: eaten}
+			if eaten == "" {
+				one.bareBack, one.valueBack = reversed(bare), reversed(text)
+			}
+			out = append(out, one)
+		}
+	}
+	for _, value := range SortedKeys(values) {
+		if least == LongSecret && RuneLen(value) >= least && strings.Trim(value, quoteSigns) == "" {
+			out = append(out, needle{value: value})
+		}
+		texts := []string{value}
+		// Which of a value's own signs look like codes to a program? One can read them all, or some.
+		for _, kept := range []string{"", `\`, "%", "&", `\%`, `\&`, "%&"} {
+			meant, _ := readCodes(value+" ", kept)
+			texts = append(texts, meant[:len(meant)-1])
+		}
+		texts = append(texts, eachByte.ReplaceAllStringFunc(value, func(r string) string { return strings.Repeat("\ufffd", len(r)) })) // bash with LC_ALL=C
+		texts = append(texts, cmp.Or(latin1(value), value))                                                                            // JavaScript's \xfc
+		for i, text := range texts {
+			if slices.Index(texts, text) != i {
+				continue
+			}
+			long := 0
+			if RuneLen(text) < least { // "%20%20ab" is no "  ab"
+				long = len(value)
+			}
+			add(text, long, "")
+			if noSignsIn.MatchString(value) {
+				continue
+			}
+			for _, sign := range []string{"%", `\`} { // one before it takes its first letters for a code: '%fa...%'
+				if _, end := codeAt(sign + text); end > 0 && !strings.ContainsAny(text[:end-1], quoteSigns) {
+					add(text[end-1:], 0, text[:end-1])
+				}
+			}
+		}
+	}
+	return out
+}
+
+// latin1 is text in that encoding, or "".
+func latin1(text string) string {
+	var out []byte
+	for _, r := range text {
+		if r > 0xff {
+			return ""
+		}
+		out = append(out, byte(r))
+	}
+	return string(out)
+}
+
+// hasSigns: has told all the signs that value has? "a-b" is no `"a"-"b"`.
+func hasSigns(told, value string) bool {
+	for _, sign := range strings.Split(quoteSigns, "") {
+		if n := strings.Count(value, sign); n > 0 && strings.Count(told, sign) < n {
+			return false
+		}
+	}
+	return true
+}
+
+// found is a value that spelled found; of a cut one value is nil, or has only
+// what stands before it.
+type foundValue struct {
+	a, b  int
+	value *needle
+}
+
+// spelled tells where text holds one of values, in any way of quoting. start,
+// end: it can begin, or end, inside one; that many bytes of it are enough.
+func spelled(text string, values []needle, start, end int) (spans []span) {
+	for _, value := range values {
+		if value.bare == "" {
+			for at := range places(text, value.value) {
+				spans = append(spans, span{at, at + len(value.value)})
+			}
+		}
+	}
+	for _, f := range spelledIn(text, values, start, end, 3) {
+		if f.value != nil {
+			if !strings.HasSuffix(text[:f.a], f.value.eaten) {
+				continue
+			}
+			if f.a -= len(f.value.eaten); f.b-f.a < f.value.least {
+				continue
+			}
+		}
+		spans = append(spans, span{f.a, f.b})
+	}
+	return spans
+}
+
+// spelledIn: depth is how often codes are read, one text inside another.
+func spelledIn(text string, values []needle, start, end, depth int) (out []foundValue) {
+	bare := unsigned(text)
+	var hits []foundValue
+	for i, value := range values {
+		if value.bare == "" {
+			continue
+		}
+		for at := range places(bare, value.bare) {
+			hits = append(hits, foundValue{at, at + len(value.bare), &values[i]})
+		}
+	}
+	if start > 0 {
+		if last := cutStart(text, values, start); last > 0 {
+			hits = append(hits, foundValue{0, last, nil})
+		}
+	}
+	if end > 0 {
+		if first := cutEnd(text, values, end, -1, len(bare)); first >= 0 {
+			hits = append(hits, foundValue{first, len(bare), nil})
+		}
+		for i, value := range values {
+			if value.eaten != "" {
+				if first := cutEnd(text, values, max(end-len(value.eaten), 1), i, len(bare)); first >= 0 {
+					hits = append(hits, foundValue{first, len(bare), &needle{before: value.before, eaten: value.eaten}})
+				}
+			}
+		}
+	}
+	var gone []int // how many bytes of bare stand before each sign
+	for i := 0; len(hits) > 0 && i < len(text); i++ {
+		if isSign(text[i]) {
+			gone = append(gone, i-len(gone))
+		}
+	}
+	for _, h := range hits {
+		a, b := h.a+sort.SearchInts(gone, h.a+1), h.b+sort.SearchInts(gone, h.b)
+		if h.value == nil { // a cut one
+			if h.a == 0 {
+				a = 0
+			}
+			if h.b == len(bare) {
+				b = len(text)
+			}
+			out = append(out, foundValue{a, b, nil})
+			continue
+		}
+		for i := len(h.value.before) - 1; i >= 0; i-- { // the value's own signs before it and behind it
+			for a > 0 && text[a-1] != h.value.before[i] && isSign(text[a-1]) {
+				a--
+			}
+			if a <= 0 || text[a-1] != h.value.before[i] {
+				a = -1
+				break
+			}
+			a--
+		}
+		if a < 0 {
+			continue
+		}
+		if h.value.value == "" { // a cut one, with a sign before it
+			out = append(out, foundValue{a, len(text), h.value})
+			continue
+		}
+		for i := 0; i < len(h.value.behind) && b <= len(text); i++ {
+			for b < len(text) && text[b] != h.value.behind[i] && isSign(text[b]) {
+				b++
+			}
+			if b == len(text) || text[b] != h.value.behind[i] {
+				b = len(text)
+			}
+			b++
+		}
+		if b > len(text) || !hasSigns(text[a:b], h.value.value) {
+			continue
+		}
+		for a > 0 && text[a-1] == '\\' && !isAlnum(text[a]) { // the backslash of its first sign
+			a--
+		}
+		out = append(out, foundValue{a, b, h.value})
+	}
+	if depth == 0 {
+		return out
+	}
+	told, codes := readCodes(text, "")
+	if len(codes) == 0 {
+		return out
+	}
+	place := func(at int) (int, int) { // from where to where in text the byte at of told was written
+		i := sort.Search(len(codes), func(i int) bool { return codes[i].begin > at }) - 1
+		if i < 0 {
+			return at, at + 1
+		}
+		if at < codes[i].end {
+			return codes[i].from, codes[i].to
+		}
+		at += codes[i].to - codes[i].end
+		return at, at + 1
+	}
+	for _, f := range spelledIn(told, values, start, end, depth-1) {
+		a, b := 0, len(text)
+		if f.a > 0 {
+			a, _ = place(f.a)
+		}
+		if f.b < len(told) {
+			_, b = place(f.b - 1)
+		}
+		out = append(out, foundValue{a, b, f.value})
+	}
+	return out
+}
+
+func isAlnum(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
+// percent is Python's urllib.parse.quote(value, safe="").
+func percent(value string) string {
+	return strings.NewReplacer("+", "%20", "%7E", "~").Replace(url.QueryEscape(value))
 }
 
 // asciiOnly writes what is beyond ASCII as \uXXXX.
@@ -235,62 +655,6 @@ func asciiOnly(text string) string {
 		}
 	}
 	return b.String()
-}
-
-// secretForms are the ways in which programs commonly print value, itself
-// included; without coded those that can stand in base64 or hex: of a file or an
-// address only itself and as JSON.
-func secretForms(value string, coded bool) []string {
-	out := []string{value}
-	text := PyQuote(value)
-	text = text[1 : len(text)-1]
-	for _, t := range []string{text, asciiOnly(text)} {
-		out = append(out, t, strings.ReplaceAll(t, "/", `\/`), strings.NewReplacer("&", `\u0026`, "<", `\u003c`, ">", `\u003e`).Replace(t))
-	}
-	for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\n' || r == '\r' }) { // a key file, line by line
-		if line = strings.TrimSpace(line); RuneLen(line) >= 16 {
-			out = append(out, line)
-		}
-	}
-	if !coded && structured.MatchString(value) {
-		return slices.DeleteFunc(out, func(f string) bool { return RuneLen(f) < LongSecret })
-	}
-	quoted := percent(value, "")
-	out = append(out, quoted, percentCode.ReplaceAllStringFunc(quoted, strings.ToLower), strings.ReplaceAll(quoted, "%20", "+"))
-	for _, safe := range []string{"/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"} { // Python, JavaScript, Go, JavaScript for a whole url
-		out = append(out, percent(value, safe))
-	}
-	for _, q := range [][2]string{{"&quot;", "&#x27;"}, {"&#34;", "&#39;"}, {`"`, "'"}} {
-		out = append(out, strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, q[0], "'", q[1]).Replace(value))
-	}
-	repr := strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(value)
-	if strings.Contains(value, "'") && strings.Contains(value, `"`) {
-		repr = strings.ReplaceAll(repr, "'", `\'`)
-	}
-	out = append(out, strings.ReplaceAll(value, "'", `'\''`), strings.NewReplacer("'", `'\''`, "!", `'\!'`).Replace(value), strings.ReplaceAll(value, "'", `'"'"'`),
-		shellDoubled.ReplaceAllString(value, `\$0`), shellEscaped.ReplaceAllString(value, `\$0`),
-		bashEscaped.ReplaceAllString(value, `\$0`), repr)
-	encodings := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding}
-	if coded {
-		out = append(out, hex.EncodeToString([]byte(value)), strings.ToUpper(hex.EncodeToString([]byte(value))))
-	} else {
-		encodings = nil
-	}
-	for _, enc := range encodings {
-		for _, whole := range []string{enc.EncodeToString([]byte(value)), enc.EncodeToString([]byte(value + "\n"))} {
-			out = append(out, whole, strings.TrimRight(whole, "="))
-			for _, width := range []int{64, 76} { // openssl and base64 break the line
-				for i := 0; len(whole) > width && len(whole)-i >= 16; i += width {
-					out = append(out, whole[i:min(i+width, len(whole))])
-				}
-			}
-		}
-		for before := range 3 { // inside a longer text, as in "user:password": the characters that are value alone
-			text := enc.EncodeToString([]byte(strings.Repeat("\x00", before) + value))
-			out = append(out, text[(before*8+5)/6:(before+len(value))*8/6])
-		}
-	}
-	return slices.DeleteFunc(out, func(f string) bool { return RuneLen(f) < LongSecret })
 }
 
 // everydayWords can stand in a variable: hiding them blanks ordinary output and
@@ -639,65 +1003,81 @@ func splitAny(text, signs string) (out []string) {
 	return append(out, text)
 }
 
-// knownSecrets are the forms of the long values, the short values, and the places
-// to look for in decoded bytes.
-func knownSecrets() (forms, short []string, plain map[string][]probe) {
+// knownSecrets is what hide looks for.
+func knownSecrets() secretLists {
 	known.Lock()
 	defer known.Unlock()
-	if !known.ready {
-		known.short4 = nil
-		long, uncoded, short, plain, lines, whole := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-		for v := range known.values {
-			whole[v] = true
-			if RuneLen(v) < LongSecret {
-				short[v] = true
-				if RuneLen(v) >= 4 {
-					known.short4 = append(known.short4, v)
-				}
-				continue
-			}
-			mark(long, secretForms(v, true)...)
-			mark(uncoded, secretForms(v, false)...)
-			parts, words := secretsIn(v, known.sure[v], 2, looksRandom)
-			for part := range parts {
-				whole[part] = true
-				mark(uncoded, secretForms(part, false)...)
-				mark(long, secretForms(part, strings.Contains(part, `"`) && !strings.Contains(part, "\n") && RuneLen(part) < 200)...)
-			}
-			maps.Copy(short, words)
-		}
-		keys := map[string]bool{}
-		for v := range whole {
-			for _, m := range keyBlock.FindAllStringSubmatch(v, -1) {
-				keys[keyBreak.ReplaceAllString(strings.NewReplacer(`\n`, "\n", `\r`, "\n").Replace(m[1]), "")] = true
-			}
-			if parts := SplitLines(v); len(parts) > 1 {
-				for _, part := range parts {
-					if part = strings.TrimSpace(part); RuneLen(part) >= 4 {
-						lines[part] = true
-					}
-				}
-			}
-		}
-		for _, v := range append(SortedKeys(whole), SortedKeys(short)...) {
-			if RuneLen(v) < LongSecret {
-				continue
-			}
-			parts := []string{v}
-			for _, pattern := range signIn {
-				for _, m := range pattern.FindAllStringSubmatch(v, -1) {
-					parts = append(parts, m[1])
-				}
-			}
-			for _, part := range parts {
-				mark(plain, secretForms(part, false)...)
-			}
-		}
-		known.lines, known.uncoded = longestFirst(lines), longestFirst(uncoded)
-		known.forms, known.plain, known.keys = longestFirst(long), probesOf(plain), probesOf(keys)
-		known.short, known.ready = longestFirst(short), true
+	if known.ready {
+		return known.lists
 	}
-	return known.forms, known.short, known.plain
+	coded, plain, short, inner, whole, keys, lines, quoted := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	out := secretLists{}
+	for v := range known.values {
+		whole[v] = true
+		if RuneLen(v) < LongSecret {
+			short[v] = true
+			if RuneLen(v) >= 4 {
+				out.short4 = append(out.short4, v)
+			}
+			continue
+		}
+		mark(plain, v)
+		mark(coded, codedForms(v)...)
+		parts, words := secretsIn(v, known.sure[v], 2, looksRandom)
+		for part := range parts {
+			whole[part] = true
+			mark(plain, part)
+			if strings.Contains(part, `"`) && !strings.Contains(part, "\n") && RuneLen(part) < 200 {
+				mark(coded, codedForms(part)...)
+			}
+		}
+		maps.Copy(short, words)
+	}
+	for v := range whole {
+		for _, m := range keyBlock.FindAllStringSubmatch(v, -1) {
+			keys[keyBreak.ReplaceAllString(strings.NewReplacer(`\n`, "\n", `\r`, "\n").Replace(m[1]), "")] = true
+		}
+		if parts := SplitLines(v); len(parts) > 1 {
+			for _, part := range parts {
+				lines[strings.TrimSpace(part)] = true
+			}
+		}
+	}
+	for _, v := range SortedKeys(plain) { // a key file, line by line
+		for _, line := range SplitLines(v) {
+			if line = strings.TrimSpace(line); RuneLen(line) >= 16 {
+				plain[line] = true
+			}
+		}
+	}
+	for _, v := range append(SortedKeys(whole), SortedKeys(short)...) {
+		if RuneLen(v) < LongSecret {
+			continue
+		}
+		inner[v] = true
+		for _, pattern := range signIn {
+			for _, m := range pattern.FindAllStringSubmatch(v, -1) {
+				inner[m[1]] = true
+			}
+		}
+	}
+	for _, v := range append(SortedKeys(inner), SortedKeys(plain)...) {
+		if !noSignsIn.MatchString(v) {
+			quoted[v] = true
+		}
+	}
+	out.plain, out.lines, out.quoted = needles(plain, LongSecret), needles(lines, LongSecret), needles(quoted, LongSecret)
+	maps.Copy(coded, plain)
+	out.long, out.short, out.shortQuoted = needles(coded, LongSecret), longestFirst(short), needles(short, 4)
+	for v := range quoted { // a piece of 12 characters is hidden too, where base64 or hex breaks off: also of these forms
+		if inner[v] {
+			text := PyQuote(v)
+			mark(inner, text[1:len(text)-1], asciiOnly(text[1:len(text)-1]), percent(v), percentPair.ReplaceAllStringFunc(percent(v), strings.ToLower))
+		}
+	}
+	out.probes, out.keys = probesOf(inner), probesOf(keys)
+	known.lists, known.ready = out, true
+	return out
 }
 
 // span is a part of a text: from, to.
@@ -721,7 +1101,12 @@ func places(text, part string) iter.Seq[int] {
 // and one under 4 only after "=" and when it is not a number: hiding "1"
 // everywhere would leave nothing to read. Upgrade if short secrets inside longer
 // words matter.
-func words(text string, short []string) (found []span) {
+// quoted: those that spelled looks for.
+func words(text string, short []string, quoted []needle) (found []span) {
+	isWord := func(at, end int, tiny bool, before string) bool {
+		return (at == 0 && !tiny || at > 0 && strings.IndexByte(before, text[at-1]) >= 0 || !tiny && strings.HasSuffix(text[:at], "//")) &&
+			(end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0 || wordEnd.MatchString(text[end:min(len(text), end+2)]))
+	}
 	for _, value := range short {
 		tiny, before := RuneLen(value) < 4, beforeWord
 		if tiny {
@@ -731,11 +1116,20 @@ func words(text string, short []string) (found []span) {
 			continue
 		}
 		for at := range places(text, value) {
-			end := at + len(value)
-			if (at == 0 && !tiny || at > 0 && strings.IndexByte(before, text[at-1]) >= 0 || !tiny && strings.HasSuffix(text[:at], "//")) &&
-				(end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0 || wordEnd.MatchString(text[end:min(len(text), end+2)])) {
+			if end := at + len(value); isWord(at, end, tiny, before) {
 				found = append(found, span{at, end})
 			}
+		}
+	}
+	if len(quoted) == 0 {
+		return found
+	}
+	for _, s := range spelled(text, quoted, 0, 0) {
+		for s[0] > 0 && text[s[0]-1] == '\\' && strings.Contains(text[s[0]:s[1]], `\`) { // bash's \a\b
+			s[0]--
+		}
+		if isWord(s[0], s[1], false, beforeWord) {
+			found = append(found, s)
 		}
 	}
 	return found
@@ -854,6 +1248,7 @@ var (
 )
 
 var (
+	codedSign = regexp.MustCompile(`(?:%(?:25)*|\\u00)(?:2[bBfF]|3[dD])|\\/`) // a "+", "/" or "=" of base64
 	codeNoise = strings.NewReplacer(Redacted, strings.Repeat(" ", len(Redacted)), `\n`, "  ", `\r`, "  ", `\t`, "  ")
 	codeLines = strings.NewReplacer(Redacted, strings.Repeat(" ", len(Redacted)), `\n`, " \n", `\r`, "  ", `\t`, "  ")
 )
@@ -923,9 +1318,16 @@ var codings = []struct {
 // coded tells where text holds a value in base64 or hex, or in that again. All
 // pieces are decoded as one text, from each place where a group can begin, so it
 // does not matter what stands before them and where the lines break.
-func coded(text string, long map[string][]probe, short []string, layers int) (spans []span) {
+func coded(text string, long map[string][]probe, short []string, quoted []needle, start, end, layers int) (spans []span) {
 	blank, inDump := codeLines.Replace(text), false
-	views := map[string]bool{blank: false} // true: a dump
+	signs := blank
+	if slices.ContainsFunc([]string{"%2", "%3", `\/`, `\u00`}, func(begin string) bool { return strings.Contains(blank, begin) }) {
+		signs = codedSign.ReplaceAllStringFunc(blank, func(code string) string { // of base64
+			sign := map[string]string{"2b": "+", "3d": " "}[strings.ToLower(code[len(code)-2:])]
+			return strings.Repeat(" ", len(code)-1) + cmp.Or(sign, "/")
+		})
+	}
+	views := map[string]bool{blank: false, signs: false} // true: a dump
 	if strings.Contains(text, "\n") {
 		views[column(codeNoise.Replace(text))] = false
 	}
@@ -936,6 +1338,9 @@ func coded(text string, long map[string][]probe, short []string, layers int) (sp
 	}
 	for view, dump := range views {
 		for _, kind := range codings {
+			if kind.size == 2 && view == signs && view != blank {
+				continue
+			}
 			var found []span
 			longest, whole := 0, 0
 			for _, m := range kind.pattern.FindAllStringSubmatchIndex(view, -1) {
@@ -973,9 +1378,13 @@ func coded(text string, long map[string][]probe, short []string, layers int) (sp
 					} else {
 						data, _ = hex.DecodeString(part)
 					}
-					inside := append(pieces(string(data), long), words(string(data), short)...)
+					decoded := string(data)
+					inside := append(pieces(decoded, long), words(decoded, short, nil)...)
+					if len(quoted) > 0 {
+						inside = append(inside, spelled(decoded[:max(len(stream)-skip, 0)*kind.count/kind.size], quoted, start, end)...)
+					}
 					if layers > 1 {
-						inside = append(inside, coded(string(data), long, short, layers-1)...)
+						inside = append(inside, coded(decoded, long, short, quoted, start, end, layers-1)...)
 					}
 					place := func(at, end int) int { // end: 0 for the first, 1 for the last character of a value
 						i := sort.SearchInts(starts, at+1) - 1
@@ -1085,8 +1494,8 @@ func lineEnds(text string) (gaps []span) {
 		}
 		at += start
 		line := strings.TrimRight(text[start:at], fill)
-		if m := sourceLine.FindStringIndex(line); m != nil {
-			line = strings.TrimRight(line[:m[0]], fill)
+		if m := sourceLine.FindStringSubmatchIndex(line); m != nil {
+			line = line[:m[3]]
 		}
 		below, _, _ := strings.Cut(text[at+1:], "\n")
 		next := at + 1 + len(below) - len(strings.TrimLeft(below, fill))
@@ -1191,95 +1600,166 @@ func hide(text string, start, end, line bool) string {
 		return text
 	}
 	text = WithoutSaid(text)
-	forms, short, plain := knownSecrets()
-	if len(forms) == 0 && len(short) == 0 {
+	lists := knownSecrets()
+	if len(lists.long) == 0 && len(lists.short) == 0 {
 		return text
 	}
-	known.Lock()
-	lines, keys, coded4, uncoded := known.lines, known.keys, known.short4, known.uncoded
-	known.Unlock()
+	values := lists.long
 	if line {
-		forms = append(slices.Clone(forms), lines...)
+		values = append(slices.Clone(values), lists.lines...)
+	}
+	least, from, to := map[bool]int{true: 4}, 7, 7 // in base64 and hex a value can always be cut
+	if start {
+		from = 4
+	}
+	if end {
+		to = 4
 	}
 	text = hidden(text, func(text string) []span {
-		spans := coded(text, plain, coded4, 2)
-		if len(keys) > 0 {
-			spans = append(spans, pieces(text, keys)...)
+		spans := coded(text, lists.probes, lists.short4, lists.quoted, from, to, 2)
+		if len(lists.keys) > 0 {
+			spans = append(spans, pieces(text, lists.keys)...)
 		}
-		whole := func(forms []string) func(string) []span {
-			return func(text string) []span {
-				spans := formsIn(text, forms)
-				if start {
-					spans = append(spans, cutStart(text, forms)...)
-				}
-				if end {
-					spans = append(spans, cutEnd(text, forms)...)
-				}
-				return spans
-			}
-		}
-		spans = append(spans, whole(forms)(text)...)
-		spans = append(spans, through(text, offsets(text), whole(uncoded))...)
-		return append(spans, through(text, lineEnds(text), whole(uncoded))...)
+		whole := func(text string) []span { return spelled(text, lists.plain, least[start], least[end]) }
+		spans = append(spans, spelled(text, values, least[start], least[end])...)
+		spans = append(spans, through(text, offsets(text), whole)...)
+		return append(spans, through(text, lineEnds(text), whole)...)
 	})
 	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
-		text = without(text, formsIn(text, forms))
+		text = without(text, spelled(text, values, 0, 0))
 	}
 	return hidden(text, func(text string) []span {
-		return append(words(text, short), through(text, offsets(text), func(text string) []span { return words(text, short) })...)
+		return append(words(text, lists.short, lists.shortQuoted), through(text, offsets(text), func(text string) []span { return words(text, lists.short, nil) })...)
 	})
 }
 
-// formsIn tells where one of forms stands in text.
-func formsIn(text string, forms []string) (spans []span) {
-	for _, form := range forms {
-		for at := range places(text, form) {
-			spans = append(spans, span{at, at + len(form)})
+// cut tells how many bytes, the signs not counted, at the end of told are the
+// start of a value; at least so many. code: it goes on with what is written as a
+// code, see anyCode; 0: it need not. only: the one of values to look
+// for, or -1. backwards: told and the values are read so.
+func cut(told string, values []needle, only int, code int, least int, backwards bool) int {
+	bare, back, most := unsigned(told), reversed(told), least-1
+	quote := back != "" && strings.IndexByte("'\"`", back[0]) >= 0 && !(back[0] == '\'' && strings.HasSuffix(bare, "!")) // git writes '\!' for one sign
+	for i, one := range values {
+		value, text := one.bare, one.value
+		if backwards {
+			value, text = one.bareBack, one.valueBack
 		}
-	}
-	return spans
-}
-
-// cutStart is the end of a value at the start of text.
-func cutStart(text string, forms []string) []span {
-	rest := strings.TrimLeft(text, "\ufffd") // a character that was cut
-	most := 0
-	for _, form := range forms {
-		for at := 1; len(rest) >= 4 && at < len(form); at++ {
-			next := strings.Index(form[at:], rest[:4])
-			if next < 0 {
+		if len(value) < 4 || (only < 0) != (one.eaten == "") || only >= 0 && i != only {
+			continue
+		}
+		for at := max(0, len(bare)-len(value)); at < len(bare)-most; at++ {
+			next := strings.Index(bare[at:], value[:min(4, least)])
+			if next < 0 || at+next >= len(bare)-most {
 				break
 			}
-			if at += next; strings.HasPrefix(rest, form[at:]) {
-				most = max(most, len(form)-at)
+			at += next
+			if !strings.HasPrefix(value, bare[at:]) {
+				continue
+			}
+			size := len(bare) - at
+			part := signedPart(text, size)
+			after := text[len(part):]
+			there := back[len(signedPart(back, size)):]
+			there = back[:len(back)-len(strings.TrimLeft(there, quoteSigns))] // with the signs before it
+			// Behind a quote that is not the value's own it was not cut.
+			own := after != "" && (isSign(after[0]) || after[0] == '!' && back[0] == '\'')
+			plain := code != 0 && after != "" && int(after[0])&(code>>8) != code&0xff && (isAlnum(after[0]) || strings.IndexByte("-_.", after[0]) >= 0)
+			if len(part) < len(text) && (!quote || own) && !plain && hasSigns(there, part) {
+				most = size
 			}
 		}
 	}
-	if most == 0 {
-		return nil
+	if most < least {
+		return 0
 	}
-	return []span{{0, len(text) - len(rest) + most}}
+	return most
 }
 
-// cutEnd is the start of a value at the end of text.
-func cutEnd(text string, forms []string) []span {
-	body := strings.TrimRight(text, "\ufffd") // a character that was cut
-	first := len(body)
-	for _, form := range forms {
-		for at := max(0, len(body)-len(form)); at < first; at++ {
-			next := strings.Index(body[at:], form[:4])
-			if next < 0 {
-				break
+// signedPart is the start of text with size bytes that are no signs.
+func signedPart(text string, size int) string {
+	at := 0
+	for ; size > 0; at++ {
+		if !isSign(text[at]) {
+			size--
+		}
+	}
+	return text[:at]
+}
+
+func reversed(text string) string {
+	out := []byte(text)
+	slices.Reverse(out)
+	return string(out)
+}
+
+// longestOf is how many bytes of a text a cut value can take there.
+func longestOf(values []needle) (longest int) {
+	for _, value := range values {
+		longest = max(longest, len(value.value))
+	}
+	return 10 + 7*longest
+}
+
+// anyCode: no sign fits. Else a code is which bits of the sign are known, and behind
+// them how they stand.
+const anyCode = 1
+
+// cutStart tells how much of what spelled reads is the end of a value, perhaps
+// behind the rest of a code.
+func cutStart(told string, values []needle, least int) (last int) {
+	head := told
+	for strings.HasPrefix(head, "\ufffd") { // a character that was cut
+		head = head[3:]
+	}
+	mark := len(told) - len(head)
+	head = head[:min(len(head), longestOf(values))]
+	for skip := 0; skip < 13 && skip <= len(head); skip++ {
+		code := 0
+		if left := head[:skip]; skip > 0 {
+			if !utf8.ValidString(left) || !codeEnded.MatchString(left) {
+				continue
 			}
-			if at += next; strings.HasPrefix(form, body[at:]) {
-				first = min(first, at)
+			code = anyCode
+			if said, end := hexAt(left[max(skip-2, 0):], 2, 2); end > 0 {
+				code = 0xff00 | said
+			} else if said, end := hexAt(left[skip-1:], 1, 1); end > 0 {
+				code = 0x0f00 | said
+			}
+		}
+		if most := cut(reversed(head[skip:]), values, -1, code, least, true); most > 0 {
+			last = max(last, mark+skip+most)
+		}
+	}
+	return last
+}
+
+// cutEnd tells where in what spelled reads a value begins that is cut at the
+// end, perhaps in a code; or -1. only: the one of values to look for, or -1.
+// whole: how long it is.
+func cutEnd(told string, values []needle, least, only, whole int) int {
+	tail, first := told[max(len(told)-longestOf(values), 0):], -1
+	begun, near := 0, tail[max(len(tail)-40, 0):]
+	if m := codeBegun.FindStringIndex(near); m != nil {
+		begun = len(near) - m[0]
+	}
+	last := func(i int) byte { return tail[len(tail)-i] }
+	letter := len(tail) > 2 && last(1) == '\\' && last(3) == '\\' // bash's \a\b\ goes on with a letter
+	for i, text := range []string{tail, tail[:len(tail)-begun]}[:1+min(begun, 1)] {
+		for strings.HasSuffix(text, "\ufffd") {
+			text = text[:len(text)-3]
+		}
+		code := 0
+		if !letter && tail != "" && (i == 0 && (last(1) == '\\' || last(1) == '$') || i == 1 && (last(begun) == '&' || strings.Trim(tail[len(tail)-begun:], `\`) == "")) {
+			code = anyCode
+		}
+		if most := cut(text, values, only, code, least, false); most > 0 {
+			if at := whole - len(unsigned(tail)) + len(unsigned(text)) - most; first < 0 || at < first {
+				first = at
 			}
 		}
 	}
-	if first == len(body) {
-		return nil
-	}
-	return []span{{first, len(text)}}
+	return first
 }
 
 // HideTail is Hide for the last keep characters of an output that is stored

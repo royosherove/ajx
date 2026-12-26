@@ -237,6 +237,14 @@ class _WaysBack:
                         f"starting files: the link {name} leads to {to}, outside your project, and a build is there ({build}): what builds, tests or "
                         "installs through the link can work in that folder, not in a copy")))
 
+    def told_place(self, place, *folders):
+        """The place for a sentence: it ends where a file's name seldom goes on, for a password can stand behind it
+        (/home/me/app/shop.db?key=...). What is there stays whole, and so does the name of the person's own folder."""
+        if os.path.exists(place):
+            return place
+        own = max((folder for folder in (self.fixture, self.typed, *folders) if place.startswith(folder)), key=len, default="")
+        return own + re.match(r"[^\x00-*,:-?\[-^`{-\x7f]*", place[len(own):])[0]
+
     def persons(self, place, made):
         """Whether place is in the person's own folder. made: the folder that the build was in when the tool ran: another
         one when a link leads there, or when it was copied by hand since."""
@@ -267,7 +275,7 @@ class _WaysBack:
                         made = _made_with(place, f"{rel}/{os.path.relpath(file, folder)}", text, set())
                         if self.persons(place, made) and (program or not any(_inside(_real(place), os.path.realpath(f"{root}/{rel}")) for root in (self.fixture, made))):
                             del self.naming[had:]
-                            self.own(rel, rel, place + LEADS, folder)
+                            self.own(rel, rel, self.told_place(place) + LEADS, folder)
                             return True
             return True
         if os.path.isfile(f"{folder}/config.gypi") and not self.copied:
@@ -297,11 +305,11 @@ class _WaysBack:
                 continue
             file = os.path.normpath(f"{rel}/{file}")
             if file.endswith(".ninja_deps"):
-                self.own(file, file, place + LEADS, "")
+                self.own(file, file, self.told_place(place) + LEADS, "")
                 continue
             if file.endswith(("Presets.json", "build.ninja")):
                 self.told += included
-                self.add(file, None, f"{'or a file that it includes ' if file.endswith('.json') else ''}names {place} in full: what is built or installed with it uses your folder",
+                self.add(file, None, f"{'or a file that it includes ' if file.endswith('.json') else ''}names {self.told_place(place)} in full: what is built or installed with it uses your folder",
                          f"Write the path as seen from the project{' (${sourceDir}/...)' if file.endswith('.json') else ', or remove the file first if a tool makes it'}")
                 continue
             source = os.path.normpath(os.path.join(self.fixture, rel, source[0])) if source else ""
@@ -415,10 +423,10 @@ class _WaysBack:
                     continue
                 if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),
-                             f"names {m[2]} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
+                             f"names {self.told_place(m[2], person)} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
                              f"Write the path as seen from {rel}, or change it in the copy with [[setup]]")
                 elif self.texts and not self.tool_made(path, rel, text):
-                    self.naming.append((rel, m[2].replace('"', "")))
+                    self.naming.append((rel, self.told_place(m[2], person).replace('"', "")))
                 return
 
     def runs(self, how, path, rel, pid):
