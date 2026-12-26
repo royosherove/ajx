@@ -1575,7 +1575,7 @@ def cmd_status(args):
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
-                    hand = render.client_cut(st) and not (copied or held or lost or render.teardown_gone(st))
+                    hand = render.client_cut(st) and not (copied or held or lost or render.teardown_gone(st) or util.worker_may_run(st))
                     if hand:
                         line, again = f"{line}. {render.cleanup_way(st, leftover.cleanup_command(st, d.name))}", False
                     cleanup.append(line)

@@ -232,7 +232,7 @@ func LeftCleanup(state M, runDir string) (why, again string) {
 		if way := CleanupAgain(state, runDir); way != "" && !render.TeardownGone(state) {
 			hand := render.ByHand(state)
 			again = "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + hand
-			if render.ClientCut(state) && (hand == "" || len(util.List(util.Get(state, "teardown", "failed"))) > 0) { // more than one step
+			if render.ClientCut(state) && (hand == "" || util.Truthy(util.Get(state, "teardown", "failed")) || util.Truthy(util.Get(state, "teardown", "auth_errors"))) { // more than one step
 				why += ". " + way
 			}
 		}

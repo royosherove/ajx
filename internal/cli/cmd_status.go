@@ -386,7 +386,7 @@ func readRun(d string) (runRow, []string, error) {
 				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
 				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
-				} else if render.ClientCut(row.state) && row.redo {
+				} else if render.ClientCut(row.state) && row.redo && !util.WorkerMayRun(row.state) {
 					line, row.redo, row.first = line+". "+runner.CleanupAgain(row.state, d), false, render.ByHand(row.state) == ""
 				}
 				cleanup = append(cleanup, line)
