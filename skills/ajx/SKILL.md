@@ -121,7 +121,7 @@ When the task calls for fictional input, prepare a small fixture and reference
 it with `task.fixture_dir`; keep the observable expected result in the check.
 What the fixture copy leaves out: AJX copies every file of the fixture into
 each fresh workspace and follows links. It leaves out folders named
-`__pycache__` (Python rebuilds them), and what it writes itself, when that is
+`__pycache__` (Python rebuilds them; the files in them that git tracks are copied), and what it writes itself, when that is
 inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
 named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
@@ -162,7 +162,10 @@ stops before the worker starts. In a workspace that
 has no repository, as when the fixture is one package of a monorepo, git finds none: `test -z "$(git status --porcelain
 tests)"` would pass whatever the worker did. `validate`, `doctor` and `run` warn of a check that asks git what changed
 there, and print a `[[setup]]` that makes a repository. A check that hangs on such an answer reads "could not check",
-and one that passed after a script asked carries a note. `git push` still reaches the remote the repository
+and one that passed after a script asked carries a note. Where git tracks what the copy leaves out or changes (committed
+reports of AJX, a committed `.venv`), git calls it changed from the start: the run says so before the worker, and on each check that asks git.
+AJX makes no copy of a jj or Mercurial repository that lies elsewhere (`jj workspace add`, `jj git init --git-repo`, `hg share`): what
+the worker commits lands in the user's own. `validate`, `doctor` and `run` warn of it, with a way out. `git push` still reaches the remote the repository
 names.
 Keep `trial.workspace_root` outside the user's project, as the default `/tmp` is: a
 tool that looks for its project in the folders above (`docker compose down -v`, `npm

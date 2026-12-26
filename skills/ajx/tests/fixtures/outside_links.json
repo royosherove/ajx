@@ -400,6 +400,106 @@
    "warn": [],
    "note": "",
    "outcome": "succeeded"
+  },
+  {
+   "name": "a second jj workspace",
+   "make": "mkdir -p main/.jj/repo/store/git proj/.jj && printf git > main/.jj/repo/store/git_target && printf %s \"$PWD/main/.jj/repo\" > proj/.jj/repo",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "/main/.jj/repo). What the worker commits with jj lands in it"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a second jj workspace that the setup makes its own",
+   "make": "mkdir -p main/.jj/repo/store/git proj/.jj && printf git > main/.jj/repo/store/git_target && printf %s \"$PWD/main/.jj/repo\" > proj/.jj/repo",
+   "setup": "rm .jj/repo && mkdir .jj/repo",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a second jj workspace by a relative path",
+   "make": "mkdir -p main/.jj/repo/store main/.git proj/a/.jj && printf ../../../.git > main/.jj/repo/store/git_target && printf ../../../main/.jj/repo > proj/a/.jj/repo",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "/main/.git .jj/repo/store/git && printf git > .jj/repo/store/git_target\""
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "jj with its commits in a git repository elsewhere",
+   "make": "mkdir -p g/.git proj/.jj/repo/store && printf %s \"$PWD/g/.git\" > proj/.jj/repo/store/git_target",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "[[setup]] run = \"cp -a /"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "one jj repository with its git repository beside it",
+   "make": "mkdir -p proj/.git proj/.jj/repo/store && printf ../../../.git > proj/.jj/repo/store/git_target",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "two jj workspaces that are both in the project",
+   "make": "mkdir -p proj/main/.jj/repo/store/git proj/two/.jj && printf git > proj/main/.jj/repo/store/git_target && printf ../../main/.jj/repo > proj/two/.jj/repo",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "hg share",
+   "make": "mkdir -p main/.hg proj/.hg && printf \"%s\\n\" \"$PWD/main/.hg\" > proj/.hg/sharedpath",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "/main/.hg). What the worker commits with hg lands in it"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "hg share --relative",
+   "make": "mkdir -p main/.hg proj/.hg && printf ../../main/.hg > proj/.hg/sharedpath",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "In the workspace hg does not find it. Take a clone as the starting files: `hg clone -u . "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "one Mercurial repository",
+   "make": "mkdir -p proj/.hg/store",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
   }
  ]
 }

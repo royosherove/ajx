@@ -24,7 +24,8 @@ import (
 // of a trial that is itself inside the fixture (another trial of the same
 // repo, an earlier `ajx ci --output`), known by its matrix-plan.json. Folders
 // named __pycache__ are left out too: Python rebuilds them, and it writes them
-// beside a trial's plugins and checks while a run is going.
+// beside a trial's plugins and checks while a run is going. Only what git tracks
+// in them is brought afterwards (trackedCaches), and does not count in the plan id.
 //
 // The plan id (console.PlanInfo) covers what is copied, by this same rule.
 
