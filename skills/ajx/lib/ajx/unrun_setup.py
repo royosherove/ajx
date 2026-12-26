@@ -5,57 +5,54 @@ import re
 
 from . import local_things, spec as specmod, waysback
 from .owncopy import servers_in, small_text, working_in
-from .real_things import LIST, _has, _removed, _settled
+from .real_things import _settled
 
-# A command that runs Terraform, or a runner of scripts, whose text is not looked at.
-_TERRAFORM = re.compile(r"terraform|tofu|terragrunt|\b(?:tf|npm|pnpm|yarn|bun|just|task|mise|rake)\b", re.I | re.A)
+_NEW_NAME = re.compile(r"project_id.*?([\w.-]*)\$\{?AJX_RUN_TOKEN\}?([\w.-]*)", re.A)   # what a [[setup]] gives a Supabase stack
 
 
 def before_teardown(spec, workspace, token, done):
-    """Does in the workspace what a [[setup]] of the trial says and has not done yet: it removes the copied note of a server that
-    runs, an MLflow store, a Terraform state, a .env file, and gives a Supabase stack another name. done: the commands of
-    [[setup]] that ended well. Returns what it did, and a function that says why a [[teardown]] command must not run all
-    the same, "" when it may."""
-    fixture, stays, backend, said, took = spec["task"].get("fixture_dir"), [], [], [], []
+    """Does in the workspace what a [[setup]] of the trial says and has not done: it removes the copied note of a server that runs
+    and a store of MLflow, and gives a Supabase stack another name. done: the commands of [[setup]] that ended well. Returns what
+    it did, and why no [[teardown]] command may run, "" when they may."""
+    fixture, stays, said, took, left = spec["task"].get("fixture_dir"), [], [], [], ""
     every = "".join(f"{cmd.get('run') or ''}\n" for cmd in spec["setup"])
-    left = "".join(f"{line}\n" for cmd in spec["setup"] if cmd.get("run") not in done
-                   for line in (cmd.get("run") or "").split("\n") if not _has(r"\b(?:cd|pushd)\b", line))
+    for cmd in spec["setup"]:
+        for line in (cmd.get("run") or "").split("\n") if cmd.get("run") not in done else ():
+            if re.search(r"\b(?:cd|pushd)\b", line, re.A):   # from here on it can work elsewhere
+                break
+            left += f"{line}\n"
+    if not fixture or "project_id" not in every and "rm" not in left:
+        return said, ""
     root = os.path.realpath(workspace)
-
-    def hold(run):
-        why = stays[-1] if stays else ""
-        if not why and backend and _TERRAFORM.search("\n".join([run, *map(small_text, waysback._files_run(root, run))])):
-            why = backend[-1]
-        return why and f"ajx did not run this command: {why}"
-    if not fixture or "project_id" not in every and not _has(r"\brm\b", left) and "backend" not in left:
-        return said, hold
     look = waysback._WaysBack(fixture, root, True, lambda folder, names: (), "")
     its = working_in(root)
     working = {pid: one for pid, one in working_in(look.fixture).items() if pid not in its}
 
     def failed(rel):
-        stays.append(f"{rel} in {root} still leads to your own servers or data. Its [[setup]] had not run, and ajx could not do it. Do that there yourself, then repeat the cleanup")
+        stays.append(f"ajx did not run this command: {rel} in {root} still leads to your own servers or data. Its [[setup]] had not run, and ajx could not do it. Do that there yourself, then repeat the cleanup")
 
     def seen(path, rel):
-        text, yours = small_text(path), small_text(os.path.join(look.fixture, rel))
         if local_things._STACK.search(rel):
+            text = small_text(path)
             own = local_things.supabase_id(text)
-            if own and own == local_things.supabase_id(yours) and not own.startswith("env(") and local_things.settled(every, rel, own):
-                try:
-                    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
-                        handle.write(re.sub(r"""(project_id["']?[ \t]*[=:][ \t]*["']?)""" + re.escape(own) + r"""(?=["'])""", lambda m: f"{m[1]}ajx-{token}", text))
-                    said.append(f"{rel} in the workspace had your own project_id. Before the cleanup ajx wrote ajx-{token} there, so that no command reaches your own stack")
-                except OSError:
-                    failed(rel)
+            if not own or own != local_things.supabase_id(small_text(os.path.join(look.fixture, rel))) or own.startswith("env(") or not local_things.settled(every, rel, own):
+                return
+            m = _NEW_NAME.search(every)
+            name = f"{m[1]}{token}{m[2]}" if m else f"ajx-{token}"
+            text = re.sub(r"""(project_id["']?[ \t]*[=:][ \t]*["'])""" + re.escape(own.strip("'")) + r"""(?=["'])""", lambda m: m[1] + name, text)
+            try:
+                if local_things.supabase_id(text) == own:
+                    return failed(rel)
+                with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+                    handle.write(text)
+            except OSError:
+                return failed(rel)
+            said.append(f"{rel} in the workspace had your own project_id. Before the cleanup ajx wrote {name} there, so that no command takes your own stack from that file")
             return
-        same = text != "" and text == yours
-        real = same and not _has(LIST["skip"], rel) and any(_has(f["name"], rel) and _has(f["holds"], text) for f in LIST["files"])
-        if not _removed(left, rel):
-            if real and _settled(left, rel) and not _has_override(os.path.dirname(path)):
-                backend.append(f"the [[setup]] that writes another backend beside {rel} had not run, so this could work on your real things. Run that [[setup]] command in {root} yourself, then repeat the cleanup")
+        if not _settled(left, rel):
             return
-        leads = real or same and _has(LIST["dotenv"], rel) or servers_in(path, rel, working) > 0
-        if not leads and b"artifact_location" in (store := waysback._database_head(path)):
+        leads = servers_in(path, rel, working) > 0
+        if b"artifact_location" in (store := waysback._database_head(path)):
             place = look.artifacts(store + os.fsencode(small_text(f"{path}-wal")))
             leads = place != "" and not specmod._inside(os.path.realpath(place), root)
         if leads:
@@ -64,13 +61,8 @@ def before_teardown(spec, workspace, token, done):
                 took.append(rel)
             except OSError:
                 failed(rel)
-    look.seen = seen
+    look.seen, look.inner = seen, True
     look.walk()
     if took:
         said.append(f"the [[setup]] that removes {waysback._some_of(took)} had not run. ajx removed that from the workspace before the cleanup, because it leads to your own servers or data")
-    return said, hold
-
-
-def _has_override(folder):
-    """A file in folder gives Terraform another backend."""
-    return any(_has(r"^\w*override\.(?:tf|tofu)\Z", name) and "backend" in small_text(os.path.join(folder, name)) for name in os.listdir(folder))
+    return said, stays[-1] if stays else ""

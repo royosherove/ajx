@@ -19,15 +19,10 @@ def _has(pattern, text):
 
 def _settled(setup, rel):
     """Whether setup removes the file rel or a folder that it is in, or writes a backend's override beside it."""
-    return _removed(setup, rel) or (
+    parts = re.escape(rel).replace("/", "(?:/") + r"\*?" + ")?" * rel.count("/") + "/?"
+    return _has(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + parts + r"[\"']?(?:[\s;&|]|$)", setup) or (
         not rel.endswith(".tfstate") and "backend" in setup
         and _has(r">[ \t]*[\"']?(?:\./)?" + re.escape(rel[:rel.rfind("/") + 1]) + r"\w*override\.(?:tf|tofu)\b", setup))
-
-
-def _removed(setup, rel):
-    """Whether setup removes the file rel or a folder that it is in."""
-    parts = re.escape(rel).replace("/", "(?:/") + r"\*?" + ")?" * rel.count("/") + "/?"
-    return _has(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + parts + r"[\"']?(?:[\s;&|]|$)", setup)
 
 
 def real_things(spec, plan):

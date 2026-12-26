@@ -1,7 +1,6 @@
 package spec
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -16,94 +15,73 @@ import (
 // A [[setup]] can take out of the workspace what leads to the person's own servers or data. An attempt that ended before
 // that setup is cleaned up all the same, and its [[teardown]] would then work on the person's. (Python: unrun_setup.py.)
 
-var (
-	removesFile  = regexp.MustCompile(`\brm\b`)
-	overrideFile = regexp.MustCompile(`^\w*override\.(?:tf|tofu)$`)
-	// saysTerraform: a command that runs it, or a runner of scripts, whose text is not looked at.
-	saysTerraform = regexp.MustCompile(`(?i)terraform|tofu|terragrunt|\b(?:tf|npm|pnpm|yarn|bun|just|task|mise|rake)\b`)
-)
+// newName is the name that a [[setup]] gives a Supabase stack.
+var newName = regexp.MustCompile(`project_id.*?([\w.-]*)\$\{?AJX_RUN_TOKEN\}?([\w.-]*)`)
 
-// BeforeTeardown does in the workspace what a [[setup]] of the trial says and has not done yet: it removes the copied note of a server that
-// runs, an MLflow store, a Terraform state, a .env file, and gives a Supabase stack another name. done: the commands of
-// [[setup]] that ended well. said: what it did. hold: why a [[teardown]] command must not run all the same, "" when it may.
-func BeforeTeardown(sp M, workspace, token string, done []string) (said []string, hold func(run string) string) {
+// BeforeTeardown does in the workspace what a [[setup]] of the trial says and has not done: it removes the copied note of a
+// server that runs and a store of MLflow, and gives a Supabase stack another name. done: the commands of [[setup]] that ended
+// well. said: what it did. stays: why no [[teardown]] command may run, "" when they may.
+func BeforeTeardown(sp M, workspace, token string, done []string) (said []string, stays string) {
 	fixture, all, open := util.S(util.Get(sp, "task", "fixture_dir")), "", ""
 	for _, cmd := range util.Maps(sp["setup"]) {
-		for _, line := range strings.Split(util.S(cmd["run"]), "\n") {
-			if all += line + "\n"; !otherFolder.MatchString(line) && !slices.Contains(done, util.S(cmd["run"])) {
-				open += line + "\n"
+		run := util.S(cmd["run"])
+		all += run + "\n"
+		if slices.Contains(done, run) {
+			continue
+		}
+		for _, line := range strings.Split(run, "\n") {
+			if otherFolder.MatchString(line) { // from here on it can work elsewhere
+				break
 			}
+			open += line + "\n"
 		}
 	}
-	stays, backend := "", ""
-	hold = func(run string) string {
-		text := run
-		for _, file := range filesRun(Resolve(workspace), run) {
-			text += "\n" + smallText(file)
-		}
-		if stays == "" && (backend == "" || !saysTerraform.MatchString(text)) {
-			return ""
-		}
-		return "ajx did not run this command: " + cmp.Or(stays, backend)
+	if fixture == "" || !strings.Contains(all, "project_id") && !strings.Contains(open, "rm") {
+		return nil, ""
 	}
-	if fixture == "" || !strings.Contains(all, "project_id") && !removesFile.MatchString(open) && !strings.Contains(open, "backend") {
-		return nil, hold
-	}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, inner: true, leaveOut: func(string) bool { return false }}
 	var took []string
-	list, working := realThings(), workingIn(Resolve(fixture))
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, leaveOut: func(string) bool { return false }}
-	its := workingIn(b.root)
+	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
 	failed := func(rel string) {
-		stays = fmt.Sprintf("%s in %s still leads to your own servers or data. Its [[setup]] had not run, and ajx could not do it. Do that there yourself, then repeat the cleanup", rel, b.root)
+		stays = fmt.Sprintf("ajx did not run this command: %s in %s still leads to your own servers or data. Its [[setup]] had not run, and ajx could not do it. Do that there yourself, then repeat the cleanup", rel, b.root)
 	}
 	b.seen = func(path, rel string) {
-		text, yours := smallText(path), smallText(filepath.Join(b.fixture, rel))
 		if stackFile.MatchString(rel) {
-			if own := supabaseID(text); own != "" && own == supabaseID(yours) && !strings.HasPrefix(own, "env(") && stackSettled(all, rel, own) {
-				text = regexp.MustCompile(`(project_id["']?[ \t]*[=:][ \t]*["']?)`+regexp.QuoteMeta(own)+`(["'])`).ReplaceAllString(text, "${1}ajx-"+token+"${2}")
-				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-					failed(rel)
-				} else {
-					said = append(said, fmt.Sprintf("%s in the workspace had your own project_id. Before the cleanup ajx wrote ajx-%s there, so that no command reaches your own stack", rel, token))
-				}
+			text := smallText(path)
+			own := supabaseID(text)
+			if own == "" || own != supabaseID(smallText(filepath.Join(b.fixture, rel))) || strings.HasPrefix(own, "env(") || !stackSettled(all, rel, own) {
+				return
 			}
+			name := "ajx-" + token
+			if m := newName.FindStringSubmatch(all); m != nil {
+				name = m[1] + token + m[2]
+			}
+			text = regexp.MustCompile(`(project_id["']?[ \t]*[=:][ \t]*["'])`+regexp.QuoteMeta(strings.Trim(own, "'"))+`(["'])`).ReplaceAllString(text, "${1}"+name+"${2}")
+			if supabaseID(text) == own || os.WriteFile(path, []byte(text), 0o644) != nil {
+				failed(rel)
+				return
+			}
+			said = append(said, fmt.Sprintf("%s in the workspace had your own project_id. Before the cleanup ajx wrote %s there, so that no command takes your own stack from that file", rel, name))
 			return
 		}
-		same, real := text != "" && text == yours, false
-		for _, f := range list.Files {
-			real = real || same && !list.Skip.MatchString(rel) && f.Name.MatchString(rel) && f.Holds.MatchString(text)
-		}
-		if !removedIn(open, rel) {
-			if real && settledIn(open, rel) && !hasOverride(filepath.Dir(path)) {
-				backend = fmt.Sprintf("the [[setup]] that writes another backend beside %s had not run, so this could work on your real things. Run that [[setup]] command in %s yourself, then repeat the cleanup", rel, b.root)
-			}
+		if !settledIn(open, rel) {
 			return
 		}
-		leads := real || same && list.Dotenv.MatchString(rel) || serversIn(path, rel, working) > 0
-		if store := bigDatabase(path); !leads && strings.Contains(store, "artifact_location") {
+		leads := serversIn(path, rel, working) > 0
+		if store := bigDatabase(path); strings.Contains(store, "artifact_location") {
 			place := b.artifacts(store + smallText(path+"-wal"))
 			leads = place != "" && !inside(Resolve(place), b.root)
 		}
-		if leads {
-			if err := os.Remove(path); err != nil {
-				failed(rel)
-			} else {
-				took = append(took, rel)
-			}
+		if leads && os.Remove(path) != nil {
+			failed(rel)
+		} else if leads {
+			took = append(took, rel)
 		}
 	}
 	b.look(b.root)
 	if len(took) > 0 {
 		said = append(said, fmt.Sprintf("the [[setup]] that removes %s had not run. ajx removed that from the workspace before the cleanup, because it leads to your own servers or data", someOf(took)))
 	}
-	return said, hold
-}
-
-// hasOverride: a file in dir gives Terraform another backend.
-func hasOverride(dir string) bool {
-	entries, _ := os.ReadDir(dir)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		return overrideFile.MatchString(e.Name()) && strings.Contains(smallText(filepath.Join(dir, e.Name())), "backend")
-	})
+	return said, stays
 }

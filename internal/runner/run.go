@@ -1949,7 +1949,7 @@ func (r *Run) nothingStarted() bool {
 
 // beforeTeardown makes sure that no [[teardown]] command works on the person's own things because a [[setup]] had not run:
 // see spec.BeforeTeardown.
-func (r *Run) beforeTeardown(ctx *plugin.Ctx) func(run string) string {
+func (r *Run) beforeTeardown(ctx *plugin.Ctx) string {
 	var done []string
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
 	for _, rec := range util.Maps(saved) {
@@ -1960,16 +1960,14 @@ func (r *Run) beforeTeardown(ctx *plugin.Ctx) func(run string) string {
 	if r.done("prepare") {
 		done = append(done, util.Strings(runsOf(util.Maps(r.Spec["setup"])))...)
 	}
-	said, hold := spec.BeforeTeardown(r.Spec, ctx.Workspace, ctx.RunToken, done)
+	said, stays := spec.BeforeTeardown(r.Spec, ctx.Workspace, ctx.RunToken, done)
+	if stays != "" {
+		said = append(said, "WARNING no [[teardown]] command was started: "+strings.TrimPrefix(stays, "ajx did not run this command: "))
+	}
 	for _, line := range said {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, line))
 	}
-	return func(run string) (why string) {
-		if why = hold(run); why != "" {
-			r.Log(fmt.Sprintf("[%s] `%s`: %s", r.RunID, run, why))
-		}
-		return why
-	}
+	return stays
 }
 
 func (r *Run) stageTeardown() error {
@@ -2114,11 +2112,11 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
-		hold := r.beforeTeardown(ctx)
+		stays := r.beforeTeardown(ctx)
 		for _, cmd := range teardown {
 			var res M
 			var err error
-			why := hold(util.S(cmd["run"]))
+			why := stays
 			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
 				why = "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag"
 			}

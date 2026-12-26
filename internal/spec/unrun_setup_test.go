@@ -2,11 +2,10 @@ package spec
 
 import (
 	"encoding/json"
-	"maps"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,10 +18,10 @@ func TestACleanupDoesFirstWhatASetupHadNotDone(t *testing.T) {
 		Cases []struct {
 			Name             string
 			Files, Workspace map[string]string
+			Links            map[string]string
 			Setup, Done      []string
 			After            map[string]*string
 			Said             string
-			Held             map[string]bool
 		}
 	}
 	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 {
@@ -55,23 +54,23 @@ func TestACleanupDoesFirstWhatASetupHadNotDone(t *testing.T) {
 					}
 				}
 			}
+			for name, to := range c.Links {
+				if err := errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))); err != nil {
+					t.Fatal(err)
+				}
+			}
 			setup := []any{}
 			for _, run := range c.Setup {
 				setup = append(setup, M{"run": run})
 			}
-			said, hold := BeforeTeardown(M{"task": M{"fixture_dir": project}, "setup": setup}, workspace, "t0k", c.Done)
-			if all := strings.Join(said, "\n"); len(said) > 1 || (all == "") != (c.Said == "") || !strings.Contains(all, c.Said) {
+			said, stays := BeforeTeardown(M{"task": M{"fixture_dir": project}, "setup": setup}, workspace, "t0k", c.Done)
+			if all := strings.Join(said, "\n"); len(said) > 1 || stays != "" || (all == "") != (c.Said == "") || !strings.Contains(all, c.Said) {
 				t.Errorf("said %q", said)
 			}
 			for name, want := range c.After {
 				got, err := os.ReadFile(filepath.Join(workspace, name))
 				if (err == nil) != (want != nil) || want != nil && string(got) != fill(*want) {
 					t.Errorf("%s: %q %v", name, got, err)
-				}
-			}
-			for _, run := range slices.Sorted(maps.Keys(c.Held)) {
-				if why := hold(run); (why != "") != c.Held[run] {
-					t.Errorf("%s: %q", run, why)
 				}
 			}
 			for name, text := range c.Files { // the person's own stay as they are

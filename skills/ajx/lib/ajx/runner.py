@@ -3485,10 +3485,12 @@ class Run(held_sign_in.Holder):
         unrun_setup.before_teardown."""
         done = [cmd["run"] for cmd in self.spec["setup"]] if self.done("prepare") else [
             rec.get("cmd") for rec in read_json(self.run_dir / "setup.json", None) or () if rec.get("exit_code") == 0]
-        said, hold = unrun_setup.before_teardown(self.spec, str(ctx["workspace"]), ctx["run_token"] or "", done)
+        said, stays = unrun_setup.before_teardown(self.spec, str(ctx["workspace"]), ctx["run_token"] or "", done)
+        if stays:
+            said.append(f"WARNING no [[teardown]] command was started: {stays.removeprefix('ajx did not run this command: ')}")
         for line in said:
             self.log(f"[{self.run_id}] {line}")
-        return hold
+        return stays
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -3499,13 +3501,13 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            hold = self._before_teardown(ctx)
+            stays = self._before_teardown(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
                         why = "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag"
-                    elif why := hold(cmd["run"]):
-                        self.log(f"[{self.run_id}] `{cmd['run']}`: {why}")
+                    else:
+                        why = stays
                     if why:
                         at = now()
                         res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,

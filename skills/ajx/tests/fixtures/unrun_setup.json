@@ -114,82 +114,6 @@
    }
   },
   {
-   "name": "a Terraform state",
-   "files": {
-    "infra/terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
-   },
-   "setup": [
-    "rm -rf infra/terraform.tfstate*"
-   ],
-   "after": {
-    "infra/terraform.tfstate": null
-   },
-   "said": "the [[setup]] that removes infra/terraform.tfstate had not run"
-  },
-  {
-   "name": "a Terraform state that the attempt made",
-   "files": {
-    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
-   },
-   "workspace": {
-    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
-   },
-   "setup": [
-    "rm -f terraform.tfstate && terraform apply"
-   ],
-   "after": {
-    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
-   }
-  },
-  {
-   "name": "a .env",
-   "files": {
-    ".env": "DATABASE_URL=x\n"
-   },
-   "setup": [
-    "rm -f .env"
-   ],
-   "after": {
-    ".env": null
-   },
-   "said": "the [[setup]] that removes .env had not run"
-  },
-  {
-   "name": "another backend",
-   "files": {
-    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
-    "down.sh": "terraform destroy\n"
-   },
-   "setup": [
-    "npm ci",
-    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
-   ],
-   "after": {
-    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
-   },
-   "held": {
-    "terraform destroy": true,
-    "sh down.sh": true,
-    "npm run destroy": true,
-    "dropdb shop": false
-   }
-  },
-  {
-   "name": "another backend, written already",
-   "files": {
-    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
-   },
-   "workspace": {
-    "backend_override.tf": "terraform { backend \"local\" {} }"
-   },
-   "setup": [
-    "printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform init"
-   ],
-   "held": {
-    "terraform destroy": false
-   }
-  },
-  {
    "name": "a Supabase stack",
    "files": {
     "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
@@ -244,6 +168,68 @@
    ],
    "after": {
     "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
+   }
+  },
+  {
+   "name": "a Supabase id in single quotes, and a name of the person's choice",
+   "files": {
+    "supabase/config.toml": "project_id = 'shop'\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i \"s/^project_id = .*/project_id = 'shop-$AJX_RUN_TOKEN'/\" supabase/config.toml"
+   ],
+   "after": {
+    "supabase/config.toml": "project_id = 'shop-t0k'\n"
+   },
+   "said": "Before the cleanup ajx wrote shop-t0k there"
+  },
+  {
+   "name": "a link to the Supabase folder",
+   "files": {
+    "infra/supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "links": {
+    "supabase": "infra/supabase"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "after": {
+    "supabase/config.toml": "project_id = \"ajx-t0k\"\n"
+   },
+   "said": "ajx wrote ajx-t0k there"
+  },
+  {
+   "name": "a link to the Supabase config, and one that goes round",
+   "files": {
+    "sb.toml": "project_id = \"shop\"\n",
+    "supabase/a": ""
+   },
+   "links": {
+    "supabase/config.toml": "../sb.toml",
+    "supabase/up": ".."
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "after": {
+    "supabase/config.toml": "project_id = \"ajx-t0k\"\n"
+   },
+   "said": "ajx wrote ajx-t0k there"
+  },
+  {
+   "name": "a command that goes to another folder first",
+   "files": {
+    ".pids": "@PID@\n"
+   },
+   "setup": [
+    "cd web\nrm -f .pids"
+   ],
+   "after": {
+    ".pids": "@PID@\n"
    }
   }
  ]

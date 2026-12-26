@@ -34,7 +34,7 @@ _LIST = re.compile(r"""^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()""", re.A | re.M
 _FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$""", re.A | re.M)
 _ARGUMENT = re.compile(r"\s\$\{?[@*1-9]", re.A)
 _NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
-_USES_STACK = re.compile(r"\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:db|start|stop|migration|seed)\b", re.A)
+_USES_STACK = re.compile(r"\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop\b[^;&|\n]*--no-backup)", re.A)
 _STOPS_STACK = re.compile(r"""\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|\Z)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*""", re.A)
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 

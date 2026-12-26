@@ -30,14 +30,16 @@ class UnrunSetupTests(unittest.TestCase):
                         for name, text in files.items():
                             (folder / name).parent.mkdir(parents=True, exist_ok=True)
                             (folder / name).write_text(fill(text))
+                    for name, to in case.get("links", {}).items():
+                        (project / name).symlink_to(to)
+                        (workspace / name).symlink_to(to)
                     spec = {"task": {"fixture_dir": str(project)}, "setup": [{"run": run} for run in case["setup"]]}
-                    said, hold = unrun_setup.before_teardown(spec, str(workspace), "t0k", case.get("done", []))
+                    said, stays = unrun_setup.before_teardown(spec, str(workspace), "t0k", case.get("done", []))
+                    self.assertEqual(stays, "")
                     self.assertEqual(len(said), 1 if "said" in case else 0, said)
                     self.assertIn(case.get("said", ""), "".join(said))
                     for name, want in case.get("after", {}).items():
                         self.assertEqual((workspace / name).read_text() if (workspace / name).exists() else None, want and fill(want), name)
-                    for run, held in case.get("held", {}).items():
-                        self.assertEqual(hold(run) != "", held, run)
                     for name, text in case["files"].items():   # the person's own stay as they are
                         self.assertEqual((project / name).read_text(), fill(text))
                 finally:

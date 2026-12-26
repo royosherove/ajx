@@ -226,6 +226,7 @@ type waysBack struct {
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
+	inner          bool                   // with copied: also what a link in the workspace leads to in it, by the link's name
 }
 
 // look walks dir. The copy has what is behind a link as its own.
@@ -263,6 +264,14 @@ func (b *waysBack) look(dir string) {
 		}
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
+		} else if to := Resolve(path); b.inner && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) < 3 {
+			if isDir(path) {
+				b.links = append(b.links, to)
+				b.look(path)
+				b.links = b.links[:len(b.links)-1]
+			} else if isFile(path) {
+				b.seen(path, rel)
+			}
 		} else if d.Type()&os.ModeSymlink != 0 && !b.copied && !b.leaveOut(path) {
 			to := Resolve(path)
 			around := func(folder string) bool { return inside(to, folder) || inside(folder, to) }
