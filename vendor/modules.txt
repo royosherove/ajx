@@ -87,7 +87,7 @@ github.com/muesli/cancelreader
 # github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06
 ## explicit; go 1.23
 github.com/rivo/uniseg
-# github.com/xo/terminfo v1.3.1
+# github.com/xo/terminfo v1.3.2
 ## explicit; go 1.25
 github.com/xo/terminfo
 # golang.org/x/sync v0.25.0
