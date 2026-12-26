@@ -48,7 +48,8 @@ are broken anew. What of a part stays readable, because hiding it would blank or
 under 12 characters (`postgres`, `admin`, `changeme`), a number under 8 digits, 4 or 5 plain characters (`app1`), and
 a password that is also the user, the host or the database beside it. Beside a name such as `KEY` or `TOKEN` and behind `Bearer`,
 which often hold no secret, everything that looks like a name (`new-checkout-flow`, `customerId`, `hunter22`) stays, and so does what only a colon divides
-(`file:./dev.db`, `shop.wsgi:createApp`, an ARN). A part of 4 to 7 characters, or one that looks like a
+(`file:./dev.db`, `shop.wsgi:createApp`, an ARN, but also `app:TigerMoon42`) unless the variable's name says that it holds a password.
+A variable that ends in `AUTH`, `LOGIN` or `CREDS` says so only with a colon in its value, or when the value looks like no name. A part of 4 to 7 characters, or one that looks like a
 name under 20 characters (`hunter22`, `my-secret-pw`), is hidden only as a word of its own, and
 one under 8 characters not in base64 or hex.
 
