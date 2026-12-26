@@ -221,19 +221,18 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 			d.Unknown = append(d.Unknown, who.unknown)
 			continue
 		}
-		// Of the reporter's sign-in only digests are recorded, but its cell can have the same variables. An attempt that was cut early recorded no names.
-		noNames := false
+		// No names of variables are recorded of the reporter's sign-in, nor of an attempt that was cut early: those of a cell with the same digest hold.
+		noNames, variables := false, map[string][]string{}
 		read := func(name, list string) func(i int, attempt string) any {
 			return func(i int, attempt string) any {
 				value := util.S(who.tags(i, attempt)[name])
-				variables := util.Strings(signInOf(filepath.Join(sides[i].Out, "runs", attempt))[list])
 				switch {
 				case value == "" || list == "":
 				case list == "codex_home" && (who.name != "" || util.MapOr(contract(i, attempt))["config"] != "user"):
 					return "" // only the account is taken from it
-				case len(variables) == 0 || who.name != "" && (value == "set" || value != util.S(tags(i, attempt)[name])):
+				case len(variables[value]) == 0:
 					noNames = true
-				case signInOnly(variables):
+				case signInOnly(variables[value]):
 					return ""
 				}
 				return value
@@ -270,8 +269,20 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 				list = strings.TrimPrefix(name, "auth ")
 				what = "[auth] " + list
 			}
+			clear(variables)
+			for i, side := range sides {
+				for _, attempt := range side.Attempts {
+					names := util.Strings(signInOf(filepath.Join(side.Out, "runs", attempt))[list])
+					if value := util.S(tags(i, attempt)[name]); len(names) > 0 && value != "set" {
+						variables[value] = names
+					}
+				}
+			}
+			known, same, set := digests(who.sameFile, who.of, read(name, ""))
 			noNames = false
-			known, same, set := digests(who.sameFile, who.of, read(name, list))
+			if !known || !same { // is it more than the account?
+				known, same, set = digests(who.sameFile, who.of, read(name, list))
+			}
 			if !same && noNames { // it can be the account alone
 				known, same = false, true
 			}

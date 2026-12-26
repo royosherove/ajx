@@ -967,6 +967,10 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		"a plugin's cell key": {func(_, _, r util.M) { cell(r)["cell speed"] = "s2" }, "cell key speed", ""},
 		"the reporter's args": {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth args"] = "r2" }, "reporter's [auth] args", ""},
 		"the reporter's env":  {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth env"] = "v2" }, "", "reporter's [auth] env values"},
+		"the worker's account, not the reporter's": {func(run, _, r util.M) {
+			run["auth"] = util.M{"env_names": []any{"KIRO_API_KEY"}}
+			cell(r)["auth env"] = "v2"
+		}, "", ""},
 		"one account for both": {func(run, _, r util.M) {
 			run["auth"] = util.M{"env_names": []any{"KIRO_API_KEY"}}
 			cell(r)["auth env"], util.MapOr(util.MapOr(r["settings"])["reporter"])["auth env"] = "v2", "v2"
