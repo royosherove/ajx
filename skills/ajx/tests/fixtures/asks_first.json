@@ -121,6 +121,7 @@
   "or change it in the copy with [[setup]]": "cure",
   "change it in the copy with [[setup]] (this line then stays)": "cure",
   "the tool then makes that anew": "cure",
+  "Its origin is your repository": "cure",
   "install your project again in this folder": "cure",
   "which .pdm-python names for each pdm command": "which environment",
   "Give the project an environment of its own": "cure",
