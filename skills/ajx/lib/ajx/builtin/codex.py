@@ -18,7 +18,7 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_t
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from .own_address import callers_drop, key_stays
+from .own_address import call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
                     own_codex_home)
 
@@ -62,6 +62,8 @@ class Codex(Harness):
             args += ["-c", f"model_reasoning_effort={cell['effort']}"]
         if isinstance(ctx.get("auth"), OpenAIApi):
             args += ctx["auth"].base_args(ctx)
+        elif ctx.get("auth") and (base := call_of(ctx, self).codex_address()):
+            args += ["-c", f'openai_base_url="{base}"']
         return args + auth_args(ctx) + launch_args(ctx, self)
 
     def execute(self, ctx):

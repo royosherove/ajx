@@ -1,0 +1,1254 @@
+[
+ {
+  "name": "plain-key-shell",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "plain-key-anthropic-api",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"anthropic-api\"\n",
+  "says": []
+ },
+ {
+  "name": "shell-gw",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "shell-gw-api",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"anthropic-api\"\n",
+  "says": []
+ },
+ {
+  "name": "shell-gw-api-unset",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"anthropic-api\"\nunset=[\"ANTHROPIC_BASE_URL\"]\n",
+  "says": [
+   "your shell has this key (ANTHROPIC_API_KEY) together with an ANTHROPIC_BASE_URL, which this agent does not get, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "bedrock-shell",
+  "want": "go",
+  "shell": {
+   "AWS_REGION": "us-east-1",
+   "CLAUDE_CODE_USE_BEDROCK": "1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "bedrock-type",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002",
+   "AWS_ACCESS_KEY_ID": "AKFAKE",
+   "AWS_REGION": "us-east-1",
+   "AWS_SECRET_ACCESS_KEY": "fake"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"claude-bedrock\"\n",
+  "says": []
+ },
+ {
+  "name": "bedrock-settings",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"CLAUDE_CODE_USE_BEDROCK\": \"1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "settings-gw-inherit",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\", \"ANTHROPIC_AUTH_TOKEN\": \"gwkey-made-up-0001\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "settings-gw-addr-shell-key-inherit",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_AUTH_TOKEN": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "settings-gw-user",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\", \"ANTHROPIC_AUTH_TOKEN\": \"gwkey-made-up-0001\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nconfig=\"user\"\n",
+  "says": []
+ },
+ {
+  "name": "settings-gw-api",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"anthropic-api\"\n",
+  "says": [
+   "ANTHROPIC_BASE_URL in ~/.claude/settings.json sends this key (ANTHROPIC_API_KEY) to another address, and this agent does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in [auth.a]: add ANTHROPIC_BASE_URL = \"...\" to its env",
+   "reporter: ANTHROPIC_BASE_URL in ~/.claude/settings.json sends this key (ANTHROPIC_API_KEY) to another address, and this agent does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env, or write auth = \"inherit\" there: with that it reads the file"
+  ]
+ },
+ {
+  "name": "settings-gw-api-user-worker",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\nconfig=\"user\"\n[auth.a]\ntype=\"anthropic-api\"\n",
+  "says": [
+   "reporter: ANTHROPIC_BASE_URL in ~/.claude/settings.json sends this key (ANTHROPIC_API_KEY) to another address, and this agent does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env, or write auth = \"inherit\" there: with that it reads the file"
+  ]
+ },
+ {
+  "name": "settings-gw-env-auth",
+  "want": "stop",
+  "shell": {
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\", \"ANTHROPIC_AUTH_TOKEN\": \"gwkey-made-up-0001\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${GWK}\"}\n",
+  "says": [
+   "ANTHROPIC_BASE_URL in ~/.claude/settings.json sends this key (ANTHROPIC_AUTH_TOKEN) to another address, and this agent does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in [auth.a]: add ANTHROPIC_BASE_URL = \"...\" to its env",
+   "reporter: ANTHROPIC_BASE_URL in ~/.claude/settings.json sends this key (ANTHROPIC_AUTH_TOKEN) to another address, and this agent does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env, or write auth = \"inherit\" there: with that it reads the file"
+  ]
+ },
+ {
+  "name": "settings-gw-env-auth-keyhelper",
+  "want": "note",
+  "shell": {
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${GWK}\"}\n",
+  "says": [
+   "ANTHROPIC_BASE_URL in ~/.claude/settings.json names another address, and this agent, which has a key (ANTHROPIC_AUTH_TOKEN), does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env, or write auth = \"inherit\" there: with that it reads the file. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "env-gw-same-key",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n[env]\nANTHROPIC_BASE_URL=\"https://gw.example/v1\"\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [env] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "cellenv-gw-same-key",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in the env of cell c for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "auth-gw-reporter-default",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [auth.g] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "auth-gw-both",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "adapter-env-gw-same-key",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[env]\nANTHROPIC_BASE_URL=\"https://gw.example/v1\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [env] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "adapter-own-env-gw",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [adapters.x] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "codexcell-env-anthropic-gw",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "the trial names ANTHROPIC_BASE_URL in the env of cell c for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "auth-args-settings",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[auth.g]\ntype=\"inherit\"\nargs=[\"--settings\",\"/x/gateway.json\"]\n",
+  "says": [
+   "the trial names a --settings that ajx cannot read (/x/gateway.json) for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "cell-args-settings",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nargs=[\"--settings\",\"/x/gateway.json\"]\n",
+  "says": [
+   "the trial names a --settings that ajx cannot read (/x/gateway.json) for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "docker-gw",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\nrunner=\"d\"\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\",ANTHROPIC_API_KEY=\"${ANTHROPIC_API_KEY}\"}\n[runner.d]\ntype=\"docker\"\nimage=\"alpine:3\"\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [auth.g] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "cx-chatgpt",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "cx-saved-key-plain",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"ownkey-made-up-0002\"}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "cx-saved-key-corp-reqauth",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nrequires_openai_auth=true\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "model_provider in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']",
+   "reporter: model_provider in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "cx-saved-key-openai_base_url",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']",
+   "reporter: openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "cx-saved-key-corp-user-worker",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nrequires_openai_auth=true\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\n",
+  "says": [
+   "reporter: model_provider in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "cx-inherit-saved-corp",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"i\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"i\"\n[auth.i]\ntype=\"inherit\"\n",
+  "says": []
+ },
+ {
+  "name": "cx-inherit-CODEXKEY-corp",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"i\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"i\"\n[auth.i]\ntype=\"inherit\"\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth i would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.i] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider",
+   "reporter: openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth i would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-default-CODEXKEY-corp",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider",
+   "reporter: openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-api-envkey-corp",
+  "want": "stop",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nenv_key=\"OPENAI_API_KEY\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"o\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"openai-api\"\n",
+  "says": [
+   "model_provider in ~/.codex/config.toml sends this key (OPENAI_API_KEY) to another address, and this agent does not read that file, so the key of auth o would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.o]: add OPENAI_BASE_URL = \"...\" to its env, or use the auth type codex-provider",
+   "reporter: model_provider in ~/.codex/config.toml sends this key (OPENAI_API_KEY) to another address, and this agent does not read that file, so the key of auth o would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.o] with OPENAI_BASE_URL = \"...\" added to its env, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-api-plain",
+  "want": "go",
+  "shell": {
+   "OPENAI_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"o\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"openai-api\"\n",
+  "says": []
+ },
+ {
+  "name": "cx-api-gw",
+  "want": "go",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"o\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"openai-api\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "cx-worker-gw-reporter-api",
+  "want": "stop",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"r\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"openai-api\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n[auth.r]\ntype=\"openai-api\"\n",
+  "says": [
+   "reporter: the trial names an address that an OpenAI key can be for (OPENAI_BASE_URL, a base_url or --env-file), and auth r has none, so its key could go to the wrong place: write OPENAI_BASE_URL in the env of [auth.r], with a profile of its own for each address (https://api.openai.com/v1 is OpenAI itself)",
+   "reporter: the trial names OPENAI_BASE_URL in [auth.o] for the worker only, and the reporter has the same key (OPENAI_API_KEY), so the key of auth r would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.r] with OPENAI_BASE_URL = \"...\" added to its env, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-worker-gw-reporter-CODEXKEY",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp.base_url=\"https://gw.example/v1\"','model_providers.corp.env_key=\"CODEX_API_KEY\"']\n",
+  "says": [
+   "reporter: the trial names base_url in args for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-worker-env-gw-reporter-inherit",
+  "want": "note",
+  "shell": {
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"i\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"i\"\n[auth.i]\ntype=\"env\"\nenv={CODEX_API_KEY=\"${GWK}\"}\n[env]\nOPENAI_BASE_URL=\"https://gw.example/v1\"\n",
+  "says": [
+   "the trial names OPENAI_BASE_URL in [env] for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth i would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${GWK}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "chat-corp",
+  "want": "note",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nenv_key=\"CORP_KEY\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "model_provider in ~/.codex/config.toml names another address, and this agent does not read that file: it uses the sign-in in ~/.codex/auth.json, at OpenAI. For the other address use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "chat-plain-model",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/config.toml": "model=\"gpt\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "chat-ollama",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/config.toml": "model_provider=\"ollama\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "saved-corp-envkey",
+  "want": "note",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"ownkey-made-up-0002\"}",
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nenv_key=\"CORP_KEY\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "model_provider in ~/.codex/config.toml names another address, and this agent does not read that file: it uses the sign-in in ~/.codex/auth.json, at OpenAI. For the other address use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "saved-openai-itself",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"ownkey-made-up-0002\"}",
+   ".codex/config.toml": "openai_base_url=\"https://api.openai.com/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "saved-user-kiro",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\n",
+  "says": []
+ },
+ {
+  "name": "saved-user-ignore",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nargs=[\"--ignore-user-config\"]\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "saved-user-claude-rep",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\n",
+  "says": []
+ },
+ {
+  "name": "saved-cellargs",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nargs=['-c','openai_base_url=\"https://gw.example/v1\"']\n",
+  "says": [
+   "the cell's own args name an address for the worker only (openai_base_url in args), and the call in which the agent then tells how the work went has the same key (~/.codex/auth.json). Move them to args = [...] in [auth.codex-chatgpt] (type = \"codex-chatgpt\")"
+  ]
+ },
+ {
+  "name": "saved-authargs",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype='codex-chatgpt'\nenv={OPENAI_BASE_URL='https://gw.example/v1'}\nargs=['-c','openai_base_url=\"https://gw.example/v1\"']\n",
+  "says": []
+ },
+ {
+  "name": "saved-authargs-rep-default",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype='codex-chatgpt'\nargs=['-c','openai_base_url=\"https://gw.example/v1\"']\n",
+  "says": [
+   "reporter: the trial names openai_base_url in args for the worker only, and the reporter has the same key (~/.codex/auth.json), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "saved-authenv",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype='codex-chatgpt'\nenv={OPENAI_BASE_URL='https://gw.example/v1'}\n",
+  "says": []
+ },
+ {
+  "name": "saved-env-product",
+  "want": "note",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"ownkey-made-up-0002\"}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n[env]\nOPENAI_BASE_URL='https://gw.example/v1'\n",
+  "says": [
+   "the trial names OPENAI_BASE_URL in [env] for the worker only, and the reporter has the same key (~/.codex/auth.json), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "chat-env-product",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n[env]\nOPENAI_BASE_URL='https://gw.example/v1'\n",
+  "says": []
+ },
+ {
+  "name": "chat-shell-base",
+  "want": "go",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001",
+   "OPENAI_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "CODEXKEY-shell-base",
+  "want": "note",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002",
+   "OPENAI_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "OPENAI_BASE_URL in your shell is a variable that Codex reads only before 0.119.0, and this agent has a key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "envtype-key-base",
+  "want": "go",
+  "shell": {
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"i\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"i\"\n[auth.i]\ntype=\"env\"\nenv={CODEX_API_KEY=\"${GWK}\",OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "saved-same-as-worker-api",
+  "want": "stop",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"openai-api\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "reporter: the trial names OPENAI_BASE_URL in [auth.o] for the worker only, and the reporter has the same key (~/.codex/auth.json), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "chat-beside-worker-api",
+  "want": "go",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"openai-api\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "adapter-openai-gw",
+  "want": "note",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001",
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[env]\nOPENAI_BASE_URL=\"https://gw.example/v1\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\n",
+  "says": [
+   "the trial names OPENAI_BASE_URL in [env] for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "adapter-codex-dir",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\nauth=\"codex-chatgpt\"\n[adapters.x]\nexecute=[\"codex\",\"exec\",\"--json\",\"-\"]\nprompt_via=\"stdin\"\nclean_env={CODEX_HOME=\"{config_dir}\"}\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "adapter-codex-own-dir",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\nauth=\"codex-chatgpt\"\n[adapters.x]\nexecute=[\"codex\",\"exec\",\"--json\",\"-\"]\nprompt_via=\"stdin\"\n",
+  "says": []
+ },
+ {
+  "name": "adapter-claude-dir",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\nclean_env={CLAUDE_CONFIG_DIR=\"{config_dir}\"}\n",
+  "says": [
+   "ANTHROPIC_BASE_URL in ~/.claude/settings.json sends this key (ANTHROPIC_API_KEY) to another address, and this agent does not read that file, so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in [auth.inherit] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "adapter-word",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"env\",\"ANTHROPIC_BASE_URL=https://gw.example/v1\",\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [adapters.x] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "adapter-otherkey",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002",
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\",ANTHROPIC_API_KEY=\"${GWK}\"}\n",
+  "says": []
+ },
+ {
+  "name": "adapter-cured",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"report\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n[auth.report]\ntype=\"inherit\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "adapter-plain",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"claude\",\"-p\",\"x\"]\nprompt_via=\"stdin\"\n",
+  "says": []
+ },
+ {
+  "name": "prefix-env",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nrunner={type=\"wrapper\",prefix=[\"env\",\"ANTHROPIC_BASE_URL=https://gw.example/v1\"]}\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in the runner for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "codexcell-otherkey",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\",ANTHROPIC_API_KEY=\"other\"}\n",
+  "says": []
+ },
+ {
+  "name": "two-cells",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[[cells]]\nid=\"d\"\nharness=\"claude-code\"\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "the trial names ANTHROPIC_BASE_URL in [auth.g] for the worker only, and another cell has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in [auth.inherit] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "file-cell-args",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   "trial/gateway.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nargs=[\"--settings\",\"{DIR}/gateway.json\"]\n",
+  "says": [
+   "the cell's own args name an address for the worker only (ANTHROPIC_BASE_URL in --settings), and the call in which the agent then tells how the work went has the same key (ANTHROPIC_API_KEY). Move them to args = [...] in [auth.inherit] (type = \"inherit\")"
+  ]
+ },
+ {
+  "name": "file-auth-args",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   "trial/gateway.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[auth.g]\ntype=\"inherit\"\nargs=[\"--settings={DIR}/gateway.json\"]\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in --settings for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "file-auth-args-both",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   "trial/gateway.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[auth.g]\ntype=\"inherit\"\nargs=[\"--settings\",\"{DIR}/gateway.json\"]\n",
+  "says": []
+ },
+ {
+  "name": "inline-cell-args",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nargs=['--settings','{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://gw.example/v1\"}}']\n",
+  "says": [
+   "the cell's own args name an address for the worker only (ANTHROPIC_BASE_URL in --settings), and the call in which the agent then tells how the work went has the same key (ANTHROPIC_API_KEY). Move them to args = [...] in [auth.inherit] (type = \"inherit\")"
+  ]
+ },
+ {
+  "name": "file-model-only",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nargs=['--settings','{\"model\":\"x\"}']\n",
+  "says": []
+ },
+ {
+  "name": "envkey-helper",
+  "want": "note",
+  "shell": {
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${GWK}\"}\n",
+  "says": [
+   "ANTHROPIC_BASE_URL in ~/.claude/settings.json names another address, and this agent, which has a key (ANTHROPIC_AUTH_TOKEN), does not read that file, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env, or write auth = \"inherit\" there: with that it reads the file. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "cx-provider-otherkey",
+  "want": "go",
+  "shell": {
+   "CORP_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp.base_url=\"https://gw.example/v1\"','model_providers.corp.env_key=\"CORP_KEY\"']\n",
+  "says": []
+ },
+ {
+  "name": "cx-provider-inline",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp={base_url=\"https://gw.example/v1\",env_key=\"CODEX_API_KEY\"}']\n",
+  "says": [
+   "reporter: the trial names base_url in args for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "vertex",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002",
+   "CLAUDE_CODE_USE_VERTEX": "1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "vertex-worker-gw-env",
+  "want": "go",
+  "shell": {
+   "CLAUDE_CODE_USE_VERTEX": "1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n[env]\nANTHROPIC_BASE_URL=\"https://gw.example/v1\"\n",
+  "says": []
+ },
+ {
+  "name": "project-settings",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   "trial/fx/.claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "fixture_dir=\"fx\"\n[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": [
+   "the trial names ANTHROPIC_BASE_URL in the starting files, .claude/settings.json for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "unset",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"anthropic-api\"\nunset=[\"ANTHROPIC_BASE_URL\"]\n",
+  "says": [
+   "your shell has this key (ANTHROPIC_API_KEY) together with an ANTHROPIC_BASE_URL, which this agent does not get, so the key of auth a would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.a] with ANTHROPIC_BASE_URL = \"...\" added to its env. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "noread-settings",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nargs=[\"--settings\",\"/x/gateway.json\"]\n",
+  "says": [
+   "the trial names a --settings that ajx cannot read (/x/gateway.json) for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "docker-shell-addr",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\nrunner={type=\"docker\",image=\"alpine:3\"}\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${ANTHROPIC_API_KEY}\"}\n",
+  "says": [
+   "your shell has this key (ANTHROPIC_API_KEY) together with an ANTHROPIC_BASE_URL, which this agent does not get, so the key of auth g would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in [auth.g]: add ANTHROPIC_BASE_URL = \"...\" to its env. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "chat-codexhome",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}",
+   "trial/ch/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   "trial/ch/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"h\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"h\"\n[auth.h]\ntype=\"codex-chatgpt\"\ncodex_home=\"{DIR}/ch\"\n",
+  "says": [
+   "openai_base_url in ~/trial/ch/config.toml sends this key (~/trial/ch/auth.json) to another address, and this agent does not read that file, so the key of auth h would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.h] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']",
+   "reporter: openai_base_url in ~/trial/ch/config.toml sends this key (~/trial/ch/auth.json) to another address, and this agent does not read that file, so the key of auth h would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] as a copy of [auth.h] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "foundry",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002",
+   "CLAUDE_CODE_USE_FOUNDRY": "1"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "bedrock-worker-key-reporter-own",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002",
+   "AWS_REGION": "us-east-1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"r\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"b\"\n[auth.b]\ntype=\"claude-bedrock\"\n[auth.r]\ntype=\"anthropic-api\"\n",
+  "says": []
+ },
+ {
+  "name": "two-gateways-two-keys",
+  "want": "go",
+  "shell": {
+   "G1": "gwkey-made-up-0001",
+   "G2": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[[cells]]\nid=\"d\"\nharness=\"claude-code\"\nauth=\"h\"\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\",ANTHROPIC_API_KEY=\"${G1}\"}\n[auth.h]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://second.example/v1\",ANTHROPIC_API_KEY=\"${G2}\"}\n",
+  "says": []
+ },
+ {
+  "name": "two-gateways-reporter-own-plan",
+  "want": "go",
+  "shell": {
+   "G1": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"g\"\n[auth.g]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\",ANTHROPIC_API_KEY=\"${G1}\"}\n",
+  "says": []
+ },
+ {
+  "name": "chat-login-beside-key",
+  "want": "go",
+  "shell": {
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "chat-login-with-a-key-in-the-file",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\": \"chatgpt\", \"OPENAI_API_KEY\": \"ownkey-made-up-0002\", \"tokens\": {}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "saved-key-behind-a-prefix",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nrunner={type=\"wrapper\",prefix=[\"nice\"]}\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "profile-address-behind-a-prefix",
+  "want": "note",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\nrunner={type=\"wrapper\",prefix=[\"nice\"]}\n[auth.g]\ntype=\"codex-chatgpt\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "OPENAI_BASE_URL in [auth.g] is a variable that Codex reads only before 0.119.0, and this agent has a key (~/.codex/auth.json), so the key of auth g would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.g] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "address-taken-away-in-the-prefix",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nrunner={type=\"wrapper\",prefix=[\"env\",\"-u\",\"ANTHROPIC_BASE_URL\"]}\n",
+  "says": []
+ },
+ {
+  "name": "no-config-file-that-can-be-read",
+  "want": "note",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "secret = = x\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "ajx cannot read your own settings in ~/.codex/config.toml, so it cannot tell whether they name another address for the key of this trial"
+  ]
+ },
+ {
+  "name": "saved-key-worker-reads-it-reporter-not",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\n",
+  "says": [
+   "reporter: openai_base_url in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "bearer-in-config",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nexperimental_bearer_token=\"gwkey-made-up-0001\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "model_provider in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']",
+   "reporter: model_provider in ~/.codex/config.toml sends this key (~/.codex/auth.json) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "gateway-key-is-the-env-key",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001",
+   "CORP_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nname=\"corp\"\nbase_url=\"https://gw.example/v1\"\nenv_key=\"CORP_KEY\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "model_provider in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider",
+   "reporter: model_provider in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "one-key-for-product-and-agent",
+  "want": "note",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001",
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "the trial names OPENAI_BASE_URL in the env of cell c for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "claude-worker-product-openai",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002",
+   "OPENAI_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "own-adapter-env-table",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[env]\nANTHROPIC_BASE_URL=\"https://gw.example/v1\"\n[adapters.x]\nexecute=[\"my-agent\",\"{prompt}\"]\n",
+  "says": [
+   "the trial names ANTHROPIC_BASE_URL in [env] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
+  ]
+ },
+ {
+  "name": "own-adapter-own-table",
+  "want": "stop",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\n[adapters.x]\nexecute=[\"my-agent\",\"{prompt}\"]\nenv={ANTHROPIC_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "reporter: the trial names ANTHROPIC_BASE_URL in [adapters.x] for the worker only, and the reporter has the same key (ANTHROPIC_API_KEY), so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one as ANTHROPIC_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }"
+  ]
+ },
+ {
+  "name": "company-settings-own-key",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".claude/settings.json": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"https://gw.example/v1\", \"ANTHROPIC_AUTH_TOKEN\": \"gwkey-made-up-0001\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\n",
+  "says": []
+ },
+ {
+  "name": "subscription",
+  "want": "go",
+  "shell": {
+   "ANTHROPIC_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"claude-subscription\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"claude-subscription\"\n",
+  "says": []
+ }
+]
