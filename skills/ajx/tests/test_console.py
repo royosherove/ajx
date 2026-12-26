@@ -1406,7 +1406,7 @@ class SettingsAndErrorsTest(DemoCase):
         plan = console.plan_sha(self.trial, console.load(self.trial)[0])
         console._write_private(console.state_dir(self.trial) / "readiness.json", {
             "status": "ready", "plan": plan, "checked_at": now(), "steps": [], "problems": [],
-            "warnings": ["an aws command without --profile acts in the model's account"], "needs_ack": True, "shell": console._shell_id()})
+            "warnings": ["an aws command without --profile acts in the model's account"], "needs_ack": True, "asks": [], "shell": console._shell_id()})
         with self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
             console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go", on_launch=self.capture)
         console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go, I accept the warning",
@@ -1441,8 +1441,13 @@ class SettingsAndErrorsTest(DemoCase):
             self.assertEqual(runs(), had + 1, what)
 
         fresh = lambda: (console.state_dir(self.trial) / "readiness.json").unlink()  # noqa: E731
-        with mock.patch.object(console, "_run_cli", lambda *a, **k: {"exit_code": 0, "output": "\n".join(f"WARNING {w}" for w in said)}):
+        with mock.patch.object(console, "_run_cli", lambda *a, **k: {"exit_code": 0, "output": "\n".join(f"WARNING {w}" for w in said),
+                                                                          "asks": [w for w in said if w.startswith(line)]}):
             said[:] = ["a port is used twice", line]
+            # An older ajx marked nothing: its check says nothing about such lines.
+            console._write_private(console._readiness_path(self.trial), {k: v for k, v in console.check(self.trial).items() if k != "asks"})
+            refused("a check of an older ajx", None, "console", True, "works on your own data")
+            fresh()
             refused("a yes before the line was seen", None, "chat", True, "works on your own data")
             ready = console.readiness(self.trial, self.plan())
             self.assertEqual((ready["needs_ack"], ready["warnings"][0]), (True, line))

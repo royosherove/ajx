@@ -136,7 +136,7 @@ func OtherUser(sp, cell M) (program, where string) {
 	return "", ""
 }
 
-var workspaceName = regexp.MustCompile(`^[0-9a-f]{10}(-changed)?$`)
+var workspaceName = regexp.MustCompile(`^[0-9a-f]{10}(-changed(-\d+)?)?$`)
 
 // Beside are the names in trial.workspace_root that are none of ajx's own folders:
 // what `../x` leads to from a workspace that lies directly in it.

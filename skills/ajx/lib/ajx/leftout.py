@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 from fnmatch import fnmatchcase
 
+from . import closed_folder
+
 # What a git hook sets for its own repository, and what changes how names are read. The person's own settings stay.
 _NOT_FOR_US = re.compile(r"GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|"
                          r"NAMESPACE|IMPLICIT_WORK_TREE|SHALLOW_FILE|GRAFT_FILE|CEILING_DIRECTORIES|[A-Z]+_PATHSPECS)")
@@ -307,8 +309,47 @@ def listing(names):
 # person's. Without a note (an older ajx, a kill) all of it counts as changed.
 
 def changed_folder(workspace):
-    """Where that goes, beside the workspace and closed to others."""
-    return f"{workspace}-changed"
+    """Where that goes, beside the workspace: the first name that is free, or that is a folder of the person's own, closed to
+    others. In a shared workspace_root another user can have made one of that name."""
+    at, n = f"{workspace}-changed", 1
+    while os.path.lexists(at) and not _own_closed(at):
+        at, n = f"{workspace}-changed-{n}", n + 1
+    return at
+
+
+def _own_closed(folder):
+    return closed_folder.own(folder) and not os.lstat(folder).st_mode & 0o077
+
+
+def _noted_folders(state):
+    noted = state.get("workspace_changed_in")
+    return [at for at in noted if isinstance(at, str)] if isinstance(noted, list) else []
+
+
+def changed_folders(state):
+    """The folders that hold what was changed in this attempt."""
+    used = _noted_folders(state)
+    if not used:   # an older ajx did not note it, and used any folder of that name
+        at = f"{(state.get('paths') or {}).get('workspace')}-changed"
+        used = [at] if state.get("workspace_changed") or closed_folder.own(at) else []
+    return [at for at in used if os.path.isdir(at)]
+
+
+def make_changed_folder(workspace, state):
+    """Make the folder, or take the one of an earlier cleanup, and note it in `state`."""
+    at = changed_folder(workspace)
+    try:
+        os.mkdir(at, 0o700)
+    except FileExistsError:
+        if not _own_closed(at):
+            raise
+    used, first = _noted_folders(state), f"{workspace}-changed"
+    if not used and first != at and os.path.isdir(first) and not os.path.islink(first) \
+            and os.access(first, os.R_OK) and os.listdir(first):
+        used = [first]   # an older ajx that was killed can have begun there, whoever owns it
+    if at not in used:
+        state["workspace_changed_in"] = [*used, at]
+    return at
 
 
 def move_out(source, target):

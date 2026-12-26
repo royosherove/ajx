@@ -6,7 +6,7 @@ import json
 import os
 import re
 
-from . import ownvars, root_inside, spec as specmod, waysback
+from . import asks, ownvars, root_inside, spec as specmod, waysback
 from .owncopy import small_text
 from .util import SKILL_ROOT, env_name_matches
 
@@ -73,5 +73,5 @@ def real_things(spec, plan):
         files.append(f"{', '.join(dict.fromkeys(in_shell))} of your shell")
     if variables := sorted({*in_shell, *(name for of in named.values() for name in of)}):
         cures.append(f"set {', '.join(variables)} under [env] to something you can lose" + (" (most .env loaders keep that one; else start without the file)" if named else ""))
-    return [f"commands in the workspace can reach real things outside it through {', '.join(files)}: what they change or delete there is changed for real, "
-            f"and ajx does not stop them. To avoid that, {', and '.join(cures)}"] if files else []
+    return [asks.first(f"commands in the workspace can reach real things outside it through {', '.join(files)}: what they change or delete there is changed for real, "
+            f"and ajx does not stop them. To avoid that, {', and '.join(cures)}")] if files else []
