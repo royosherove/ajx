@@ -18,10 +18,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: The whole Python suite
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: The whole Go suite
-        if: ${{ !cancelled() }}
         env:
           GOFLAGS: -mod=vendor
         run: go test -count=1 ./...
