@@ -232,16 +232,14 @@ func OutsideLinkWarnings(sp M) []string {
 }
 
 // madeOwn: a [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
-var madeOwn = map[string]*regexp.Regexp{".jj": regexp.MustCompile(`\.jj/repo|\brm\s[^;&|\n]*\.jj\b`), ".hg": regexp.MustCompile(`\bunshare\b|\brm\s[^;&|\n]*\.hg\b`)}
+var madeOwn = map[string]*regexp.Regexp{".jj": regexp.MustCompile(`\brm\s[^;&|\n]*\.jj(?:/repo)?(?:["'\s;&|]|$)`),
+	".hg": regexp.MustCompile(`\bhg\s[^;&|\n]*\bunshare\b|\brm\s[^;&|\n]*\.hg(?:["'\s;&|]|$)`)}
 
 // sharedRepositories are lines for a second jj workspace, a jj repository with its commits in a git repository elsewhere, and
 // `hg share`: only the way to the person's repository is copied. ajx makes no copy of these itself.
 func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
 	for _, at := range l.others {
 		dir, own := filepath.Join(at.path, at.real), []string{l.fixture, Resolve(at.path)}
-		if slices.ContainsFunc(util.Maps(sp["setup"]), func(c M) bool { return madeOwn[at.real].MatchString(util.S(c["run"])) }) {
-			continue
-		}
 		// leads: where the text of file, seen from its folder, leads to; "" when a copy has that too, for it is in one of own. full: the worker gets there.
 		leads := func(from, file string) (place string, full bool) {
 			from = Resolve(from)
@@ -250,22 +248,31 @@ func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
 				return "", false
 			}
 			full, place = filepath.IsAbs(text), resolveFrom(from, text)
-			if !isDir(place) || !full && slices.ContainsFunc(own, func(dir string) bool { return inside(place, dir) }) {
+			inOwn := !full && slices.ContainsFunc(own, func(dir string) bool { return inside(place, dir) })
+			if isFile(place) { // the .git file of a worktree or submodule
+				place = gitDirOf(filepath.Dir(place))
+			}
+			if inOwn || !isDir(place) {
 				return "", false
 			}
-			return place, full
+			return gitCommon(place), full
 		}
 		var steps []string
+		into := ""
 		if at.name != "" {
-			steps = append(steps, "cd "+util.ShellQuote(at.name))
+			into = "cd " + util.ShellQuote(at.name) + " && "
 		}
 		kind, program, place, full := "jj", "jj", "", false
 		if at.real == ".hg" {
 			kind, program = "Mercurial", "hg"
+			unshare := "hg --config extensions.share= unshare"
 			if place, full = leads(dir, "sharedpath"); place != "" && !full {
-				steps = append(steps, "printf %s "+util.ShellQuote(place)+" > .hg/sharedpath")
+				unshare = "printf %s " + util.ShellQuote(place) + " > .hg/sharedpath && " + unshare
 			}
-			steps = append(steps, "hg --config extensions.share= unshare", "rm -rf .hg/store", "cp -a "+util.ShellQuote(place+"/store")+" .hg/store") // unshare makes hard links, and forgets which commits are drafts
+			if into != "" { // a subrepository goes with the one around it
+				unshare = "if [ -e .hg/sharedpath ]; then " + unshare + "; fi"
+			}
+			steps = append(steps, unshare, "rm -rf .hg/store", "cp -a "+util.ShellQuote(place+"/store")+" .hg/store") // unshare makes hard links, and forgets which commits are drafts
 		} else {
 			store := filepath.Join(dir, "repo", "store")
 			if place, full = leads(dir, "repo"); place != "" {
@@ -279,7 +286,11 @@ func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
 				steps = append(steps, "cp -a "+util.ShellQuote(git)+" .jj/repo/store/git", "printf git > .jj/repo/store/git_target")
 			}
 		}
-		if place == "" {
+		cure := strings.Join(steps, " && ")
+		if place == "" || slices.ContainsFunc(util.Maps(sp["setup"]), func(c M) bool {
+			run, here := strings.CutPrefix(strings.TrimSpace(util.S(c["run"])), into)
+			return here && (run == cure || !strings.HasPrefix(run, "cd ") && madeOwn[at.real].MatchString(run))
+		}) {
 			continue
 		}
 		what := "In the workspace " + program + " does not find it."
@@ -287,7 +298,7 @@ func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
 			what = "What the worker commits with " + program + " lands in it, so in your own, and other attempts can meet it there."
 		}
 		out = append(out, fmt.Sprintf(`starting files: the %s repository of %s lies elsewhere (%s). %s To give each workspace its own, add [[setup]] run = "%s"`,
-			kind, at.path, place, what, strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(strings.Join(steps, " && "))))
+			kind, at.path, place, what, strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(into+cure)))
 	}
 	return out
 }

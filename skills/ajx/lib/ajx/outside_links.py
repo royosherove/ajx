@@ -10,7 +10,7 @@ import stat
 import time
 
 from . import spec as specmod
-from .owncopy import IN_SHELL, ask_git, git_dir_of, hooks_in, hooks_path, is_venv, small_text
+from .owncopy import IN_SHELL, _git_common, ask_git, git_dir_of, hooks_in, hooks_path, is_venv, small_text
 from .spec import _inside
 from .waysback import PAST_FILES
 
@@ -149,7 +149,8 @@ def warnings(spec):
 
 
 # A [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
-_MADE_OWN = {".jj": re.compile(r"\.jj/repo|\brm\s[^;&|\n]*\.jj\b", re.A), ".hg": re.compile(r"\bunshare\b|\brm\s[^;&|\n]*\.hg\b", re.A)}
+_MADE_OWN = {".jj": re.compile(r"""\brm\s[^;&|\n]*\.jj(?:/repo)?(?:["'\s;&|]|\Z)""", re.A),
+             ".hg": re.compile(r"""\bhg\s[^;&|\n]*\bunshare\b|\brm\s[^;&|\n]*\.hg(?:["'\s;&|]|\Z)""", re.A)}
 
 
 def _shared_repositories(spec, links):
@@ -161,20 +162,22 @@ def _shared_repositories(spec, links):
         start = os.path.realpath(start)
         text = small_text(f"{start}/{file}").strip()
         place = os.path.realpath(os.path.join(start, text)) if text and "\0" not in text else ""
-        if not place or not os.path.isdir(place) or not os.path.isabs(text) and any(_inside(place, folder) for folder in own):
+        in_own = not os.path.isabs(text) and any(_inside(place, folder) for folder in own)
+        if os.path.isfile(place):   # the .git file of a worktree or submodule
+            place = git_dir_of(os.path.dirname(place))
+        if in_own or not place or not os.path.isdir(place):
             return "", False
-        return place, os.path.isabs(text)
+        return _git_common(place), os.path.isabs(text)
     out, quote = [], shlex.quote
     for rel, folder, name in links.others:
-        if any(_MADE_OWN[name].search(c.get("run") or "") for c in spec["setup"]):
-            continue
-        at, own, steps = f"{folder}/{name}", (links.fixture, os.path.realpath(folder)), [f"cd {quote(rel)}"] if rel else []
+        at, own, steps, into = f"{folder}/{name}", (links.fixture, os.path.realpath(folder)), [], f"cd {quote(rel)} && " if rel else ""
         kind, program = ("Mercurial", "hg") if name == ".hg" else ("jj", "jj")
         place, full = leads(at, "sharedpath" if name == ".hg" else "repo", own)
         if name == ".hg":
-            if place and not full:
-                steps.append(f"printf %s {quote(place)} > .hg/sharedpath")
-            steps += ["hg --config extensions.share= unshare", "rm -rf .hg/store", f"cp -a {quote(place + '/store')} .hg/store"]   # unshare makes hard links, and forgets which commits are drafts
+            unshare = f"printf %s {quote(place)} > .hg/sharedpath && " * (not full) + "hg --config extensions.share= unshare"
+            if into:   # a subrepository goes with the one around it
+                unshare = f"if [ -e .hg/sharedpath ]; then {unshare}; fi"
+            steps += [unshare, "rm -rf .hg/store", f"cp -a {quote(place + '/store')} .hg/store"]   # unshare makes hard links, and forgets which commits are drafts
         else:
             if place:
                 steps += ["rm .jj/repo", f"cp -a {quote(place)} .jj/repo"]
@@ -182,9 +185,11 @@ def _shared_repositories(spec, links):
             if git:
                 steps += [f"cp -a {quote(git)} .jj/repo/store/git", "printf git > .jj/repo/store/git_target"]
                 place, full = (place, full) if place else (git, full_git)
-        if place:
+        cure = " && ".join(steps)
+        runs = [run[len(into):] for c in spec["setup"] if (run := (c.get("run") or "").strip()).startswith(into)]
+        if place and not any(run == cure or not run.startswith("cd ") and _MADE_OWN[name].search(run) for run in runs):
             what = f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there." if full else f"In the workspace {program} does not find it."
-            run = " && ".join(steps).replace("\\", "\\\\").replace('"', '\\"')
+            run = (into + cure).replace("\\", "\\\\").replace('"', '\\"')
             out.append(f'starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} To give each workspace its own, add [[setup]] run = "{run}"')
     return out
 

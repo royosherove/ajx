@@ -404,7 +404,7 @@
   {
    "name": "a second jj workspace",
    "make": "mkdir -p main/.jj/repo/store/git proj/.jj && printf git > main/.jj/repo/store/git_target && printf %s \"$PWD/main/.jj/repo\" > proj/.jj/repo",
-   "setup": "echo .jj >> .gitignore",
+   "setup": "test -e .jj/repo; echo .jj/repo >> .gitignore",
    "worker": "true",
    "check": "true",
    "warn": [
@@ -470,7 +470,7 @@
   {
    "name": "hg share",
    "make": "mkdir -p main/.hg proj/.hg && printf \"%s\\n\" \"$PWD/main/.hg\" > proj/.hg/sharedpath",
-   "setup": "echo .hg >> .hgignore",
+   "setup": "rm -f .hg/wlock; echo unshare .hg >> .hgignore",
    "worker": "true",
    "check": "true",
    "warn": [
@@ -498,6 +498,30 @@
    "worker": "true",
    "check": "true",
    "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "two second jj workspaces and a cure for one",
+   "make": "mkdir -p main/.jj/repo/store/git proj/.jj && printf git > main/.jj/repo/store/git_target && printf %s \"$PWD/main/.jj/repo\" > proj/.jj/repo && mkdir -p proj/two/.jj && cp proj/.jj/repo proj/two/.jj/repo",
+   "setup": "cd two && rm .jj/repo",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "/proj lies elsewhere"
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "jj with its commits in the repository of a git worktree",
+   "make": "git init -q main && cd main && git commit -q --allow-empty -m i && git worktree add -q ../wt && mkdir -p ../proj/.jj/repo/store && printf %s \"${PWD%/main}/wt/.git\" > ../proj/.jj/repo/store/git_target",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "/main/.git .jj/repo/store/git && printf git"
+   ],
    "note": "",
    "outcome": "succeeded"
   }
