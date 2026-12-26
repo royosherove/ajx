@@ -55,9 +55,7 @@ func callOf(sp, cell M, reporter bool) (c builtin.Call, h plugin.Harness, ok boo
 	}
 	rn, err := RunnerFor(sp, cell)
 	c.Env, c.Direct = WorkerEnv(sp, cell, auth), EnvironmentFor(sp, cell) != nil || err == nil && rn.Name() == "local"
-	if !SharesHome(sp, cell) { // the caller's own does not get there. shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
-		c.Drop = builtin.NoCallersKey
-	}
+	c.Boxed = !SharesHome(sp, cell)
 	return builtin.NewCall(sp, c, h), h, true
 }
 
@@ -73,7 +71,7 @@ func keyProblem(sp, cell M) (why, note string) {
 			return why, ""
 		}
 	}
-	if why, note = c.KeyElsewhere(); why == "" {
+	if why, note = c.KeyElsewhere(); why == "" && !declared(sp, util.S(cell["harness"])) { // the args of an [adapters.*] agent reach each of its calls
 		why, _ = c.KeyOfAnother(c.Uses(), "")
 	}
 	return why, note

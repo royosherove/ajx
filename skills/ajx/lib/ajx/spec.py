@@ -800,18 +800,16 @@ def missing_keys(spec, cell, stages=None):
 
 def _call_of(spec, cell, reporter=False):
     """The call of a cell's agent, or of the reporter; None when a setting of it is wrong."""
-    from .builtin.own_address import NO_CALLERS_KEY, Call
+    from .builtin.own_address import Call
     try:
         harness, auth = harness_for(spec, cell["harness"]), auth_for(spec, cell)
         if reporter:
-            return Call(spec, cell, harness, auth, auth_env(auth), auth.unset(), True)
+            return Call(spec, cell, harness, auth, auth_env(auth), auth.unset(), True, False)
         try:
             direct = bool(environment_for(spec, cell)) or runner_for(spec, cell).plugin_name == "local"
         except Exception:  # noqa: BLE001 - as below
             direct = False
-        # the caller's own does not get into a box. shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
-        drop = auth.unset() if shares_home(spec, cell) else NO_CALLERS_KEY
-        return Call(spec, cell, harness, auth, worker_env(spec, cell, auth), drop, direct)
+        return Call(spec, cell, harness, auth, worker_env(spec, cell, auth), auth.unset(), direct, not shares_home(spec, cell))
     except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
         return None
 
@@ -825,7 +823,9 @@ def _key_problem(spec, cell):
     if call.is_codex and (why := key_without_provider(cell, call.auth, call.env, call.drop)):
         return why, ""
     why, note = call.key_elsewhere()
-    return why or call.key_of_another(call.uses(), "")[0], note
+    if not why and not call.own:   # the args of an [adapters.*] agent reach each of its calls
+        why = call.key_of_another(call.uses(), "")[0]
+    return why, note
 
 
 def _address_uses(spec, but=None):

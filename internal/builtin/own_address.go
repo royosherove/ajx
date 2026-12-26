@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -22,10 +23,10 @@ var (
 	claudeKeys       = []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"}
 )
 
-const claudeBase = "ANTHROPIC_BASE_URL"
+const claudeBase, claudeToken, codexToken = "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"
 
 // NoCallersKey are the keys and addresses that only a trial can bring into a box.
-var NoCallersKey = []string{"CODEX_API_KEY", "ANTHROPIC_*", "CLAUDE_CODE_USE_*"}
+var NoCallersKey = []string{"CODEX_API_KEY", codexToken, claudeToken, "ANTHROPIC_*", "CLAUDE_CODE_USE_*"}
 
 // leave ends the line about an address that may not belong to the key.
 const leave = ". If that address is not for this key, leave it as it is"
@@ -49,17 +50,21 @@ func elsewhere(address any, itself *regexp.Regexp) bool {
 // Call is one agent as the trial starts it (the worker with its account call, or
 // the reporter), and what it gets.
 type Call struct {
-	Cell   M
-	Auth   plugin.Auth
-	Env    map[string]string // what the trial gives it
-	Drop   []string          // what of the caller's own does not get there
-	Direct bool              // it runs here: its command line and its variables get there together
-	h      plugin.Harness
-	args   []string          // those that each of its calls gets
-	places map[string]string // where the trial names an address
+	Cell    M
+	Auth    plugin.Auth
+	Env     map[string]string // what the trial gives it
+	Drop    []string          // what of the caller's own does not get there
+	Direct  bool              // it runs here: its command line and its variables get there together
+	Boxed   bool              // it runs in a box: the caller's own keys and settings do not get there
+	h       plugin.Harness
+	args    []string          // those that each of its calls gets
+	execute []string          // the command of an [adapters.*] agent
+	fixture string            // the starting files
+	places  map[string]string // where the trial names an address
 	claude, codex,
 	reads, // the person's own settings
-	unsure bool // a command of the trial's own, which ajx does not know
+	unsure, // a command of the trial's own, which ajx does not know
+	inBox bool // it would read them, but has not these
 }
 
 // NewCall completes c: the env of the cell's [adapters] and [environments]
@@ -71,6 +76,9 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	}
 	cell, reporter := c.Cell, isReporter(c.Cell)
 	c.h, c.places = h, map[string]string{}
+	if c.Boxed {
+		c.Drop = NoCallersKey
+	}
 	give := func(env map[string]string, place string, over bool) { // later ones win; not over: c.Env has it already, or it is weaker
 		for name := range env {
 			c.places[name] = place
@@ -96,26 +104,37 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		c.codex, c.reads = true, !clean && !util.Contains(slices.Concat(util.Strings(cell["args"]), c.args), "--ignore-user-config")
 	case *ClaudeCode:
 		c.claude, c.reads = true, !clean || !c.Auth.Base().IsolatesConfig && !util.Truthy(cell["agent_configuration"])
+		if of := noUser.FindStringSubmatch(strings.Join(slices.Concat(c.args, util.Strings(cell["args"])), "\n")); of != nil && !strings.Contains(of[1], "user") {
+			c.reads = false
+		}
 	case *Declarative:
 		adapter = h.Conf
 		give(util.StrMap(adapter["env"]), own, true)
 		if clean {
 			give(util.StrMap(adapter["clean_env"]), own, true)
 		}
-		c.args = slices.Concat(util.Strings(adapter["execute"]), util.Strings(cell["args"]), c.args)
+		c.execute = util.Strings(adapter["execute"])
+		c.args = slices.Concat(c.execute, util.Strings(cell["args"]), c.args)
 		// one that gives the agent a folder of its own is as a clean cell
-		c.codex, c.claude = strings.Contains(c.Env["CODEX_HOME"], "{config_dir}"), strings.Contains(c.Env["CLAUDE_CONFIG_DIR"], "{config_dir}")
+		give(wordsGive(util.Strings(adapter["execute"])), own, true)
+		isolated := func(name, program, other string) bool {
+			return !c.starts(other) && strings.Contains(c.Env[name], "{config_dir}") || c.starts(program) && strings.Contains(c.Env["HOME"], "{config_dir}")
+		}
+		c.codex = isolated("CODEX_HOME", "codex", "claude") || c.starts("codex") && util.Contains(c.args, "--ignore-user-config")
+		c.claude = isolated("CLAUDE_CONFIG_DIR", "claude", "codex")
 		c.unsure = !c.starts("codex") && !c.starts("claude")
+	}
+	if c.Boxed && c.reads { // shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
+		c.reads, c.inBox = false, true
 	}
 	if reporter {
 		return c
 	}
 	runner := util.MapOr(util.Or(cell["runner"], sp["runner"]))
-	give(addressWords(util.Strings(adapter["execute"])), own, true)
-	give(addressWords(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"]))), "the runner", true)
-	if fixture := util.S(util.Get(sp, "task", "fixture_dir")); fixture != "" && c.claude && !c.unsure {
+	give(wordsGive(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"]))), "the runner", true)
+	if c.fixture = util.S(util.Get(sp, "task", "fixture_dir")); c.fixture != "" && c.claude && !c.unsure {
 		for _, name := range []string{"settings.json", "settings.local.json"} {
-			text, _ := ownSettings(filepath.Join(fixture, ".claude", name))
+			text, _ := ownSettings(filepath.Join(c.fixture, ".claude", name))
 			if v, err := newScope().decode([]byte(text)); err == nil { // it wins over all of these
 				give(util.StrMap(util.MapOr(util.MapOr(v)["env"])), startingFile+name, true)
 			}
@@ -126,26 +145,48 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 
 const startingFile = "the starting files, .claude/"
 
-var addressGiven = regexp.MustCompile(`\b(ANTHROPIC_BASE_URL|OPENAI_BASE_URL)=["']?([^\s"']+)`)
+var (
+	wordGiven = regexp.MustCompile(`\b(ANTHROPIC_BASE_URL|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENAI_BASE_URL|OPENAI_API_KEY|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_ACCESS_TOKEN|CODEX_HOME|CLAUDE_CONFIG_DIR)=["']?(\$\{[^}]*\}|[^\s"';&|)]+)`)
+	shellRef  = regexp.MustCompile(`^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?-([^}]*))?\})$`)
+	wordNamed = regexp.MustCompile(`^(ANTHROPIC_BASE_URL|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENAI_BASE_URL|OPENAI_API_KEY|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_ACCESS_TOKEN)$`)
+	noUser    = regexp.MustCompile(`(?m)^--setting-sources[=\n](.*)$`)
+)
 
-func addressWords(words []string) map[string]string {
+func wordsGive(words []string) map[string]string {
 	out := map[string]string{}
-	for i, word := range words {
-		for _, at := range addressGiven.FindAllStringSubmatch(word, -1) {
+	give := func(word string, named bool) {
+		for _, at := range wordGiven.FindAllStringSubmatch(word, -1) {
 			out[at[1]] = at[2]
-		}
-		if name := strings.TrimPrefix(word, "--env="); name != word || i > 0 && (words[i-1] == "-e" || words[i-1] == "--env") {
-			if v := os.Getenv(name); v != "" && (name == claudeBase || name == openaiBase) { // docker takes the caller's
-				out[name] = v
+			if of := shellRef.FindStringSubmatch(at[2]); of != nil { // else it keeps its $, and ajx cannot tell
+				out[at[1]] = util.OrStr(os.Getenv(of[1]+of[2]), of[3])
 			}
 		}
+		if v := os.Getenv(word); named && v != "" && wordNamed.MatchString(word) { // docker takes the caller's
+			out[word] = v
+		}
+	}
+	for i, word := range words {
+		option, value, one := strings.Cut(word, "=")
+		if !one && i > 0 {
+			option, value = words[i-1], word
+		}
+		if option == "--env-file" {
+			text, _ := ownSettings(value)
+			for _, line := range strings.Split(text, "\n") {
+				give(strings.TrimSpace(line), true)
+			}
+			continue
+		}
+		give(word, false)
+		give(value, option == "-e" || option == "--env")
 	}
 	return out
 }
 
 // starts: a command of the trial's own names this program.
 func (c Call) starts(program string) bool {
-	return slices.ContainsFunc(c.args, func(word string) bool { return filepath.Base(word) == program })
+	i := slices.IndexFunc(c.execute, func(word string) bool { return filepath.Base(word) == program })
+	return i == 0 || i > 0 && !strings.HasPrefix(c.execute[i-1], "-")
 }
 
 // KeyElsewhere is why this agent may not get its API key: the key goes without
@@ -158,10 +199,95 @@ func (c Call) KeyElsewhere() (why, note string) {
 	} else if c.claude {
 		why, note = c.claudeElsewhere()
 	}
-	if c.unsure && why != "" {
+	if (c.unsure || c.inBox) && why != "" {
 		return "", why + leave
 	}
+	if why == "" && note == "" {
+		why, note = c.loginElsewhere()
+	}
 	return why, note
+}
+
+// loginElsewhere is the same from the other side: a login (of Claude or ChatGPT,
+// or its token) goes to an address that is not its own. Who does that on
+// purpose gets a line. It is refused when the address belongs to a key of the
+// shell that this sign-in takes away.
+func (c Call) loginElsewhere() (why, note string) {
+	_, isClaude := c.h.(*ClaudeCode)
+	_, isCodex := c.h.(*Codex)
+	const goes = " goes to another address by "
+	const fine = ". Leave it as it is when you mean that; else take the address away"
+	if isClaude || c.starts("claude") {
+		own, file := M{}, ""
+		if c.reads || !isClaude && !c.claude {
+			own, file, _ = claudeSettings(c.Env["CLAUDE_CONFIG_DIR"])
+		}
+		given, _ := settingsOption(slices.Concat(c.args, util.Strings(c.Cell["args"])), c.fixture)
+		login := "your Claude login"
+		if givenKey(claudeToken, c.Env, c.Drop) != "" {
+			login = "the login in " + claudeToken
+		} else if file == "" || c.Boxed {
+			return "", "" // there is none
+		}
+		place := util.OrStr(c.places[claudeBase], "your shell")
+		if util.S(given[claudeBase]) != "" {
+			place = "--settings"
+		} else if util.S(own[claudeBase]) != "" {
+			place = file
+		}
+		own = both(own, given)
+		address := util.OrStr(util.S(own[claudeBase]), givenKey(claudeBase, c.Env, c.Drop))
+		if !elsewhere(address, anthropicAddress) || len(claudeKeysOf(own, c.Env, c.Drop)) > 0 || claudeInCloud(c.Env, c.Drop, own) || own[keyHelper] == true {
+			return "", ""
+		}
+		if name := sameKey(claudeKeysOf(M{}, nil, nil), claudeKeysOf(M{}, nil, nil)); place == "your shell" && name != "" {
+			at, how := "[auth."+c.Auth.Base().Profile+"]", ` and unset = ["`+claudeBase+`"]`
+			if util.Truthy(c.Auth.Base().Conf["unset"]) {
+				how = ` and "` + claudeBase + `" added to its unset`
+			}
+			if alone(c.Cell, c.Auth) {
+				copied := ""
+				if len(c.Auth.Base().Conf) > 0 {
+					copied = " as a copy of " + at
+				}
+				at = `a sign-in for the reporter alone: auth = "report" under [reporter], and [auth.report]` + copied
+			}
+			return login + " would go to the " + claudeBase + " of your shell, which is there for its " + name + ": auth " + c.Auth.Base().Profile +
+				" takes only that key away. Write " + at + ` with type = "` + c.Auth.Name() + `"` + how, ""
+		}
+		return "", login + goes + claudeBase + " in " + place + fine
+	}
+	if _, api := c.Auth.(*OpenAIAPI); !isCodex && !c.starts("codex") || api || givenKey(codexKey, c.Env, c.Drop) != "" {
+		return "", ""
+	}
+	reads := c.reads || !isCodex && !c.codex
+	a, saved := c.Auth.(*CodexChatGPT)
+	file, folder := c.configFile(""), ""
+	if folder = filepath.Dir(file); saved {
+		folder = filepath.Dir(a.SignInSource())
+	}
+	login := "the login in " + codexToken
+	if givenKey(codexToken, c.Env, c.Drop) == "" {
+		if key, there := savedKey(folder); key != "" || !there || c.inBox || !saved && !reads {
+			return "", ""
+		}
+		login = "the login in " + short(filepath.Join(folder, "auth.json"))
+	}
+	var conf M
+	if text, _ := ownSettings(file); reads {
+		_, _ = toml.Decode(util.TOMLText(text), &conf)
+	}
+	place := "args"
+	if at, _, _, _ := codexSendsElsewhere(conf); at != "" {
+		place = short(file)
+	}
+	if setting, _, _, own := codexSendsElsewhere(codexArgs(conf, slices.Concat(c.args, util.Strings(c.Cell["args"])))); setting != "" && own {
+		return "", login + goes + setting + " in " + place + fine
+	}
+	if elsewhere(c.Auth.Env()[openaiBase], openaiAddress) {
+		return "", login + goes + openaiBase + " in " + c.places[openaiBase] + " when Codex is older than 0.119.0; a newer one does not read it" + fine
+	}
+	return "", ""
 }
 
 // codexKeyOf is the key that Codex uses (a CODEX_API_KEY goes before the one that
@@ -177,7 +303,7 @@ func (c Call) codexKeyOf() (key, name, folder string) {
 		key, _, _ = a.route(c.Env, c.Drop)
 		return key, openaiKey, ""
 	case *CodexChatGPT:
-		if key == "" {
+		if key == "" && !c.inBox && givenKey(codexToken, c.Env, c.Drop) == "" { // a token goes before the file, and is not for another address
 			folder = filepath.Dir(a.SignInSource())
 			key, _ = savedKey(folder)
 			name = short(a.SignInSource())
@@ -189,7 +315,8 @@ func (c Call) codexKeyOf() (key, name, folder string) {
 // CodexAddress is an OPENAI_BASE_URL beside the sign-in, which Codex reads only
 // before 0.119.0: for an API key ajx hands it over as openai_base_url too.
 func (c Call) CodexAddress() string {
-	if _, openai := c.Auth.(*OpenAIAPI); openai || c.Auth == nil || !c.codex || c.reads || !c.Direct || c.unsure || c.choosesProvider() { // openai-api does so itself
+	_, openai := c.Auth.(*OpenAIAPI) // it does so itself
+	if _, codex := c.h.(*Codex); openai || !codex || c.reads || !c.Direct || c.choosesProvider() {
 		return ""
 	}
 	base := strings.TrimSpace(c.Auth.Env()[openaiBase])
@@ -211,13 +338,13 @@ func (c Call) codexHasAddress() bool {
 	return ok || c.CodexAddress() != ""
 }
 
-// openaiVariable is the OPENAI_BASE_URL that this agent gets: in a box not the caller's.
+// openaiVariable is the OPENAI_BASE_URL of the trial or the caller, for a key
+// beside it: in a box only the trial's.
 func (c Call) openaiVariable() string {
-	drop := c.Drop
-	if util.Dropped(codexKey, drop) {
-		drop = []string{openaiBase}
+	if _, ok := c.Auth.(*OpenAIAPI); ok || c.Boxed { // openai-api takes the caller's itself
+		return c.Env[openaiBase]
 	}
-	return givenKey(openaiBase, c.Env, drop)
+	return givenKey(openaiBase, c.Env, nil)
 }
 
 func (c Call) codexCure(key, folder string) string {
@@ -239,16 +366,18 @@ func (c Call) codexElsewhere() (why, note string) {
 	if c.choosesProvider() {
 		return "", ""
 	}
-	setting, file, same, unread := c.codexSettings(key, folder)
+	setting, file, keys, unread := c.codexSettings(folder)
 	switch {
 	case c.reads && (setting != "" || unread):
 		return "", ""
 	case unread:
 		return "", cannotRead(file)
-	case same:
+	case setting != "" && util.Contains(keys, key):
 		return setting + " in " + file + " sends this key (" + name + ") to another address, and this agent does not read that file" + cure, ""
-	case key != "" && elsewhere(c.openaiVariable(), openaiAddress): // it can be for what the agent works on
+	case key != "" && elsewhere(c.openaiVariable(), openaiAddress) && util.OrStr(givenKey(openaiKey, c.Env, c.Drop), key) == key: // it can be for what the agent works on
 		return "", openaiBase + " in " + util.OrStr(c.places[openaiBase], "your shell") + " is a variable that Codex reads only before 0.119.0, and this agent has a key (" + name + ")" + cure + leave
+	case setting != "" && len(keys) == 0 && folder == "":
+		return "", setting + " in " + file + " names another address, and this agent, which has a key (" + name + "), does not read that file" + cure + leave
 	case setting != "" && folder != "":
 		return "", setting + " in " + file + " names another address, and this agent does not read that file: it uses the sign-in in " +
 			short(filepath.Join(folder, "auth.json")) + ", at OpenAI. For the other address use the auth type codex-provider"
@@ -256,40 +385,29 @@ func (c Call) codexElsewhere() (why, note string) {
 	return "", ""
 }
 
-// codexSettings asks codexSendsElsewhere of the person's own config.toml.
-func (c Call) codexSettings(key, folder string) (setting, file string, same, unread bool) {
-	path := filepath.Join(util.OrStr(folder, util.OwnCodexHome()), "config.toml")
+// configFile is the config.toml beside the sign-in, else the one that the agent
+// reads, else the person's own.
+func (c Call) configFile(folder string) string {
+	home := ""
+	if a, ok := c.Auth.(*CodexChatGPT); ok && c.reads {
+		home = filepath.Dir(a.SignInSource())
+	} else if c.reads {
+		home = c.Env["CODEX_HOME"]
+	}
+	return filepath.Join(util.OrStr(util.OrStr(folder, home), util.OwnCodexHome()), "config.toml")
+}
+
+// codexSettings is where that file sends which keys of the person.
+func (c Call) codexSettings(folder string) (setting, file string, keys []string, unread bool) {
+	path := c.configFile(folder)
 	text, bad := ownSettings(path)
 	var conf M
 	if _, err := toml.Decode(util.TOMLText(text), &conf); err != nil || bad != "" {
-		return "", short(path), false, true
+		return "", short(path), nil, true
 	}
-	setting, same = codexSendsElsewhere(conf, key, filepath.Dir(path))
-	return setting, short(path), same, false
-}
-
-// codexSendsElsewhere is the setting by which Codex goes to an address that is
-// not OpenAI's, "" for none, and whether it sends this very key there.
-func codexSendsElsewhere(conf M, key, folder string) (setting string, same bool) {
-	text := func(v any) string { return strings.TrimSpace(util.S(v)) }
-	profile := util.MapOr(util.MapOr(conf["profiles"])[util.S(conf["profile"])])
-	provider := util.OrStr(text(profile["model_provider"]), util.OrStr(text(conf["model_provider"]), "openai"))
-	setting, address, own := "openai_base_url", conf["openai_base_url"], true
-	var keys, names []string
-	if provider != "openai" {
-		def := util.MapOr(util.MapOr(conf["model_providers"])[provider])
-		setting, address = "model_provider", def["base_url"]
-		names, keys = []string{text(def["env_key"])}, []string{text(def["experimental_bearer_token"])}
-		own = names[0] == "" && def["requires_openai_auth"] == true // else env_key goes first
-		for _, v := range util.MapOr(def["env_http_headers"]) {
-			names = append(names, text(v))
-		}
-	}
-	if !elsewhere(address, openaiAddress) {
-		return "", false
-	}
+	setting, names, keys, own := codexSendsElsewhere(conf)
 	if own { // CODEX_API_KEY or the one that `codex login` saved, else OPENAI_API_KEY (before 0.35.0)
-		saved, there := savedKey(folder)
+		saved, there := savedKey(filepath.Dir(path))
 		names, keys = append(names, codexKey), append(keys, saved)
 		if !there && os.Getenv(codexKey) == "" {
 			names = append(names, openaiKey)
@@ -300,7 +418,67 @@ func codexSendsElsewhere(conf M, key, folder string) (setting string, same bool)
 			keys = append(keys, strings.TrimSpace(os.Getenv(name)))
 		}
 	}
-	return setting, key != "" && util.Contains(keys, key)
+	return setting, short(path), slices.DeleteFunc(keys, func(key string) bool { return key == "" }), false
+}
+
+// codexSendsElsewhere is the setting by which Codex goes to an address that is
+// not OpenAI's, "" for none; the variables and the texts that hold a key for it;
+// and whether the key of Codex itself goes there (own).
+func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool) {
+	text := func(v any) string { return strings.TrimSpace(util.S(v)) }
+	profile := util.MapOr(util.MapOr(conf["profiles"])[util.S(conf["profile"])])
+	provider := util.OrStr(text(profile["model_provider"]), util.OrStr(text(conf["model_provider"]), "openai"))
+	setting, address, own := "openai_base_url", conf["openai_base_url"], true
+	if provider != "openai" {
+		def := util.MapOr(util.MapOr(conf["model_providers"])[provider])
+		setting, address = "model_provider", def["base_url"]
+		names, keys = []string{text(def["env_key"])}, []string{text(def["experimental_bearer_token"])}
+		own = names[0] == "" && def["requires_openai_auth"] == true // else env_key goes first
+		for _, v := range util.MapOr(def["env_http_headers"]) {
+			names = append(names, text(v))
+		}
+		for _, v := range util.MapOr(def["http_headers"]) {
+			keys = append(keys, strings.TrimPrefix(text(v), "Bearer "))
+		}
+	}
+	if !elsewhere(address, openaiAddress) {
+		return "", nil, nil, false
+	}
+	return setting, names, keys, own
+}
+
+// codexArgs is conf with what the options of a command line set over it.
+func codexArgs(conf M, args []string) M {
+	for i, arg := range args {
+		value, one := strings.CutPrefix(arg, "--config=")
+		if arg == "-c" || arg == "--config" {
+			value, one = "", i+1 < len(args)
+			if one {
+				value = args[i+1]
+			}
+		} else if !one && strings.HasPrefix(arg, "-c") {
+			value, one = strings.TrimPrefix(arg[2:], "="), true
+		}
+		name, text, _ := strings.Cut(value, "=")
+		var set M
+		if _, err := toml.Decode(value, &set); one && err != nil { // as Codex does: then it is a text
+			set = nil
+			_, _ = toml.Decode(name+" = "+strconv.Quote(strings.TrimSpace(text)), &set)
+		}
+		conf = deep(conf, set)
+	}
+	return conf
+}
+
+func deep(a, b M) M {
+	out := both(a, nil)
+	for name, v := range b {
+		if old, ok := out[name].(M); ok && util.Map(v) != nil {
+			v = deep(old, util.Map(v))
+		}
+		out[name] = v
+	}
+	return out
 }
 
 // savedKey is the API key that `codex login` saved in this folder, "" for
@@ -311,7 +489,13 @@ func savedKey(folder string) (key string, there bool) {
 	if err != nil {
 		return "", false
 	}
-	if mode := util.S(util.MapOr(v)["auth_mode"]); mode != "" && !strings.EqualFold(mode, "apikey") {
+	mode := util.S(util.MapOr(v)["auth_mode"])
+	for _, other := range []string{"personal_access_token", "bedrock_api_key", "bedrock_access_keys"} { // they go before the key when no mode is named
+		if mode == "" && util.MapOr(v)[other] != nil {
+			mode = other
+		}
+	}
+	if mode != "" && !strings.EqualFold(mode, "apikey") {
 		return "", true
 	}
 	return strings.TrimSpace(util.S(util.MapOr(v)[openaiKey])), true
@@ -323,10 +507,13 @@ func (c Call) claudeCure(more string) string {
 
 func (c Call) claudeElsewhere() (why, note string) {
 	keys := c.bareClaudeKeys()
-	if len(keys) == 0 || c.reads {
+	own, file, bad := claudeSettings("")
+	if at := c.Env["CLAUDE_CONFIG_DIR"]; c.reads && (at == "" || short(filepath.Join(at, "settings.json")) == file) {
+		own, bad = M{}, false // it reads them
+	}
+	if len(keys) == 0 {
 		return "", ""
 	}
-	own, file, bad := claudeSettings()
 	if bad {
 		return "", cannotRead(file)
 	}
@@ -356,9 +543,9 @@ func (c Call) claudeElsewhere() (why, note string) {
 func (c Call) bareClaudeKeys() map[string]string {
 	own := M{}
 	if c.reads {
-		own, _, _ = claudeSettings() // one that cannot be read names no address
+		own, _, _ = claudeSettings(c.Env["CLAUDE_CONFIG_DIR"]) // one that cannot be read names no address
 	}
-	given, bad := settingsOption(c.args)
+	given, bad := settingsOption(c.args, c.fixture)
 	if own = both(own, given); bad != "" || claudeHasAddress(c.Env, c.Drop, own) {
 		return nil
 	}
@@ -367,7 +554,7 @@ func (c Call) bareClaudeKeys() map[string]string {
 
 // settingsOption is the env that a --settings of Claude Code brings: its text,
 // or a file. bad is the name of one that ajx cannot read.
-func settingsOption(args []string) (env M, bad string) {
+func settingsOption(args []string, dir string) (env M, bad string) {
 	for i, arg := range args {
 		value, one := strings.CutPrefix(arg, "--settings=")
 		if arg == "--settings" && i+1 < len(args) {
@@ -377,9 +564,12 @@ func settingsOption(args []string) (env M, bad string) {
 			continue
 		}
 		text, name := value, "its text"
-		if !strings.HasPrefix(strings.TrimSpace(value), "{") {
+		if fileName.MatchString(value) {
 			text, name = "", short(value)
-			if filepath.IsAbs(value) { // else it lies in the workspace, which is not there yet
+			if !filepath.IsAbs(value) && dir != "" { // it lies in the workspace, which is not there yet
+				value = filepath.Join(dir, value)
+			}
+			if filepath.IsAbs(value) {
 				text, _ = ownSettings(value)
 			}
 		}
@@ -387,7 +577,7 @@ func settingsOption(args []string) (env M, bad string) {
 		if err != nil {
 			return nil, name
 		}
-		env = util.MapOr(util.MapOr(v)["env"])
+		env = settingsEnv(v)
 	}
 	return env, ""
 }
@@ -402,8 +592,8 @@ type Use struct {
 }
 
 var (
-	baseArg = regexp.MustCompile(`\b(openai_base_url|base_url)\s*=\s*["']?([^"',}\s]+)`)
-	keyArg  = regexp.MustCompile(`\benv_key\s*=\s*["']?([A-Za-z0-9_]+)`)
+	baseArg  = regexp.MustCompile(`\b(openai_base_url|base_url)\s*=\s*["']?([^"',}\s]+)`)
+	fileName = regexp.MustCompile(`^[\w./~ -]+$`) // else it can be a text with a key in it
 )
 
 // Uses are the addresses that the trial names for this worker.
@@ -414,18 +604,21 @@ func (c Call) Uses() (uses []Use) {
 	args := slices.Concat(c.args, util.Strings(c.Cell["args"]), util.Strings(c.Cell["permission_args"]))
 	// [env] and the env of a cell can be for what the worker works on, the tables of the agent itself cannot
 	sure := func(name string) bool {
-		return own && slices.ContainsFunc([]string{"[adapters.", "[auth.", "the runner"}, func(of string) bool { return strings.HasPrefix(c.places[name], of) })
+		return own && !strings.Contains(c.Env[name], "$") && slices.ContainsFunc([]string{"[adapters.", "[auth.", "the runner"}, func(of string) bool { return strings.HasPrefix(c.places[name], of) })
 	}
 	settings := M{}
 	if c.reads && isClaude {
-		settings, _, _ = claudeSettings()
+		file := ""
+		if settings, file, _ = claudeSettings(c.Env["CLAUDE_CONFIG_DIR"]); elsewhere(settings[claudeBase], anthropicAddress) {
+			uses = append(uses, Use{claudeKeysOf(settings, c.Env, c.Drop), claudeBase + " in " + file, true, true})
+		}
 	}
-	claudes := isClaude || own && c.starts("claude")
+	claudes := (isClaude || own && c.starts("claude")) && !claudeInCloud(c.Env, c.Drop, settings)
 	if place := c.places[claudeBase]; elsewhere(c.Env[claudeBase], anthropicAddress) { // a clean one may not read the starting files
-		uses = append(uses, Use{claudeKeysOf(settings, c.Env, c.Drop), claudeBase + " in " + place, sure(claudeBase) || claudes && !strings.HasPrefix(place, startingFile), true})
+		uses = append(uses, Use{claudeKeysOf(settings, c.Env, c.Drop), claudeBase + " in " + place, sure(claudeBase) && !claudeInCloud(c.Env, c.Drop, settings) || claudes && !strings.HasPrefix(place, startingFile) && !strings.Contains(c.Env[claudeBase], "$"), true})
 	}
 	if isClaude || own {
-		given, bad := settingsOption(args)
+		given, bad := settingsOption(args, c.fixture)
 		keys := claudeKeysOf(both(settings, given), c.Env, c.Drop)
 		if bad != "" {
 			uses = append(uses, Use{keys, "a --settings that ajx cannot read (" + bad + ")", false, true})
@@ -433,18 +626,39 @@ func (c Call) Uses() (uses []Use) {
 			uses = append(uses, Use{keys, claudeBase + " in --settings", claudes, true})
 		}
 	}
-	key, name, _ := c.codexKeyOf()
-	codexes := isCodex || own && c.starts("codex")
-	if at := baseArg.FindStringSubmatch(strings.Join(args, "\n")); (isCodex || own) && at != nil && elsewhere(at[2], openaiAddress) {
-		key, name := key, name
-		if of := keyArg.FindStringSubmatch(strings.Join(args, "\n")); of != nil && at[1] == "base_url" {
-			key, name = givenKey(of[1], c.Env, c.Drop), of[1]
+	key, name, folder := c.codexKeyOf()
+	if isCodex || own && c.starts("codex") {
+		var conf M
+		home, place := "", "args"
+		if c.reads {
+			_, home, _, _ = c.codexSettings(folder)
+			text, _ := ownSettings(c.configFile(folder))
+			_, _ = toml.Decode(util.TOMLText(text), &conf)
 		}
-		uses = append(uses, Use{map[string]string{name: key}, at[1] + " in args", codexes, false})
+		setting, names, texts, itself := codexSendsElsewhere(codexArgs(conf, args))
+		if at, _, _, _ := codexSendsElsewhere(conf); at != "" && at == setting {
+			place = home
+		}
+		keys := map[string]string{}
+		for _, of := range names {
+			keys[of] = givenKey(of, c.Env, c.Drop)
+		}
+		for _, text := range texts {
+			keys["its text "+strconv.Itoa(len(keys))] = text
+		}
+		if itself {
+			keys[name] = key
+		}
+		if setting != "" {
+			uses = append(uses, Use{keys, setting + " in " + place, true, false})
+		}
 	}
 	if elsewhere(c.Env[openaiBase], openaiAddress) {
 		keys := map[string]string{openaiKey: givenKey(openaiKey, c.Env, c.Drop), codexKey: givenKey(codexKey, c.Env, c.Drop)}
-		if isCodex {
+		if keys[openaiKey] != "" { // else the address is beside another key
+			delete(keys, codexKey)
+		}
+		if isCodex && (keys[openaiKey] == "" || c.codexHasAddress()) {
 			keys[name] = key
 		}
 		uses = append(uses, Use{keys, openaiBase + " in " + c.places[openaiBase], sure(openaiBase) || isCodex && c.codexHasAddress(), false})
@@ -462,7 +676,7 @@ func (c Call) KeyOfAnother(uses []Use, who string) (why, note string) {
 		keys, cure = c.bareClaudeKeys(), c.claudeCure("")
 	} else if c.codex {
 		key, name, folder := c.codexKeyOf()
-		setting, _, _, unread := c.codexSettings(key, folder)
+		setting, _, _, unread := c.codexSettings(folder)
 		if c.codexHasAddress() || c.choosesProvider() || c.reads && (setting != "" || unread) { // that file says where it goes
 			return "", ""
 		}
@@ -473,12 +687,14 @@ func (c Call) KeyOfAnother(uses []Use, who string) (why, note string) {
 		if use.claude != c.claude || name == "" {
 			continue
 		}
+		// Claude Code takes the token before the key
+		sure := use.sure && (!c.claude || util.OrStr(use.keys[claudeKeys[0]], keys[name]) == keys[name])
 		text := "the trial names " + use.setting + " for the worker only, and " + who + " has the same key (" + name + ")" + cure
 		switch {
-		case who == "" && use.sure:
+		case who == "" && sure:
 			return "the cell's own args name an address for the worker only (" + use.setting + "), and the call in which the agent then tells how the work went " +
 				"has the same key (" + name + "). Move them to args = [...] in [auth." + c.Auth.Base().Profile + `] (type = "` + c.Auth.Name() + `")`, ""
-		case use.sure && who == "the reporter":
+		case sure && who == "the reporter":
 			return text, ""
 		case note == "":
 			note = text + leave
@@ -511,24 +727,39 @@ func sameKey(a, b map[string]string) string {
 
 // claudeHasAddress: this call knows where its key goes, or needs none.
 func claudeHasAddress(env map[string]string, drop []string, own M) bool {
-	for _, name := range []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
-		if givenKey(name, env, drop) != "" || strings.TrimSpace(util.S(own[name])) != "" {
-			return true
-		}
-	}
-	return false
+	return util.S(own[claudeBase]) != "" || givenKey(claudeBase, env, drop) != "" || claudeInCloud(env, drop, own)
+}
+
+// claudeInCloud: it sends no key of Anthropic's at all.
+func claudeInCloud(env map[string]string, drop []string, own M) bool {
+	return slices.ContainsFunc([]string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}, func(name string) bool {
+		v := util.OrStr(strings.TrimSpace(util.S(own[name])), givenKey(name, env, drop))
+		return v != "" && !util.Contains([]string{"0", "false", "no", "off"}, strings.ToLower(v))
+	})
 }
 
 // claudeSettings is the env of the person's own Claude Code settings. bad: the
-// file is there and cannot be read.
-func claudeSettings() (own M, file string, bad bool) {
-	path := filepath.Join(util.OrStr(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(util.Home(), ".claude")), "settings.json")
+// file is there and cannot be read. folder: the one that the trial names, if any.
+func claudeSettings(folder string) (own M, file string, bad bool) {
+	path := filepath.Join(util.OrStr(util.OrStr(folder, os.Getenv("CLAUDE_CONFIG_DIR")), filepath.Join(util.Home(), ".claude")), "settings.json")
 	text, unread := ownSettings(path)
 	if text == "" {
 		return M{}, short(path), unread != ""
 	}
 	v, err := newScope().decode([]byte(text))
-	return util.MapOr(util.MapOr(v)["env"]), short(path), err != nil
+	return settingsEnv(v), short(path), err != nil
+}
+
+const keyHelper = "" // no variable has this name
+
+// settingsEnv is the env of a settings file; keyHelper is true in it when a
+// command of the person gives the key.
+func settingsEnv(v any) M {
+	env := both(util.MapOr(util.MapOr(v)["env"]), nil)
+	if util.S(util.MapOr(v)["apiKeyHelper"]) != "" {
+		env[keyHelper] = true
+	}
+	return env
 }
 
 func givenKey(name string, env map[string]string, drop []string) string {
@@ -539,6 +770,9 @@ func givenKey(name string, env map[string]string, drop []string) string {
 	return strings.TrimSpace(v)
 }
 
+// alone: the reporter has no sign-in of its own yet.
+func alone(cell M, auth plugin.Auth) bool { return isReporter(cell) && auth.Base().Profile != "report" }
+
 func isReporter(cell M) bool { return cell["id"] == "reporter" && cell["environment"] == nil }
 
 // addressCure: the reporter gets a sign-in of its own, so that a finished attempt
@@ -546,10 +780,10 @@ func isReporter(cell M) bool { return cell["id"] == "reporter" && cell["environm
 // that holds the key, for a type that takes it under another name.
 func addressCure(cell M, auth plugin.Auth, variable, typ, itself, held, more string) string {
 	name, table := auth.Base().Profile, "[auth."+auth.Base().Profile+"]"
-	text := ", so the key of auth " + name + " would go to the provider's own address (" + itself + "). Write the right one as " + variable + " in "
+	text := ", so the key of auth " + name + " would go to the provider's own address (" + itself + "). Write the right one (that one counts too) as " + variable + " in "
 	added := variable + ` = "..."`
 	if typ == "codex-chatgpt" { // Codex before 0.119.0 reads the variable, a later one the option
-		if table = "[auth." + name + "]"; isReporter(cell) {
+		if table = "[auth." + name + "]"; alone(cell, auth) {
 			text, table = text+`a sign-in for the reporter alone: auth = "report" under [reporter], and `, "[auth.report]"
 			if len(auth.Base().Conf) > 0 {
 				table += " as a copy of [auth." + name + "]"
@@ -558,7 +792,7 @@ func addressCure(cell M, auth plugin.Auth, variable, typ, itself, held, more str
 		return text + table + ` with type = "codex-chatgpt", env = { ` + added + ` } and args = ["-c", 'openai_base_url="..."']` + more
 	}
 	if auth.Name() == typ && len(auth.Base().Conf) > 0 { // the old table can hold more that counts: its key, unset, args
-		if isReporter(cell) {
+		if alone(cell, auth) {
 			return text + `a sign-in for the reporter alone: auth = "report" under [reporter], and [auth.report] as a copy of ` + table +
 				" with " + added + " added to its env" + more
 		}
@@ -570,7 +804,7 @@ func addressCure(cell M, auth plugin.Auth, variable, typ, itself, held, more str
 		}
 		added = `OPENAI_API_KEY = "` + held + `", ` + added
 	}
-	if isReporter(cell) {
+	if alone(cell, auth) {
 		text, table = text+`a sign-in for the reporter alone: auth = "report" under [reporter], and `, "[auth.report]"
 	}
 	return text + table + ` with type = "` + typ + `" and env = { ` + added + " }" + more
@@ -612,10 +846,16 @@ func short(path string) string {
 	return path
 }
 
-// callersDrop is what of the caller's own variables does not reach the agent of
-// this call: in an environment or a docker runner no key does.
+// boxed: in an environment or a docker runner nothing of the caller's own reaches
+// the agent of this call.
+func boxed(ctx *plugin.Ctx) bool {
+	_, docker := ctx.Runner.(*DockerRunner)
+	return docker || ctx.EnvironmentProfile != nil
+}
+
+// callersDrop is what of the caller's own variables does not reach it.
 func callersDrop(ctx *plugin.Ctx) []string {
-	if _, docker := ctx.Runner.(*DockerRunner); docker || ctx.EnvironmentProfile != nil {
+	if boxed(ctx) {
 		return NoCallersKey
 	}
 	return ctx.UnsetEnv
@@ -625,7 +865,7 @@ func callersDrop(ctx *plugin.Ctx) []string {
 func callOf(ctx *plugin.Ctx, h plugin.Harness) Call {
 	_, local := ctx.Runner.(*LocalRunner)
 	_, managed := ctx.Runner.(plugin.ManagedRunner)
-	return NewCall(ctx.Spec, Call{Cell: ctx.Cell, Auth: ctx.Auth, Env: ctx.Env, Drop: callersDrop(ctx), Direct: ctx.Runner == nil || local || managed}, h)
+	return NewCall(ctx.Spec, Call{Cell: ctx.Cell, Auth: ctx.Auth, Env: ctx.Env, Drop: ctx.UnsetEnv, Boxed: boxed(ctx), Direct: ctx.Runner == nil || local || managed}, h)
 }
 
 func keyStays(ctx *plugin.Ctx, h plugin.Harness) error {

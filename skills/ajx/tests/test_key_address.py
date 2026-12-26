@@ -40,13 +40,23 @@ def typed(raw, said):
     """Do what the text tells: change the trial file, with the words that it prints."""
     said = said.replace('"..."', json.dumps(GATEWAY)).replace("the key itself, or a ${VARIABLE} that holds it", KEY)
     said = said.replace("openai_base_url=" + json.dumps(GATEWAY), f'openai_base_url="{GATEWAY}"')
-    said = said[said.rfind("Write the right one as"):] if "Move them" not in said else said
+    said = said if "takes only that key away" in said else said[said.rfind("Write the right one (that one counts too) as"):] if "Move them" not in said else said
     auth, reporter = raw.setdefault("auth", {}), "under [reporter]" in said
     if "Move them to args" in said:
         name, kind = re.search(r'in \[auth\.([\w-]+)\] \(type = "([\w-]+)"\)', said).groups()
         table = auth.setdefault(name, {"type": kind})
         for cell in raw["cells"]:
             table["args"] = table.get("args", []) + cell.pop("args", [])
+        return
+    if "takes only that key away" in said:
+        name = "report" if "under [reporter]" in said else re.search(r"Write \[auth\.([\w-]+)\]", said)[1]
+        if copy := re.search(r"as a copy of \[auth\.([\w-]+)\]", said):
+            auth[name] = json.loads(json.dumps(auth[copy[1]]))
+        if name == "report":
+            raw["reporter"]["auth"] = name
+        table = auth.setdefault(name, {})
+        table["type"] = re.search(r'with type = "([\w-]+)"', said)[1]
+        table["unset"] = [*table.get("unset", []), re.search(r'(?:unset = \[|and )"(\w+)"(?:\]| added to its unset)$', said)[1]]
         return
     name = "report" if reporter else re.search(r"in \[auth\.([\w-]+)\]", said)[1]
     if reporter:
@@ -105,7 +115,7 @@ class KeyAddressTest(unittest.TestCase):
                 home = self.placed(number, case)
                 path = home / "trial" / "trial.toml"
                 want, said = self.told(home)
-                if not said or not all(re.search("Write the right one as|Move them to args", text) for text in said):
+                if not said or not all(re.search(r"Write the right one \(that one counts too\) as|Move them to args|takes only that key away", text) for text in said):
                     continue
                 tried += 1
                 for _ in range(2):   # a line can name the worker's call when the reporter's is right

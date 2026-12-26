@@ -251,7 +251,12 @@ there does not reach them. AJX compares the key itself, and never tells it, with
 
 `OPENAI_BASE_URL` in the `env` of a Codex sign-in goes to Codex as `openai_base_url` too, when it uses an API key and runs on this machine. A ChatGPT
 sign-in beside a `model_provider` of your own gets a line: the ChatGPT account is used. AJX does not see an address that a script, an image or an
-option of your own agent sets.
+option of your own agent sets, or that a prefix such as `env -u` takes away.
+
+It holds for a login too. When a sign-in such as `claude-subscription` takes your shell's key away but not the `ANTHROPIC_BASE_URL` beside it, your
+Claude login would go to that address: AJX refuses, and `unset = ["ANTHROPIC_BASE_URL"]` in the sign-in is the way out. Any other login (Claude,
+ChatGPT, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_ACCESS_TOKEN`) that goes to an address which is not its own, as with a gateway that takes your Claude
+login, gets one line. An `OPENAI_BASE_URL` in your shell or in `[env]` gets none beside a ChatGPT login: only a Codex before 0.119.0 reads it.
 
 A refusal names the setting and the file, never a value. Give the reporter a sign-in of its own, as a copy of the old one with the address
 added; a finished attempt gets its report that way too:
