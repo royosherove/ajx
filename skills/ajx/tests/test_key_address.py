@@ -51,7 +51,7 @@ def typed(raw, said):
         name, kind = re.search(r'in \[auth\.([\w-]+)\] \(type = "([\w-]+)"\)', said).groups()
         table = auth.setdefault(name, {"type": kind})
         for cell in raw["cells"]:
-            table["args"] = table.get("args", []) + cell.pop("args", [])
+            table["args"] = table.get("args", []) + cell.pop("args", []) + cell.pop("permission_args", [])
         return
     if "takes only that key away" in said:
         name = "report" if "under [reporter]" in said else re.search(r"Write \[auth\.([\w-]+)\]", said)[1]
@@ -112,6 +112,16 @@ class KeyAddressTest(unittest.TestCase):
                 for text in said:
                     self.assertNotIn("made-up", text)
                     self.assertNotIn("gw.example", text)
+
+    def test_who_pays_stays_for_an_attempt(self):
+        """Whether a sign-in was copied when the attempt began decides, not what lies in the person's folder later."""
+        from ajx.builtin.codex import CodexChatGPT
+        with mock.patch.dict(os.environ, CODEX_HOME=str(self.root)):
+            for signed_in in (False, True):
+                if signed_in:
+                    (self.root / "auth.json").write_text('{"tokens": {"id_token": "x"}}', encoding="utf-8")
+                for state, want in (({}, signed_in), ({"sign_in_copied": False}, False), ({"sign_in_copied": True}, True)):
+                    self.assertEqual(bool(CodexChatGPT({}).withhold({}, {}, state)), want, (signed_in, state))
 
     def test_each_cure_works_as_it_is_printed(self):
         tried = 0

@@ -113,7 +113,7 @@ def _saved_key(folder):
     return "" if isinstance(mode, str) and mode and mode.lower() != "apikey" else _text(data.get("OPENAI_API_KEY")), True
 
 
-_CODEX_LOGIN = re.compile(r"\bcodex\b.*\blogin\b", re.ASCII)
+_CODEX_LOGIN = re.compile(r"\bcodex\b.*\blogin\b|\bauth\.json\b", re.ASCII)
 
 
 def _codex_provider(conf):
@@ -252,12 +252,12 @@ class Call:
         from .generic import Declarative
         self.cell, self.auth, self.env, self.direct = cell, auth, {k: str(v) for k, v in env.items()}, direct
         runner = {} if _is_reporter(cell) else _table(cell.get("runner") or spec.get("runner"))
-        self.withheld = withheld(auth, cell, env, state, runner)   # the caller's own that would count before the sign-in
+        self.withheld = withheld(auth, spec, cell, env, state, runner)   # the caller's own that would count before the sign-in
         drop = (*drop, *self.withheld)
         self.drop, self.boxed = NO_CALLERS_KEY if boxed else drop, boxed
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
         self.codex, self.claude, self.reads, self.unsure = self.is_codex, self.is_claude, False, False
-        self.spec = spec
+        self.spec, self.state = spec, state or {}
         self.places, self.args, self.reporter, self.fixture = {}, list(auth.extra_args()), _is_reporter(cell), ""
         self.taken, self.helper = drop, False   # what the sign-in takes away; whether a command in the starting files gives the key
         if not self.reporter:

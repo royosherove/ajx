@@ -334,9 +334,11 @@ func ForAgent(auth Auth, env map[string]string, drop []string) map[string]string
 // agent's own program, and from no setup, check or cleanup command: with them
 // another sign-in would count. What the trial itself hands over stays: in env,
 // or by name in the words of its runner (docker's -e NAME). state is the attempt's.
-func Withheld(auth Auth, cell M, env map[string]string, state M, words []string) (out []string) {
-	if a, ok := auth.(interface{ Withhold(cell, state M) []string }); ok {
-		for _, name := range a.Withhold(cell, state) {
+func Withheld(auth Auth, sp, cell M, env map[string]string, state M, words []string) (out []string) {
+	if a, ok := auth.(interface {
+		Withhold(sp, cell, state M) []string
+	}); ok {
+		for _, name := range a.Withhold(sp, cell, state) {
 			if _, own := env[name]; !own && !strings.Contains(strings.Join(words, "\n"), name) {
 				out = append(out, name)
 			}
@@ -359,7 +361,7 @@ func runnerWords(ctx *Ctx) []string {
 
 // WithheldFrom is Withheld for the call that ctx starts.
 func WithheldFrom(ctx *Ctx, env map[string]string) []string {
-	return Withheld(ctx.Auth, ctx.Cell, env, ctx.State, runnerWords(ctx))
+	return Withheld(ctx.Auth, ctx.Spec, ctx.Cell, env, ctx.State, runnerWords(ctx))
 }
 
 // AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a

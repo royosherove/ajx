@@ -359,7 +359,7 @@ func codexSignIn(q SignInQuery) SignIn {
 	case in.State == SignInGiven && openai && !q.Clean:
 		return SignIn{SignInOpen, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"}
 	}
-	if name := withheldKey(q.Env); saved != nil && name != "" { // it paid until now
+	if name := withheldKey(q.Env, q.Auth.Unset()); saved != nil && name != "" { // it paid until now
 		if in.Text += ". " + name + " in your shell is not used"; in.State == SignInOut {
 			in.Text += ": to " + payWith(name)
 		}

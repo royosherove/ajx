@@ -324,7 +324,7 @@ func (a *CodexChatGPT) SavedSignInEnv() map[string]string {
 // elsewhere: the options and the settings that this cell's Codex reads choose a
 // model provider or an address of their own, so its calls are not the account's.
 func (a *CodexChatGPT) elsewhere(cell M) bool {
-	args := slices.Concat(a.ExtraArgs(), util.Strings(cell["args"]))
+	args := slices.Concat(a.ExtraArgs(), util.Strings(cell["args"]), util.Strings(cell["permission_args"]))
 	var conf M
 	home := ""
 	if util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]) && !util.Contains(args, "--ignore-user-config") {
@@ -354,18 +354,19 @@ func (a *CodexChatGPT) signedIn() bool {
 	return false
 }
 
-// named: the trial names the account's folder. ajx does not know one that only
-// the attempt has.
-func (a *CodexChatGPT) named() bool {
-	home := util.S(a.Conf["codex_home"])
+// named: the sign-in itself names the account's folder. A CODEX_HOME in some env
+// can be there for its settings alone. ajx does not know a folder that only the
+// attempt has.
+func (a *CodexChatGPT) named(sp M) bool {
+	home := util.S(util.Get(sp, "auth", a.Profile, "codex_home"))
 	return home != "" && !strings.Contains(home, "{")
 }
 
 // Withhold are the caller's own key and token when there is a ChatGPT account
 // that has to pay: Codex would take them before it. Who names no account and
 // had none saved when the attempt began goes on with the key.
-func (a *CodexChatGPT) Withhold(cell, state M) []string {
-	if !a.named() && (state["sign_in_copied"] == false || !a.signedIn()) {
+func (a *CodexChatGPT) Withhold(sp, cell, state M) []string {
+	if copied, known := state["sign_in_copied"].(bool); !a.named(sp) && !copied && (known || !a.signedIn()) {
 		return nil
 	}
 	if a.elsewhere(cell) {
@@ -380,8 +381,8 @@ func (a *CodexChatGPT) Withhold(cell, state M) []string {
 // noAccount is why the call of a named account may not start: nobody signed in
 // there, and until now a key of the caller's paid in its place.
 func (a *CodexChatGPT) noAccount(c Call) string {
-	name := withheldKey(c.Env)
-	if name == "" || !util.Contains(c.withheld, name) || util.Dropped(name, a.Unset()) || a.signedIn() {
+	name := withheldKey(c.Env, a.Unset())
+	if name == "" || !util.Contains(c.withheld, name) || a.signedIn() || c.State["sign_in_copied"] == true {
 		return ""
 	}
 	home := filepath.Dir(a.SignInSource())
@@ -396,8 +397,8 @@ const PayerChanges = "from here on the ChatGPT account in "
 // calls like it in the trial's output folder: an older ajx handed it over, or
 // nobody was signed in then.
 func (a *CodexChatGPT) payerChanges(c Call) string {
-	name := withheldKey(c.Env)
-	if name == "" || c.Boxed || !util.Contains(c.withheld, name) || util.Dropped(name, a.Unset()) {
+	name := withheldKey(c.Env, a.Unset())
+	if name == "" || c.Boxed || !util.Contains(c.withheld, name) {
 		return ""
 	}
 	pattern := util.Str(c.Cell["id"]) + "-r*"
@@ -442,12 +443,17 @@ func shellWord(s string) string {
 var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 // withheldKey is the caller's key or token that this agent does not get, "" when
-// there is none or the trial gives one of its own.
-func withheldKey(env map[string]string) string {
+// there is none, or the trial gives one of its own or takes it away.
+func withheldKey(env map[string]string, unset []string) string {
 	if isSet(env, codexKey, codexToken) != "" {
 		return ""
 	}
-	return isSet(util.Environ(), codexKey, codexToken)
+	for _, name := range []string{codexKey, codexToken} {
+		if os.Getenv(name) != "" && !util.Dropped(name, unset) {
+			return name
+		}
+	}
+	return ""
 }
 
 func payWith(name string) string {

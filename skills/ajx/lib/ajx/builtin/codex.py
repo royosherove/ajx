@@ -187,7 +187,7 @@ class CodexChatGPT(Auth):
     def _elsewhere(self, cell):
         """The options and the settings that this cell's Codex reads choose a model provider or an address of their own, so its
         calls are not the account's."""
-        args, conf, home = [*self.extra_args(), *_strings(cell.get("args"))], {}, ""
+        args, conf, home = [*self.extra_args(), *_strings(cell.get("args")), *_strings(cell.get("permission_args"))], {}, ""
         if cell.get("config") == "user" and not cell.get("agent_configuration") and "--ignore-user-config" not in args:
             home = str(self.sign_in_source().parent)
             conf = _toml(_own_settings(os.path.join(home, "config.toml"))[0]) or {}
@@ -203,12 +203,13 @@ class CodexChatGPT(Auth):
             found = {}
         return unread or isinstance(found, dict) and any(value for name, value in found.items() if name not in ("auth_mode", "last_refresh"))
 
-    def withhold(self, cell, state):
+    def withhold(self, spec, cell, state):
         """The caller's own key and token when there is a ChatGPT account that has to pay: Codex would take them before it.
         Who names no account and had none saved when the attempt began goes on with the key."""
-        home = str(self.conf.get("codex_home") or "")
-        named = home and "{" not in home   # ajx does not know a folder that only the attempt has
-        if not named and (state.get("sign_in_copied") is False or not self._signed_in()):
+        # A CODEX_HOME in some env can be there for its settings alone. ajx does not know a folder that only the attempt has.
+        home = str(((spec.get("auth") or {}).get(self.profile) or {}).get("codex_home") or "")
+        named, copied = home and "{" not in home, state.get("sign_in_copied")
+        if not named and not copied and (copied is False or not self._signed_in()):
             return ()
         if self._elsewhere(cell):   # a ChatGPT token is not for that address, a saved key can be
             return ("CODEX_ACCESS_TOKEN",) if _saved_key(self.sign_in_source().parent)[0] else ()
@@ -217,8 +218,8 @@ class CodexChatGPT(Auth):
     def no_account(self, call):
         """Why the call of a named account may not start: nobody signed in there, and until now a key of the caller's paid in
         its place."""
-        name, home = withheld_key(call.env), str(self.sign_in_source().parent)
-        if (not name or name not in call.withheld or env_name_matches(name, self.unset()) or self._signed_in()
+        name, home = withheld_key(call.env, self.unset()), str(self.sign_in_source().parent)
+        if (not name or name not in call.withheld or self._signed_in() or call.state.get("sign_in_copied")
                 or type(self).prepare is not CodexChatGPT.prepare):   # a plugin's own sign-in
             return ""
         return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
@@ -227,8 +228,8 @@ class CodexChatGPT(Auth):
     def payer_changes(self, spec, call):
         """A key of the caller's, which this call does not get, paid for calls like it in the trial's output folder: an older ajx
         handed it over, or nobody was signed in then."""
-        name, reporter = withheld_key(call.env), call.reporter
-        if not name or name not in call.withheld or env_name_matches(name, self.unset()):
+        name, reporter = withheld_key(call.env, self.unset()), call.reporter
+        if not name or name not in call.withheld:
             return ""
         runs = Path((spec.get("trial") or {}).get("output_dir") or os.devnull) / "runs"
         for file in sorted(runs.glob("*/state.json")):
@@ -284,10 +285,10 @@ def login_at(home):
     return "codex login" if home == own_codex_home() else f"CODEX_HOME={shlex.quote(home)} codex login"
 
 
-def withheld_key(env):
-    """The caller's key or token that this agent does not get, "" when there is none or the trial gives one of its own."""
+def withheld_key(env, unset):
+    """The caller's key or token that this agent does not get, "" when there is none, or the trial gives one of its own or takes it away."""
     names = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
-    return "" if any(map(env.get, names)) else next(filter(os.environ.get, names), "")
+    return "" if any(map(env.get, names)) else next((name for name in names if os.environ.get(name) and not env_name_matches(name, unset)), "")
 
 
 def pay_with(name):

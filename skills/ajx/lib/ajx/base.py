@@ -502,7 +502,7 @@ class Auth:
         drop: the caller's variables that the launch takes away."""
         return {}
 
-    def withhold(self, cell, state):
+    def withhold(self, spec, cell, state):
         """The caller's own variables that the agent's own program does not get, though each setup, check and cleanup command
         does: with them another sign-in would count. What the trial itself hands over stays. state: the attempt's."""
         return ()
@@ -601,18 +601,18 @@ def for_agent(auth, env, drop):
     return give(env, drop) if give else {}
 
 
-def withheld(auth, cell, env, state=None, runner=None):
+def withheld(auth, spec, cell, env, state=None, runner=None):
     """The caller's own variables that the launch of the agent drops for auth. What the trial hands over stays: in env, or by
     name in the words of its runner (docker's -e NAME). runner: that table."""
     keep = getattr(auth, "withhold", None)
     words = "\n".join(word for key in ("prefix", "args") for word in (runner or {}).get(key) or () if isinstance(word, str))
-    return tuple(name for name in keep(cell, state or {}) if name not in env and name not in words) if keep else ()
+    return tuple(name for name in keep(spec or {}, cell, state or {}) if name not in env and name not in words) if keep else ()
 
 
 def withheld_from(ctx, env):
     """withheld for the call that ctx starts."""
     conf = getattr(ctx.get("runner"), "conf", None)
-    return withheld(ctx.get("auth"), ctx.get("cell") or {}, env, ctx.get("state"), conf if isinstance(conf, dict) else None)
+    return withheld(ctx.get("auth"), ctx.get("spec"), ctx.get("cell") or {}, env, ctx.get("state"), conf if isinstance(conf, dict) else None)
 
 
 def auth_redactor(auth):

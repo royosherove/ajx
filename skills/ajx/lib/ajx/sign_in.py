@@ -298,7 +298,7 @@ def _codex(query):
             return OPEN, text + "; a model provider in your Codex configuration may not need it"
     elif state == GIVEN and openai and not query.clean:
         return OPEN, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"
-    if saved and (name := withheld_key(env)):   # it paid until now
+    if saved and (name := withheld_key(env, auth.unset())):   # it paid until now
         text += f". {name} in your shell is not used" + (f": to {pay_with(name)}" if state == OUT else "")
     return state, text
 

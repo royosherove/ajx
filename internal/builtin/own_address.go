@@ -86,7 +86,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	if !reporter {
 		runner = util.MapOr(util.Or(cell["runner"], sp["runner"]))
 	}
-	c.withheld = plugin.Withheld(c.Auth, cell, c.Env, c.State, plugin.RunnerWords(runner))
+	c.withheld = plugin.Withheld(c.Auth, sp, cell, c.Env, c.State, plugin.RunnerWords(runner))
 	c.Drop = slices.Concat(c.Drop, c.withheld)
 	c.h, c.places, c.taken = h, map[string]string{}, c.Drop
 	if c.Boxed {
@@ -482,7 +482,7 @@ func (c Call) codexSettings(folder string) (setting, file string, keys []string,
 	return setting, short(path), slices.DeleteFunc(keys, func(key string) bool { return key == "" }), false
 }
 
-var codexLogin = regexp.MustCompile(`\bcodex\b.*\blogin\b`)
+var codexLogin = regexp.MustCompile(`\bcodex\b.*\blogin\b|\bauth\.json\b`)
 
 // codexProviderOf is the model provider that this configuration chooses.
 func codexProviderOf(conf M) string {

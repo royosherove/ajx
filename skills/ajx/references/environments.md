@@ -366,12 +366,12 @@ A `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in your shell would go before that acc
 cleanup still get them), and `ajx doctor` says that it is not used. The account pays for each call, unless:
 
 - the trial gives the key itself, in `[env]` or in the `env` of the cell or the sign-in: then the key pays;
-- the trial names no folder and yours holds no sign-in when the attempt begins: then the key goes on to pay;
+- no sign-in names a `codex_home`, and there is no saved sign-in when the attempt begins: then the key goes on to pay;
 - the settings or options that this Codex reads choose another model provider or address: then all stays as you set it up;
 - the words of the runner name the key (docker's `args = ["-e", "CODEX_API_KEY"]`);
-- the trial names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
+- `codex_home` names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
 
-To pay with the key, name it: `type = "openai-api"` with `env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`.
+When earlier calls of a trial got the key and the account pays from here on, `run` and `report` say so in one line. To pay with the key, name it: `type = "openai-api"` with `env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`.
 
 A clean worker and every report call get a copy of `auth.json`, which AJX removes afterwards. AJX never
 changes your own file. Codex renews a sign-in while it runs, about 8 days after the last renewal, and
