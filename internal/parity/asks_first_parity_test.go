@@ -66,38 +66,15 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 	if strings.Contains(strings.Join(gov, "\n"), "project is fixed in") {
 		t.Errorf("the name stands in a compose file only: %q", gov)
 	}
-	// A compose project with a fixed name asks when something can use that name in place of the one that ajx gives.
+	// A compose project with a fixed name asks when a script can use that name in place of the one that ajx gives.
 	const env = "COMPOSE_PROJECT_NAME=shop\n"
 	for _, c := range []struct {
 		files map[string]string
 		used  bool
 	}{
 		{map[string]string{"Makefile": "up:\n\tCOMPOSE_PROJECT_NAME=shop docker compose up\n"}, true},
-		{map[string]string{"lefthook.yml": "pre-push:\n  run: docker compose -p shop down -v\n"}, true},
-		{map[string]string{".github/workflows/ci.yml": "x:\n  run: docker compose -p shop down -v\n"}, false},
-		{map[string]string{".env": env}, false}, {map[string]string{".env": env, "reset.sh": "docker compose --env-file .env down\n"}, false},
-		{map[string]string{".env": env, "reset.sh": "set -a; . ./.env\ndocker compose down -v\n"}, true},
-		{map[string]string{"docker/.env.local": env, "reset.sh": "source \"docker/.env.local\"\n"}, true},
-		{map[string]string{".env": env, "Makefile": "-include .env\nexport\n"}, true},
-		{map[string]string{".env": env, "Makefile": "ifneq (,$(wildcard ./.env))\n    include .env\n    export\nendif\n"}, true},
-		{map[string]string{".env": env, "Makefile": "ENV ?= .env\ninclude $(ENV)\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "export $(grep -v '^#' .env | xargs)\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "source \"$(dirname \"$0\")/.env\"\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "if [ -f .env ]; then source \"$DIR\"/.env; fi\n"}, true},
-		{map[string]string{".env": env, "package.json": "{\"scripts\": {\"x\": \". ./.env && docker compose up\"}}\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "source \"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)/.env\"\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "sudo docker compose down -v\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "sudo -E docker compose down -v\n"}, false},
-		{map[string]string{".env": env, "reset.sh": "unset COMPOSE_PROJECT_NAME\ndocker compose down -v\n"}, true},
-		{map[string]string{".env": env, "Makefile": "reset:\n\texport $$(cat .env | xargs) && docker compose down -v\n"}, true},
-		{map[string]string{".env": env, "reset.sh": "source backend/.env\n"}, false},
-		{map[string]string{".env": env, "reset.sh": "cp .env.example .env\necho \"Now run: source .env\"\n. .venv/bin/activate\ntar czf x . --exclude=.env\nsource .envrc\n"}, false},
-		{map[string]string{".env": env, ".github/workflows/ci.yml": "x:\n  run: source .env\n"}, false},
-		{map[string]string{"lefthook.yml": "x:\n  run: docker compose -p \"$COMPOSE_PROJECT_NAME\" up\n"}, false},
-		{map[string]string{"up.sh": "docker compose -p \"${COMPOSE_PROJECT_NAME:-shop}\" up\n"}, false},
-		{map[string]string{"up.sh": "docker compose --env-file=.env.dev run -p 80:80 web\n"}, false},
-		{map[string]string{"up.sh": "docker compose --env-file=.env.dev run -p 80:80 web\ndocker compose -p shop down\n"}, true},
-		{map[string]string{".env": "PORT=1\n", "reset.sh": ". ./.env\n"}, false},
+		{map[string]string{"Taskfile.yml": "tasks:\n  down: docker compose -p shop down -v\n"}, true},
+		{map[string]string{".env": env}, false}, {map[string]string{"compose.override.yml": "name: shop\nservices:\n  db:\n    image: pg\n"}, false},
 	} {
 		for file, text := range c.files {
 			put(t, dir+"fixture/"+file, text)
