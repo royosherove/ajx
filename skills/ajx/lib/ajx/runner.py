@@ -2893,12 +2893,16 @@ class Run(held_sign_in.Holder):
                 self.state["home_closed"] = mode
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
+            if not too_open:
+                return
             try:
-                if too_open:
-                    closed_folder.make(home, mode, group)
+                closed_folder.make(home, mode, group)
+                self.state["home_closed"] = os.lstat(home).st_mode & 0o777   # less than asked for with a group that the caller is not in
             except OSError:
+                del self.state["home_closed"]
                 self.log(f"[{self.run_id}] {home} belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "
                          f"To close it: `{self._take_back(home)}`, then `chmod 700 {shlex.quote(home)}`")
+            self.save()
 
     def _links_changed(self, workspace):
         """Say which links could not stay as they are in the copy."""
@@ -2968,6 +2972,8 @@ class Run(held_sign_in.Holder):
                     or not self._closes_saved():
                 return
             self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
+            if path == self.state.get("paths", {}).get("workspace"):   # see _open_home
+                self.state["home_closed"] = info.st_mode & 0o700
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
             try:
@@ -2983,19 +2989,19 @@ class Run(held_sign_in.Holder):
                 os.chmod(path, mode)
 
     def _open_home(self):
-        """Open a workspace at its first place again that _close_home closed (or an ajx that was killed while it moved it),
+        """Open a workspace at its first place again that _close_home closed (or an archive that was cut),
         before the worker or a command runs there: it can work as another user, and would fail for that alone. Another mode
         than ajx gave it is the person's or the worker's."""
         paths = self.state.get("paths") or {}
         home = paths.get("workspace") or ""
         if os.path.islink(home) or not os.path.isdir(home) or self.copied or first_place.saved_apart(self):
             return
-        closed, now_ = self.state.pop("home_closed", None), os.lstat(home).st_mode & 0o777
-        if now_ == closed or closed is None and not now_ & 0o077:
-            if closed is not None:
-                with suppress(OSError):
-                    self.save()
-            self._open_workspace(home)
+        if "home_closed" in self.state:
+            if os.lstat(home).st_mode & 0o777 == self.state["home_closed"]:
+                self._open_workspace(home)
+            del self.state["home_closed"]   # after the change: cut in between, _close_home finds the mode that it has
+            with suppress(OSError):
+                self.save()
         above = os.path.dirname(home)
         if self._told_open or paths.get("workspace_parent") or not closed_folder.admits(above)[1] or not os.lstat(home).st_mode & 0o077:
             return

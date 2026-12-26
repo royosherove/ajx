@@ -145,3 +145,20 @@ func TestParityACheckAfterAFolderWasOpened(t *testing.T) {
 		}
 	}
 }
+
+// TestParityAModeOfTheWorkerStays: ajx closed the workspace after `prepare`. What the worker then does to
+// its own folder is not undone before the check.
+func TestParityAModeOfTheWorkerStays(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		dir := printedTrial(t, "chmod 700 .", "ls -ld . | cut -c1-10 | grep -x drwx------", "true", "")
+		put(t, dir+"ws/mine.txt", "")
+		if err := os.Chmod(dir+"ws", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare")
+		r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
+		if got := readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]; got != "succeeded" {
+			t.Errorf("%v: %v\n%s%s", order, got, r.stdout, r.stderr)
+		}
+	}
+}

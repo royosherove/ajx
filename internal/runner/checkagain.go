@@ -75,10 +75,17 @@ func (r *Run) closeHome() {
 		r.State["home_closed"] = int64(mode)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if open && util.MakeClosed(home, mode, group) != nil {
+	if !open {
+		return
+	}
+	if util.MakeClosed(home, mode, group) != nil {
+		delete(r.State, "home_closed")
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "+
 			"To close it: `%s`, then `chmod 700 %s`", r.RunID, home, r.takeBack(home), util.ShellQuote(home)))
+	} else if syscall.Lstat(home, &st) == nil {
+		r.State["home_closed"] = int64(st.Mode & 0o777) // less than asked for with a group that the caller is not in
 	}
+	_ = r.save()
 }
 
 // dropWorkspaceParent removes that folder once nothing is in it.
@@ -101,6 +108,9 @@ func (r *Run) closeWorkspace(path string) {
 		return
 	}
 	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
+	if path == util.S(r.paths()["workspace"]) { // see openHome
+		r.State["home_closed"] = int64(st.Mode & 0o700)
+	}
 	_ = r.save() // first: a cut in between must not lose it
 	if syscall.Chmod(path, uint32(st.Mode)&0o7700) != nil && strings.HasPrefix(path, r.RunDir) {
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
@@ -114,8 +124,8 @@ func (r *Run) openWorkspace(path string) {
 	}
 }
 
-// openHome opens a workspace at its first place again that closeHome closed (or an ajx that was
-// killed while it moved it), before the worker or a command runs there: it can work as another
+// openHome opens a workspace at its first place again that closeHome closed (or an archive that
+// was cut), before the worker or a command runs there: it can work as another
 // user, and would fail for that alone. Another mode than ajx gave it is the person's or the worker's.
 func (r *Run) openHome() {
 	home := util.S(r.paths()["workspace"])
@@ -123,13 +133,12 @@ func (r *Run) openHome() {
 	if err != nil || !st.IsDir() || r.copied || r.savedApart() {
 		return
 	}
-	closed, known := r.State["home_closed"]
-	delete(r.State, "home_closed")
-	if now := st.Mode().Perm(); known && int(now) == util.Int(closed, 0) || !known && now&0o077 == 0 {
-		if known {
-			_ = r.save()
+	if closed, known := r.State["home_closed"]; known {
+		if int(st.Mode().Perm()) == util.Int(closed, 0) {
+			r.openWorkspace(home)
 		}
-		r.openWorkspace(home)
+		delete(r.State, "home_closed") // after the change: cut in between, closeHome finds the mode that it has
+		_ = r.save()
 	}
 	above := filepath.Dir(home)
 	if _, more := util.Admits(above); !more || r.toldOpen || util.S(r.paths()["workspace_parent"]) != "" {
