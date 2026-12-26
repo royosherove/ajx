@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -29,7 +30,7 @@ func OwnCompose(sp, cell M, env map[string]string, workspace string) {
 }
 
 // composeWarnings tell what the person's shell and several compose folders do to the trial.
-func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, texts [][2]string, users []string)) (out []string) {
+func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, texts [][2]string, users []string, there string)) (out []string) {
 	auth, _ := AuthFor(sp, cell, "")
 	env := WorkerEnv(sp, cell, auth)
 	shell := func(name string) string {
@@ -51,7 +52,7 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
-		if fixes, _, _, users := fixedNames(); len(fixes) > 0 {
+		if fixes, _, _, users, _ := fixedNames(); len(fixes) > 0 {
 			gets, needs := "another name", "A command that needs your running stack does not find it: set "+ComposeName+" = \"<its name>\" in [env], and the whole trial works on that stack, its cleanup too. "
 			if set {
 				gets, needs = "the one in [env]", ""
@@ -68,7 +69,11 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 			out = append(out, line)
 		}
 	}
-	_, volumes, texts, _ := fixedNames()
+	_, volumes, texts, _, inReach := fixedNames()
+	if inReach != "" {
+		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". An attempt that runs that code works on them, not on its own, and `down -v` deletes "+
+			"their data. ajx cannot tell whether it runs. Take the name out of the code: each attempt has one of its own. If nothing of yours is in that project, all is well"))
+	}
 	if len(volumes) > 0 {
 		out = append(out, util.AsksFirst("a docker volume has a name of its own in "+strings.Join(volumes[2:min(5, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
 			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\""+volumes[1]+". The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well"))
@@ -110,11 +115,14 @@ var (
 	runsNothing     = regexp.MustCompile(`(?i)(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)$`)
 	ofCI            = regexp.MustCompile(`(?i)(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker|azure|semaphore|cirrus)|azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile|buildspec|appveyor|codefresh)`)
 	// sudoCompose: then also the name that compose takes from a subfolder is the person's.
-	sudoCompose  = regexp.MustCompile(`\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)`)
-	inSource     = regexp.MustCompile(`(?i)docker|podman`)
-	noCode       = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
-	ownAgain     = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
-	namesEnv     = regexp.MustCompile(`\.env\b|dotenv`)
+	sudoCompose = regexp.MustCompile(`\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)`)
+	inSource    = regexp.MustCompile(`(?i)docker|podman`)
+	noCode      = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
+	ownAgain    = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
+	namesEnv    = regexp.MustCompile(`\.env\b|dotenv`)
+	// literalName: the name that code gives to docker compose. What follows it tells that it is only a part of one.
+	literalName  = regexp.MustCompile(`(?i)(?:compose(?:[^\n;|&]|\\\r?\n|[,\[(][ \t\r]*\n){0,200}?[\s"'\x60,\[(]-p|--project-name|COMPOSE_PROJECT_NAME["'\])]*[ \t]*(?:[?+:|]*=>?|:|,))[\s=,"'\x60]*([a-z0-9][\w-]*)([$\{%+.(\[]?)`)
+	inAttempt    = regexp.MustCompile(`/[0-9a-f]{10}(?:/|$)`) // a workspace, of this trial or of another
 	commandEnd   = regexp.MustCompile(`&&|\|\||[;|\n]|&(?:[ \t]|$)`)
 	plainCommand = regexp.MustCompile("^[ \\t]*(?:(?:until|while|do|done|then|if|fi|!|\\()[ \\t]*)*(?:(?:docker|podman|docker-compose|cd|curl|wget|sleep|echo|true|test|cat|grep|head|tail|wc|ls|mkdir|rm|cp|jq|psql|nc|exit)\\b(?:[^$`]|\\$[^(])*|\\[(?:[^$`]|\\$[^(])*|\\)?[ \\t]*)$")
 )
@@ -143,7 +151,8 @@ var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
 // texts: path and text of the files that localThings looks into.
 // users: what can use the name in an attempt, none when nothing does.
 // shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker.
-func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []string) {
+func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []string, there string) {
+	var literals [][2]string       // name and file
 	var asDocker, sources []string // the files that work with docker, and source code
 	named, aside, readsEnv, sudo, local := false, false, false, false, false
 	uses := func(name, text string) {
@@ -232,12 +241,17 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 			}
 		}
 	}
-	for _, name := range sources { // read only while nothing else tells. A name in them is not looked for: text and code there look the same.
-		if named && len(asDocker) > 0 || !named && (!aside || readsEnv && len(asDocker) > 0) {
-			break
-		}
-		if text := smallText(filepath.Join(fixture, name)); inSource.MatchString(text) {
+	for _, name := range sources { // text and code look the same there, so a name in them tells only what to ask docker for
+		text := smallText(filepath.Join(fixture, name))
+		if asks := named && len(asDocker) == 0 || !named && aside && !(readsEnv && len(asDocker) > 0); asks && inSource.MatchString(text) {
 			uses(name, text)
+		}
+		if strings.Contains(text, "compose") || strings.Contains(text, "COMPOSE") {
+			for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
+				if m[2] == "" {
+					literals = append(literals, [2]string{strings.ToLower(m[1]), name})
+				}
+			}
 		}
 	}
 	if named || aside && readsEnv || sudo && local {
@@ -247,7 +261,63 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 	slices.SortStableFunc(found, func(a, b string) int { // a script that can use the name comes first: three are told
 		return min(1, len(yamlEnd.FindString(a))) - min(1, len(yamlEnd.FindString(b)))
 	})
-	return found, volumes, texts, users
+	return found, volumes, texts, users, stacksThere(literals, util.S(util.Get(sp, "trial", "output_dir")))
+}
+
+// stacksThere are the names of which docker has a container or a volume now that no attempt made, each with its file. Docker is only
+// asked, and only when there is a name; no answer in two seconds is none.
+// shortcut: a volume has no folder, so one that was made while an attempt of this trial ran counts as the attempt's.
+func stacksThere(literals [][2]string, out string) string {
+	docker := util.Which("docker")
+	if len(literals) == 0 || docker == "" {
+		return ""
+	}
+	const project = "com.docker.compose.project"
+	end, is := time.Now().Add(2*time.Second), map[string]bool{}
+	containers, _ := util.AskDocker(time.Until(end), docker, os.Environ(), "ps", "-a", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Label "`+project+`.working_dir"}}`)
+	for _, line := range containers {
+		name, folder, _ := strings.Cut(line, " ")
+		is[name] = is[name] || !inAttempt.MatchString(folder)
+	}
+	var ask []string
+	volumes, _ := util.AskDocker(time.Until(end), docker, os.Environ(), "volume", "ls", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Name}}`)
+	for _, line := range volumes {
+		name, volume, _ := strings.Cut(line, " ")
+		if !is[name] && slices.ContainsFunc(literals, func(l [2]string) bool { return l[0] == name }) {
+			ask = append(ask, volume)
+		}
+	}
+	if len(ask) > 0 {
+		made, _ := util.AskDocker(time.Until(end), docker, os.Environ(), append([]string{"volume", "inspect", "--format", `{{index .Labels "` + project + `"}} {{.CreatedAt}}`}, ask...)...)
+		for _, line := range made {
+			name, at, _ := strings.Cut(line, " ")
+			is[name] = is[name] || !whileAttempt(out, at)
+		}
+	}
+	var there []string
+	for _, l := range literals {
+		if is[l[0]] {
+			there = append(there, l[0]+" ("+l[1]+")")
+		}
+	}
+	there = firstOnce(there)
+	return strings.Join(there[:min(3, len(there))], ", ")
+}
+
+// whileAttempt: an attempt of the trial was at work at this time. A fresh start has an output folder beside the one before.
+func whileAttempt(out, at string) bool {
+	when, err := util.ParseTS(at)
+	return err == nil && slices.ContainsFunc(AllAttempts(filepath.Join(filepath.Dir(out), "*")), func(a Attempt) bool {
+		var times []string // docker tells whole seconds
+		for _, stage := range util.MapOr(a.State["stages"]) {
+			times = append(times, util.S(util.Get(stage, "started_at")), util.S(util.Get(stage, "at")))
+			if util.Get(stage, "status") == "running" {
+				times = append(times, util.Now())
+			}
+		}
+		times = slices.DeleteFunc(times, func(t string) bool { return len(t) < 19 })
+		return len(times) > 0 && slices.Min(times)[:19] <= util.FormatTS(when)[:19] && util.FormatTS(when)[:19] <= slices.Max(times)[:19]
+	})
 }
 
 // firstOnce keeps each name once, where it stood first.

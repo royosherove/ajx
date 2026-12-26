@@ -7,7 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -115,16 +117,71 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 	}
 }
 
+// TestParityComposeNameInCode: a name that stands only in code asks while docker has a stack of that name that no attempt made.
+func TestParityComposeNameInCode(t *testing.T) {
+	dir := printedTrial(t, "true", "true", "true", "")
+	bin := dir + "bin/"
+	put(t, bin+"docker", "#!/bin/sh\necho \"$1\" >> "+bin+"calls\n[ -f "+bin+"slow ] && exec sleep 30\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made)\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
+	if err := os.Chmod(bin+"docker", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := "PATH=" + bin + ":" + fakeBin + ":" + testenv.SystemPath()
+	const mine, volume, py = "shop /home/me/shop\n", "shop shop_db\n", "run(['docker', 'compose', '-p', 'shop', 'down', '-v'])\n"
+	put(t, dir+"own-before/runs/a-r1/state.json", `{"stages": {"prepare": {"status": "done", "started_at": "2026-01-02T10:00:00.700Z", "at": "2026-01-02T10:00:05.000Z"}, "execute": {"status": "done", "at": "2026-01-02T10:30:00.000Z"}}}`)
+	for _, c := range []struct{ file, text, containers, volumes, made, asks string }{
+		{"tasks.py", py, mine, "", "", "shop (tasks.py)"}, {"tasks.py", py, "", volume, "2026-01-01T10:00:00Z", "shop (tasks.py)"}, {"tasks.py", py, "", "", "", ""},
+		{"tasks.py", py, "other /home/me/o\n", "other other_db\n", "", ""},
+		// what an attempt made is not the person's; what was there before, and what came between, is
+		{"tasks.py", py, "shop /tmp/0123456789/abcdef0123/app\n", "", "", ""}, {"tasks.py", py, "shop /tmp/0123456789\n", volume, "2026-01-02T12:00:00+02:00", ""},
+		{"tasks.py", py, "shop /tmp/0123456789\n", volume, "2026-01-02T09:59:59Z", "shop (tasks.py)"}, {"tasks.py", py, "", volume, "2026-01-02T11:00:00Z", "shop (tasks.py)"},
+		{"reset.js", "execa('docker-compose', [\n  '-p',\n  'shop',\n  'down'])\n", mine, "", "", "shop (reset.js)"}, {"Rakefile.rb", "sh \"docker compose --project-name=shop down\"\n", mine, "", "", "shop (Rakefile.rb)"},
+		{"Procfile.dev", "db: docker compose -f a.yml -p shop up\n", mine, "", "", "shop (Procfile.dev)"}, {"build.gradle", "environment 'COMPOSE_PROJECT_NAME', 'shop'\n", mine, "", "", "shop (build.gradle)"},
+		{"a/b/c/d/reset.sh", "export COMPOSE_PROJECT_NAME=shop\n", mine, "", "", "shop (a/b/c/d/reset.sh)"}, {"r.py", "os.environ[\"COMPOSE_PROJECT_NAME\"] = \"shop\"\n", mine, "", "", "shop (r.py)"},
+		{"r.py", "DockerClient(compose_project_name='shop')  # COMPOSE\n", mine, "", "", "shop (r.py)"},
+		// not the whole name, a comment, another option, or no code
+		{"r.ts", "execSync(`docker compose -p shop-${id} up`); x(`docker compose -p ${shop} up`)\n", mine, "", "", ""}, {"r.py", "# docker compose -p shop down\n", mine, "", "", ""},
+		{"r.py", "run('docker compose up -d')\nrun('mkdir -p shop')\n", mine, "", "", ""}, {"USE.md", "docker compose -p shop down\n", mine, "", "", ""}, {"p.js", "wrangler('--project-name', 'shop')\n", mine, "", "", ""},
+	} {
+		put(t, dir+"fixture/"+c.file, c.text)
+		for name, text := range map[string]string{"containers": c.containers, "volumes": c.volumes, "made": c.made} {
+			put(t, bin+name, text)
+		}
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			said[i] = strings.Join(marked(t, which, dir, true, path), "\n")
+			if c.asks == "" && said[i] != "" || !strings.Contains(said[i], c.asks) {
+				t.Errorf("%s %q: asks %q", which, c, said[i])
+			}
+		}
+		diff(t, c.file, said[0], said[1])
+		_ = os.Remove(dir + "fixture/" + c.file)
+	}
+	_ = os.Remove(bin + "calls")
+	for _, which := range []string{"py", "go"} { // no name, no question to docker; and a silent docker holds nothing up
+		put(t, dir+"fixture/tasks.py", "run('docker compose up')\n")
+		if said := marked(t, which, dir, true, path); len(said) > 0 || readFile(bin+"calls") != "" {
+			t.Errorf("%s asked docker without a name: %q", which, said)
+		}
+		put(t, dir+"fixture/tasks.py", py)
+		put(t, bin+"slow", "")
+		began := time.Now()
+		if said := marked(t, which, dir, true, path); len(said) > 0 || time.Since(began) > 12*time.Second {
+			t.Errorf("%s with a silent docker: %q after %s", which, said, time.Since(began))
+		}
+		_, _ = os.Remove(bin+"slow"), os.Remove(bin+"calls")
+	}
+}
+
 // marked are the lines of validate that ask, as a console is told.
-func marked(t *testing.T, which, dir string, on bool) []string {
+func marked(t *testing.T, which, dir string, on bool, more ...string) []string {
 	t.Helper()
 	cmd := exec.Command(goBin, "validate", dir+"trial.toml")
 	if which == "py" {
 		cmd = exec.Command(python, "-I", root+"/skills/ajx/bin/ajx", "validate", dir+"trial.toml")
 	}
-	cmd.Dir, cmd.Env = dir, env()
+	cmd.Dir, cmd.Env = dir, env(more...)
 	if on {
-		cmd.Env = env(util.AsksEnv + "=1")
+		cmd.Env = append(cmd.Env, util.AsksEnv+"=1")
 	}
 	var out, said strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &said

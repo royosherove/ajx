@@ -5,8 +5,11 @@ when nothing is fixed. (Go: internal/spec/compose_name.go.)"""
 import contextlib
 import os
 import re
+import shutil
+import time
+from datetime import timezone
 
-from . import asks, local_things, ownvars, root_inside, waysback
+from . import asks, inputfiles, local_things, ownvars, root_inside, util, waysback
 from . import spec as specmod
 from .owncopy import small_text
 
@@ -44,6 +47,10 @@ def warnings(spec, cell, fixed):
                    f"and set no name in the script. {look}{needs}Else all is well")
         if users:
             asks.first(out[-1])
+    if fixed()[4]:
+        out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. An attempt that runs that code works on "
+                   "them, not on its own, and `down -v` deletes their data. ajx cannot tell whether it runs. Take the name out of the code: each attempt has one of "
+                   "its own. If nothing of yours is in that project, all is well"))
     if volumes := fixed()[1]:
         out.append(asks.first(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
                    f'attempt another one, and keep yours: write name: "${{AJX_RUN_TOKEN:+${{COMPOSE_PROJECT_NAME}}_}}{volumes[0]}"{volumes[1]}. '
@@ -73,6 +80,10 @@ _RUNS_NOTHING = re.compile(r"(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|contai
 _OF_CI = re.compile(r"(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker|azure|semaphore|cirrus)|azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile|buildspec|appveyor|codefresh)", re.A | re.I)
 _SUDO_COMPOSE = re.compile(r"\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
 _IN_SOURCE = re.compile("docker|podman", re.I)
+# The name that code gives to docker compose. What follows it tells that it is only a part of one.
+_LITERAL = re.compile(r"""(?:compose(?:[^\n;|&]|\\\r?\n|[,\[(][ \t\r]*\n){0,200}?[\s"'`,\[(]-p|--project-name|COMPOSE_PROJECT_NAME["'\])]*[ \t]*(?:[?+:|]*=>?|:|,))[\s=,"'`]*([a-z0-9][\w-]*)([$\{%+.(\[]?)""", re.A | re.I)
+_IN_ATTEMPT = re.compile(r"/[0-9a-f]{10}(?:/|\Z)")   # a workspace, of this trial or of another
+_PROJECT = "com.docker.compose.project"
 _NO_CODE = re.compile(r"\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)\Z", re.A | re.I)   # read by people, or data
 _OWN_AGAIN = re.compile(r"""(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})""", re.A)   # passes ajx's name on
 _NAMES_ENV = re.compile(r"\.env\b|dotenv", re.A)
@@ -100,7 +111,7 @@ def fixed_names(spec):
     fixture = spec["task"].get("fixture_dir")
     found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
 
-    users, docker, sources, named, aside, texts_of = [], [], [], [], [], []   # docker: the files that work with it; texts_of: what can run a command
+    users, docker, sources, named, aside, texts_of, literals = [], [], [], [], [], [], []   # docker: the files that work with it; texts_of: what can run a command
 
     def uses(name, text):
         texts_of.append(text)
@@ -161,13 +172,53 @@ def fixed_names(spec):
                     for names in (found, users, named):
                         names.append(name)
                 uses(name, text)
-    for name in sources:   # read only while nothing else tells. A name in them is not looked for: text and code there look the same.
-        if named and docker or not named and (not aside or docker and any(map(_NAMES_ENV.search, texts_of))):
-            break
-        if _IN_SOURCE.search(text := small_text(os.path.join(fixture, name))):
+    for name in sources:   # text and code look the same there, so a name in them tells only what to ask docker for
+        text = small_text(os.path.join(fixture, name))
+        if (not docker if named else aside and not (docker and any(map(_NAMES_ENV.search, texts_of)))) and _IN_SOURCE.search(text):
             uses(name, text)
+        if "compose" in text or "COMPOSE" in text:
+            literals += [(m[1].lower(), name) for m in _LITERAL.finditer(_HASH_LINE.sub("", text)) if not m[2]]
     if named or aside and any(map(_NAMES_ENV.search, texts_of)) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
         users += docker
     found, users = list(dict.fromkeys(found)), list(dict.fromkeys(users))
     found.sort(key=lambda path: path.endswith((".yml", ".yaml")))   # a script that can use the name comes first: three are told
-    return found, volumes, texts, users
+    return found, volumes, texts, users, _stacks_there(literals, spec["trial"].get("output_dir"))
+
+
+def _stacks_there(literals, out):
+    """The names of which docker has a container or a volume now that no attempt made, each with its file. Docker is only asked,
+    and only when there is a name; no answer in two seconds is none.
+    shortcut: a volume has no folder, so one that was made while an attempt of this trial ran counts as the attempt's."""
+    from . import compose_left  # it imports this module
+    docker = literals and shutil.which("docker")
+    if not docker:
+        return ""
+    end, there = time.monotonic() + 2, set()
+
+    def ask(*args):
+        lines = compose_left.ask(docker, None, *args, most=max(0.01, end - time.monotonic()))[0]
+        return [line.partition(" ")[::2] for line in lines]
+    there.update(name for name, folder in ask(*compose_left.CONTAINERS) if not _IN_ATTEMPT.search(folder))
+    volumes = [volume for name, volume in ask("volume", "ls", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Name}}}}')
+               if name not in there and name in dict(literals)]
+    if volumes:
+        there.update(name for name, at in ask("volume", "inspect", "--format", f'{{{{index .Labels "{_PROJECT}"}}}} {{{{.CreatedAt}}}}', *volumes)
+                     if not _while_attempt(out, at))
+    return ", ".join(list(dict.fromkeys(f"{name} ({file})" for name, file in literals if name in there))[:3])
+
+
+def _while_attempt(out, at):
+    """An attempt of the trial was at work at this time. A fresh start has an output folder beside the one before."""
+    try:
+        when = util.parse_ts(at).astimezone(timezone.utc).isoformat()[:19]   # docker tells whole seconds
+    except ValueError:
+        return False
+    if not os.path.isdir(os.path.dirname(out)):
+        return False
+    for *_, state in (attempt for folder in os.scandir(os.path.dirname(out)) for attempt in inputfiles._attempts(folder.path, every=True)):
+        stages = [stage for stage in inputfiles._dict(state.get("stages")).values() if isinstance(stage, dict)]
+        times = [t[:19] for stage in stages for t in (stage.get("started_at"), stage.get("at"), stage.get("status") == "running" and util.now())
+                 if isinstance(t, str) and len(t) >= 19]
+        if times and min(times) <= when <= max(times):
+            return True
+    return False
