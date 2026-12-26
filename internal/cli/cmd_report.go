@@ -56,7 +56,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		if isFile(filepath.Join(d, "run.json")) {
 			if err := render.RunReport(d, changed); err != nil {
 				unlock()
-				return 1, err
+				return 1, fmt.Errorf("the report of run %s was not written: %w (its saved files are in %s)", filepath.Base(d), err, d)
 			}
 			rendered = append(rendered, filepath.Base(d))
 		}

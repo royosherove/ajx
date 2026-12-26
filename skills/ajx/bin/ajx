@@ -1974,7 +1974,13 @@ def _report(args):
     with render.report_lock(out, log):
         for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
             if (d / "run.json").exists():
-                render.run_report(d, changed)
+                try:
+                    render.run_report(d, changed)
+                except specmod.SpecError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - whatever a damaged saved file raises; one run must be named
+                    return _fail(f"ajx: error: the report of run {d.name} was not written: {known_values.message(exc)} "
+                                 f"(its saved files are in {d})")
     render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=log,
                          changed_since=changed)
     if changed:

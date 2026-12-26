@@ -224,3 +224,21 @@ func TestTwoReportsAtOnceMakeOneCall(t *testing.T) {
 		t.Fatal("no synthesis shown")
 	}
 }
+
+// One damaged run file ends the report, and the error says which run it is and where its files are.
+func TestReportNamesTheRunItCannotWrite(t *testing.T) {
+	trial, out, record, _ := oneAttemptTrial(t, 1)
+	os.Remove(record)
+	folder, err := filepath.EvalSymlinks(filepath.Join(out, "runs", "a-r2")) // macOS keeps the temporary folder behind a link
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, damaged := range []string{"{}", "null", "[]", `{"agent": "x"}`, `{"run_id": "a-r2", `} {
+		os.WriteFile(filepath.Join(folder, "run.json"), []byte(damaged), 0o644)
+		code, stdout, stderr := run(t, "report", trial)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "ajx: error: the report of run a-r2 was not written: ") ||
+			!strings.Contains(stderr, "(its saved files are in "+folder+")") || len(modelCalls(t, record)) != 0 {
+			t.Fatalf("run.json %q: exit %d, %q, calls %v\n%s", damaged, code, stdout, modelCalls(t, record), stderr)
+		}
+	}
+}
