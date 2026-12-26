@@ -277,6 +277,23 @@
     "supabase": "infra/supabase",
     "infra/up": ".."
    }
+  },
+  {
+   "name": "a workspace that is a build folder by now",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cmake .",
+    "rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "workspace": {
+    "debug/.cargo-lock": "",
+    "debug/x.d": "@W@/debug/x: @P@/a.rs\n# env-dep:OUT_DIR=@P@/target\n"
+   }
   }
  ],
  "only_files": {

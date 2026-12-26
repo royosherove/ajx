@@ -257,7 +257,7 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
-			if b.build(path, rel) {
+			if !b.inner && b.build(path, rel) {
 				return filepath.SkipDir
 			}
 			return nil

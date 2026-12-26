@@ -165,7 +165,7 @@ class _WaysBack:
             if not self.copied and not self.links:
                 self.environment(path, rel)
             return
-        if self.build(path, rel):
+        if not self.inner and self.build(path, rel):
             return
         try:
             entries = sorted(os.scandir(path), key=lambda e: os.fsencode(e.name))
