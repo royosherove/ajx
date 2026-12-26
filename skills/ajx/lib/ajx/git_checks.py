@@ -2,6 +2,7 @@
 tests)"` passes whatever the worker did. The workspace has none when the starting files are one folder of a larger
 repository. What git itself answered counts, not how the check is written: git tells it in its own event log, also when
 the check hides the error. Go: internal/spec/gitchecks.go."""
+import fnmatch
 import json
 import os
 import re
@@ -27,11 +28,12 @@ _DECIDES = re.compile(r"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit
 _KEEPS = re.compile(r"""\b(\w+)=["']?\$\([^;\n)]*\bgit\s""", re.A)
 _A_COMMIT = re.compile(r"(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?", re.A)
 # A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
-_CHANGED_ID = re.compile(r"\bsed\s[^\n]*project_id[^\n]*?((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b", re.A)
-_SETTLES = re.compile(r"\bgit\b[^\n]*\b(?:commit|update-index)\b", re.A)
-_BARE_INIT = re.compile(r"\bgit\s+init(?:\s+-\S+)*\s*(?:&&|;|\n)\s*git\s+add\s", re.A)
-_BRINGS_IGNORED = re.compile(r"ignore|info/exclude")
+_CHANGED_ID = re.compile(r"\bsed\s(?:[^\n]*\s)?(?:-\w*i|--in-place)[^\n]*project_id[^\n]*?((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b", re.A)
+_SETTLES = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b", re.A)
+_BARE_INIT = re.compile(r"\bgit\s+init(?:\s+(?:-b\s+\S+|-\S+|\.))*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s", re.A)
+_BRINGS_IGNORED = re.compile(r"\.gitignore|info/exclude")
 _PLAIN_PATH = re.compile(r"[\w./@ +-]+", re.A)   # fits between the quotes of a printed line
+_PLAIN_NAME = re.compile(r"[\w.*@+-]+", re.A)
 _COMMIT = "git -c core.hooksPath=/dev/null -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start"
 _LONG_CHECK = 10000   # a longer command is not looked at for what decides it
 # Where git's answer is only shown, or may be none.
@@ -93,20 +95,38 @@ def _ignored_above(spec, above):
     return out
 
 
+def _names_of(path, i, folder):
+    """What a line of the .gitignore file at path can call this folder with, i folders down: its name, * and the like of a*."""
+    names = [folder, "*"]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read(1 << 20).splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        part = (line.removeprefix("!").removeprefix("/").split("/") + [""] * (i + 1))[i]
+        if "*" in part and "**" not in part and _PLAIN_NAME.fullmatch(part) and fnmatch.fnmatchcase(folder, part) and part not in names:
+            names.append(part)
+    return names
+
+
 def _make_one(spec, above):
     """(the command that makes a repository of the workspace, what to know about it)."""
     files, fixture, brings, more = _ignored_above(spec, above), os.path.realpath(spec["task"].get("fixture_dir") or "/"), "", ""
     if files and _PLAIN_PATH.fullmatch(fixture):
         reads = []
+        trial = os.path.dirname(os.path.realpath(spec["path"]))
+        moves = (trial + "/").startswith(above + "/")   # a trial in the same repository, which another person has elsewhere
+        at = lambda path: "$AJX_TRIAL_DIR/" + os.path.relpath(path, trial) if moves else path  # noqa: E731
         for path, parts in files:   # a line without a path means every folder; one with a path means this one, or goes
-            names, deep = [re.sub(r"([.+])", r"[\1]", part) for part in parts], ""
-            for name in reversed(names):
-                deep = f"({name}/{deep})?"
-            here = "".join(rf"({name}|\*)/" for name in names)
-            reads.append(rf'''sed -E -e "s,^(!?)/?{here},\1/," -e t -e "s,^(!?)/?{deep}\*\*/,\1**/," -e t -e "/\/[^[:space:]]/d" "{path}"''')
+            here, deep = "", ""
+            for i in reversed(range(len(parts))):
+                name = "(" + "|".join(re.sub(r"[.+*]", lambda m: f"[{m[0]}]", one) for one in _names_of(path, i, parts[i])) + ")/"
+                here, deep = name + here, f"({name}{deep})?"
+            reads.append(rf'''sed -E -e "s,^(!?)/?{here}([^[:space:]]),\1/\{len(parts) + 2}," -e t -e "s,^(!?)/?{deep}\*\*,\1**," -e t -e "/\/[^[:space:]]/d" "{at(path)}"''')
         # What is ignored and tracked all the same stays tracked.
         brings = (f"mkdir -p .git/info && {{ {'; echo; '.join(reads)}; }} > .git/info/exclude && "
-                  f'git -C "{fixture}" -c core.fsmonitor=false ls-files -ci --exclude-standard -z | git update-index --add --remove -z --stdin && ')
+                  f'git -C "{at(fixture)}" -c core.fsmonitor=false ls-files -z | git check-ignore -z --stdin | git update-index --add --remove -z --stdin && ')
     elif files:
         more = f" Before its `git add`, write what {', '.join(path for path, _ in files)} ignores there into .git/info/exclude: else git counts what the tests leave as work."
     elif not os.path.isfile(os.path.join(fixture, ".gitignore")):
@@ -140,8 +160,9 @@ def warnings(spec):
     changed = _CHANGED_ID.search(setup)
     if changed and (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()):
         end, limit = settled(spec, changed[1], ".bak" in changed[0])
+        beside = ', and beside it location = "host"' if where_run(spec) != "run = " else ""
         out.append(f"{asks}the [[setup]] that changes {changed[1]} leaves that for git to see before the worker starts: right work can fail, and no work can pass. "
-                   f"Write at the end of that run, in the same quotes: `{end}`{limit}")
+                   f"Write at the end of that run, in the same quotes: `{end}`{beside}{limit}")
     if above and _BARE_INIT.search(setup) and not _BRINGS_IGNORED.search(setup) and (files := _ignored_above(spec, above)):
         command, know = _make_one(spec, above)
         out.append(f"{asks}the [[setup]] that makes a repository does not know {', '.join(path for path, _ in files)}: what the tests leave and what you have built count as work, "

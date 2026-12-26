@@ -594,9 +594,9 @@
   },
   {
    "name": "as printed: a package of a monorepo, right work",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c && echo 2 > calc",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
    "check": "test \"$(git status --porcelain)\" = \" M calc\"",
    "warn": "",
    "note": "",
@@ -606,9 +606,9 @@
   },
   {
    "name": "the same, and the check asks for the diff",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c && echo 2 > calc",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
    "check": "test \"$(git diff --name-only)\" = calc",
    "warn": "",
    "note": "",
@@ -618,9 +618,9 @@
   },
   {
    "name": "as printed: a package of a monorepo, idle work",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c",
    "check": "! git diff --quiet",
    "warn": "",
    "note": "",
@@ -630,9 +630,9 @@
   },
   {
    "name": "the same, and the check asks for the status",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c",
    "check": "test -n \"$(git status --porcelain)\"",
    "warn": "",
    "note": "",
@@ -690,9 +690,9 @@
   },
   {
    "name": "as printed: a Supabase project in a monorepo, right work",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c && echo 2 > calc",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
    "check": "test \"$(git status --porcelain)\" = \" M calc\"",
    "warn": "",
    "note": "",
@@ -702,9 +702,9 @@
   },
   {
    "name": "the same, and the check asks for the diff",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c && echo 2 > calc",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
    "check": "test \"$(git diff --name-only)\" = calc",
    "warn": "",
    "note": "",
@@ -714,9 +714,9 @@
   },
   {
    "name": "as printed: a Supabase project in a monorepo, idle work",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c",
    "check": "! git diff --quiet",
    "warn": "",
    "note": "",
@@ -726,9 +726,9 @@
   },
   {
    "name": "the same, and the check asks for the status",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c",
    "check": "test -n \"$(git status --porcelain)\"",
    "warn": "",
    "note": "",
@@ -738,7 +738,7 @@
   },
   {
    "name": "as printed: a package of a monorepo, and tracked files that a line ignores change",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
    "worker": "echo 2 > keep.log && echo 2 > build/b && echo 1 > tests/new",
    "check": "test \"$(git status --porcelain | tr -d \"\\n\")\" = \" M build/b M keep.log?? tests/new\"",
@@ -774,9 +774,9 @@
   },
   {
    "name": "the repository line that ajx printed once",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start",
-   "worker": "mkdir -p tests/__pycache__ coverage dist tmp x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > x/deep/c && echo 2 > calc",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
    "check": "test \"$(git status --porcelain)\" = \" M calc\"",
    "warn": "the [[setup]] that makes a repository does not know ",
    "note": "",
@@ -786,10 +786,46 @@
   },
   {
    "name": "both that ajx printed once, the repository last",
-   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml\ngit init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start",
    "worker": "true",
    "check": "! git diff --quiet",
+   "warn": "the [[setup]] that makes a repository does not know ",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "as printed: a .gitignore that allows, and right work",
+   "make": "mkdir -p repo/back/in && cd repo && printf '*\\n!*.go\\n!*/\\n!/back/b*/x\\n' > .gitignore && echo 1 > back/in/a.go && echo 1 > back/x && git init -q -b main && git add -f . && git commit -qm i && cd .. && ln -s repo/back proj",
+   "setup": "as printed",
+   "worker": "echo 2 > in/a.go && echo 2 > in/new.go && echo 1 > log",
+   "check": "test \"$(git status --porcelain | tr -d \"\\n\")\" = \" M in/a.go?? in/new.go\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "as printed: a .gitignore that allows, and a file that must stay changes",
+   "make": "mkdir -p repo/back/in && cd repo && printf '*\\n!*.go\\n!*/\\n!/back/b*/x\\n' > .gitignore && echo 1 > back/in/a.go && echo 1 > back/x && git init -q -b main && git add -f . && git commit -qm i && cd .. && ln -s repo/back proj",
+   "setup": "as printed",
+   "worker": "echo 2 > x",
+   "check": "git diff --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "a like one that a person wrote",
+   "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
+   "setup": "npm() { :; }; npm ci --ignore-scripts; git init -b main . && git config user.name t && git add . && git commit -qm x",
+   "worker": "mkdir -p tests/__pycache__ coverage dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
+   "check": "test \"$(git status --porcelain)\" = \" M calc\"",
    "warn": "the [[setup]] that makes a repository does not know ",
    "note": "",
    "outcomes": [

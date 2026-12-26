@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,12 +39,13 @@ var (
 	// Where git's answer is only shown, or may be none.
 	onlyShown = regexp.MustCompile(`(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|$)`)
 	// A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
-	changedID     = regexp.MustCompile(`\bsed\s[^\n]*project_id[^\n]*?((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b`)
-	settles       = regexp.MustCompile(`\bgit\b[^\n]*\b(?:commit|update-index)\b`)
-	bareInit      = regexp.MustCompile(`\bgit\s+init(?:\s+-\S+)*\s*(?:&&|;|\n)\s*git\s+add\s`)
-	bringsIgnored = regexp.MustCompile(`ignore|info/exclude`)
+	changedID     = regexp.MustCompile(`\bsed\s(?:[^\n]*\s)?(?:-\w*i|--in-place)[^\n]*project_id[^\n]*?((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b`)
+	settles       = regexp.MustCompile(`\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b`)
+	bareInit      = regexp.MustCompile(`\bgit\s+init(?:\s+(?:-b\s+\S+|-\S+|\.))*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s`)
+	bringsIgnored = regexp.MustCompile(`\.gitignore|info/exclude`)
 	plainPath     = regexp.MustCompile(`^[\w./@ +-]+$`) // fits between the quotes of a printed line
-	inBrackets    = regexp.MustCompile(`[.+]`)
+	plainPart     = regexp.MustCompile(`^[\w.*@+-]+$`)
+	inBrackets    = regexp.MustCompile(`[.+*]`)
 )
 
 const startCommit = "git -c core.hooksPath=/dev/null -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start"
@@ -155,23 +157,46 @@ func ignoredAbove(sp M, above string) (files []ignoreFile, names string) {
 	return files, strings.Join(paths, ", ")
 }
 
+// namesOf is what a line of the .gitignore file at path can call this folder with, i folders down: its name, * and the like of a*.
+func namesOf(path string, i int, folder string) []string {
+	names := []string{folder, "*"}
+	data, _ := os.ReadFile(path)
+	for _, line := range strings.Split(strings.ReplaceAll(string(data[:min(len(data), 1<<20)]), "\r", ""), "\n") {
+		parts := strings.Split(strings.TrimPrefix(strings.TrimPrefix(line, "!"), "/"), "/")
+		if i < len(parts) && strings.Contains(parts[i], "*") && !strings.Contains(parts[i], "**") && plainPart.MatchString(parts[i]) && !slices.Contains(names, parts[i]) {
+			if like, err := filepath.Match(parts[i], folder); err == nil && like {
+				names = append(names, parts[i])
+			}
+		}
+	}
+	return names
+}
+
 // makeOne is the command that makes a repository of the workspace, and what to know about it.
 func makeOne(sp M, above string) (command, know string) {
 	files, names := ignoredAbove(sp, above)
 	fixture, brings, more := Resolve(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/")), "", ""
 	if len(files) > 0 && plainPath.MatchString(fixture) {
 		var reads []string
+		trial := filepath.Dir(Resolve(util.S(sp["path"])))
+		at := func(path string) string {
+			if strings.HasPrefix(trial+"/", above+"/") { // a trial in the same repository, which another person has elsewhere
+				rel, _ := filepath.Rel(trial, path)
+				return "$AJX_TRIAL_DIR/" + rel
+			}
+			return path
+		}
 		for _, file := range files { // a line without a path means every folder; one with a path means this one, or goes
 			here, deep := "", ""
-			for i := range file.parts {
-				here += "(" + inBrackets.ReplaceAllString(file.parts[i], "[$0]") + `|\*)/`
-				deep = "(" + inBrackets.ReplaceAllString(file.parts[len(file.parts)-1-i], "[$0]") + "/" + deep + ")?"
+			for i, folder := range slices.Backward(file.parts) {
+				name := "(" + inBrackets.ReplaceAllString(strings.Join(namesOf(file.path, i, folder), "|"), "[$0]") + ")/"
+				here, deep = name+here, "("+name+deep+")?"
 			}
-			reads = append(reads, `sed -E -e "s,^(!?)/?`+here+`,\1/," -e t -e "s,^(!?)/?`+deep+`\*\*/,\1**/," -e t -e "/\/[^[:space:]]/d" "`+file.path+`"`)
+			reads = append(reads, `sed -E -e "s,^(!?)/?`+here+`([^[:space:]]),\1/\`+strconv.Itoa(len(file.parts)+2)+`," -e t -e "s,^(!?)/?`+deep+`\*\*,\1**," -e t -e "/\/[^[:space:]]/d" "`+at(file.path)+`"`)
 		}
 		// What is ignored and tracked all the same stays tracked.
 		brings = "mkdir -p .git/info && { " + strings.Join(reads, "; echo; ") + "; } > .git/info/exclude && " +
-			`git -C "` + fixture + `" -c core.fsmonitor=false ls-files -ci --exclude-standard -z | git update-index --add --remove -z --stdin && `
+			`git -C "` + at(fixture) + `" -c core.fsmonitor=false ls-files -z | git check-ignore -z --stdin | git update-index --add --remove -z --stdin && `
 	} else if len(files) > 0 {
 		more = " Before its `git add`, write what " + names + " ignores there into .git/info/exclude: else git counts what the tests leave as work."
 	} else if info, err := os.Stat(filepath.Join(fixture, ".gitignore")); err != nil || !info.Mode().IsRegular() {
@@ -214,6 +239,9 @@ func GitCheckWarnings(sp M) (out []string) {
 	if at := changedID.FindStringSubmatchIndex(setup); at != nil && (own || gitMade.MatchString(setup[:at[0]])) && !settles.MatchString(setup[at[0]:]) {
 		path := setup[at[2]:at[3]]
 		end, limit := settledEnd(sp, path, strings.Contains(setup[at[0]:at[1]], ".bak"))
+		if whereRun(sp) != "run = " {
+			limit = `, and beside it location = "host"` + limit
+		}
 		out = append(out, asks+"the [[setup]] that changes "+path+" leaves that for git to see before the worker starts: right work can fail, and no work can pass. "+
 			"Write at the end of that run, in the same quotes: `"+end+"`"+limit)
 	}
