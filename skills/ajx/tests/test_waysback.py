@@ -101,6 +101,22 @@ class WaysBackTests(unittest.TestCase):
                     self.assertEqual(back, "")
                 self.doCleanups()
 
+    def test_a_file_that_the_copy_changes_or_leaves_out_is_named(self):
+        """It can be the person's own: a fixture that was taken from a server that runs."""
+        (self.root / "proj").mkdir()
+        server = subprocess.Popen(["sleep", "60"], cwd=self.root / "proj")
+        self.addCleanup(lambda: (server.kill(), server.wait()))
+        spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [], "verify": [], "cells": [],
+                "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
+        said = []
+        for name, text in (("run/api", f"{server.pid}\n"), ("tests/status.json", f'{{"pid": {server.pid}, "port": 5000}}')):
+            self.write(f"proj/{name}", text)
+            said += [f.text for f in waysback.starting_files(spec)]
+        end = "so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx"
+        self.assertEqual(said, [
+            f"starting files: the number of a process of yours that runs now is in run/api ({server.pid}). The copy has 999999999 there instead, {end}",
+            f"starting files: the number of a process of yours that runs now is in tests/status.json and run/api ({server.pid} in the first). The copy starts without tests/status.json, and has 999999999 instead in run/api, {end}"])
+
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")
         self.write("trial/task-prompt.md", "x\n")
