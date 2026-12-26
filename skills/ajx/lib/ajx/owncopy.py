@@ -73,7 +73,7 @@ class _OwnCopy:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
             repository = os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs")
-            if repository or is_venv(dst) or cargo_target(dst):
+            if repository and os.path.basename(dst) == ".git" or is_venv(dst) or cargo_target(dst):
                 silent.append(dst)
             working = None if any(_inside(dst, folder) for folder in silent) else self.working
             if repository:
@@ -672,7 +672,7 @@ def _processes_in(folder):
 def servers_in(path, rel, working):
     """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, the first of
     them, 0 for none, and whether it calls each of them a pid, so that the copy gets that text; any other file is only named, for small numbers
-    are those of processes by chance too. It must hold nothing but such numbers, or few with one that is too large for a port or whose
+    are those of processes by chance too. It must call one a pid, hold nothing but such numbers, or few with one that is too large for a port or whose
     process had just begun."""
     from .waysback import PAST_FILES  # it imports this module
     if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or PAST_FILES.search(rel) or "/node_modules/" in f"/{rel}":
@@ -681,16 +681,15 @@ def servers_in(path, rel, working):
     numbers = list(re.finditer("[0-9]+", text))
     settled, done, first, said, sure, every = "", 0, 0, True, False, True
     for m in numbers:
-        if re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"\.?\w|-", text[m.end():m.end() + 2], re.A):
-            continue
-        pid, called = int(m[0][:19]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 200):m.start()]))
-        if pid not in working or m[0][0] == "0" or pid <= 100 and not called or not same_process({"pid": working[pid], "at": at}):
-            every = False
+        joined = re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"\.?\w|-", text[m.end():m.end() + 2], re.A)
+        pid, called = int(m[0][:19]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[text.rfind("\n", 0, m.start()) + 1:m.start()]))
+        if joined or pid not in working or m[0][0] == "0" or pid <= 100 and not called or not same_process({"pid": working[pid], "at": at}):
+            every, said = every and bool(joined), said and pid not in working   # it would stay
             continue
         settled, done, first = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or pid
         said = said and called
-        sure = sure or len(numbers) <= 40 and (pid > 65535 or _began_with(working[pid], path))
-    return (settled + text[done:], first, said) if first and (said or sure or every) and "\0" not in text else ("", 0, False)
+        sure = sure or called or len(numbers) <= 40 and (pid > 65535 or _began_with(working[pid], path))
+    return (settled + text[done:], first, said) if first and (sure or every) and "\0" not in text else ("", 0, False)
 
 
 def _began_with(pid, path):

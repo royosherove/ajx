@@ -178,7 +178,9 @@ func (c ownCopy) walk(src, dst string) error {
 		if err := c.ownHooks(src, dst, filepath.Dir(dst)); err != nil {
 			return unsafe(src, err)
 		}
-		c.working = nil
+		if filepath.Base(dst) == ".git" { // a bare one can have worktrees in it
+			c.working = nil
+		}
 		// Below it: the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
 		parts, err := os.ReadDir(dst)
 		if err != nil {
@@ -565,7 +567,7 @@ func workingIn(folder string) map[int]int {
 
 // serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project, and the first
 // of them, 0 for none. called: it calls each of them a pid, so the copy gets that text; any other file is only named, for small numbers are those of processes
-// by chance too. It must hold nothing but such numbers, or few with one that is too large for a port or whose process had just begun.
+// by chance too. It must call one a pid, hold nothing but such numbers, or few with one that is too large for a port or whose process had just begun.
 func serversIn(path, rel string, working map[int]int) (settled string, first int, called bool) {
 	st, err := os.Stat(path)
 	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || pastFiles.MatchString(rel) || strings.Contains("/"+rel, "/node_modules/") {
@@ -575,20 +577,18 @@ func serversIn(path, rel string, working map[int]int) (settled string, first int
 	numbers := number.FindAllStringIndex(text, -1)
 	done, sure, all, said := 0, false, true, true
 	for _, at := range numbers {
-		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || goesOn.MatchString(text[at[1]:min(len(text), at[1]+2)]) {
-			continue
-		}
 		pid, err := strconv.Atoi(text[at[0]:at[1]])
-		behind := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-200):at[0]])
-		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !behind || !util.SameProcess(working[pid], "", wrote) {
-			all = false
+		joined := partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || goesOn.MatchString(text[at[1]:min(len(text), at[1]+2)])
+		behind := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[strings.LastIndex(text[:at[0]], "\n")+1:at[0]])
+		if joined || err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !behind || !util.SameProcess(working[pid], "", wrote) {
+			all, said = all && joined, said && working[pid] == 0 // it would stay
 			continue
 		}
 		settled, done, first = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, pid)
 		said = said && behind
-		sure = sure || len(numbers) <= 40 && (pid > 65535 || beganWith(working[pid], st))
+		sure = sure || behind || len(numbers) <= 40 && (pid > 65535 || beganWith(working[pid], st))
 	}
-	if first == 0 || !said && !sure && !all || strings.Contains(text, "\x00") {
+	if first == 0 || !sure && !all || strings.Contains(text, "\x00") {
 		return "", 0, false
 	}
 	return settled + text[done:], first, said

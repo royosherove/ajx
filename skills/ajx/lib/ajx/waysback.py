@@ -344,12 +344,12 @@ class _WaysBack:
             return
         helper = helper_of(path)
         if server_of(path) and not in_git(path) or (helper or rel.endswith("/kernel.json") and kernel_env(small_text(path))) and not tracked(path):
-            self.runs(0, rel, helper)
+            self.runs(0, path, rel, helper)
             self.database(path, rel)
             return   # owncopy settles it
         _, pid, said = servers_in(path, rel, None if own else self.working)   # own: in a build of cargo the copy changes no number
-        if pid and not in_git(path) and (said or not self.removed(rel)):   # the last commit has most numbers that are none of a process
-            self.runs(1 if said else 2, rel, pid)
+        if pid and not in_git(path):   # the last commit has most numbers that are none of a process
+            self.runs(1 if said else 2, path, rel, pid)
         text = small_text(path)
         if not text or text.startswith(SQLITE):
             if stored := _database_head(path):
@@ -375,8 +375,10 @@ class _WaysBack:
                     self.naming.append((rel, m[2].replace('"', "")))
                 return
 
-    def runs(self, how, rel, pid):
-        if pid:
+    def runs(self, how, path, rel, pid):
+        if os.path.isfile(os.path.join(os.path.dirname(path), "HEAD")) or how == 1 and os.path.basename(path) == "kernel.json":
+            how = 2   # the copy leaves what lies in a bare repository as it is
+        if pid and (how < 2 or not self.removed(rel)):
             self.running[how].append(rel)
             self.process[rel] = pid
 

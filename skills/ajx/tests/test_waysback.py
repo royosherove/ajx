@@ -118,6 +118,13 @@ class WaysBackTests(unittest.TestCase):
             'dd a [[setup]] with run = "rm -f run/api run/web", or stop them before you start ajx'])
         spec["setup"] = [{"run": "rm -f run/api run/web"}]
         self.assertEqual(len(waysback.starting_files(spec)), 1)
+        for name in ("run/state", "tests/status.json"):
+            (self.root / "proj" / name).unlink()
+        many = " ".join(map(str, range(41)))
+        self.write("proj/run/mixed", f"api_pid={server.pid}\nweb {server.pid}\n{many}\n")   # nothing but the word tells
+        self.write("proj/bare/HEAD", "")
+        self.write("proj/bare/.pids", f"{server.pid}\n")
+        self.assertRegex(waysback.starting_files(spec)[0].text, r"is in bare/.pids and run/mixed \(.* The copy has it too\.")
 
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")

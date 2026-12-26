@@ -319,4 +319,12 @@ func TestAFileThatTheCopyChangesOrLeavesOutIsNamed(t *testing.T) {
 	if said := StartingFileWarnings(sp); len(said) != 1 {
 		t.Fatalf("%q", said)
 	}
+	// Nothing but the word tells in the first; a repository's own folder stays as it is.
+	many := strings.Repeat("1 ", 41)
+	err := errors.Join(os.Remove(root+"/proj/run/state"), os.Remove(root+"/proj/tests/status.json"), os.Mkdir(root+"/proj/bare", 0o755),
+		os.WriteFile(root+"/proj/run/mixed", []byte("api_pid="+pid+"\nweb "+pid+"\n"+many+"\n"), 0o644),
+		os.WriteFile(root+"/proj/bare/HEAD", nil, 0o644), os.WriteFile(root+"/proj/bare/.pids", []byte(pid+"\n"), 0o644))
+	if said := StartingFileWarnings(sp); err != nil || len(said) != 1 || !strings.Contains(said[0], "is in bare/.pids and run/mixed (") || !strings.Contains(said[0], "The copy has it too.") {
+		t.Fatalf("%v %q", err, said)
+	}
 }

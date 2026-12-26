@@ -648,11 +648,11 @@ func (b *waysBack) names(path, rel, own string) {
 	}
 	helper := helperOf(path)
 	if serverOf(path, "") > 0 && !inGit(path) || (helper > 0 || strings.HasSuffix(rel, "/kernel.json") && kernelEnv(smallText(path)) != "") && !tracked(path) { // OwnCopy settles it
-		b.runs(0, rel, helper)
+		b.runs(0, path, rel, helper)
 		b.database(path, rel)
 		return
-	} else if _, pid, said := serversIn(path, rel, b.working); pid > 0 && !inGit(path) && (said || !b.removed(rel)) { // the last commit has most numbers that are none of a process
-		b.runs(map[bool]int{true: 1, false: 2}[said], rel, pid)
+	} else if _, pid, said := serversIn(path, rel, b.working); pid > 0 && !inGit(path) { // the last commit has most numbers that are none of a process
+		b.runs(map[bool]int{true: 1, false: 2}[said], path, rel, pid)
 	}
 	text := smallText(path)
 	if text == "" {
@@ -696,8 +696,11 @@ func (b *waysBack) names(path, rel, own string) {
 	}
 }
 
-func (b *waysBack) runs(how int, rel string, pid int) {
-	if pid > 0 {
+func (b *waysBack) runs(how int, path, rel string, pid int) {
+	if isFile(filepath.Join(filepath.Dir(path), "HEAD")) || how == 1 && filepath.Base(path) == "kernel.json" {
+		how = 2 // the copy leaves what lies in a bare repository as it is
+	}
+	if pid > 0 && (how < 2 || !b.removed(rel)) {
 		b.running[how] = append(b.running[how], rel)
 		b.process[rel] = pid
 	}

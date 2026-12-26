@@ -149,7 +149,7 @@ most five minutes before the file was written and still runs, and the port files
 `state.json` names them. Any other file of up to 4 KB can
 hold the number of a process that works in the fixture's folder. When the file calls each such number a pid (`.pids`, `api_PID=123`) and is not so in the last commit, the number is 999999999 in the copy.
 Else (`run/api` with a bare number, `{"api": 123}`) the copy keeps it, and a stop script there ends the user's server: `validate`, `doctor` and `run` say so, with a `[[setup]]` that removes the file. They
-do when the file holds nothing but such numbers, or has at most 40 and this one is above 65535 or from the first five minutes of that process. They name what the copy lacks or has changed too
+do when the file calls one of them a pid, holds nothing but such numbers, or has at most 40 and this one is above 65535 or from the first five minutes of that process. They name what the copy lacks or has changed too
 (after three files only how many more; not `*.pid`, port files, nor what lies in caches). Not seen: such notes that are so in the last commit, or in `*.log` files, caches, `node_modules`, a `.venv` or cargo's `target`, a number joined to letters, to `-` or by a dot
 (`api_123`), numbers with zero bytes between them, a server that works in a folder outside the fixture, and what a tool keeps in the home folder (pm2) or finds by its port. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
