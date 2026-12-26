@@ -175,6 +175,11 @@ func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 	if err := os.WriteFile(changed, []byte("changed since"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.stageArchive(); err != nil || readFile(t, changed) != "changed since" { // a folder that ajx does not know
+		t.Fatalf("a folder of the person: %v", err)
+	}
+	dev, ino := util.FileID(source)
+	r.State["workspace_left"] = M{"dev": dev, "ino": ino}
 	if err := r.stageArchive(); err == nil || !strings.Contains(err.Error(), "the original differs from its copy") || readFile(t, changed) != "changed since" {
 		t.Fatalf("the changed original: %v", err)
 	}

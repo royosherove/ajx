@@ -3,7 +3,9 @@ package util
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"iter"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // The secret values ajx itself handed on, and one way to keep them out of what
@@ -37,16 +40,22 @@ var (
 // shorter one only as a word of its own.
 const LongSecret = 8
 
-const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@", "\x00 \t\r\n\"'`,;)]}<>&@\\"
+// wordEnd: a colon or a full stop behind a word ends it only before a space, a new line or a port.
+var wordEnd = regexp.MustCompile(`^[:.]?([ \n]|$)|^:[0-9<]`)
+
+const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@#?", "\x00 \t\r\n\"'`,;)]}<>&@\\#?"
 
 var known struct {
 	sync.Mutex
 	values map[string]bool
-	ready  bool // the lists below are made when first needed
+	sure   map[string]int // those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
+	ready  bool           // the lists below are made when first needed
 	forms  []string
 	short  []string
+	short4 []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
 	lines  []string           // of the values that have more than one
 	plain  map[string][]probe // of the forms of the long values that are no base64 or hex
+	keys   map[string][]probe // of private keys, whose lines can be broken anew
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -100,12 +109,20 @@ func NoteSecret(name, value string, least int) {
 	known.Lock()
 	defer known.Unlock()
 	if known.values == nil {
-		known.values = map[string]bool{}
+		known.values, known.sure = map[string]bool{}, map[string]int{}
+	}
+	sure := 0
+	if otherName.MatchString(strings.ToUpper(name)) {
+	} else if up := strings.ToUpper(name); secretName.MatchString(up) || signInName.MatchString(up) && (strings.Contains(value, ":") || !nameLike.MatchString(value)) {
+		sure = 2
+	} else if TypedSecret(name) {
+		sure = 1
 	}
 	// A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
-	for _, seen := range []string{value, strings.TrimSpace(value), strings.ReplaceAll(value, "\r\n", "\n"), toValidUTF8(value)} {
-		if !known.values[seen] {
-			known.values[seen] = true
+	for _, seen := range []string{value, strings.TrimSpace(value), strings.ReplaceAll(value, "\r\n", "\n"),
+		ansiCodes.ReplaceAllString(value, ""), toValidUTF8(value)} {
+		if !known.values[seen] || sure > known.sure[seen] {
+			known.values[seen], known.sure[seen] = true, max(sure, known.sure[seen])
 			known.ready = false
 		}
 	}
@@ -217,35 +234,366 @@ func longestFirst(items map[string]bool) []string {
 	return list
 }
 
+// Where a secret stands inside a value: beside a name that says so, or that
+// often does, or that is none (named, secretName, maybeName, otherName,
+// publicName), behind a word, in an address, in "user:password".
+var (
+	named        = regexp.MustCompile(`([A-Za-z0-9_.-]{2,60})["']?[ \t]{0,9}[:=>]{1,2}[ \t]{0,9}("(?:[^"\\]|\\[\s\S])*"|'[^']*')?`)
+	secretName   = regexp.MustCompile(`PASS|PWD|PSWD|SECRET|CREDENTIAL|REDIS.*AUTH$|(^|_)PW$`)
+	maybeName    = regexp.MustCompile(`TOKEN|JWT|KEY([_0-9]|$)|(^|_)(PAT|COOKIE|AUTH|AUTHORIZATION|SIG|SIGNATURE|SID)$`)
+	otherName    = regexp.MustCompile(`(NAMES?|HOSTS?|SCOPES?|CMD|COMMAND|FROM|HINT|PROMPT|POLICY|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD|ARN)$|PASSIVE|PASSENGER|BYPASS|COMPASS|TOKENIZER_`)
+	publicName   = regexp.MustCompile(`(^|_)(USER|USERNAME|UID|ID|DB|DBNAME|DATABASE|CATALOG|HOST|SERVER)$`)
+	withWord     = regexp.MustCompile(`(?i)(?:^|[\s\v:=,;"'])(--?[a-z-]*(?:pass|password|passwd|token|secret|key)|-[apu]|--user|bearer|basic|token|bot|apikey|password|passwd)[ \t]+["']?([^\s\v"',;]+)`)
+	withP        = regexp.MustCompile(`(?:^|[\s\v])-p([^\s\v]+)`) // mysql
+	addressStart = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#\s\v"']*)(:?)`)
+	addressEnd   = regexp.MustCompile(`[\s\v"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://`)
+	addressEnd0  = regexp.MustCompile(`[\r\n]|[A-Za-z][A-Za-z0-9+.-]{0,20}://`)
+	pair         = regexp.MustCompile(`^[^:/\s\v"'{]{1,64}:([^/\s\v][^\s\v]{3,})$`)
+	keyBlock     = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----([^-]+)`)
+	keyBreak     = regexp.MustCompile(`(?m)^[A-Za-z-]+:.*$|[\s\v\\]`)
+	printable    = regexp.MustCompile(`^[^\x00-\x08\x0b-\x1f\x7f]+$`)
+	mixed        = regexp.MustCompile(`[A-Za-z].*[0-9]|[0-9].*[A-Za-z]`)
+	quoted       = regexp.MustCompile(`\\[\s\S]|"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'`)
+	camelCase    = regexp.MustCompile(`([a-z])([A-Z])`)
+	portFirst    = regexp.MustCompile(`^[0-9]{1,5}/`)
+	passwordSign = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[^A-Za-z0-9_.-]`)
+	signInName   = regexp.MustCompile(`(AUTH|LOGIN|CREDS?)$`)
+	secretPlace  = regexp.MustCompile(`^(~?/|[a-z_-]+:/[^/@]+/|\.\.?/|file:|vault:|arn:|projects/)[^@]*$|^([^@/#]*[^@/#0-9][/#][^@]*|[^@/#]*)\.(json|ya?ml|sh|txt|pem|key|env|ini|conf|py|js)$`) // where a secret is kept
+	nextName     = regexp.MustCompile(`[ \t][^\s\v=;]+=`)
+	noHalf       = regexp.MustCompile(`[(]|=[^=]`)
+	notOne       = regexp.MustCompile(`^[{\[][\s\v]*["{\[]|://|\n|^[A-Za-z0-9_.-]+=[^;, ]*[;, ][A-Za-z0-9_.-]+=`)
+	pgpass       = regexp.MustCompile(`(?m)^[^:\s\v]+:(?:[0-9]+|\*):[^:\s\v]*:[^:\s\v]*:([^\s\v]+)$`)
+	hostOrDigest = regexp.MustCompile(`//[a-z0-9.-]+|sha256:[0-9a-f]+`)
+	smallChange  = regexp.MustCompile(`[a-z][0-9]`)
+	noPassword   = regexp.MustCompile(`[\s\v{]|://`)
+	// made of names only: path/to/createApp, 1.25-alpine, us-east-1:123456789012:OrdersQueue
+	nameLike    = regexp.MustCompile(`^(?:[a-z]{0,19}(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,}|Id|Db)*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]{1,14}[A-Za-z]?)(?:[/._:@+~,\\-](?:[a-z]{0,19}(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,}|Id|Db)*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]{1,14}[A-Za-z]?))*$`)
+	wordNumber  = regexp.MustCompile(`^[a-z]+[0-9]{2,4}$`)
+	backslashed = regexp.MustCompile(`\\(.)`)
+	longRun     = regexp.MustCompile(`[A-Za-z0-9]{12,}`)
+	longWord    = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
+	longToken   = regexp.MustCompile(`[A-Za-z0-9_-]{12,}`)
+	randomParts = []*regexp.Regexp{regexp.MustCompile(`[a-z]`), regexp.MustCompile(`[A-Z]`), regexp.MustCompile(`[0-9][A-Za-z]`)}
+	// A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22, RSA_2048.
+	plainWord  = regexp.MustCompile(`^([A-Z]?[a-z]+|[A-Z]+)$`)
+	looksNamed = regexp.MustCompile(`^((?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+|[A-Z0-9]+(?:[._-][A-Z0-9]+)+)$`)
+	digitsOnly = regexp.MustCompile(`^[0-9]+$`)
+	plainSigns = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
+// valueEnds end a value beside a name: the first at once, the others within 256 characters.
+var valueEnds = []string{" \t\r\n;&,\"'\\<>)}]", " \t\r\n;", "\r\n;&", "\r\n"}
+
+// unquoted is what a JSON text says, or it as it stands.
+func unquoted(text string) string {
+	var out string
+	if json.Unmarshal([]byte(`"`+text+`"`), &out) != nil {
+		return text
+	}
+	return out
+}
+
+// decodedText is the text that text holds in base64, or "".
+func decodedText(text string, least int) string {
+	text = strings.NewReplacer("-", "+", "_", "/").Replace(strings.TrimRight(strings.Join(strings.Fields(text), ""), "="))
+	if len(text) < least || len(text)%4 == 1 {
+		return ""
+	}
+	out, err := base64.RawStdEncoding.DecodeString(text)
+	if err != nil || !utf8.Valid(out) || !printable.Match(out) {
+		return ""
+	}
+	return string(out)
+}
+
+// looksRandom: 12 or more letters and digits in a row, large and small ones
+// mixed with digits, and 8 of them in no word; or 24 when all letters are small.
+func looksRandom(text string) bool {
+	return slices.ContainsFunc(longRun.FindAllString(text, -1), func(run string) bool {
+		return len(run) >= 24 && len(smallChange.FindAllString(run, -1)) >= 3 || len(longWord.ReplaceAllString(run, "")) >= 8 && !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
+	})
+}
+
+// secretsIn are the parts of a value that are a secret of their own, and those
+// that are hidden only as a word: the password of an address, of "user:password"
+// or beside a name that says so, a token behind "Bearer", and what looks random.
+// psql and redis-cli print it alone, or what stands before or behind a raw "/" or
+// "@" in it, when they cannot read an address. sure: the name of the variable
+// says that the value is a secret.
+// shortcut: a part that is a short word, or the user, the host or the database
+// too, stays readable: to hide "postgres" would blank ordinary output, and
+// one under 8 characters is not looked for in base64 and hex, which is slow.
+// Upgrade if ajx can tell where in an output a password stands.
+func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]bool) {
+	parts, maybe, public := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, token := range longToken.FindAllString(hostOrDigest.ReplaceAllString(value, " "), -1) {
+		if looksRandom(token) {
+			maybe[token] = true
+		}
+	}
+	place := secretPlace.MatchString(value) && nameLike.MatchString(strings.ReplaceAll(value, "#", "/"))
+	if place {
+		sure = min(sure, 1)
+	}
+	texts, room := []string{value}, 1<<16 // one value can have a thousand names, and one name a long key
+	for _, m := range quoted.FindAllStringSubmatch(value, -1) {
+		if inner := m[1] + m[2]; strings.Contains(inner, `\`) || strings.Contains(inner, "://") {
+			texts = append(texts, unquoted(inner))
+		}
+	}
+	if strings.Contains(value, `\"`) {
+		texts = append(texts, unquoted(value))
+	}
+	const signs = "/?#@:,' \t\n\r\f\v"
+	for _, text := range texts {
+		for _, m := range addressStart.FindAllStringSubmatchIndex(text, -1) {
+			rest, end := text[m[1]:], addressEnd
+			if m[0] == 0 {
+				end = addressEnd0
+			}
+			if at := end.FindStringIndex(rest); at != nil {
+				rest = rest[:at[0]]
+			}
+			at, user, scheme := strings.LastIndex(rest, "@"), text[m[2]:m[3]], m[2] > m[0]
+			first, _, inUser := strings.Cut(user, "@")
+			if scheme && (inUser || at >= 0) && RuneLen(first) >= 16 && !strings.Contains(first, ".") && mixed.MatchString(first) {
+				maybe[first] = true // a token in the place of the user
+			} else if scheme || at >= 0 && m[4] < m[5] {
+				public[user] = true
+			}
+			if at < 0 || m[4] == m[5] || strings.Contains(text, "@sha256:") || portFirst.MatchString(rest[:at]) ||
+				!scheme && (strings.HasSuffix(rest[:at], ":") || rest[0] == '@' || Contains([]string{"npm", "mailto", "jdbc"}, user)) {
+				continue
+			}
+			password, behind := rest[:at], rest[at+1:]
+			if scheme || strings.Contains(behind, ")/") {
+				mark(public, splitAny(behind, "/?:,")...)
+			}
+			first = splitAny(password+"@", "/?#")[0] // where the standard ends it
+			i := strings.LastIndex(first, "@")
+			first = first[:max(i, 0)]
+			mark(parts, first, password)
+			if at := strings.IndexAny(password, signs); at >= 0 {
+				mark(parts, password[at+1:], password[:strings.LastIndexAny(password, signs)])
+			}
+			for _, piece := range splitAny(password, signs) {
+				if i < 0 || !strings.Contains(piece, ".") || first == password { // one with a dot can be the host
+					parts[piece] = true
+				}
+			}
+			if i < 0 || !strings.Contains(password, ".") || first == password {
+				maps.Copy(parts, halvesOf(password))
+			}
+		}
+		for _, m := range named.FindAllStringSubmatchIndex(text, -1) {
+			if strings.HasPrefix(text, "arn:") {
+				break
+			}
+			name := strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(camelCase.ReplaceAllString(text[m[2]:m[3]], "${1}_$2")))
+			saysSo := secretName.MatchString(name)
+			var found []string
+			if m[4] >= 0 {
+				found = []string{text[m[4]+1 : m[5]-1]}
+			} else {
+				for i, end := range valueEnds {
+					part := text[m[1]:]
+					if i > 1 && !saysSo {
+						break
+					} else if i > 0 || room <= 0 {
+						part = Clip(part[:min(len(part), 4*256)], 256)
+					}
+					if at := strings.IndexAny(part, end); at >= 0 {
+						part = part[:at]
+					}
+					found, room = append(found, part), room-len(part)
+				}
+			}
+			if publicName.MatchString(name) {
+				public[found[0]] = true
+			} else if (saysSo || maybeName.MatchString(name)) && !otherName.MatchString(name) {
+				if m[4] >= 0 {
+					found = append(found, unquoted(found[0]))
+				}
+				for _, part := range found {
+					if saysSo {
+						parts[part] = true
+						if m[4] < 0 && !strings.HasPrefix(text[m[1]+len(part):], ";") { // libpq: up to the next name
+							if at := nextName.FindStringIndex(part); at != nil {
+								part = part[:at[0]]
+							} else {
+								part, _, _ = strings.Cut(part, " ")
+							}
+						}
+						if !place {
+							maps.Copy(parts, halvesOf(part))
+						}
+					} else if !nameLike.MatchString(part) {
+						maybe[part] = true
+					}
+				}
+			}
+		}
+		for _, m := range withP.FindAllStringSubmatch(text, -1) {
+			maybe[m[1]] = true
+		}
+		for _, m := range withWord.FindAllStringSubmatch(text, -1) {
+			if strings.Contains(strings.ToLower(m[1]), "pass") {
+				parts[m[2]] = true
+				maps.Copy(parts, halvesOf(m[2]))
+			} else {
+				maybe[m[2]] = true
+			}
+			if user := pair.FindStringSubmatch(m[2]); user != nil && (m[1] == "-u" || m[1] == "--user") {
+				parts[user[1]] = true
+			}
+		}
+	}
+	for _, m := range pgpass.FindAllStringSubmatch(value, -1) {
+		parts[m[1]] = true
+	}
+	if sure == 2 && !notOne.MatchString(value) {
+		maps.Copy(parts, halvesOf(value))
+	}
+	// What a shell and others print of it: a half that looks like no name.
+	halves := map[string]bool{}
+	whole := append(SortedKeys(parts), SortedKeys(maybe)...)
+	if sure > 0 {
+		whole = append(whole, value)
+	}
+	for _, part := range whole {
+		if noPassword.MatchString(part) || nameLike.MatchString(part) {
+			continue
+		}
+		mark(halves, append(splitAny(part, "/@?#:"), passwordSign.Split(part, 21)...)...)
+	}
+	if m := pair.FindStringSubmatch(value); m != nil && !strings.Contains(value, "@sha256:") && !strings.HasPrefix(value, "arn:") &&
+		(sure > 0 || !nameLike.MatchString(m[1]) && !strings.HasPrefix(m[1], "sha-") || wordNumber.MatchString(m[1])) {
+		parts[m[1]] = true
+		if sure == 2 && !strings.Contains(value, "://") {
+			maps.Copy(parts, halvesOf(m[1]))
+		}
+		for half := range halvesOf(value) {
+			if !strings.Contains(value, "://") && !nameLike.MatchString(half) {
+				parts[half] = true
+			}
+		}
+	}
+	for _, part := range append(SortedKeys(parts), SortedKeys(maybe)...) {
+		for range 6 { // host:port:database:user:password
+			m := pair.FindStringSubmatch(part)
+			if m == nil {
+				break
+			}
+			part = m[1]
+			maybe[part] = true
+		}
+	}
+	anywhere, words = map[string]bool{}, map[string]bool{}
+	if deeper > 0 { // a key file in base64, "Basic", what docker keeps
+		decoded := map[string]bool{decodedText(value, 16): true}
+		for _, part := range append(SortedKeys(parts), SortedKeys(maybe)...) {
+			decoded[decodedText(part, 8)] = true
+		}
+		delete(decoded, "")
+		for text := range decoded {
+			parts[text] = true
+			more, moreWords := secretsIn(text, 2, deeper-1)
+			maps.Copy(anywhere, more)
+			maps.Copy(words, moreWords)
+		}
+	}
+	for i, given := range []map[string]bool{parts, maybe, halves} {
+		for whole := range given {
+			for _, part := range []string{whole, strings.TrimRight(whole, "="), strings.Trim(whole, "{}"), backslashed.ReplaceAllString(whole, "$1"), toValidUTF8(percentDecoded(whole))} {
+				part = strings.TrimSpace(part)
+				size := RuneLen(part)
+				if i == 1 && nameLike.MatchString(part) || i == 2 && looksNamed.MatchString(part) || size < 4 || public[part] || Contains(everydayWords, strings.ToLower(part)) || strings.Contains(part, "://") ||
+					size < 12 && plainWord.MatchString(part) || size < LongSecret && digitsOnly.MatchString(part) || size < 6 && plainSigns.MatchString(part) {
+					continue
+				}
+				if part[0] == '/' {
+					if _, err := os.Stat(part); err == nil {
+						continue
+					}
+				}
+				if size >= LongSecret && !(size < 20 && looksNamed.MatchString(part)) {
+					anywhere[part] = true
+				} else {
+					words[part] = true
+				}
+			}
+		}
+	}
+	return anywhere, words
+}
+
+// halvesOf is what psql, redis-cli and others print of a password with a raw sign
+// in it. What stands first can be the user.
+func halvesOf(password string) map[string]bool {
+	const signs = "/@?#,=;' \t\n\r\f\v"
+	out, at := map[string]bool{}, -1
+	if len(password) > 100 { // no password; and each piece costs time
+		return out
+	}
+	for i, piece := range splitAny(password, signs) {
+		if at += len(piece) + 1; at < len(password) && i < 20 {
+			mark(out, password[:at], password[at+1:])
+		}
+		for j, half := range append(strings.Split(piece, ":"), piece) {
+			if i > 0 || j > 0 {
+				out[half] = true
+			}
+		}
+	}
+	maps.DeleteFunc(out, func(half string, _ bool) bool { return noHalf.MatchString(half) })
+	return out
+}
+
+// mark puts items into a set.
+func mark(set map[string]bool, items ...string) {
+	for _, item := range items {
+		set[item] = true
+	}
+}
+
+// splitAny is text in at most 21 pieces, cut at each of signs.
+func splitAny(text, signs string) (out []string) {
+	for at := strings.IndexAny(text, signs); at >= 0 && len(out) < 20; at = strings.IndexAny(text, signs) {
+		out, text = append(out, text[:at]), text[at+1:]
+	}
+	return append(out, text)
+}
+
 // knownSecrets are the forms of the long values, the short values, and the places
 // to look for in decoded bytes.
 func knownSecrets() (forms, short []string, plain map[string][]probe) {
 	known.Lock()
 	defer known.Unlock()
 	if !known.ready {
-		long, short, plain := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		known.short4 = nil
+		long, short, plain, lines, whole := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for v := range known.values {
+			whole[v] = true
 			if RuneLen(v) < LongSecret {
 				short[v] = true
+				if RuneLen(v) >= 4 {
+					known.short4 = append(known.short4, v)
+				}
 				continue
 			}
-			for _, f := range secretForms(v, true) {
-				long[f] = true
+			mark(long, secretForms(v, true)...)
+			parts, words := secretsIn(v, known.sure[v], 2)
+			for part := range parts {
+				whole[part] = true
+				mark(long, secretForms(part, strings.Contains(part, `"`) && !strings.Contains(part, "\n") && RuneLen(part) < 200)...)
 			}
-			parts := []string{v}
-			for _, pattern := range signIn {
-				for _, m := range pattern.FindAllStringSubmatch(v, -1) {
-					parts = append(parts, m[1])
-				}
-			}
-			for _, part := range parts {
-				for _, f := range secretForms(part, false) {
-					plain[f] = true
-				}
-			}
+			maps.Copy(short, words)
 		}
-		lines := map[string]bool{}
-		for v := range known.values {
+		keys := map[string]bool{}
+		for v := range whole {
+			for _, m := range keyBlock.FindAllStringSubmatch(v, -1) {
+				keys[keyBreak.ReplaceAllString(strings.NewReplacer(`\n`, "\n", `\r`, "\n").Replace(m[1]), "")] = true
+			}
 			if parts := SplitLines(v); len(parts) > 1 {
 				for _, part := range parts {
 					if part = strings.TrimSpace(part); RuneLen(part) >= 4 {
@@ -254,8 +602,22 @@ func knownSecrets() (forms, short []string, plain map[string][]probe) {
 				}
 			}
 		}
+		for _, v := range append(SortedKeys(whole), SortedKeys(short)...) {
+			if RuneLen(v) < LongSecret {
+				continue
+			}
+			parts := []string{v}
+			for _, pattern := range signIn {
+				for _, m := range pattern.FindAllStringSubmatch(v, -1) {
+					parts = append(parts, m[1])
+				}
+			}
+			for _, part := range parts {
+				mark(plain, secretForms(part, false)...)
+			}
+		}
 		known.lines = longestFirst(lines)
-		known.forms, known.plain = longestFirst(long), probesOf(plain)
+		known.forms, known.plain, known.keys = longestFirst(long), probesOf(plain), probesOf(keys)
 		known.short, known.ready = longestFirst(short), true
 	}
 	return known.forms, known.short, known.plain
@@ -294,7 +656,7 @@ func words(text string, short []string) (found []span) {
 		for at := range places(text, value) {
 			end := at + len(value)
 			if (at == 0 && !tiny || at > 0 && strings.IndexByte(before, text[at-1]) >= 0) &&
-				(end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0) {
+				(end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0 || wordEnd.MatchString(text[end:min(len(text), end+2)])) {
 				found = append(found, span{at, end})
 			}
 		}
@@ -584,8 +946,30 @@ func without(text string, spans []span) string {
 	return out.String() + text[end:]
 }
 
+// hidden is text without the spans that find gives. Colour codes are looked
+// through: a value can have one in it (grep --color).
+func hidden(text string, find func(string) []span) string {
+	if !strings.Contains(text, "\x1b") {
+		return without(text, find(text))
+	}
+	codes, gone := []int{}, []int{0} // where each stood in the text without them, and how much was gone by then
+	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
+		codes, gone = append(codes, m[0]-gone[len(gone)-1]), append(gone, gone[len(gone)-1]+m[1]-m[0])
+	}
+	place := func(at int) int { return at + gone[sort.SearchInts(codes, at+1)] }
+	spans := find(ansiCodes.ReplaceAllString(text, ""))
+	for i, s := range spans {
+		spans[i] = span{place(s[0]), place(s[1]-1) + 1}
+	}
+	return without(text, spans)
+}
+
 // Hide is text without the noted values.
-func Hide(text string) string {
+func Hide(text string) string { return hide(text, false, false, false) }
+
+// hide: start, end: the text can begin, or end, inside a value, and that part
+// goes too; line: it can be one line of a value that has several.
+func hide(text string, start, end, line bool) string {
 	if text == "" {
 		return text
 	}
@@ -593,57 +977,65 @@ func Hide(text string) string {
 	if len(forms) == 0 && len(short) == 0 {
 		return text
 	}
-	words4 := short // no shorter one: "=x" stands in many a decoded byte
-	for len(words4) > 0 && RuneLen(words4[len(words4)-1]) < 4 {
-		words4 = words4[:len(words4)-1]
+	known.Lock()
+	lines, keys, coded4 := known.lines, known.keys, known.short4
+	known.Unlock()
+	if line {
+		forms = append(slices.Clone(forms), lines...)
 	}
-	spans := coded(text, plain, words4, 2)
+	text = hidden(text, func(text string) []span {
+		spans := coded(text, plain, coded4, 2)
+		if len(keys) > 0 {
+			spans = append(spans, pieces(text, keys)...)
+		}
+		spans = append(spans, formsIn(text, forms)...)
+		if start {
+			spans = append(spans, cutStart(text, forms)...)
+		}
+		if end {
+			spans = append(spans, cutEnd(text, forms)...)
+		}
+		return spans
+	})
+	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
+		text = without(text, formsIn(text, forms))
+	}
+	return hidden(text, func(text string) []span { return words(text, short) })
+}
+
+// formsIn tells where one of forms stands in text.
+func formsIn(text string, forms []string) (spans []span) {
 	for _, form := range forms {
 		for at := range places(text, form) {
 			spans = append(spans, span{at, at + len(form)})
 		}
 	}
-	text = without(text, spans)
-	return without(text, words(text, short))
+	return spans
 }
 
-// HideTail is Hide for the last keep characters of an output that is stored
-// only from some point on: the value that was cut there is gone too. The cut
-// comes first, so that what is hidden cannot bring back what was dropped.
-func HideTail(text string, keep int) string {
-	cut := len(text) >= keep
-	text = Tail(text, keep)
-	if cut {
-		rest := strings.TrimLeft(text, "\ufffd") // a character that was cut
-		most := 0
-		forms, _, _ := knownSecrets()
-		if len(rest) >= 4 {
-			for _, form := range forms {
-				for at := 1; at < len(form); at++ {
-					next := strings.Index(form[at:], rest[:4])
-					if next < 0 {
-						break
-					}
-					if at += next; strings.HasPrefix(rest, form[at:]) {
-						most = max(most, len(form)-at)
-					}
-				}
+// cutStart is the end of a value at the start of text.
+func cutStart(text string, forms []string) []span {
+	rest := strings.TrimLeft(text, "\ufffd") // a character that was cut
+	most := 0
+	for _, form := range forms {
+		for at := 1; len(rest) >= 4 && at < len(form); at++ {
+			next := strings.Index(form[at:], rest[:4])
+			if next < 0 {
+				break
+			}
+			if at += next; strings.HasPrefix(rest, form[at:]) {
+				most = max(most, len(form)-at)
 			}
 		}
-		if most > 0 {
-			text = Redacted + rest[most:]
-		}
 	}
-	return Hide(text)
+	if most == 0 {
+		return nil
+	}
+	return []span{{0, len(text) - len(rest) + most}}
 }
 
-// HideCut is Hide for a text that can end inside a value: the part of the value
-// that is there goes too.
-func HideCut(text string) string { return Hide(withoutEnd(text)) }
-
-// withoutEnd is text without the part of a value at its end.
-func withoutEnd(text string) string {
-	forms, _, _ := knownSecrets()
+// cutEnd is the start of a value at the end of text.
+func cutEnd(text string, forms []string) []span {
 	body := strings.TrimRight(text, "\ufffd") // a character that was cut
 	first := len(body)
 	for _, form := range forms {
@@ -657,25 +1049,26 @@ func withoutEnd(text string) string {
 			}
 		}
 	}
-	if first < len(body) {
-		text = body[:first] + Redacted
+	if first == len(body) {
+		return nil
 	}
-	return text
+	return []span{{first, len(text)}}
 }
+
+// HideTail is Hide for the last keep characters of an output that is stored
+// only from some point on: the value that was cut there is gone too. The cut
+// comes first, so that what is hidden cannot bring back what was dropped.
+func HideTail(text string, keep int) string {
+	return hide(Tail(text, keep), len(text) >= keep, false, false)
+}
+
+// HideCut is Hide for a text that can end inside a value: the part of the value
+// that is there goes too.
+func HideCut(text string) string { return hide(text, false, true, false) }
 
 // HideLine is Hide for one line of an output, or a piece of a long one: it can
 // begin and end inside a value, or be one line of a value that has several.
-func HideLine(line string) string {
-	line = withoutEnd(line)
-	line = HideTail(line, RuneLen(line))
-	known.Lock()
-	lines := known.lines
-	known.Unlock()
-	for _, part := range lines {
-		line = strings.ReplaceAll(line, part, Redacted)
-	}
-	return line
-}
+func HideLine(line string) string { return hide(line, true, true, true) }
 
 // HideAll is Hide for every text in a JSON-like value.
 func HideAll(value any) any {
@@ -712,8 +1105,13 @@ func HideStrings(list []string) []string {
 // NoteURLSecret notes a value that a url holds: a server can print it as it came or decoded.
 func NoteURLSecret(name, value string) {
 	NoteSecret(name, value, 1)
-	NoteSecret(name, percentPair.ReplaceAllStringFunc(value, func(code string) string { // a stray "%" stays, as in curl and urllib
+	NoteSecret(name, percentDecoded(value), 1)
+}
+
+// percentDecoded leaves a stray "%", as curl and urllib do.
+func percentDecoded(value string) string {
+	return percentPair.ReplaceAllStringFunc(value, func(code string) string {
 		plain, _ := hex.DecodeString(code[1:])
 		return string(plain)
-	}), 1)
+	})
 }

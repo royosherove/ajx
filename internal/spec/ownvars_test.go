@@ -22,7 +22,7 @@ func TestADependencyListInAReadOnlyFolderIsSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(ro, 0o755)
-	if err := OwnCopy(M{"task": M{"fixture_dir": root + "/proj"}}, root+"/ws", true); err != nil {
+	if _, err := OwnCopy(M{"task": M{"fixture_dir": root + "/proj"}}, root+"/ws", true); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := os.Stat(ro + "/m.d")

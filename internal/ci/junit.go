@@ -2,6 +2,7 @@ package ci
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -213,6 +214,8 @@ func JUnit(result util.M) string {
 		default:
 			cleanup.out = "not required by the policy:\n" + strings.Join(msgs, "\n")
 		}
+	} else if !slices.ContainsFunc(util.Maps(result["runs"]), func(r util.M) bool { return r["outcome"] != "missing" }) {
+		cleanup.skipped = "this result holds no recorded attempt"
 	}
 	acc.cases = append(acc.cases, cleanup)
 	if util.Truthy(util.Get(result, "policy", "require_reports")) {

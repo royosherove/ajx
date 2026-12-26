@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import doctor_compose, spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, imported, in_git, is_venv, link_target, paths_in, same_venv, server_of, site_entries, site_files, site_links, small_text, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, site_entries, site_files, site_links, small_text, tracked, venv_made_at
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -87,6 +87,7 @@ def starting_files(spec, texts=True):
     look.walk()
     look.say_names()
     if texts:
+        look.old_build(spec)
         look.pythons(spec)
     return look.found
 
@@ -139,6 +140,7 @@ class _WaysBack:
         self.links = []     # the folders outside the project that the links on the way here lead to
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
+        self.notebook = ""   # the first Jupyter notebook
         self.naming = []    # the files that name the person's folder, and the path they name
         homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
@@ -334,10 +336,12 @@ class _WaysBack:
         source = SOURCE_FILES.search(rel) and not self.links
         if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
             return
-        if server_of(path) and not in_git(path):
+        if server_of(path) and not in_git(path) or (helper_of(path) or rel.endswith("/kernel.json") and kernel_env(small_text(path))) and not tracked(path):
             self.database(path, rel)
             return   # owncopy settles it
         text = small_text(path)
+        if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
+            self.notebook = rel
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
         for person in (*dict.fromkeys((self.fixture, self.typed)), *(() if own or prose else self.from_home)):
@@ -512,6 +516,20 @@ class _WaysBack:
                     look(venv, "active Python environment {}", "Deactivate it before you start ajx" + instead)
             if os.path.isabs(venv := str(env.get("UV_PROJECT_ENVIRONMENT", ""))) and not own(venv):
                 look(venv, "Python environment {}, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx" + instead)
+            runs = "".join(str(command.get("run") or "").replace("\\\n", " ") + "\n" for command in [*spec["setup"], *checks])
+            for name, file, venv in _user_kernels(env):
+                # The environment's own goes before the one in the home folder, for a jupyter that is in the environment too.
+                settled = ((os.path.isfile(f"{venv}/share/jupyter/kernels/{name}/kernel.json") or _makes_kernel(runs, name))
+                           and (os.path.isfile(f"{venv}/bin/jupyter") or "JUPYTER_PATH=" in runs or f"{self.name_of(venv)}/bin/jupyter" in runs))
+                if not self.notebook and not USES_NOTEBOOKS.search(runs) or file in read or not own(venv) or settled:
+                    continue
+                read.add(file)
+                place = self.name_of(venv)
+                install = f"{_shell_path(place + '/bin/python')} -m ipykernel install --sys-prefix --name {_shell_path(name)}"
+                self.found.append(StartingFile(file, (
+                    f"the Jupyter kernel {name} ({file}) runs the Python of your project's own environment ({venv}). A notebook that asks for it runs your files in the workspace too, not the worker's: "
+                    f"right work can fail and broken work can pass, and a %pip install changes your environment. Add a [[setup]] with run = {json.dumps(install, ensure_ascii=False)}. "
+                    f"A jupyter that is not in {place} finds that kernel with JUPYTER_PATH={_shell_path(place + '/share/jupyter')} before its command")))
             folders = [folder for folder in str(env.get("PATH", "")).split(":") if os.path.isabs(folder)]
             first = [p for folder in folders for p in (f"{folder}/python3", f"{folder}/python") if os.path.isfile(p)][:1]
             for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) and not str(env.get("PYTHONNOUSERSITE", "")) else ():
@@ -549,6 +567,23 @@ class _WaysBack:
                 f"outside it: {', '.join(known[:5])}{more}. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. "
                 "If none is used, all is well. Else install your project in an environment inside the project folder and give its path "
                 "(.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own")))
+
+    def old_build(self, spec):
+        """Names a command that uses what Bazel or Mill built before, when no command of the trial builds: the copy is without it."""
+        runs = "".join(str(command.get("run") or "") + "\n" for command in [*spec["setup"], *(spec.get("verify") or [])])
+        for used, folder in OLD_OUTPUT.findall(runs) if not BUILDS.search(runs) else ():
+            if specmod.bazel_link(at := f"{self.fixture}/{folder}") or specmod.mill_output(at):
+                self.found.append(StartingFile(folder, (
+                    f"starting files: a command of the trial uses {used}, which Bazel or Mill built in your folder. The workspace starts without {folder}, for an old build would hide what the worker changed. "
+                    "If the worker does not build it, the command fails: add a [[setup]] that builds it")))
+                return
+
+    def name_of(self, venv):
+        """The environment, one of the project, as seen from there."""
+        for path, root in ((os.path.normpath(venv), os.path.normpath(self.typed)), (os.path.realpath(venv), self.fixture)):
+            if _inside(path, root):
+                return os.path.relpath(path, root)
+        return same_venv(self.fixture, venv)   # behind a link
 
     def programs(self, folder):
         """The programs in a folder of the PATH that lead into the starting files, and where: links (npm link, yarn link, a
@@ -603,6 +638,35 @@ class _WaysBack:
                 else "ajx looks again after [[setup]], and stops before the worker starts if it still leads there")
         self.found.append(StartingFile(file, f"starting files: {file} {why}. {then}. {cure}", True,
                                        bool(cures and re.search(cures, self.setup)), not cures))
+
+
+USES_NOTEBOOKS = re.compile(r"\b(?:jupyter|jupytext|nbconvert|nbmake|nbval|papermill|quarto)\b", re.A)
+OLD_OUTPUT = re.compile(r"""(?:^|[\s"'=;&|(]|\./)((bazel-(?:bin|out|testlogs)|out)/[^\s"';&|)]*)""", re.A)
+BUILDS = re.compile(r"(?i:build\b)|\b(?i:bazel|bazelisk|mill|millw|make|just|task|rm)(?:[\s;]|\Z)|\.(?i:sh)\b|[$!>]", re.A)   # or may do so, or takes it away
+TEXT_NOTEBOOK = re.compile(r"(?:# )?---\r?\n(?:[^\n]*\n){0,30}?(?:# )?[ \t]*(?:kernelspec|jupyter):")   # as jupytext and Quarto keep one
+
+
+def _makes_kernel(command, name):
+    """Whether the command makes that kernel in the environment that it runs."""
+    return any("prefix" in install and re.search(r"""--name[ \t=]+["']?""" + re.escape(name) + r"""(?:["'\s)]|\Z)""", install, re.A | re.I)
+               for install in re.findall(r"\b(?:ipykernel|ipython[ \t]+kernel)[ \t]+install[^\n;&|]*", command, re.A))
+
+
+def _user_kernels(env):
+    """The Jupyter kernels outside the project that name a Python environment, as a shell with these variables finds them:
+    the name, the file and the environment."""
+    home, own = str(env.get("HOME", "")), str(env.get("JUPYTER_DATA_DIR", ""))
+    folders = [*str(env.get("JUPYTER_PATH", "")).split(":"), own]
+    if not own:
+        folders += [home + "/Library/Jupyter", (str(env.get("XDG_DATA_HOME", "")) or home + "/.local/share") + "/jupyter"]
+    had = set()
+    for folder in filter(os.path.isabs, [*folders, "/usr/local/share/jupyter", "/usr/share/jupyter"]):
+        for path in paths_in(f"{os.path.normpath(folder)}/kernels"):
+            name, file = os.path.basename(path), f"{path}/kernel.json"
+            if os.path.isfile(file) and name not in had:
+                had.add(name)
+                if venv := kernel_env(small_text(file)):
+                    yield name, file, venv
 
 
 TABLE_LINE = re.compile(r"[ \t]*\[+([^\],]*)\]+[ \t\r]*(?:#.*)?\Z")

@@ -126,6 +126,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	b.look(b.root)
 	b.sayNames()
 	if texts {
+		b.oldBuild(sp)
 		b.pythons(sp)
 	}
 	return b.found
@@ -210,6 +211,7 @@ type waysBack struct {
 	built          []string
 	told           []string            // what a preset that is named includes
 	called         map[string][]string // see projectNames
+	notebook       string              // the first Jupyter notebook
 	fromHome       []string            // the person's folder as seen from the home folder
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
@@ -628,11 +630,14 @@ func (b *waysBack) names(path, rel, own string) {
 	if !source && (!b.texts || pastFiles.MatchString(rel)) || slices.Contains(b.told, rel) || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.File == rel }) {
 		return
 	}
-	if serverOf(path, "") > 0 && !inGit(path) { // OwnCopy settles it
+	if serverOf(path, "") > 0 && !inGit(path) || (helperOf(path) > 0 || strings.HasSuffix(rel, "/kernel.json") && kernelEnv(smallText(path)) != "") && !tracked(path) { // OwnCopy settles it
 		b.database(path, rel)
 		return
 	}
 	text := smallText(path)
+	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {
+		b.notebook = rel
+	}
 	if strings.HasSuffix(rel, ".ninja") {
 		text = strings.ReplaceAll(text, "$ ", " ") // as ninja writes a space in a name
 	}
@@ -931,6 +936,24 @@ func (b *waysBack) pythons(sp M) {
 		if venv := value("UV_PROJECT_ENVIRONMENT"); filepath.IsAbs(venv) && !own(venv) {
 			look(venv, "Python environment %s, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx"+instead)
 		}
+		runs := ""
+		for _, cmd := range append(util.Maps(sp["setup"]), checks...) {
+			runs += strings.ReplaceAll(util.S(cmd["run"]), "\\\n", " ") + "\n"
+		}
+		for _, k := range userKernels(value) {
+			// The environment's own goes before the one in the home folder, for a jupyter that is in the environment too.
+			settled := (isFile(filepath.Join(k.env, "share/jupyter/kernels", k.name, "kernel.json")) || madeKernel(runs, k.name)) &&
+				(isFile(filepath.Join(k.env, "bin/jupyter")) || strings.Contains(runs, "JUPYTER_PATH=") || strings.Contains(runs, b.nameOf(k.env)+"/bin/jupyter"))
+			if b.notebook == "" && !usesNotebooks.MatchString(runs) || read[k.file] || !own(k.env) || settled {
+				continue
+			}
+			read[k.file] = true
+			env := b.nameOf(k.env)
+			install := util.ShellQuote(env+"/bin/python") + " -m ipykernel install --sys-prefix --name " + util.ShellQuote(k.name)
+			b.found = append(b.found, StartingFile{File: k.file, Text: fmt.Sprintf("the Jupyter kernel %s (%s) runs the Python of your project's own environment (%s). A notebook that asks for it runs your files in the workspace too, not the worker's: "+
+				"right work can fail and broken work can pass, and a %%pip install changes your environment. Add a [[setup]] with run = %s. A jupyter that is not in %s finds that kernel with JUPYTER_PATH=%s before its command",
+				k.name, k.file, k.env, tomlText(install), env, util.ShellQuote(env+"/share/jupyter"))})
+		}
 		bins := slices.DeleteFunc(strings.Split(value("PATH"), ":"), func(bin string) bool { return !filepath.IsAbs(bin) })
 		pythons := named
 		for _, bin := range bins {
@@ -992,6 +1015,73 @@ func (b *waysBack) pythons(sp M) {
 			"in Python environments outside it: %s. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. If none is used, all is well. "+
 			"Else install your project in an environment inside the project folder and give its path (.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own", all)})
 	}
+}
+
+var (
+	oldOutput = regexp.MustCompile(`(?:^|[\s"'=;&|(]|\./)((bazel-(?:bin|out|testlogs)|out)/[^\s"';&|)]*)`)
+	builds    = regexp.MustCompile(`(?i)build\b|\b(?:bazel|bazelisk|mill|millw|make|just|task|rm)(?:[\s;]|$)|\.sh\b|[$!>]`) // or may do so, or takes it away
+)
+
+// oldBuild names a command that uses what Bazel or Mill built before, when no command of the trial builds: the copy is without it.
+func (b *waysBack) oldBuild(sp M) {
+	runs := ""
+	for _, cmd := range append(util.Maps(sp["setup"]), util.Maps(sp["verify"])...) {
+		runs += util.S(cmd["run"]) + "\n"
+	}
+	for _, m := range oldOutput.FindAllStringSubmatch(runs, -1) {
+		if at := filepath.Join(b.fixture, m[2]); !builds.MatchString(runs) && (bazelLink(at) || millOutput(at)) {
+			b.found = append(b.found, StartingFile{File: m[2], Text: fmt.Sprintf("starting files: a command of the trial uses %s, which Bazel or Mill built in your folder. The workspace starts without %s, for an old build would hide what the worker changed. "+
+				"If the worker does not build it, the command fails: add a [[setup]] that builds it", m[1], m[2])})
+			return
+		}
+	}
+}
+
+// nameOf is the environment venv, one of the project, as seen from there.
+func (b *waysBack) nameOf(venv string) string {
+	for _, root := range [][2]string{{filepath.Clean(venv), filepath.Clean(b.typed)}, {Resolve(venv), b.fixture}} {
+		if rel, err := filepath.Rel(root[1], root[0]); err == nil && inside(root[0], root[1]) {
+			return rel
+		}
+	}
+	return sameVenv(b.fixture, venv) // behind a link
+}
+
+var (
+	kernelInstall = regexp.MustCompile(`\b(?:ipykernel|ipython[ \t]+kernel)[ \t]+install[^\n;&|]*`)
+	usesNotebooks = regexp.MustCompile(`\b(?:jupyter|jupytext|nbconvert|nbmake|nbval|papermill|quarto)\b`)
+	textName      = regexp.MustCompile(`\.(?:q?md|Rmd|py)$`)
+	textNotebook  = regexp.MustCompile(`\A(?:# )?---\r?\n(?:[^\n]*\n){0,30}?(?:# )?[ \t]*(?:kernelspec|jupyter):`) // as jupytext and Quarto keep one
+)
+
+// madeKernel: the command makes that kernel in the environment that it runs.
+func madeKernel(command, name string) bool {
+	named := regexp.MustCompile(`(?i)--name[ \t=]+["']?` + literal(name) + `(?:["'\s)]|$)`)
+	return slices.ContainsFunc(kernelInstall.FindAllString(command, -1), func(install string) bool { return strings.Contains(install, "prefix") && named.MatchString(install) })
+}
+
+type jupyterKernel struct{ name, file, env string }
+
+// userKernels are the Jupyter kernels outside the project that name a Python environment, as a shell with these variables finds them.
+func userKernels(value func(string) string) (out []jupyterKernel) {
+	home := value("HOME")
+	folders := append(strings.Split(value("JUPYTER_PATH"), ":"), value("JUPYTER_DATA_DIR"))
+	if value("JUPYTER_DATA_DIR") == "" {
+		folders = append(folders, home+"/Library/Jupyter", util.OrStr(value("XDG_DATA_HOME"), home+"/.local/share")+"/jupyter")
+	}
+	had := map[string]bool{}
+	for _, folder := range append(folders, "/usr/local/share/jupyter", "/usr/share/jupyter") {
+		entries, _ := os.ReadDir(filepath.Join(folder, "kernels"))
+		for _, e := range entries {
+			file := filepath.Join(folder, "kernels", e.Name(), "kernel.json")
+			if env := kernelEnv(smallText(file)); filepath.IsAbs(folder) && isFile(file) && !had[e.Name()] {
+				if had[e.Name()] = true; env != "" {
+					out = append(out, jupyterKernel{e.Name(), file, env})
+				}
+			}
+		}
+	}
+	return out
 }
 
 // programs are the programs in a folder of the PATH that lead into the starting files, and where: links (npm link, yarn link,

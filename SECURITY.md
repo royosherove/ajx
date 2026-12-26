@@ -31,7 +31,8 @@ A workspace holds copies of your starting files with the modes they have, and
 `trial.workspace_root` is `/tmp` when you set nothing. Where other users of the
 machine can get to that folder, AJX makes each workspace inside one more folder
 that only you can enter, and closes the copy in the reports too. They cannot read
-the files, also with `--keep-workspace`. The copies that `validate` and `doctor`
+the files, also with `--keep-workspace`, and also when a folder above that is closed
+now is opened later. The copies that `validate` and `doctor`
 make lie in closed folders as well. Containers that have the workspace mounted are
 not affected, whatever user they run as, but for the last case below.
 
@@ -45,6 +46,14 @@ a check carries a note when something came there while another attempt ran. In a
 closed folder without files of yours each workspace has a folder of its own around
 it too, and `../x` is nowhere but there, also for a `[[setup]]`.
 
+A workspace that lies directly in a closed folder is open itself while the attempt
+runs: do not open that folder then. When the command ends and the workspace stays
+there, AJX closes it, so a container of another user that still has it mounted is
+refused from then on. After a `kill -9` it stays open until the next `ajx run`. A later
+run opens it again. When others can get to it by then, it stays closed, unless the
+worker, a check or a cleanup runs there again: then it is open until that command
+ends, and AJX warns.
+
 It stays open, or open to some, in these cases:
 
 - A `runner.prefix` that plainly works as another user (`sudo -u x`, `su x`,
@@ -54,12 +63,14 @@ It stays open, or open to some, in these cases:
   in the saved workspace. `validate`, `doctor` and `run` say so before a worker
   starts.
 - A `workspace_root` or an output folder that you gave to a group, and that others
-  cannot enter: your choice counts. When others can enter it too, the group can
+  cannot enter: your choice counts, for that group and nobody else.
+  AJX reads the modes, not access lists (`setfacl`). When others can enter it too, the group can
   still enter the workspaces of a `workspace_root` with the setgid bit
   (`chmod g+s`), but not the saved workspaces in the output folder.
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
-- An attempt that an older AJX made.
+- An attempt that an older AJX made: a workspace of it that stays under
+  `workspace_root` is open until the next `ajx run` ends.
 - A saved workspace while checks that a stop (Ctrl-C) cut are made in it: a container
   of another user can need its modes. AJX closes the folder of that run before the
   workspace goes into it, and until the checks are made, so nobody else reads
@@ -75,8 +86,8 @@ It stays open, or open to some, in these cases:
 
 When something that AJX cannot see works as another user, such as a script that
 calls `sudo -u`, a database or web server that reads files of the workspace
-itself, or a running container of another user that has all of `workspace_root`
-mounted, it is refused ("Permission denied"). Set `workspace_root` to a folder
+itself, or a container of another user that has all of `workspace_root`, or the
+folder around a workspace, mounted, it is refused ("Permission denied"). Set `workspace_root` to a folder
 that only you and that user's group can enter, or open the workspace yourself with
 `[[setup]] run = "chmod a+x .."`. The second holds while the attempt runs. It does
 not hold for checks that are owed after a stop, which run in the saved workspace: a
@@ -92,7 +103,11 @@ Reports, raw event streams, identity output, archived workspaces, and session
 transcripts may contain sensitive information. AJX redacts selected credential
 values and keeps nothing of the agent's home and configuration folder but the
 transcript a report is made from, but arbitrary command output and
-task files are not guaranteed to be sanitized. AJX has git leave out the output
+task files are not guaranteed to be sanitized. A password inside an address or a
+connection string that you give to AJX is hidden alone too, but not when it is an
+everyday word such as `postgres`, or the user's or the database's name: that would
+blank ordinary output. The full list is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#plugin-model). AJX has git leave out the output
 folders it makes; see [Git and the output folder](skills/ajx/references/artifacts.md#git-and-the-output-folder).
 Keep output private and review it before sharing. Agent and reporter providers receive the prompts and evidence
 needed for their work.
