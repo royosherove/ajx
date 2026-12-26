@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -110,6 +111,47 @@ func TestParityChangedSettings(t *testing.T) {
 		put(version, "tool 1.0\n")
 		put(trial, strings.Replace(original, "--unused", "--still-unused", 1))
 		goesOn("a sign-in nothing used", "")
+	}
+}
+
+// TestParityAnotherBuildBehindAHiddenVersion: the version holds a value that ajx
+// hides, a build id say. Another one is still another version for both CLIs, and
+// `ajx ci` gives no "passed" when it cannot tell.
+func TestParityAnotherBuildBehindAHiddenVersion(t *testing.T) {
+	version := filepath.Join(t.TempDir(), "version")
+	for first, name := range map[string]string{"py": "shop", "go": strings.Repeat("shop", 38)} { // a version is recorded up to character 160
+		build := func(id string) {
+			t.Setenv("SHOP_IMAGE", "ghcr.example/acme/shop:"+id)
+			put(t, version, name+" "+id+"\n")
+		}
+		one, two := strings.Repeat("4f2a9c81d0e7b35a", 2), strings.Repeat("9b1d7e40c3f8a26b", 2)
+		build(one)
+		base, trial, _, dirs := rerunFolder(t, first, "[trial]\n", "[auth.x]\ntype = \"inherit\"\nrequired_env = [\"SHOP_IMAGE\"]\n[trial]\nproduct_version_cmd = \"cat "+version+"\"\n",
+			"id = \"demo\"\n", "id = \"demo\"\nauth = \"x\"\n")
+		out, key := filepath.Join(filepath.Dir(trial), "out"), filepath.Join(filepath.Dir(trial), ".ajx-console", "settings.key")
+		asked := func(what string, code int, words string) {
+			t.Helper()
+			py, gov := runCLI(t, "py", base, "run", trial, "--no-synthesis"), runCLI(t, "go", base, "run", trial, "--no-synthesis")
+			same(t, first+", "+what, py, gov, dirs)
+			if said := gov.stdout + gov.stderr; gov.code != code || !strings.Contains(said, words) || words == "" && strings.Contains(said, "cannot tell") {
+				t.Errorf("%s, %s: exit %d\n%s", first, what, gov.code, said)
+			}
+			ci := runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--skip-doctor", "--no-synthesis")
+			if passed := strings.Contains(ci.stdout, "decision passed"); passed != (words == "") || (ci.code == 0) != passed || !strings.Contains(ci.stdout, words) {
+				t.Errorf("%s, %s: ci exit %d\n%s", first, what, ci.code, ci.stdout)
+			}
+			if held := evidence(t, out); strings.Contains(held, hex.EncodeToString([]byte(one))) || strings.Contains(held, hex.EncodeToString([]byte(two))) {
+				t.Errorf("%s, %s: the build id is in the folder", first, what)
+			}
+		}
+		asked("the same build", 0, "")
+		build(two)
+		asked("another build", 2, "another version of the product")
+		build(one)
+		if err := os.Rename(key, key+".away"); err != nil {
+			t.Fatal(err)
+		}
+		asked("the same build without the key", 0, "a part of it is hidden, and ajx cannot compare it")
 	}
 }
 
