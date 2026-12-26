@@ -22,7 +22,8 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			Files, Links     map[string]string
 			Workspace        map[string]*string
 			Setup, Live, Old []string
-			Step             string
+			Step             *string
+			YoursOld         bool `json:"yours_old"`
 		}
 		OnlyFiles map[string]bool `json:"only_files"`
 	}
@@ -69,6 +70,9 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			since := time.Now().Add(-time.Hour)
 			for _, name := range c.Old {
 				must(os.Chtimes(filepath.Join(workspace, name), since, since.Add(-time.Hour)))
+				if c.YoursOld {
+					must(os.Chtimes(filepath.Join(project, name), since, since.Add(-2*time.Hour)))
+				}
 			}
 			setup := []any{}
 			for _, run := range c.Setup {
@@ -82,7 +86,7 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			if slices.Sort(live); !slices.Equal(live, c.Live) {
 				t.Fatalf("%q", live)
 			}
-			if c.Step != "" && StepFor(undone, "t0k") != c.Step {
+			if c.Step != nil && StepFor(undone, "t0k") != *c.Step {
 				t.Errorf("%q", StepFor(undone, "t0k"))
 			}
 		})

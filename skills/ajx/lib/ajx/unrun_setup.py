@@ -8,7 +8,12 @@ from . import local_things, spec as specmod, waysback
 from .owncopy import servers_in, small_text, working_in
 from .real_things import LIST, _has, _removed, _settled
 
-_TOUCHES_FILES = re.compile(r"(?:rm|mv|cp|sed|printf|echo|cat|mkdir|rmdir|touch|test|\[|true|:|cd|set|[;&|()\n])\Z")
+_TOUCHES_FILES = {"rm", "mv", "cp", "sed", "printf", "echo", "cat", "mkdir", "rmdir", "touch", "chmod", "ls", "test", "[", "true", ":", "cd", "set", "exit"}
+_HERE_DOCUMENT = re.compile(r"""<<[ \t]*(?:'(\w+)'|"(\w+)"|(\w+))""", re.A)
+_SED_OPTION = re.compile(r"(?:-[Enr]*i?|-i\.\w+|-e|--in-place(?:=\.\w+)?)\Z", re.A)
+# sed can start programs and write other files too, so only `s` and `d` count.
+_ONE = r"[ \t]*(?:[0-9,$]+|/(?:[^/\\\n]|\\.)*/)?[ \t]*(?:d|" + "|".join(f"s{d}" + rf"(?:[^{d}\\\n]|\\.)*{d}" * 2 + "[gpI0-9]*" for d in ("/", r"\|", "#", ",", ":", "@")) + r")[ \t]*"
+_SED_REPLACES = re.compile(rf"{_ONE}(?:[;\n]{_ONE})*\Z")
 
 
 def still_leads(spec, cell, workspace, since):
@@ -32,7 +37,8 @@ def still_leads(spec, cell, workspace, since):
         if not cmd:
             return
         leads = servers_in(path, rel, working) > 0
-        if text and not _has(LIST["skip"], rel) and (text == small_text(yours) or os.path.getmtime(path) < since):   # the copy keeps the time of a file
+        # The copy keeps the time of a file, and the person can have changed theirs since.
+        if text and not _has(LIST["skip"], rel) and (text == small_text(yours) or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since)):
             leads = leads or any(_has(f["name"], rel) and _has(f["holds"], text) for f in LIST["files"]) or _has(LIST["dotenv"], rel) and any(
                 name not in own_env and _leads_elsewhere(name, value) for name, value in re.findall(LIST["assignment"], text, re.A))
         if waysback._database_head(path):   # the attempt's own store has its files in another place
@@ -63,31 +69,81 @@ def _leads_elsewhere(name, value):
 
 def _has_override(folder):
     """A file in folder gives Terraform another backend."""
-    return any(_has(r"^(?:\w*_)?override\.(?:tf|tofu)\Z", name) and "backend" in small_text(os.path.join(folder, name)) for name in os.listdir(folder))
+    return any(_has(r"^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?\Z", name) and "backend" in small_text(os.path.join(folder, name)) for name in os.listdir(folder))
 
 
 def only_files(run):
-    """Whether a command does nothing but read and write files, so that it can run in a cleanup too."""
-    if any(part in run for part in ("`", "$(", "<(")):
-        return False
-    text, tag = "", ""
-    for line in run.replace("\\\n", " ").split("\n"):
-        if tag:   # what is written, no command
-            tag = "" if line.strip() == tag else tag
-            continue
-        if m := re.search(r"""<<-?[ \t]*["']?(\w+)["']?""", line, re.A):
-            tag = m[1]
-        text += re.sub(r"[0-9]*>&[0-9]|&>", "", line) + "\n"
-    first = True
-    for word in waysback.WORD.findall(text):
-        if first and not _TOUCHES_FILES.match(word):
+    """Whether a command does nothing but read and write files, so that it can run in a cleanup too. What it does not know in
+    full is a no."""
+    words, word, quote, tag, i = [], None, "", "", -1   # words: of one command
+
+    def ends():   # the word, and the command with it
+        nonlocal words, word
+        its, words, word = words + ([] if word is None else [word]), [], None
+        if not its or its[0] != "sed":
+            return not its or its[0] in _TOUCHES_FILES
+        script = next((one for one in its[1:] if not one.startswith("-") and one), "")
+        at = its.index(script) if script else len(its)
+        return all(_SED_OPTION.match(one) for one in its[1:at] if one) and bool(_SED_REPLACES.match(script)) and "-e" not in its[at + 1:]
+    while (i := i + 1) < len(run):
+        c, rest = run[i], run[i:i + 2]
+        if quote == "'":
+            quote, word = ("", word) if c == quote else (quote, word + c)
+        elif c == "`" or rest == "$(":
             return False
-        first = word in ";&|()\n"
-    return True
+        elif c == "\\":
+            i += 1
+            if i == len(run):
+                return False
+            if run[i] != "\n":
+                word = (word or "") + ("\\" if quote and run[i] not in '$`"\\' else "") + run[i]
+        elif quote:
+            quote, word = ("", word) if c == quote else (quote, word + c)
+        elif c in "'\"":
+            if (word or "").endswith("$"):
+                return False
+            quote, word = c, word or ""
+        elif c == "#" and word is None:
+            i = run.find("\n", i) - 1 if "\n" in run[i:] else len(run)
+        elif c in "<>" and word is None and not words:   # its file would count as the command
+            return False
+        elif rest == "<<":
+            m = _HERE_DOCUMENT.match(run, i)
+            if not m or tag:
+                return False
+            tag, i = m[1] or m[2] or m[3], m.end() - 1
+        elif c in "<>":
+            if run[i + 1:i + 2] == "(":
+                return False
+            i += rest in (">&", ">>")
+            if word is not None:
+                words, word = [*words, word], None
+        elif rest in ("&&", "||"):
+            i += 1
+            if not ends():
+                return False
+        elif c == "&":
+            return False
+        elif c in ";|()\n":
+            if not ends():
+                return False
+            if c == "\n" and tag:   # what is written, no command
+                end = run.find(f"\n{tag}\n", i)
+                end = end + len(tag) + 1 if end >= 0 else len(run) if run.endswith(f"\n{tag}") and i < len(run) - len(tag) else -1
+                if end < 0 or "`" in run[i:end] or "$(" in run[i:end]:
+                    return False
+                i, tag = end, ""
+        elif c in " \t":
+            if word is not None:
+                words, word = [*words, word], None
+        else:
+            word = (word or "") + c
+    return not quote and not tag and ends()
 
 
 def step_for(undone, token):
-    """What the person can type in the workspace in place of the [[setup]] of the first of them."""
+    """What the person can type in the workspace in place of the [[setup]] of the first of them, "" when that does more."""
     if not undone[0][2]:
-        return undone[0][1]["run"].replace("${AJX_RUN_TOKEN}", token).replace("$AJX_RUN_TOKEN", token)
+        run = undone[0][1]["run"]
+        return run.replace("${AJX_RUN_TOKEN}", token).replace("$AJX_RUN_TOKEN", token) if only_files(run) else ""
     return " ".join(["rm -f", *(shlex.quote(f"./{rel}") for rel, _, remove in undone if remove)])

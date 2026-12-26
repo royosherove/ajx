@@ -32,14 +32,15 @@ var realThings = sync.OnceValue(func() (list struct {
 })
 
 var (
-	otherFolder = regexp.MustCompile(`\b(?:cd|pushd)\b`)
-	otherPlace  = regexp.MustCompile(`\b(?:ssh|sudo|su|doas|docker|podman)\b`)
+	terraformFile = regexp.MustCompile(`\.(?:tf|tofu)(?:\.json)?$`)
+	otherFolder   = regexp.MustCompile(`\b(?:cd|pushd)\b`)
+	otherPlace    = regexp.MustCompile(`\b(?:ssh|sudo|su|doas|docker|podman)\b`)
 )
 
 // settledIn reports whether setup removes the file rel or a folder that it is in, or writes a backend's override beside it.
 func settledIn(setup, rel string) bool {
 	override := regexp.MustCompile(`>[ \t]*["']?(?:\./)?` + literal(rel[:strings.LastIndex(rel, "/")+1]) + `\w*override\.(?:tf|tofu)\b`)
-	return removedIn(setup, rel) || !strings.HasSuffix(rel, ".tfstate") && strings.Contains(setup, "backend") && override.MatchString(setup)
+	return removedIn(setup, rel) || terraformFile.MatchString(rel) && strings.Contains(setup, "backend") && override.MatchString(setup)
 }
 
 // removedIn reports whether setup removes the file rel or a folder that it is in.

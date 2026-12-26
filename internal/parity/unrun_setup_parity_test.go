@@ -52,7 +52,7 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 				continue
 			}
 			// The line's own way on: typed as it stands, the teardown runs and finds the note gone.
-			way := regexp.MustCompile("Type `(cd [^`]*)`, then `ajx run <trial>( [^`]*)`").FindStringSubmatch(out)
+			way := regexp.MustCompile("Type `([(]cd [^`]*)`, then `ajx run <trial>( [^`]*)`").FindStringSubmatch(out)
 			if way == nil {
 				t.Fatalf("%s: no way on: %s", which, out)
 			}

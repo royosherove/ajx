@@ -294,6 +294,70 @@
     "debug/.cargo-lock": "",
     "debug/x.d": "@W@/debug/x: @P@/a.rs\n# env-dep:OUT_DIR=@P@/target\n"
    }
+  },
+  {
+   "name": "another backend is no cure for a .env or a note beside it",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n",
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf",
+    "rm -f .env .pids"
+   ],
+   "live": [
+    ".env",
+    ".pids"
+   ],
+   "workspace": {
+    "backend_override.tf": "terraform { backend \"local\" {} }"
+   }
+  },
+  {
+   "name": "another backend in JSON",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "echo '{\"terraform\": {\"backend\": {\"local\": {}}}}' > backend_override.tf.json && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    "backend_override.tf.json": "{\"terraform\": {\"backend\": {\"local\": {}}}}"
+   }
+  },
+  {
+   "name": "a file of the project moved over it keeps its old time",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n",
+    ".env.staging": "DATABASE_URL=postgres://db.shop-staging.io:5432/shop\n"
+   },
+   "setup": [
+    "rm -f .env && mv .env.staging .env"
+   ],
+   "live": [],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-staging.io:5432/shop\n"
+   },
+   "old": [
+    ".env"
+   ],
+   "yours_old": true
+  },
+  {
+   "name": "a backend in one command with more: no step to type",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "step": ""
   }
  ],
  "only_files": {
@@ -310,10 +374,50 @@
   "echo $(terraform apply)": false,
   "echo `x`": false,
   "rm -f a | sh": false,
-  "rm -f a & npm ci": false,
   "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF\nterraform init": false,
   "cat <(x)": false,
   "X=1 npm ci": false,
-  "sh -c 'rm a'": false
+  "sh -c 'rm a'": false,
+  "printf \"terraform {\\n backend \\\"local\\\" {}\\n}\\n\" > backend_override.tf": true,
+  "printf \"terraform {\\n backend \\\"local\\\" {}\\n}\\n\" > backend_override.tf && terraform init && terraform apply -auto-approve -var \"env=test\"": false,
+  "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml && supabase start --workdir \"$PWD\"": false,
+  "cat <<< 'x'\nterraform apply": false,
+  "cat > a <<'END-VARS'\nx\nEND-VARS\nterraform apply": false,
+  "cat > a <<EOF\nx\nEOF\nterraform apply": false,
+  "cat > a <<-EOF\n\tx\n\tEOF": false,
+  "cat > a <<EOF\n$(terraform apply)\nEOF": false,
+  "cat > a <<EOF\nit's\nEOF\nrm b": true,
+  "echo a \\\\\nterraform apply": false,
+  "echo a # b \\\nterraform apply": false,
+  "# why\nrm -f .pids # it's old": true,
+  "sed '1e terraform apply' a": false,
+  "sed -i 's/a/terraform apply/e' a": false,
+  "sed -n 'w b' a": false,
+  "sed -e s/a/b/ -e '1e x' a": false,
+  "sed -f x a": false,
+  "sed -i 's|a|b|g; /x/d' a": true,
+  "sed -i '' 's/a/b/' a": true,
+  "rm -f a & npm ci": false,
+  "rm -f a &": false,
+  "rm -f a || exit 1": true,
+  "$X a": false,
+  "\"$X\" a": false,
+  "r\\m a": true,
+  "'npm' ci": false,
+  "rm -f 'a;b' \"c && d\"": true,
+  "rm 'a": false,
+  "echo a >& b": true,
+  "echo a >(sh)": false,
+  "(cd web && rm -f a)": true,
+  "f() { rm a; }": false,
+  "echo $'a\\'; npm ci #'": false,
+  "rm\u000bnpm": false,
+  "cat a | xargs npm": false,
+  "eval rm": false,
+  "": true,
+  ">cat npm ci": false,
+  "rm a; 2>rm npm": false,
+  "rm>b npm ci": true,
+  "echo a 2>/dev/null>b": true
  }
 }

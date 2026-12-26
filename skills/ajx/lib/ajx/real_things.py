@@ -20,7 +20,7 @@ def _has(pattern, text):
 def _settled(setup, rel):
     """Whether setup removes the file rel or a folder that it is in, or writes a backend's override beside it."""
     return _removed(setup, rel) or (
-        not rel.endswith(".tfstate") and "backend" in setup
+        _has(r"\.(?:tf|tofu)(?:\.json)?\Z", rel) and "backend" in setup
         and _has(r">[ \t]*[\"']?(?:\./)?" + re.escape(rel[:rel.rfind("/") + 1]) + r"\w*override\.(?:tf|tofu)\b", setup))
 
 

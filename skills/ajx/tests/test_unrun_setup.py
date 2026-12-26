@@ -44,6 +44,8 @@ class UnrunSetupTests(unittest.TestCase):
                     since = time.time() - 3600
                     for name in case.get("old", []):
                         os.utime(workspace / name, (since, since - 3600))
+                        if case.get("yours_old"):
+                            os.utime(project / name, (since, since - 7200))
                     spec = {"task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "setup": [{"run": run} for run in case["setup"]]}
                     undone = unrun_setup.still_leads(spec, {"id": "a", "harness": "sh1"}, str(workspace), since)
                     self.assertEqual(sorted(one[0] for one in undone), case["live"])

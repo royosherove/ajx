@@ -1976,8 +1976,15 @@ func (r *Run) protect(ctx *plugin.Ctx, retry string) (stays string, err error) {
 	if len(undone) == 0 {
 		return "", nil
 	}
-	stays = fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. Type `cd %s && %s`, then `ajx run <trial> --runs %s --stages %s`. "+
-		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, util.ShellQuote(ctx.Workspace), spec.StepFor(undone, ctx.RunToken), r.RunID, retry)
+	way := fmt.Sprintf("In %s do only that part of `%s` which changes it", ctx.Workspace, util.S(undone[0].Setup["run"]))
+	if step := spec.StepFor(undone, ctx.RunToken); step != "" {
+		if strings.Contains(step, "\n") { // the last line can end what is written into a file
+			step += "\n"
+		}
+		way = fmt.Sprintf("Type `(cd %s && %s)`", util.ShellQuote(ctx.Workspace), step)
+	}
+	stays = fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. %s, then `ajx run <trial> --runs %s --stages %s`. "+
+		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, way, r.RunID, retry)
 	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
 	return "ajx did not run this command: " + stays, nil
 }
