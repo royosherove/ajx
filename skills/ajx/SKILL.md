@@ -207,7 +207,8 @@ every worker pass. A `[[setup]]` that already does so goes on working; one that 
 in the old folder (`meson setup --reconfigure`) stops. A build among the source
 (`./configure --prefix="$PWD/inst"`, a `Makefile` of `./configure` with a full path in its flags, `cmake .`), of a
 source outside the fixture, or among the source of a library that a link leads to: set `task.fixture_dir`
-to a clean copy of the project (`git clone <project> <new folder>`; a plain `cp -r` takes the old
+to a clean copy of the project (`git clone <project> <new folder>`, whose `origin` is the user's repository until
+`git -C <new folder> remote remove origin`; a plain `cp -r` takes the old
 build along), or clean the project first.
 A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`, `.cargo/config.toml`,
 `package.json`, `build.ninja`, or as `binaryDir` or `installDir` in a CMake presets file
@@ -216,9 +217,10 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 `[[teardown]]` starts either: a place to install in that lies there, a source outside the fixture,
 `build.ninja`, a preset. A build or a cargo target behind a link that leads out of the fixture
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
-or in the first 8 MB of an SQLite database
-(one warning for all of them; logs, caches, reports and `.coverage` are left out), the store of MLflow (`mlflow.db` keeps the full path of `mlruns/`: a run that goes on in a workspace overwrites the
-user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store), the same path from the home folder
+in the first 8 MB of an SQLite database, or in a binary or larger file (its first 32 MB) of a folder named `cache`, `.<tool>cache` or `target`
+(one warning for all of them; logs, some caches that work in any place, reports and `.coverage` are left out; it prints the `[[setup]]` that removes such a cache, as `rm -rf var/cache`, and is gone when that is there), the metastore of Spark or Hive
+(`metastore_db` keeps the full path of the tables in `spark-warehouse`: a write or `drop table` in a workspace replaces or deletes the user's files; a warning of its own, with a `[[setup]]` that removes both), the store of MLflow (`mlflow.db` keeps the full path of `mlruns/`: a run that goes on in a workspace overwrites the
+user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store; when git tracks what such a `[[setup]]` removes, it marks that first, so that a check that asks git does not count it), the same path from the home folder
 (`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
 program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that
