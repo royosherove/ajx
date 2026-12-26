@@ -162,6 +162,24 @@ func TestACutDockerRunIsToldUntilThePersonConfirms(t *testing.T) {
 	}
 }
 
+// The preflight of an attempt with an environment was cut before anything was set up.
+func TestThePersonConfirmsAlsoWithAnEnvironment(t *testing.T) {
+	path := writeTrial(t, t.TempDir(), "[auth.z]\ntype = \"env\"\nenv = { ZZ = \"1\" }\n[environments.e]\nbackend = \"local\"\n[[teardown]]\nrun = \"true\"\n",
+		"[[cells]]\nid = \"f\"\nharness = \"fake\"\nauth = \"z\"\nenvironment = \"e\"\n")
+	sp := loadSpec(t, path)
+	r := newRun(t, sp, nil)
+	r.stages()["prepare"] = M{"status": "interrupted"}
+	r.State["still_running"], r.State["teardown"] = []any{M{"pid": int64(0), "id": "", "of": "", "name": "it"}}, M{"status": "failed", "still_running": []any{"it"}}
+	if err := r.save(); err != nil {
+		t.Fatal(err)
+	}
+	r = newRun(t, sp, nil)
+	r.cleanedByHand = true
+	if _, err := r.Go(context.Background(), []string{"teardown", "release", "render", "archive"}, false); err != nil || util.Get(r.State, "teardown", "status") != "ok" {
+		t.Errorf("%v %v", r.State["teardown"], err)
+	}
+}
+
 // A cleanup that ended well says nothing about a command inside a container: only docker does, or the person.
 func TestAWorkerBehindDockerExecIsToldUntilItsContainerWasEnded(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -229,9 +247,9 @@ func TestACutComposeIsGoneOnlyWhenDockerShowedItBefore(t *testing.T) {
 	mine := "echo '1f2e t-1 " + filepath.Base(util.S(r.paths()["workspace"])) + " /x'"
 	for _, c := range []struct{ name, before, after, told string }{
 		{"silent", "exit 1", "exit 1", "1"}, {"shown, then gone", mine, "true", ""}, {"shown, then silent", mine, mine + "; exit 1", "1"},
-		{"never shown", "true", "true", ""}, {"another stack", "echo '1f2e t-1 other /x'", "true", ""}, {"still there", mine, mine, "1"},
+		{"never shown", "true", "true", ""}, {"looks", mine, mine, ""}, {"another stack", "echo '1f2e t-1 other /x'", "true", ""}, {"still there", mine, mine, "1"},
 	} {
-		r.State["still_running"], r.told, r.cut = []any{M{"pid": int64(0), "id": "", "of": "compose:", "name": "it"}}, nil, nil
+		r.State["still_running"], r.told, r.cut = []any{M{"pid": int64(0), "id": "", "of": map[bool]string{true: "looks", false: "compose:"}[c.name == "looks"], "name": "it"}}, nil, nil
 		delete(r.State, "teardown")
 		for n, script := range []string{c.before, c.after} {
 			docker(script)

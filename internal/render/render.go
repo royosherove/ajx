@@ -152,6 +152,9 @@ func TeardownOwed(state M) string {
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
 	problem := teardownWords(status, rec(state["teardown"]))
+	if ByHand(state) != "" { // also a text of an older ajx, and one beside it
+		problem = strings.Replace(problem, "; end it, then run the teardown again", "; end it", 1)
+	}
 	if TeardownGone(state) {
 		return problem + "; " + containerGone
 	}
@@ -593,7 +596,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		counted = nil // see authErrorChecks
 	}
 	for _, l := range CredentialLimitations(env, counted, rec(state["teardown"]), redo) {
-		limitations = append(limitations, l)
+		limitations = append(limitations, spec.NameOutput(sp, l))
 	}
 	profiles, err := profileRecords(sc, runDir, state, cellM, nil)
 	if err != nil {

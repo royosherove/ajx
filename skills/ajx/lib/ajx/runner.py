@@ -2637,7 +2637,7 @@ class Run(held_sign_in.Holder):
             if not stray["pid"]:
                 of = stray.get("of") or ""
                 still_open = not of or of.startswith("exec")
-                if of not in ("", "exec "):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
+                if of not in ("", "exec ", "looks"):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
                     lines = compose_left.containers(self) if lines == "" else lines
                     seen = stray.get("seen") or ""
                     there = compose_left.in_docker(self, lines, of, seen)
@@ -4606,7 +4606,7 @@ class Run(held_sign_in.Holder):
             if self._setup_cut() and not cleanup_only(stages):
                 self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
-        if self.environment_profile and self.status("prepare") == "interrupted":
+        if self.environment_profile and self.status("prepare") == "interrupted" and not self.cleaned_by_hand:
             # As with failed preparation, release before archiving and purging credentials.
             # Retry unconfirmed cleanup against the same paths, even with --stages prepare.
             if not self.done("archive"):

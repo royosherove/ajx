@@ -203,8 +203,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     if ex.get("docker_note"):
         limitations.append(ex["docker_note"])
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
-    limitations += credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
-                                          _first_the_note(run_dir) + specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}{by_hand(state)}"))
+    limitations += (specmod.name_output(spec, text) for text in credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
+                                          _first_the_note(run_dir) + specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}{by_hand(state)}")))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
@@ -358,7 +358,10 @@ def teardown_owed(state):
 
 
 def teardown_problem(status, state):
-    return _teardown_words(status, state.get("teardown") or {}) + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
+    words = _teardown_words(status, state.get("teardown") or {})
+    if by_hand(state):   # also a text of an older ajx, and one beside it
+        words = words.replace("; end it, then run the teardown again", "; end it", 1)
+    return words + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
 def _kept_container(name, environment, run_id):

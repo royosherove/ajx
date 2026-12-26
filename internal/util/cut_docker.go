@@ -36,7 +36,8 @@ var (
 	leavesNothing = regexp.MustCompile(`^(?:-.*|build|buildx|builder|pull|push|images?|search|login|logout|version|info|ps|ls|inspect|history|config|cp|diff|save|load|` +
 		`export|import|commit|tag|manifest|context|volumes?|network|system|plugin|scout|help|compose|container)$`)
 	onlyLooks     = regexp.MustCompile(`^(?:logs|events|stats|top|port|wait|attach)$`) // at a container that runs without it
-	saidWord      = regexp.MustCompile(`^(?:run|create|start|attach|logs|wait|stop|up)$`)
+	endsOne       = regexp.MustCompile(`^(?:stop|kill|rm|pause)$`)
+	saidWord      = regexp.MustCompile(`^(?:run|create|start|up)$`)
 	execContainer = regexp.MustCompile(`^(?:-[dit]*[euw]\x00[^\x00]*\x00|-[dit]*[euw][^\x00]+\x00|-[dit]+\x00|--(?:env|env-file|user|workdir|detach-keys)\x00[^\x00]*\x00|--[a-z-]+=[^\x00]*\x00|--(?:detach|interactive|tty|privileged)\x00)*([A-Za-z0-9][\w.-]*)\x00`)
 )
 
@@ -93,7 +94,9 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 			}
 		}
 		s := Stray{Of: of, Name: "a container of a `" + client + "` command" + away + " that was cut at " + at + " (ajx cannot tell which one: look with `" + tool + " ps` at the docker that the command used)"}
-		if of == "" { // docker is never asked about it: another container can have the same image, words and name
+		if of == "" && (onlyLooks.MatchString(found[5]) || endsOne.MatchString(found[5])) {
+			s.Of = "looks" // it started nothing: a repeated cleanup counts
+		} else if of == "" { // docker is never asked about it: another container can have the same image, words and name
 			asked := client
 			if saidWord.MatchString(found[5]) { // else it can be a value of the person's
 				asked += " " + found[5]

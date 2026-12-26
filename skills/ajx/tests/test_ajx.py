@@ -626,6 +626,19 @@ harness = "fake"
                 state = go(["teardown", "render"], by_hand=True)
                 self.assertEqual((state["teardown"]["status"], state.get("still_running")), ("ok", None))
 
+    def test_the_person_confirms_also_with_an_environment(self):   # its preflight was cut before anything was set up
+        with tempfile.TemporaryDirectory() as tmp:
+            self._trial(Path(tmp), 'environment = "e"\nauth = "z"', '[auth.z]\ntype = "env"\nenv = { ZZ = "1" }\n[environments.e]\nbackend = "local"\n[[teardown]]\nrun = "true"\n')
+            spec = specmod.load(Path(tmp) / "trial.toml")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.state["stages"]["prepare"] = {"status": "interrupted"}
+            run.state.update(still_running=[{"pid": 0, "id": "", "of": "", "name": "it"}], teardown={"status": "failed", "still_running": ["it"]})
+            run.save()
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.cleaned_by_hand = True
+            run.go(["teardown", "release", "render", "archive"])
+            self.assertEqual(run.state["teardown"]["status"], "ok")
+
     def test_a_stop_while_docker_is_asked_forgets_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = self._setup_trial(Path(tmp), "true", "true")
@@ -644,8 +657,8 @@ harness = "fake"
             mine = f"echo '1f2e t-1 {Path(run.state['paths']['workspace']).name} /x'"
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 for name, before, after, told in (("silent", "exit 1", "exit 1", 1), ("shown, then gone", mine, "true", 0), ("shown, then silent", mine, mine + "; exit 1", 1),
-                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
-                    run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1), ("looks", mine, mine, 0)):
+                    run.state["still_running"] = [{"pid": 0, "id": "", "of": "looks" if name == "looks" else "compose:", "name": "it"}]
                     for script, tells, known in ((before, 1, []), (after, told, ["it"])):   # known: the cleanup before told it
                         (tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
                         (tmp / "docker").chmod(0o755)

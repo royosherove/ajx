@@ -43,7 +43,7 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 		"docker compose up|docker-compose compose up":                                         "compose:",
 		"docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": "compose:||exec box|exec b2",
 		"docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x":         "exec box|exec b2",
-		"docker -H tcp://h exec box x":                                                        "exec ", "docker compose -p other up": "", "docker --context=a run x": "", "podman exec box x": "exec ",
+		"docker -H tcp://h exec box x":                                                        "exec ", "docker compose -p other up": "", "docker --context=a run x": "", "docker logs -f x|docker start -a x": "looks|", "docker wait x": "looks", "docker stop x": "looks", "podman exec box x": "exec ",
 		"docker exec --new-option v box x": "exec ", "docker compose exec db sh": "exec compose:",
 	} {
 		wordsOf = func([]int) (words []string) {

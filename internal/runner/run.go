@@ -1522,7 +1522,7 @@ func (r *Run) strays() []any {
 		runs := util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}.Runs()
 		if util.Int(s["pid"], 0) == 0 {
 			open := of == "" || strings.HasPrefix(of, "exec")
-			if of != "" && of != "exec " { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
+			if of != "" && of != "exec " && of != "looks" { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
 				if !asked {
 					list, answered = r.dockerList()
 					asked = true

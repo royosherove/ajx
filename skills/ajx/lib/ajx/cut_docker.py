@@ -23,7 +23,8 @@ _ELSEWHERE = re.compile(r"(?:^|\0)(?:-[^-\0]*[Hcp]|--(?:host|context|config|proj
 _LEAVES_NOTHING = re.compile(r"-.*|build|buildx|builder|pull|push|images?|search|login|logout|version|info|ps|ls|inspect|history|config|cp|diff|save|load|"
                              r"export|import|commit|tag|manifest|context|volumes?|network|system|plugin|scout|help|compose|container", re.S)
 _ONLY_LOOKS = re.compile("logs|events|stats|top|port|wait|attach")   # at a container that runs without it
-_SAID = re.compile("run|create|start|attach|logs|wait|stop|up")
+_ENDS_ONE = re.compile("stop|kill|rm|pause")
+_SAID = re.compile("run|create|start|up")
 _CONTAINER = re.compile(r"(?a)(?:-[dit]*[euw]\0[^\0]*\0|-[dit]*[euw][^\0]+\0|-[dit]+\0|--(?:env|env-file|user|workdir|detach-keys)\0[^\0]*\0|--[a-z-]+=[^\0]*\0|"
                         r"--(?:detach|interactive|tty|privileged)\0)*([A-Za-z0-9][\w.-]*)\0")
 
@@ -65,7 +66,9 @@ def named(pids, ended=False):
         if compose and here:
             of = "compose:"   # no container has such a name
         text = f"a container of a `{client}` command{away} that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` at the docker that the command used)"
-        if not of:   # docker is never asked about it: another container can have the same image, words and name
+        if not of and (_ONLY_LOOKS.fullmatch(found[5]) or _ENDS_ONE.fullmatch(found[5])):
+            of = "looks"   # it started nothing: a repeated cleanup counts
+        elif not of:   # docker is never asked about it: another container can have the same image, words and name
             asked = f"{client} {found[5]}" if _SAID.fullmatch(found[5]) else client   # else it can be a value of the person's
             text = (f"a container of a `{asked}` command{away} that was cut at {at} (ajx cannot tell whether it still runs: look with `{tool} ps` at the docker "
                     "that the command used, end it, then repeat the cleanup with --cleaned-by-hand)")
