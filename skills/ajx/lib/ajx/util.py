@@ -453,7 +453,7 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
 
 
 def _tell_cut(worker, stray):
-    for one in cut_docker.named(cut_docker.below(worker.pid)) if stray else ():
+    for one in cut_docker.of_record(worker.path) if stray else ():
         stray(one)
 
 
@@ -479,7 +479,7 @@ def _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check,
     with cap:
         try:
             try:
-                worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr, container)
+                worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr, container, own_docker=bool(stray))
             except BaseException:
                 check()  # a stop counts more than a launch that failed
                 raise
@@ -897,7 +897,7 @@ class Leftover:
 
     def kill(self):
         cut = []
-        left = end_session(self.pid, cut.append) if self.alive() else []
+        left = end_session(self.pid, cut.append, True) if self.alive() else []
         self.over.set()
         return left + cut
 
@@ -1059,17 +1059,17 @@ def _ask_session(session):
         member.release()
 
 
-def end_session(session, stray=None):
+def end_session(session, stray=None, ended=False):
     """End at once every process of the command that led `session`: a child of ajx whose pid that is. Returns
     those it could not end, as {"pid", "id", "name"}. A stop that comes meanwhile is raised afterwards: it must
-    not leave them frozen. `stray` is told of a container that may outlive a docker client in there."""
+    not leave them frozen. `stray` is told of a container that may outlive a docker client in there; `ended`: see cut_docker.named."""
     with noted_stops():
-        return _end_session(session, stray)
+        return _end_session(session, stray, ended)
 
 
-def _end_session(session, stray):
+def _end_session(session, stray, ended):
     members, refused = _session_members(session, True)
-    cut = cut_docker.named([*members, *refused]) if stray else []
+    cut = cut_docker.named([*members, *refused], ended) if stray else []
     for member in members.values():
         try:
             member.send(signal.SIGKILL)

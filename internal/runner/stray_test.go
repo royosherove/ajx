@@ -4,11 +4,16 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -126,5 +131,122 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 	}
 	if td := util.MapOr(again.State["teardown"]); td["status"] != "ok" || again.State["still_running"] != nil {
 		t.Errorf("after the person looked: %v", td)
+	}
+}
+
+// A cleanup that ended well says nothing about a command inside a container: only docker does, or the person.
+func TestAWorkerBehindDockerExecIsToldUntilItsContainerWasEnded(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ps gives no exact words, so no container is named")
+	}
+	tmp := t.TempDir()
+	docker := filepath.Join(tmp, "docker")
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch "+tmp+"/gone;; ps) test -e "+tmp+"/gone || echo '1f2e box  ';; esac\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+	trial := func(teardown string) M {
+		path := writeTrial(t, tmp, fmt.Sprintf("[runner]\ntype = \"wrapper\"\nprefix = [%q, \"exec\", \"-i\", \"box\"]\n[[teardown]]\nrun = %q\n", docker, teardown), "")
+		text, _ := os.ReadFile(path)
+		if err := os.WriteFile(path, []byte(strings.Replace(string(text), "[trial]\n", "[trial]\ntimeout_seconds = 1\n", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return loadSpec(t, path)
+	}
+	sp := trial("true")
+	if said := strings.Join(spec.RunnerWarnings(sp, []spec.PlanItem{{Cell: util.Maps(sp["cells"])[0], Rep: 1}}), "\n"); strings.Count(said, "starts the worker through docker") != 1 {
+		t.Errorf("before the start: %s", said)
+	}
+	stages, inside := []string{"prepare", "execute", "teardown"}, "a command inside the container box, whose `docker exec` was cut"
+	r := newRun(t, sp, nil)
+	if _, err := r.Go(context.Background(), stages, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, by := range []string{"the first cleanup", "a repeated one"} {
+		if td := util.MapOr(r.State["teardown"]); td["status"] != "failed" || !strings.Contains(strings.Join(util.Strings(td["still_running"]), ""), inside) {
+			t.Errorf("%s: %v", by, td)
+		}
+		r = newRun(t, sp, nil)
+		if _, err := r.Go(context.Background(), []string{"teardown"}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r = newRun(t, sp, nil)
+	r.cleanedByHand = true
+	if _, err := r.Go(context.Background(), []string{"teardown"}, true); err != nil || util.Get(r.State, "teardown", "status") != "ok" {
+		t.Errorf("by hand: %v %v", r.State["teardown"], err)
+	}
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(r.RunDir))); err != nil {
+		t.Fatal(err)
+	}
+	r = newRun(t, trial("docker rm -f box"), nil)
+	if _, err := r.Go(context.Background(), stages, true); err != nil || util.Get(r.State, "teardown", "status") != "ok" || r.State["still_running"] != nil {
+		t.Errorf("a cleanup that ends the container: %v %v", r.State["teardown"], err)
+	}
+}
+
+// Docker that gives no answer is no "gone", and what it never showed can be elsewhere: then a repeated cleanup counts, as for `docker run`.
+func TestACutComposeIsGoneOnlyWhenDockerShowedItBefore(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+	docker := func(script string) {
+		if err := os.WriteFile(filepath.Join(tmp, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := newRun(t, loadSpec(t, writeTrial(t, tmp, "[[teardown]]\nrun = \"true\"\n", "")), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare"}, true); err != nil {
+		t.Fatal(err)
+	}
+	mine := "echo '1f2e t-1 " + filepath.Base(util.S(r.paths()["workspace"])) + " /x'"
+	for _, c := range []struct{ name, before, after, told string }{
+		{"silent", "exit 1", "exit 1", "1"}, {"shown, then gone", mine, "true", ""}, {"shown, then silent", mine, mine + "; exit 1", "1"},
+		{"never shown", "true", "true", ""}, {"another stack", "echo '1f2e t-1 other /x'", "true", ""}, {"still there", mine, mine, "1"},
+	} {
+		r.State["still_running"], r.told, r.cut = []any{M{"pid": int64(0), "id": "", "of": "compose:", "name": "it"}}, nil, nil
+		delete(r.State, "teardown")
+		for n, script := range []string{c.before, c.after} {
+			docker(script)
+			r.dockerSilent, r.dockerTook, r.told = false, 0, [][]string{{}, {"it"}}[n] // the second: the cleanup before told it
+			if left := r.strays(); len(left) != []int{1, len(c.told)}[n] {
+				t.Errorf("%s, cleanup %d: %v", c.name, n+1, left)
+			}
+		}
+	}
+}
+
+// ajx was killed, so the repair is what cuts the client. It is told by the launch record until a run takes it over.
+func TestARepairTellsWhatTheWorkersDockerLeft(t *testing.T) {
+	tmp := t.TempDir()
+	docker := filepath.Join(tmp, "docker")
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\nsleep 60\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newRun(t, loadSpec(t, writeTrial(t, tmp, "[[teardown]]\nrun = \"true\"\n", "")), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare"}, true); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	ctx, stop := context.WithCancel(util.WithProcessRecord(context.Background(), r.processRecordPath()))
+	defer stop()
+	go func() {
+		defer close(ended)
+		_, _ = util.RunStreaming(ctx, []string{docker, "compose", "up"}, tmp, filepath.Join(tmp, "o"), filepath.Join(tmp, "e"), time.Minute, util.StreamOpts{Stray: func(util.Stray) {}})
+	}()
+	for i := 0; util.RecordedWorker(r.processRecordPath()) != util.WorkerRuns && i < 200; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := util.StopRecordedProcess(r.processRecordPath()); err != nil { // as --end-left-worker does
+		t.Fatal(err)
+	}
+	<-ended
+	if owed := CleanupOwed(r.RunDir, r.State); !strings.Contains(owed, "a container of a `docker compose` command that was cut") {
+		t.Errorf("status: %q", owed)
+	}
+	r.State["execute"] = M{"process_record": "execute.process.json", "stop_reason": "running"}
+	r.stages()["execute"] = M{"status": "interrupted"}
+	if err := r.ensureWorkerStopped(); err != nil || len(util.List(r.State["still_running"])) != 1 {
+		t.Errorf("the run that goes on: %v %v", r.State["still_running"], err)
 	}
 }

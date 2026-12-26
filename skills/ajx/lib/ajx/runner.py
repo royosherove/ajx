@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1726,9 +1726,11 @@ def copied_attempt(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _gone = ()             # those of _cut that docker said do not run
     _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _keeping = False       # the folders stay where they are in this run: see _keeps
+    docker_took = 0        # seconds of compose_left.containers
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
     first_place = ""  # where the person put an archived workspace back: see first_place.use
@@ -2599,6 +2601,8 @@ class Run(held_sign_in.Holder):
 
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
+        if not stray["pid"] and any(known["name"] == stray["name"] for known in self.state.get("still_running") or ()):
+            return
         self.state.setdefault("still_running", []).append(stray)
         if not stray["pid"]:   # cut_docker.named
             self._cut = [*self._cut, stray["name"]]
@@ -2614,11 +2618,30 @@ class Run(held_sign_in.Holder):
 
     def _strays(self):
         """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
-        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
+        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that. A
+        command inside a container is not: a cleanup that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
-        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
+        kept, lines = [], ""   # not asked yet
+        for stray in self.state.pop("still_running", ()):
+            runs = stray["pid"] and stray_runs(stray)
+            if not stray["pid"]:
+                of = stray.get("of") or ""
+                still_open = of.startswith("exec")
+                if of not in ("", "exec "):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
+                    lines = compose_left.containers(self) if lines == "" else lines
+                    seen = stray.get("seen") or ""
+                    there = compose_left.in_docker(self, lines, of, seen)
+                    if lines is not None and seen and not there:
+                        self._gone = [*self._gone, stray["name"]]
+                        continue
+                    if there:
+                        stray["seen"] = there
+                    still_open = still_open or bool(there) or lines is None
+                runs = stray["name"] not in self._told or not self.cleaned_by_hand and still_open
+            if runs:
+                kept.append(stray)
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -3176,10 +3199,13 @@ class Run(held_sign_in.Holder):
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
                     self.state["worker_left_running"] = True  # a check that is asked later may miss it
                     self.save()
+                cut = cut_docker.of_record(self.process_record)   # by a repair, else the stop of the run told it
                 try:  # the run may have moved; the record lies beside its state
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
                     self._worker_unconfirmed(str(exc))
+                for one in cut:
+                    self._note_stray(one)
                 if recovery:
                     self._stop_environment_worker(ex)
                 if (self.run_dir / "runner.container.json").exists():
@@ -3531,6 +3557,8 @@ class Run(held_sign_in.Holder):
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
+                if len(self.state.get("still_running") or ()) > len(beside):   # told just now by a repair: docker is asked before the commands too
+                    self._strays()
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
@@ -3568,7 +3596,9 @@ class Run(held_sign_in.Holder):
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
-            more = [name for name in self._strays() if name not in beside]
+            more = self._strays()
+            beside[:] = [name for name in beside if name not in self._gone]
+            more = [name for name in more if name not in beside]
             beside.extend(more)
             if beside:
                 summary["still_running"] = beside
@@ -4315,6 +4345,8 @@ class Run(held_sign_in.Holder):
         self._take_over_older()
         for record in [] if self.copied else self.run_dir.glob("*.process.json"):
             if record != self.process_record:   # a model call that a killed ajx left at work: this one would run beside it
+                for one in cut_docker.of_record(record):
+                    self._note_stray(one)
                 end_call(record, self.ctx())
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was

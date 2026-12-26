@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
+from . import abandoned, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -2820,6 +2820,7 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
 
     def end(rid):
         try:
+            cut_docker.of_record(runs / rid / "execute.process.json")
             worker_owner.stop_recorded(runs / rid / "execute.process.json")
         except (OSError, RuntimeError) as exc:
             problems[rid] = f"{rid}: {exc}"
@@ -3067,6 +3068,7 @@ def _release_abandoned(out):
     record's token; one that cannot be reached is left. Side by side: giving up takes seconds."""
     def release(record):
         try:
+            cut_docker.of_record(record)
             worker_owner.stop_recorded(record)
         except (OSError, RuntimeError):
             pass

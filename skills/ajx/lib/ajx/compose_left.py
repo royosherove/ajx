@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 from . import compose_name, first_place, util
 from .spec import _inside
@@ -70,10 +71,10 @@ def docker_in(env):
     return shutil.which("docker", path=env.get("PATH") or os.devnull)   # on the PATH of the commands
 
 
-def ask(docker, env, *args):
+def ask(docker, env, *args, most=10):
     """The lines of docker's answer, and whether it gave a whole one."""
     try:
-        res = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        res = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=most)
     except (OSError, subprocess.SubprocessError):
         return [], False
     return [line for line in res.stdout.decode("utf-8", "replace").split("\n") if line], res.returncode == 0
@@ -115,6 +116,40 @@ def keeps_gone_folder(run, check, ctx):
         answered = bool(mounts)
     run.docker_silent = not answered   # it is not waited for at each check
     return any(_inside(source.removeprefix("/host_mnt"), home) for source in mounts)
+
+
+def containers(run):
+    """Every container that is not over: its id, names, and compose project and folder, for in_docker; None: docker does not say.
+    All questions of a run together take 10 seconds at most."""
+    ctx = run.ctx()
+    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    docker, most = docker_in(env), 10 - run.docker_took
+    if not docker or run.docker_silent or most <= 0:
+        return None
+    began = time.monotonic()
+    lines, answered = ask(docker, env, "ps", "-a", "--no-trunc", *(word for state in ("created", "restarting", "running", "paused") for word in ("--filter", f"status={state}")),
+                          "--format", f'{{{{.ID}}}} {{{{.Names}}}} {{{{.Label "{_PROJECT}"}}}} {{{{.Label "{_PROJECT}.working_dir"}}}}', most=most)
+    run.docker_took += time.monotonic() - began
+    run.docker_silent = not answered
+    return lines if answered else None
+
+
+def in_docker(run, lines, of, seen):
+    """The id of a container that a cut docker client may have left (`of` in cut_docker.named), "" for none: one that compose
+    started in the workspace or under this attempt's project name, or that of an exec. `seen`: what it gave before."""
+    name, home = of.removeprefix("exec "), (run.state.get("paths") or {}).get("workspace") or ""
+    by_id = ""
+    for part in (line.split(" ", 3) for line in lines or ()):
+        if len(part) < 4:
+            continue
+        if name == "compose:":
+            if any(of_home([f"{part[2]} {part[3]}"], [home, os.path.realpath(home)])):
+                return part[0]
+        elif seen == part[0] or not seen and name in part[1].split(","):
+            return part[0]
+        elif not seen and part[0].startswith(name):   # as docker: a name goes before the start of an id
+            by_id = part[0]
+    return by_id
 
 
 def left(run, ctx):
