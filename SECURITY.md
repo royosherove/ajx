@@ -50,9 +50,9 @@ A workspace that lies directly in a closed folder is open itself while the attem
 runs: do not open that folder then. When the command ends and the workspace stays
 there, AJX closes it, so a container of another user that still has it mounted is
 refused from then on. After a `kill -9` it stays open until the next `ajx run`. A later
-run opens it again. When others can get to it by then, it stays closed, and the run
-says so; only for a trial that names a container program AJX opens it until that
-command ends, and warns.
+run opens it again. When others can get to it by then, it stays closed, unless the
+worker, a check or a cleanup runs there again: then it is open until that command
+ends, and AJX warns.
 
 It stays open, or open to some, in these cases:
 

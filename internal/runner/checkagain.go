@@ -58,13 +58,9 @@ func (r *Run) closeHome() {
 		}
 		return
 	}
-	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other != "" || r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || !isTerminal(r.Status("prepare")) ||
+	if r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || !isTerminal(r.Status("prepare")) ||
 		!r.ownedPath(home) || util.WorkerMayRun(r.State) {
 		return
-	}
-	if _, more := util.Admits(filepath.Dir(home)); more && r.State["compose_project"] == nil && r.namesContainer() {
-		return // an older ajx made it in an open folder, where its checks need it as it is
 	}
 	mode, group := util.ClosedMode(filepath.Dir(home), false)
 	var st syscall.Stat_t
@@ -75,14 +71,15 @@ func (r *Run) closeHome() {
 		r.State["workspace_mode"] = int64(st.Mode & 0o7777)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if err := util.MakeClosed(home, mode, group); err != nil {
-		r.Log(fmt.Sprintf("[%s] ajx could not close %s (%s): who can get to the folder above it can read it", r.RunID, home, pyMessage(err)))
+	if util.MakeClosed(home, mode, group) != nil {
+		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "+
+			"To close it: `%s`, then `chmod 700 %s`", r.RunID, home, r.takeBack(home), util.ShellQuote(home)))
 	}
 }
 
 // takeUpHome opens a workspace that closeHome closed, for the stages of this run. Where others can
-// get to it by now it stays closed, but not for a container that the trial names: it can be
-// another user's, and its check would fail for that alone. closeHome ends it.
+// get to it by now that happens only when the worker or a command runs there again, and is said:
+// it can work as another user, and would fail for that alone. closeHome ends it.
 func (r *Run) takeUpHome(stages []string) {
 	home := util.S(r.paths()["workspace"])
 	above := filepath.Dir(home)
@@ -92,30 +89,22 @@ func (r *Run) takeUpHome(stages []string) {
 		}
 		return
 	}
-	r.closeHome() // a kill left it open
-	if len(stages) == 0 {
-		if stages = r.stillNeeded(); !isTerminal(r.Status("execute")) {
-			stages = append(stages, "execute")
-		}
-	}
-	if r.State["workspace_mode"] == nil || r.savedApart() || !isDir(home) || !slices.ContainsFunc(stages, func(s string) bool { return s == "execute" || s == "verify" || s == "teardown" }) {
-		return
-	}
-	if r.namesContainer() || r.Runner.Name() == "docker" {
-		r.openWorkspace(home)
-		r.Log(fmt.Sprintf("[%s] WARNING other users of this machine can read %s until this command ends: a container of the trial can need it open, and %s is "+
-			"open to them now. To keep them out: `chmod o-rwx,g-rwx %s`", r.RunID, home, above, util.ShellQuote(above)))
-		return
-	}
-	r.Log(fmt.Sprintf("[%s] %s stays closed, as other users can get to %s now. What works there as another user, such as a container that a script starts, is refused. "+
-		"To have it as before: `chmod o-rwx,g-rwx %s`, then run the same command", r.RunID, home, above, util.ShellQuote(above)))
-}
-
-// namesContainer: a check or a cleanup command names a container program.
-func (r *Run) namesContainer() bool {
-	return slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
-		return asksContainer.MatchString(util.S(cmd["run"]))
+	runs := slices.ContainsFunc([]string{"execute", "verify", "narrate", "teardown"}, func(s string) bool {
+		return util.Contains(stages, s) || len(stages) == 0 && (!isTerminal(r.Status(s)) || s == "verify" && r.checksOwed())
 	})
+	if r.savedApart() || !runs {
+		r.closeHome() // a kill left it open
+		return
+	}
+	r.openWorkspace(home)
+	if st, err := os.Lstat(home); err == nil && st.Mode().Perm()&0o077 != 0 {
+		how := ""
+		if util.CallersFolder(above) {
+			how = fmt.Sprintf(". To keep them out: `chmod o-rwx,g-rwx %s`", util.ShellQuote(above))
+		}
+		r.Log(fmt.Sprintf("[%s] WARNING other users of this machine can read %s until this command ends: %s is open to them, and what the trial runs "+
+			"there can need it open (a container of another user)%s", r.RunID, home, above, how))
+	}
 }
 
 // dropWorkspaceParent removes that folder once nothing is in it.
@@ -205,7 +194,9 @@ func (r *Run) openArchived() {
 		return
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other == "" && r.State["run_dir_mode"] == nil && !r.namesContainer() {
+	if other == "" && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+		return asksContainer.MatchString(util.S(cmd["run"]))
+	}) {
 		return
 	}
 	if other == "" && r.closeRunDir() != nil {

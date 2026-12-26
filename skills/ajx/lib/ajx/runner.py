@@ -2876,14 +2876,10 @@ class Run(held_sign_in.Holder):
                 del self.state["first_place_mode"]
                 self.save()
                 return
-            above = os.path.dirname(home)
-            if self.environment_profile or closed_folder.other_user(self.spec, self.cell, None)[0] or paths.get("workspace_parent") \
-                    or self.status("prepare") not in TERMINAL or self._live_root("workspace") != home or util.worker_may_run(self.state):
+            if self.environment_profile or paths.get("workspace_parent") or self.status("prepare") not in TERMINAL or self._live_root("workspace") != home or util.worker_may_run(self.state):
                 return
-            if "compose_project" not in self.state and self._names_container() and closed_folder.admits(above)[1]:
-                return   # an older ajx made it in an open folder, where its checks need it as it is
             now_open = stat.S_IMODE(os.stat(home).st_mode)
-            mode, group = closed_folder.mode_in(above, False)
+            mode, group = closed_folder.mode_in(os.path.dirname(home), False)
             if not now_open & 0o077 & ~mode:
                 return
             self.state.setdefault("workspace_mode", now_open)
@@ -2891,12 +2887,13 @@ class Run(held_sign_in.Holder):
                 self.save()   # first: a cut in between must not lose it
             try:
                 closed_folder.make(home, mode, group)
-            except OSError as exc:
-                self.log(f"[{self.run_id}] ajx could not close {home} ({exc.strerror or exc}): who can get to the folder above it can read it")
+            except OSError:
+                self.log(f"[{self.run_id}] {home} belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "
+                         f"To close it: `{self._take_back(home)}`, then `chmod 700 {shlex.quote(home)}`")
 
     def _take_up_home(self, stages):
-        """Open a workspace that _close_home closed, for the stages of this run. Where others can get to it by now it stays
-        closed, but not for a container that the trial names: it can be another user's, and its check would fail for that
+        """Open a workspace that _close_home closed, for the stages of this run. Where others can get to it by now that happens
+        only when the worker or a command runs there again, and is said: it can work as another user, and would fail for that
         alone. _close_home ends it."""
         paths = self.state.get("paths") or {}
         home = paths.get("workspace") or ""
@@ -2905,21 +2902,15 @@ class Run(held_sign_in.Holder):
             if not apart:
                 self._open_home()
             return
-        self._close_home()   # a kill left it open
-        stages = stages or [*self._still_needed(), *(() if self.status("execute") in TERMINAL else ("execute",))]
-        if "workspace_mode" not in self.state or apart or not os.path.isdir(home) or not {"execute", "verify", "teardown"} & set(stages):
+        if apart or not any(stage in stages if stages else self.status(stage) not in TERMINAL or stage == "verify" and self._checks_owed()
+                            for stage in ("execute", "verify", "narrate", "teardown")):
+            self._close_home()   # a kill left it open
             return
-        if self._names_container() or self.runner.name == "docker":
-            self._open_workspace(home)
-            self.log(f"[{self.run_id}] WARNING other users of this machine can read {home} until this command ends: a container of the trial can need it "
-                     f"open, and {above} is open to them now. To keep them out: `chmod o-rwx,g-rwx {shlex.quote(above)}`")
-            return
-        self.log(f"[{self.run_id}] {home} stays closed, as other users can get to {above} now. What works there as another user, such as a container "
-                 f"that a script starts, is refused. To have it as before: `chmod o-rwx,g-rwx {shlex.quote(above)}`, then run the same command")
-
-    def _names_container(self):
-        """A check or a cleanup command names a container program."""
-        return any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]])
+        self._open_workspace(home)
+        if os.path.isdir(home) and os.lstat(home).st_mode & 0o077:
+            how = f". To keep them out: `chmod o-rwx,g-rwx {shlex.quote(above)}`" if closed_folder.own(above) else ""
+            self.log(f"[{self.run_id}] WARNING other users of this machine can read {home} until this command ends: {above} is open to them, and what the "
+                     f"trial runs there can need it open (a container of another user){how}")
 
     def _links_changed(self, workspace):
         """Say which links could not stay as they are in the copy."""
@@ -3049,7 +3040,7 @@ class Run(held_sign_in.Holder):
             self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-            if other or "run_dir_mode" in self.state or self._names_container():
+            if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
                 with suppress(OSError):
                     if not other:
                         self._close_run_dir()

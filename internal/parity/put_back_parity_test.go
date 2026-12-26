@@ -109,12 +109,12 @@ func TestParityAFolderAboveIsOpenedLater(t *testing.T) {
 	}
 }
 
-// TestParityAContainerCheckAfterAFolderWasOpened: a container of another user must read the workspace, or
-// the worker gets the blame. So it is open for that command alone, which says so.
-func TestParityAContainerCheckAfterAFolderWasOpened(t *testing.T) {
+// TestParityACheckAfterAFolderWasOpened: a container of another user must read the workspace, or
+// the worker gets the blame, and ajx cannot see each one. So it is open for that command alone, which says so.
+func TestParityACheckAfterAFolderWasOpened(t *testing.T) {
 	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-		for named, want := range map[string]string{"docker --version; ": "drwxr-xr-x\n", "": "drwx------\n"} {
-			dir := printedTrial(t, "touch x", named+"ls -ld . | cut -c1-10 > HERE/seen; test -e x", "", "")
+		for _, more := range []string{"", "exit 0; sudo -u ajx-nobody true"} {
+			dir := printedTrial(t, "touch x", "ls -ld . | cut -c1-10 > HERE/seen; test -e x", more, "")
 			open := openPlace(t, dir)
 			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "[[teardown]]\nrun = ''''''\n", "", 1))
 			put(t, open+"ws/mine.txt", "")
@@ -131,11 +131,11 @@ func TestParityAContainerCheckAfterAFolderWasOpened(t *testing.T) {
 			}
 			before := modeOf(t, home)
 			r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "verify")
-			if before&0o077 != 0 || modeOf(t, home)&0o077 != 0 || readFile(dir+"seen") != want || !strings.Contains(r.stdout+r.stderr, "`chmod o-rwx,g-rwx "+open+"ws`") {
-				t.Errorf("%v %q: %o, the check saw %q, then %o: %+v", order, named, before, readFile(dir+"seen"), modeOf(t, home), r)
+			if before&0o077 != 0 || modeOf(t, home)&0o077 != 0 || readFile(dir+"seen") != "drwxr-xr-x\n" || !strings.Contains(r.stdout+r.stderr, "`chmod o-rwx,g-rwx "+open+"ws`") {
+				t.Errorf("%v %q: %o, the check saw %q, then %o: %+v", order, more, before, readFile(dir+"seen"), modeOf(t, home), r)
 			}
 			if got := readJSON(open + "own/runs/a-r1/verify.json")["outcome"]; got != "succeeded" {
-				t.Errorf("%v %q: %v", order, named, got)
+				t.Errorf("%v %q: %v", order, more, got)
 			}
 		}
 	}
