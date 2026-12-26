@@ -660,8 +660,7 @@ func (r *Run) notKept(ctx context.Context, workspace string) ([]string, error) {
 // leave out (a mended .env, a commit), is not deleted at the archive: it goes into the folder
 // ChangedFolder names. So at the end of each command ajx notes how these files look, and the next
 // one compares before it runs anything: what a cleanup command changes is not taken for the
-// person's. Without a note (an older ajx, a kill at any moment) all of it counts as changed, but
-// what is the same in the starting files.
+// person's. Without a note (an older ajx, a kill at any moment) all of it counts as changed.
 
 // ChangedFolder is where that goes, beside the workspace: the first name that is free, or that
 // is a folder of the person's own, closed to others. In a shared workspace_root another user can
@@ -812,13 +811,10 @@ func (r *Run) noteWorkspace() {
 	_ = r.save()
 }
 
-// asAtStart: all that is in the folder at is also in the starting files, under name.
-func (r *Run) asAtStart(at, name string) bool {
-	if in, err := os.ReadDir(at); err == nil && len(in) == 0 || filepath.Base(at) == ".DS_Store" {
-		return true
-	}
-	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
-	return fixture != "" && treeCovers(filepath.Join(fixture, name), at, false)
+// holdsFiles: a folder that is not empty, or that cannot be read.
+func holdsFiles(at string) bool {
+	in, err := os.ReadDir(at)
+	return isDir(at) && (err != nil || len(in) > 0)
 }
 
 func setOf(names []string) map[string]bool {
@@ -872,7 +868,7 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(copies, name) })
 	var moved []string
 	for _, name := range names {
-		if unsure := r.State["workspace_changed"] == true; !unsure && !changed[inState(name)] || unsure && r.asAtStart(filepath.Join(workspace, name), name) {
+		if r.State["workspace_changed"] != true && !changed[inState(name)] {
 			rest = append(rest, name)
 			continue
 		}

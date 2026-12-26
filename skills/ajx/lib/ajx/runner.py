@@ -1570,19 +1570,26 @@ def _remove_own_tree(path):
 _COPY_BEGUN = ".ajx-starting-files"
 
 
+def _holds_files(at):
+    """A folder that is not empty, or that cannot be read."""
+    try:
+        return os.path.isdir(at) and bool(os.listdir(at))
+    except OSError:
+        return True
+
+
 def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
     link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
     link old's target. With same, src is known to be a copy of old, and a file's size and modification
-    second stand for its bytes. Without it, what only looking at a folder changes does not count (see leftout.look).
-    What cannot be read is not covered, nor what is one and the same file in both places: it would be gone."""
+    second stand for its bytes. What cannot be read is not covered."""
     try:
         was = os.lstat(old)
         if same and not os.path.lexists(src) and _holds_nothing(old):
             return True
         now_ = os.lstat(src)
         kind = stat.S_IFMT(was.st_mode)
-        if stat.S_IFMT(now_.st_mode) != kind or not same and os.path.samestat(now_, was):  # a link to a file or folder holds nothing itself
+        if stat.S_IFMT(now_.st_mode) != kind:  # a link to a file or folder holds nothing itself
             return False
         if not stat.S_ISDIR(kind):
             if stat.S_ISLNK(kind):
@@ -1593,8 +1600,7 @@ def _tree_covers(src, old, same=False):
         names = os.listdir(old)
     except OSError:
         return False
-    looked = () if same else (".DS_Store", "index") if os.path.basename(old) == ".git" else (".DS_Store",)
-    return all(name in looked or _tree_covers(os.path.join(src, name), os.path.join(old, name), same) for name in names)
+    return all(_tree_covers(os.path.join(src, name), os.path.join(old, name), same) for name in names)
 
 
 def _same_bytes(a, b):
@@ -1778,6 +1784,7 @@ class Run(held_sign_in.Holder):
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _told_open = False     # that others can read the workspace now: see _open_home
     _compared = False      # with the note of the last command: see _compare_workspace
+    _copied_here = False   # this process copied the starting files: nobody else was in the copy
     _kept_named = False    # _keeps has said where the workspace of an earlier run stays
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_took = 0        # seconds of compose_left.containers
@@ -2300,10 +2307,10 @@ class Run(held_sign_in.Holder):
             cleaned["of_earlier"] = True   # it does not answer for what a preflight makes from now on
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
-        if gone and os.path.isdir(gone) and (self.state.get("archived") or {}).get("workspace") in (None, gone) \
-                and not self.copied and not self._kept_named and not self._as_at_start(gone):   # else _keeps names it
-            self.log(f"[{self.run_id}] this attempt is prepared again, in a new folder. The one of the try before stays at {gone}: it is not "
-                     "the same as your starting files. It can hold secrets; keep what you need of it, then delete it")
+        if gone and _holds_files(gone) and (self.state.get("archived") or {}).get("workspace") in (None, gone) \
+                and not self.copied and not self._kept_named:   # else _keeps names it
+            self.log(f"[{self.run_id}] this attempt is prepared again, in a new folder. The one of the try before stays at {gone}, with "
+                     "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
@@ -2345,6 +2352,7 @@ class Run(held_sign_in.Holder):
             if self.environment_profile:   # it is closed itself then, and never open before that
                 into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
+            self._copied_here = True
             shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
@@ -4199,16 +4207,6 @@ class Run(held_sign_in.Holder):
         except (leftout.GitSilent, OSError):
             return True
 
-    def _as_at_start(self, at, name=""):
-        """All that is in the folder `at` is also in the starting files, under `name`."""
-        if os.path.basename(at) == ".DS_Store":
-            return True
-        with suppress(OSError):
-            if not os.listdir(at):
-                return True
-        fixture = self.spec["task"]["fixture_dir"]
-        return bool(fixture) and _tree_covers(os.path.join(fixture, name) if name else fixture, at)
-
     def _note_workspace(self):
         """Write down how what is not kept looks when a command ends."""
         home = self._waits_at()
@@ -4228,8 +4226,7 @@ class Run(held_sign_in.Holder):
             if os.path.lexists(os.path.join(workspace, name)):
                 _drop(os.path.join(workspace, name))
         copies, changed = set(copies), changed if changed is True else set(changed)
-        moved = [name for name in names if name not in copies and (
-            not self._as_at_start(os.path.join(workspace, name), name) if changed is True else leftout.in_state(name) in changed)]
+        moved = [name for name in names if name not in copies and (changed is True or leftout.in_state(name) in changed)]
         if moved:
             to = leftout.make_changed_folder(workspace, self.state)
             self.save()   # before anything is in it: a stop can come at any time
@@ -4366,8 +4363,7 @@ class Run(held_sign_in.Holder):
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
-            if key == "workspace" and (first_place.their_folder(self.state) or os.path.isdir(src or "") and not self._live_root(key)
-                                       and not self._as_at_start(src)):   # or killed before it was noted as ajx's
+            if key == "workspace" and (first_place.their_folder(self.state) or _holds_files(src or "") and not self._live_root(key)):   # or killed before it was noted as ajx's
                 self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
                          "tell, so it is yours. Keep what you need of it, then delete it")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
@@ -4461,9 +4457,9 @@ class Run(held_sign_in.Holder):
             half = os.path.join(paths["cache_dir"], _COPY_BEGUN)
             if not os.path.isdir(half) and self.status("prepare") == "interrupted":
                 half = os.path.join(paths["cache_dir"], "workspace")   # as an older ajx named it
-            if os.path.isdir(half) and not self._as_at_start(half):
-                self.log(f"[{self.run_id}] ajx was killed while it copied your starting files. What it had copied stays at {half}: it is not the "
-                         "same as your files. It can hold secrets; keep what you need of it, then delete it")
+            if _holds_files(half) and not self._copied_here:
+                self.log(f"[{self.run_id}] ajx was stopped while it copied your starting files. What it had copied stays at {half}, with "
+                         "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
             else:
                 with suppress(OSError):
                     _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
