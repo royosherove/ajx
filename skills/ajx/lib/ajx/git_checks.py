@@ -28,13 +28,14 @@ _DECIDES = re.compile(r"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit
 _KEEPS = re.compile(r"""\b(\w+)=["']?\$\([^;\n)]*\bgit\s""", re.A)
 _A_COMMIT = re.compile(r"(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?", re.A)
 # A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
-_CHANGED_ID = re.compile(r"""\bsed\s+(?:-[A-Za-z]+\s+)*(?:-\w*i|--in-place)[^\n]*?project_id(?:/s/\\"([\w.-]+)\\"/)?[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b""", re.A)
-_SETTLES = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index|config\s+filter)\b", re.A)
+_CHANGED_ID = re.compile(r"""\bsed\s+(?:-[A-Za-z]+\s+)*(?:-\w*i|--in-place)[^\n]*?project_id[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b""", re.A)
+_SETTLES = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b", re.A)
 _BARE_INIT = re.compile(r"\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+[^\s-]\S*|-\S+|\.)|\s*[\d&]*>+\s*[^\s;&|<>]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s", re.A)
 _BRINGS_IGNORED = re.compile(r"\.gitignore|info/exclude")
 _PLAIN_PATH = re.compile(r"[\w./@ +-]+", re.A)   # fits between the quotes of a printed line
 _PLAIN_NAME = re.compile(r"[\w.*?@+\[\]-]+", re.A)
 _COMMIT = "git -c core.hooksPath=/dev/null -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start"
+_COMPARE = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*(?:status|diff|diff-index|diff-files)\b([^|;&)\n]*)", re.A)
 _LONG_CHECK = 10000   # a longer command is not looked at for what decides it
 # Where git's answer is only shown, or may be none.
 _ONLY_SHOWN = re.compile(r"""(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|\Z)""", re.A)
@@ -78,13 +79,20 @@ def where_run(spec):
     return ('location = "host", ' if any(p.get("backend") == "container" for p in spec["environments"].values()) else "") + "run = "
 
 
-def stack_line(path, project):
-    """The command that gives the Supabase stack of the file at path a name of the attempt. Git puts the old name in for what it reads and the new
-    one in what it writes: it calls nothing changed, against any commit, and what the worker changes there is seen. No commit is made for it."""
-    new = "ajx-$AJX_RUN_TOKEN"
-    return (rf'''sed -i.bak "/project_id/s/\"{project}\"/\"{new}\"/" {path} && rm -f {path}.bak && if git ls-files --error-unmatch {path} >/dev/null 2>&1; then '''
-            rf'''git config filter.ajx.clean "sed s/{new}/{project}/" && git config filter.ajx.smudge "sed /project_id/s/\\\"{project}\\\"/\\\"{new}\\\"/" && '''
-            f'''mkdir -p .git/info && echo "/{path} filter=ajx" >> .git/info/attributes && {{ git add {path} 2>/dev/null || true; }}; fi''')
+def counts(spec, path):
+    """The first check in whose answer git counts a change of the file at path that the worker did not make, or None."""
+    for check in _asks_change(spec):
+        for asked in _COMPARE.findall(check["run"]):
+            words = re.sub("[\"']", "", asked).split()
+            others = [word for word in words if word != "." and os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/", word))]
+            if path not in asked and (not others or any((path + "/").startswith(word.removeprefix("./").rstrip("/") + "/") for word in others)):
+                return check
+    return None
+
+
+def leave_out(path):
+    return (f"Leave that file out of each such check: `git diff --exit-code -- . ':!{path}*'`, `git status --porcelain -- . ':!{path}*'`. "
+            "They then do not see what the worker changes in it: test that by the text of the file")
 
 
 def _ignored_above(spec, above):
@@ -160,15 +168,13 @@ def warnings(spec):
     fixture, (above, own), checks, setup = spec["task"].get("fixture_dir"), _repository_above(spec), _asks_change(spec), "\n".join(c["run"] for c in spec["setup"])
     if not fixture or not checks:
         return []
-    out, asks = [], f"the check {checks[0]['name']!r} asks git about the files, and "
+    out = []
     changed = _CHANGED_ID.search(setup)
-    if changed and (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()):
-        project = changed[1] or "<its project_id>"
-        out.append(f"{asks}the [[setup]] that changes {changed[2]} leaves that for git to see before the worker starts: right work can fail, and no work can pass. "
-                   f"Write it as [[setup]] {where_run(spec)}'{stack_line(changed[2], project)}'")
+    if changed and (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()) and (check := counts(spec, changed[1])):
+        out.append(f"the check {check['name']!r} asks git what changed, and git counts what a [[setup]] changes in {changed[1]} as work: right work can fail, and no work can pass. {leave_out(changed[1])}")
     if above and _BARE_INIT.search(setup) and not _BRINGS_IGNORED.search(setup) and (files := _ignored_above(spec, above)):
         command, know = _make_one(spec, above)
-        out.append(f"{asks}the [[setup]] that makes a repository does not know {', '.join(path for path, _ in files)}: what the tests leave and what you have built count as work, "
+        out.append(f"the check {checks[0]['name']!r} asks git about the files, and the [[setup]] that makes a repository does not know {', '.join(path for path, _ in files)}: what the tests leave and what you have built count as work, "
                    f"so right work can fail, and no work can pass. Write it as [[setup]] {where_run(spec)}'{command}'.{know}")
     if own or _MADE.search(spec["task"].get("prompt_text") or "") or _MADE.search(setup):
         return out

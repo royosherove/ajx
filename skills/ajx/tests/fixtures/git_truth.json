@@ -645,7 +645,7 @@
    "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
    "setup": "as printed",
    "worker": "true && echo 2 > calc",
-   "check": "test \"$(git status --porcelain)\" = \" M calc\"",
+   "check": "test \"$(git status --porcelain -- . ':!supabase/config.toml*')\" = \" M calc\"",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -657,7 +657,7 @@
    "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
    "setup": "as printed",
    "worker": "true && echo 2 > calc",
-   "check": "test \"$(git diff --name-only)\" = calc",
+   "check": "test \"$(git diff --name-only -- . ':!supabase/config.toml*')\" = calc",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -669,7 +669,7 @@
    "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
    "setup": "as printed",
    "worker": "true",
-   "check": "! git diff --quiet",
+   "check": "! git diff --quiet -- . ':!supabase/config.toml*'",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -681,7 +681,7 @@
    "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
    "setup": "as printed",
    "worker": "true",
-   "check": "test -n \"$(git status --porcelain)\"",
+   "check": "test -n \"$(git status --porcelain -- . ':!supabase/config.toml*')\"",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -693,7 +693,7 @@
    "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n**/a+b/cov\\n[Pp]kgs/a?b/htm\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
    "worker": "mkdir -p tests/__pycache__ coverage cov htm dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > cov/c && echo 1 > htm/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
-   "check": "test \"$(git status --porcelain)\" = \" M calc\"",
+   "check": "test \"$(git status --porcelain -- . ':!supabase/config.toml*')\" = \" M calc\"",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -705,7 +705,7 @@
    "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n**/a+b/cov\\n[Pp]kgs/a?b/htm\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
    "worker": "mkdir -p tests/__pycache__ coverage cov htm dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > cov/c && echo 1 > htm/c && echo 1 > out/c && echo 1 > x/deep/c && echo 2 > calc",
-   "check": "test \"$(git diff --name-only)\" = calc",
+   "check": "test \"$(git diff --name-only -- . ':!supabase/config.toml*')\" = calc",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -717,7 +717,7 @@
    "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n**/a+b/cov\\n[Pp]kgs/a?b/htm\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
    "worker": "mkdir -p tests/__pycache__ coverage cov htm dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > cov/c && echo 1 > htm/c && echo 1 > out/c && echo 1 > x/deep/c",
-   "check": "! git diff --quiet",
+   "check": "! git diff --quiet -- . ':!supabase/config.toml*'",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -729,7 +729,7 @@
    "make": "mkdir -p repo/pkgs/a+b/tests repo/pkgs/a+b/build repo/pkgs/a+b/dist && cd repo && printf '__pycache__/\\n*.log\\n/pkgs/*/dist\\npkgs/a*b/out\\n**/a+b/cov\\n[Pp]kgs/a?b/htm\\n/build\\npkgs/other/tests\\n**/tmp\\npkgs/**/deep' > .gitignore && printf '/a+b/coverage\\n' > pkgs/.gitignore && cd pkgs/a+b && echo 1 > calc && mkdir supabase && echo 'project_id = \"shop\"' > supabase/config.toml && echo t > tests/t && echo k > keep.log && echo b > build/b && cd ../.. && git init -q -b main && git add -f . && git commit -qm i && echo d > pkgs/a+b/dist/d && cd .. && ln -s repo/pkgs/a+b proj",
    "setup": "as printed",
    "worker": "mkdir -p tests/__pycache__ coverage cov htm dist tmp out x/deep && echo 1 > tests/__pycache__/c && echo 1 > a.log && echo 1 > coverage/c && echo 2 > dist/d && echo 1 > tmp/c && echo 1 > cov/c && echo 1 > htm/c && echo 1 > out/c && echo 1 > x/deep/c",
-   "check": "test -n \"$(git status --porcelain)\"",
+   "check": "test -n \"$(git status --porcelain -- . ':!supabase/config.toml*')\"",
    "warn": "",
    "note": "",
    "outcomes": [
@@ -749,27 +749,39 @@
    ]
   },
   {
-   "name": "as printed: the worker changes the Supabase config",
+   "name": "the Supabase line, and the check asks git about the whole project",
    "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
-   "setup": "as printed",
-   "worker": "echo '[db]' >> supabase/config.toml",
-   "check": "test \"$(git diff --name-only)\" = supabase/config.toml",
-   "warn": "",
+   "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml",
+   "worker": "echo 2 > calc",
+   "check": "test \"$(git diff --name-only)\" = calc",
+   "warn": "git counts what a [[setup]] changes in supabase/config.toml as work",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "the same, and nothing was done",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
+   "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml",
+   "worker": "true",
+   "check": "! git diff --quiet",
+   "warn": "git counts what a [[setup]] changes in supabase/config.toml as work",
    "note": "",
    "outcomes": [
     "succeeded"
    ]
   },
   {
-   "name": "the Supabase line that ajx printed once",
+   "name": "the same, and the checks ask about another file",
    "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
    "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml",
-   "worker": "echo 2 > calc",
-   "check": "test \"$(git diff --name-only)\" = calc",
-   "warn": "supabase/config.toml leaves that for git to see before the worker starts",
+   "worker": "echo 3 > calc",
+   "check": "! git diff --quiet -- calc && test -z \"$(git status --porcelain calc | grep supabase)\"",
+   "warn": "",
    "note": "",
    "outcomes": [
-    "failed"
+    "succeeded"
    ]
   },
   {
@@ -830,42 +842,6 @@
    "note": "",
    "outcomes": [
     "failed"
-   ]
-  },
-  {
-   "name": "the same, and the check counts commits",
-   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
-   "setup": "as printed",
-   "worker": "true",
-   "check": "test \"$(git rev-list --count origin/main..HEAD)\" -ge 1",
-   "warn": "",
-   "note": "",
-   "outcomes": [
-    "failed"
-   ]
-  },
-  {
-   "name": "the same, and the check asks for another commit",
-   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
-   "setup": "as printed",
-   "worker": "true && echo 2 > calc",
-   "check": "test \"$(git diff --name-only origin/main)\" = calc",
-   "warn": "",
-   "note": "",
-   "outcomes": [
-    "succeeded"
-   ]
-  },
-  {
-   "name": "as printed: the worker takes the Supabase config back from git",
-   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
-   "setup": "as printed",
-   "worker": "git checkout -q HEAD~0 && rm supabase/config.toml && git checkout supabase/config.toml",
-   "check": "grep \"ajx-$AJX_RUN_TOKEN\" supabase/config.toml && git diff --quiet origin/main",
-   "warn": "",
-   "note": "",
-   "outcomes": [
-    "succeeded"
    ]
   }
  ]

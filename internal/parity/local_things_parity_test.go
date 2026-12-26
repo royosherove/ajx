@@ -15,7 +15,6 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 	for _, c := range []struct{ file, text, more, told string }{
 		{config, "# project_id = \"old\"\nproject_id = \"shop\"\n[db]\nport = 1\n", "", stack}, {"web/" + config, "project_id=\"shop\"\n", "", "(web/supabase/config.toml), so"},
 		{config, "project_id = \"shop\"\n", "", `sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml`},
-		{config, "project_id = \"shop\"\n", "[environments.box]\nbackend = \"container\"\nimage = \"x@sha256:" + strings.Repeat("a", 64) + "\"\n", "a first [[setup]] with location = \"host\", run = 'sed"},
 		{config, "project_id = 'shop'\n", "", `\"<its project_id>\"`}, {config, "# project_id = \"shop\"\n[remotes.x]\nproject_id = \"y\"\n", "", ""},
 		{"supabase/config.jsonc", "{\n  // \"project_id\": \"old\",\n  \"auth\": {\"x\": {\"project_id\": \"no\"}},\n  \"project_id\": \"shop\"\n}\n", "", `\"shop\"`},
 		{"supabase/config.json", "{\"auth\": {\"project_id\": \"no\"}}", "", ""}, {"supabase/config.json", "{\"project_id\": \"shop\"}", "", "(supabase/config.json), so"},
