@@ -305,6 +305,8 @@ type ShellOpts struct {
 	// Stray is given each process of a command stopped here that ajx could
 	// not end, another user's say (sudo).
 	Stray func(Stray)
+	// Raw leaves secrets in the output: the caller hides them.
+	Raw bool
 }
 
 // tailWriter keeps enough bytes for the last chars characters of an output.
@@ -632,8 +634,11 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 		rest.End()
 	}
-	res["stdout"] = HideTail(tails[0].String(), 8000)
-	res["stderr"] = HideTail(tails[1].String(), 4000)
+	hide := HideTail
+	if o.Raw {
+		hide = Tail
+	}
+	res["stdout"], res["stderr"] = hide(tails[0].String(), 8000), hide(tails[1].String(), 4000)
 	NoteAuthLines(res, &tails[0].auth, &tails[1].auth)
 	res["stopped_at"] = Now()
 	if interrupted {

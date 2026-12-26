@@ -147,12 +147,13 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 		return nil, nil, err
 	}
 	ready := readiness(trial, current)
-	if !(ready["current"] == true && ready["status"] == "ready") {
+	known := knownOwn(ready, o.seen)
+	if !(ready["current"] == true && ready["status"] == "ready" && ready["shell"] == shellID()) {
 		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := mayStart(ready, o.AcceptWarnings); err != nil {
+	if err := mayStart(ready, o.AcceptWarnings, known, o.Via); err != nil {
 		return nil, nil, err
 	}
 	leave, err := o.gate.enter()
@@ -170,34 +171,61 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	return approveAndLaunch(trial, current, again, ready, o)
 }
 
-// mayStart refuses a start after a setup check that failed, or whose warnings nobody accepted.
-func mayStart(ready M, accept bool) error {
+// knownOwn are the lines about the person's own things that a yes covers: those the page showed (seen), or else
+// those of the last check of this plan.
+func knownOwn(ready M, seen []string) []string {
+	if seen != nil || ready["current"] != true {
+		return seen
+	}
+	return ownLines(ready)
+}
+
+// mayStart refuses a start after a setup check that failed, or whose warnings nobody accepted. known: see
+// knownOwn, before this check ran. A line that is new since then was not seen, so accept is no yes to it.
+func mayStart(ready M, accept bool, known []string, via string) error {
 	if ready["status"] != "ready" {
 		return Errorf("not ready; the readiness check lists what to fix")
 	}
+	own := util.Strings(ready["own_things"])
+	if accept {
+		own = slices.DeleteFunc(own, func(w string) bool { return slices.Contains(known, w) })
+	}
+	how := ""
+	if via == "chat" {
+		how = ". To accept: show this to the user, and when they accept it in their own words, give the same command again with --accept-warnings"
+	}
 	warnings := util.List(ready["warnings"])
-	if !util.Truthy(ready["needs_ack"]) || len(warnings) == 0 || accept {
+	if len(own) == 0 && (!util.Truthy(ready["needs_ack"]) || len(warnings) == 0 || accept) {
 		return nil
 	}
 	var shown []string
-	for i, w := range warnings {
-		if i >= 3 {
-			break
+	for _, w := range warnings {
+		if len(shown) < 3 && !slices.Contains(own, util.S(w)) {
+			shown = append(shown, clip(w, 200))
 		}
-		shown = append(shown, clip(w, 200))
+	}
+	if len(own) > 0 {
+		if len(shown) > 0 { // the yes is for these too
+			shown[0] = "The check also said: " + shown[0]
+		}
+		return Errorf("an attempt can change things of yours outside its workspace, and none starts before you accept that: %s%s", strings.Join(append(own, shown...), " | "), how)
 	}
 	if util.Truthy(ready["unchecked"]) {
 		return Errorf("the readiness check could not check everything; what is open needs your acceptance before "+
-			"this task starts: %s", strings.Join(shown, " | "))
+			"this task starts: %s%s", strings.Join(shown, " | "), how)
 	}
 	return Errorf("the readiness check passed with warnings that need your acceptance before this task "+
-		"acts in an account: %s", strings.Join(shown, " | "))
+		"acts in an account: %s%s", strings.Join(shown, " | "), how)
 }
 
 // approveAndLaunch records the approval of exactly this plan and launches it.
 func approveAndLaunch(trial, current, again string, ready M, o StartOpts) (*exec.Cmd, M, error) {
 	entries, _ := readEntries(trial, 0)
-	if approval(entries, current)["state"] != "valid" {
+	accepted := util.List(ownLines(ready)) // accepted now, or before: the next start of this plan does not ask again
+	if o.AcceptWarnings {
+		accepted = util.List(ready["warnings"])
+	}
+	if approval(entries, current)["state"] != "valid" || o.AcceptWarnings && len(util.List(ready["own_things"])) > 0 {
 		fields := M{"plan": current, "via": o.Via}
 		if o.Quote != "" {
 			fields["quote"] = clip(o.Quote, 500)
@@ -205,12 +233,8 @@ func approveAndLaunch(trial, current, again string, ready M, o StartOpts) (*exec
 		if again != "" {
 			fields["again"] = again
 		}
-		if o.AcceptWarnings {
-			accepted := []any{}
-			for _, w := range util.List(ready["warnings"]) {
-				accepted = append(accepted, clip(w, 300))
-			}
-			fields["accepted_warnings"] = accepted
+		if o.AcceptWarnings || len(accepted) > 0 {
+			fields["accepted_warnings"] = accepted // in full: a line that differs later is a new one
 		}
 		record(trial, o.Actor, "approved", fields)
 	}
@@ -343,11 +367,12 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		}
 	}
 	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
+	known := knownOwn(readiness(trial, from), o.seen)
 	ready, err := checkAgain(o.Ctx, trial, o.Actor, from, edit)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := mayStart(ready, o.AcceptWarnings); err != nil {
+	if err := mayStart(ready, o.AcceptWarnings, known, o.Via); err != nil {
 		return nil, nil, err
 	}
 
@@ -391,8 +416,9 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		undo()
 		return nil, nil, err
 	}
-	ready["plan"] = next
-	_ = writePrivate(readinessPath(trial), ready)
+	checked := readMap(readinessPath(trial)) // as it was written: ready says what was accepted too
+	checked["plan"] = next
+	_ = writePrivate(readinessPath(trial), checked)
 	if edit.kind == "fresh_output" {
 		releaseAbandoned(out)
 	}

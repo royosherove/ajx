@@ -316,6 +316,12 @@ then rerun doctor and review the effective identity and remaining warnings.
 Skipping shell startup does not disable harness settings or establish a
 filesystem boundary; see [configuration inheritance](briefing.md#configuration-inheritance).
 
+The same box comes on any trial when the check finds that an attempt can change something of yours outside its
+workspace: your own local database, a Docker volume with a fixed name, a hook or a program of your own project. The first press on
+Start, Resume, Run again or Restart then starts no attempt. The page shows the line and how to avoid it, and starts
+when you accept it. AJX asks once for a plan. It asks again when the plan changes or when such a line is new.
+`ajx run` in a terminal prints these lines and does not ask.
+
 When doctor could not check everything (`NOT CHECKED` lines, for example a sign-in that only
 a container can answer), the page does not say Ready: it lists what is open, first, and a start
 waits for the same tick, also for a task without an account.
@@ -439,7 +445,9 @@ Tell the user what needs their decision, and that you cannot see the page live. 
   command again after the cure. Never edit `repetitions` or `output_dir` by hand for this.
 - **Readiness warnings.** When `since` lists `readiness.warnings` with
   `warnings_need_acceptance`, show them to the user. Pass `--accept-warnings` only when they
-  accepted them in their own words.
+  accepted them in their own words. It covers what the last check of this plan listed: when `start` or `again`
+  finds a new line about the user's own things, it starts nothing and prints the line. Show it, then give the
+  same command again.
 - **Watch only when asked.** Loop `ajx console wait <trial> --cursor N --timeout 90`, passing back
   the `cursor` each call returns. It returns when the journal gains an entry (`woke: journal`) or
   at the timeout (`woke: timeout`). Entries include the user's actions and run milestones from
