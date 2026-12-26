@@ -177,7 +177,7 @@ def changed_by_the_copy(spec, workspace):
 
     def text(root, name):
         return os.readlink(path) if os.path.islink(path := os.path.join(root, name)) else ""
-    links = [m[2] for m in map(_IN_GIT.match, ask_git(str(workspace), None, "", "ls-files", "-s", "-z").split("\0")) if m]
+    links = [m[2] for m in map(_IN_GIT.match, ask_git(str(workspace), None, "", "ls-files", "-s", "-z")[0].split("\0")) if m]
     return [name for name in links if (was := text(spec["task"]["fixture_dir"], name)) and was != text(workspace, name)]
 
 

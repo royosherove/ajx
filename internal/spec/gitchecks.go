@@ -224,7 +224,8 @@ func ChangedByTheCopy(sp M, workspace string) []any {
 	if _, own := repositoryAbove(sp); !own || len(AsksWhatChanged(sp)) == 0 {
 		return out
 	}
-	for _, listed := range strings.Split(askGit(workspace, soon(), "", "ls-files", "-s", "-z"), "\x00") {
+	inGit, _ := askGit(workspace, soon(), "", "ls-files", "-s", "-z")
+	for _, listed := range strings.Split(inGit, "\x00") {
 		m := linkInGit.FindStringSubmatch(listed)
 		if m == nil {
 			continue

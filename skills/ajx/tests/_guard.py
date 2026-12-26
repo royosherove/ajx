@@ -137,6 +137,19 @@ def install():
 FOLDER = install()
 
 
+def no_upkeep(env):
+    """Git cleans a repository up in the background after a commit. A test that compares or removes the folder then
+    meets files that come and go, such as .git/objects/maintenance.lock. As variables, for a test can set GIT_CONFIG_GLOBAL."""
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
+        n += 1
+    env["GIT_CONFIG_COUNT"] = str(n)
+
+
+no_upkeep(os.environ)
+
+
 def _name_a_hang(seconds):
     """CI sets the seconds a little under the job's own limit: a test that hangs then names itself with a stack
     of every thread. The job's limit would end it without a word."""
