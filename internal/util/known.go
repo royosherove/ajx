@@ -48,8 +48,8 @@ const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@", "\x00 \t\r\n\"'`,;)]
 var known struct {
 	sync.Mutex
 	values map[string]bool
-	sure   map[string]bool // those of them whose variable's name says that they are a secret
-	ready  bool            // the lists below are made when first needed
+	sure   map[string]int // those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
+	ready  bool           // the lists below are made when first needed
 	forms  []string
 	short  []string
 	short4 []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
@@ -109,13 +109,20 @@ func NoteSecret(name, value string, least int) {
 	known.Lock()
 	defer known.Unlock()
 	if known.values == nil {
-		known.values, known.sure = map[string]bool{}, map[string]bool{}
+		known.values, known.sure = map[string]bool{}, map[string]int{}
+	}
+	sure := 0
+	if otherName.MatchString(strings.ToUpper(name)) {
+	} else if passwordName.MatchString(strings.ToUpper(name)) {
+		sure = 2
+	} else if TypedSecret(name) {
+		sure = 1
 	}
 	// A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
 	for _, seen := range []string{value, strings.TrimSpace(value), strings.ReplaceAll(value, "\r\n", "\n"),
 		ansiCodes.ReplaceAllString(value, ""), toValidUTF8(value)} {
-		if sure := TypedSecret(name) || passName.MatchString(name); !known.values[seen] || sure && !known.sure[seen] {
-			known.values[seen], known.sure[seen] = true, known.sure[seen] || sure
+		if !known.values[seen] || sure > known.sure[seen] {
+			known.values[seen], known.sure[seen] = true, max(sure, known.sure[seen])
 			known.ready = false
 		}
 	}
@@ -234,7 +241,7 @@ var (
 	named        = regexp.MustCompile(`([A-Za-z0-9_.-]{2,60})["']?[ \t]{0,9}[:=>]{1,2}[ \t]{0,9}("(?:[^"\\]|\\[\s\S])*"|'[^']*')?`)
 	secretName   = regexp.MustCompile(`PASS|PWD|PSWD|SECRET|CREDENTIAL|(^|_)PW$`)
 	maybeName    = regexp.MustCompile(`TOKEN|JWT|KEY([_0-9]|$)|(^|_)(PAT|COOKIE|AUTH|AUTHORIZATION|SIG|SIGNATURE|SID)$`)
-	otherName    = regexp.MustCompile(`(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD)$|PASSIVE|PASSENGER`)
+	otherName    = regexp.MustCompile(`(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD|ARN)$|PASSIVE|PASSENGER|BYPASS|COMPASS|TOKENIZER_`)
 	publicName   = regexp.MustCompile(`(^|_)(USER|USERNAME|UID|ID|DB|DBNAME|DATABASE|CATALOG|HOST|SERVER)$`)
 	withWord     = regexp.MustCompile(`(?i)(?:^|[\s\v:=,;"'])(--?[a-z-]*(?:pass|password|passwd|token|secret|key)|-[apu]|--user|bearer|basic|token|bot|apikey|password|passwd)[ \t]+["']?([^\s\v"',;]+)`)
 	withP        = regexp.MustCompile(`(?:^|[\s\v])-p([^\s\v]+)`) // mysql
@@ -250,12 +257,13 @@ var (
 	camelCase    = regexp.MustCompile(`([a-z])([A-Z])`)
 	portFirst    = regexp.MustCompile(`^[0-9]{1,5}/`)
 	passwordSign = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[^A-Za-z0-9_.-]`)
-	passName     = regexp.MustCompile(`(?i)(PASS|PWD|PW)$`)
+	passwordName = regexp.MustCompile(`PASS|PWD|PSWD|SECRET|CREDENTIAL|(^|_)PW$|(AUTH|LOGIN|CREDS?)$`)
+	pgpass       = regexp.MustCompile(`(?m)^[^:\s\v]+:(?:[0-9]+|\*):[^:\s\v]*:[^:\s\v]*:([^\s\v]+)$`)
 	hostOrDigest = regexp.MustCompile(`//[a-z0-9.-]+|sha256:[0-9a-f]+`)
 	smallChange  = regexp.MustCompile(`[a-z][0-9]`)
 	noPassword   = regexp.MustCompile(`[\s\v{]|://`)
 	// made of names only: path/to/createApp, 1.25-alpine, us-east-1:123456789012:OrdersQueue
-	nameLike    = regexp.MustCompile(`^(?:[a-z]*(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,})*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+[A-Za-z]?)(?:[/._:@+~-](?:[a-z]*(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,})*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+[A-Za-z]?))*$`)
+	nameLike    = regexp.MustCompile(`^(?:[a-z]{0,19}(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,}|Id|Db)*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]{1,14}[A-Za-z]?)(?:[/._:@+~,\\-](?:[a-z]{0,19}(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,}|Id|Db)*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]{1,14}[A-Za-z]?))*$`)
 	wordNumber  = regexp.MustCompile(`^[a-z]+[0-9]{2,4}$`)
 	backslashed = regexp.MustCompile(`\\(.)`)
 	longRun     = regexp.MustCompile(`[A-Za-z0-9]{12,}`)
@@ -298,7 +306,7 @@ func decodedText(text string, least int) string {
 // mixed with digits, and 8 of them in no word; or 24 when all letters are small.
 func looksRandom(text string) bool {
 	return slices.ContainsFunc(longRun.FindAllString(text, -1), func(run string) bool {
-		return len(run) >= 24 && len(smallChange.FindAllString(run, -1)) >= 4 || len(longWord.ReplaceAllString(run, "")) >= 8 && !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
+		return len(run) >= 24 && len(smallChange.FindAllString(run, -1)) >= 3 || len(longWord.ReplaceAllString(run, "")) >= 8 && !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
 	})
 }
 
@@ -312,7 +320,7 @@ func looksRandom(text string) bool {
 // too, stays readable: to hide "postgres" would blank ordinary output, and
 // one under 8 characters is not looked for in base64 and hex, which is slow.
 // Upgrade if ajx can tell where in an output a password stands.
-func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]bool) {
+func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]bool) {
 	parts, maybe, public := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, token := range longToken.FindAllString(hostOrDigest.ReplaceAllString(value, " "), -1) {
 		if looksRandom(token) {
@@ -346,7 +354,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 				public[user] = true
 			}
 			if at < 0 || m[4] == m[5] || strings.Contains(text, "@sha256:") || portFirst.MatchString(rest[:at]) || strings.HasSuffix(rest[:at], ":") ||
-				!scheme && !sure && nameLike.MatchString(rest[:at]) {
+				!scheme && (rest[0] == '@' || Contains([]string{"npm", "mailto", "jdbc"}, user)) {
 				continue
 			}
 			password, behind := rest[:at], rest[at+1:]
@@ -416,12 +424,35 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 			} else {
 				maybe[m[2]] = true
 			}
+			if m[1] == "-u" || m[1] == "--user" {
+				if m := pair.FindStringSubmatch(m[2]); m != nil {
+					parts[m[1]] = true
+				}
+			}
 		}
 	}
-	// What psql, a shell and others print of a password with a sign in it: a half that looks like no name.
+	for _, m := range pgpass.FindAllStringSubmatch(value, -1) {
+		parts[m[1]] = true
+	}
+	// What psql and redis-cli print of a password with a raw sign: also a half that is a word with a number.
+	passwords := SortedKeys(parts)
+	if sure == 2 {
+		passwords = append(passwords, value)
+	}
+	for _, part := range passwords {
+		if noPassword.MatchString(part) {
+			continue
+		}
+		for _, half := range splitAny(part, "/@?#") {
+			if !strings.Contains(half, "(") && (sure == 2 || !strings.Contains(half, ".")) { // one with a dot can be the host
+				parts[half] = true
+			}
+		}
+	}
+	// What a shell and others print of it: a half that looks like no name.
 	halves := map[string]bool{}
 	whole := append(SortedKeys(parts), SortedKeys(maybe)...)
-	if sure {
+	if sure > 0 {
 		whole = append(whole, value)
 	}
 	for _, part := range whole {
@@ -433,7 +464,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 		}
 	}
 	if m := pair.FindStringSubmatch(value); m != nil && !strings.Contains(value, "@sha256:") &&
-		(sure || !nameLike.MatchString(m[1]) && !strings.HasPrefix(m[1], "sha-") || wordNumber.MatchString(m[1])) {
+		(sure > 0 || !nameLike.MatchString(m[1]) && !strings.HasPrefix(m[1], "sha-") || wordNumber.MatchString(m[1])) {
 		parts[m[1]] = true
 	}
 	for _, part := range append(SortedKeys(parts), SortedKeys(maybe)...) {
@@ -455,7 +486,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 		delete(decoded, "")
 		for text := range decoded {
 			parts[text] = true
-			more, moreWords := secretsIn(text, true, deeper-1)
+			more, moreWords := secretsIn(text, 2, deeper-1)
 			maps.Copy(anywhere, more)
 			maps.Copy(words, moreWords)
 		}

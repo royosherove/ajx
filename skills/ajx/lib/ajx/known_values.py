@@ -34,7 +34,7 @@ _WORD_END = ("", ":", ".", ": ", ". ", ":\n", ".\n")
 _COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")   # grep --color puts it into a value
 _lock = threading.Lock()
 _values = set()
-_sure = set()   # those of them whose variable's name says that they are a secret
+_sure = {}   # those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
 _ready = None   # what _compiled answers, made when first needed
 # Everyday words that a variable can hold: hiding them blanks ordinary output and protects nothing.
 _WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
@@ -68,8 +68,9 @@ def note(name, value, least=1):
     # A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
     seen = {value, value.strip(), value.replace("\r\n", "\n"), _COLOUR.sub("", value), value.encode(errors="surrogateescape").decode(errors="replace")}
     with _lock:
-        if (typed_secret(name) or name.upper().endswith(("PASS", "PWD", "PW"))) and not seen <= _sure:
-            _sure.update(seen)
+        sure = 0 if _OTHER_NAME.search(name.upper()) else 2 if _PASSWORD_NAME.search(name.upper()) else int(typed_secret(name))
+        if sure and any(_sure.get(v, 0) < sure for v in seen):
+            _sure.update(dict.fromkeys(seen, sure))
             _ready = None
         if not seen <= _values:
             _values.update(seen)
@@ -112,7 +113,9 @@ def forms(value, coded=True):
 _NAMED = re.compile(r"([A-Za-z0-9_.-]{2,60})[\"']?[ \t]{0,9}[:=>]{1,2}[ \t]{0,9}(\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*')?")
 _SECRET_NAME = re.compile(r"PASS|PWD|PSWD|SECRET|CREDENTIAL|(^|_)PW$")
 _MAYBE_NAME = re.compile(r"TOKEN|JWT|KEY([_0-9]|$)|(^|_)(PAT|COOKIE|AUTH|AUTHORIZATION|SIG|SIGNATURE|SID)$")
-_OTHER_NAME = re.compile(r"(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD)$|PASSIVE|PASSENGER")
+_OTHER_NAME = re.compile(r"(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD|ARN)$|PASSIVE|PASSENGER|BYPASS|COMPASS|TOKENIZER_")
+_PASSWORD_NAME = re.compile(_SECRET_NAME.pattern + "|(AUTH|LOGIN|CREDS?)$")
+_PGPASS = re.compile(r"(?m)^[^:\s]+:(?:[0-9]+|\*):[^:\s]*:[^:\s]*:(\S+)$", re.A)
 _PUBLIC_NAME = re.compile(r"(^|_)(USER|USERNAME|UID|ID|DB|DBNAME|DATABASE|CATALOG|HOST|SERVER)$")
 _WITH_WORD = re.compile(r"(?i)(?:^|[\s:=,;\"'])(--?[a-z-]*(?:pass|password|passwd|token|secret|key)|-[apu]|--user|bearer|basic|token|bot|apikey|password|passwd)[ \t]+[\"']?([^\s\"',;]+)", re.A)
 _ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#\s\"']*)(:?)", re.A)
@@ -124,7 +127,7 @@ _QUOTED = re.compile(r"\\[\s\S]|\"((?:[^\"\\]|\\[\s\S])*)\"|'([^']*)'")
 _MIXED = re.compile("[A-Za-z].*[0-9]|[0-9].*[A-Za-z]")
 # A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22, RSA_2048.
 _WORD = re.compile("[A-Z]?[a-z]+|[A-Z]+")
-_WORDS_OF_A_NAME = re.compile("[a-z]*(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,})*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+[A-Za-z]?")
+_WORDS_OF_A_NAME = re.compile("[a-z]{0,19}(?:[A-Z][a-z]+)?(?:[A-Z][a-z]{2,}|Id|Db)*[A-Z]{0,4}[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]{1,14}[A-Za-z]?")
 _NAME = re.compile("(?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+|[A-Z0-9]+(?:[._-][A-Z0-9]+)+")
 
 
@@ -154,12 +157,12 @@ def _before(text, at, end, last=None):
 
 def _names(text):
     """Is it made of names only: path/to/createApp, 1.25-alpine, us-east-1:123456789012:OrdersQueue?"""
-    return all(map(_WORDS_OF_A_NAME.fullmatch, re.split("[/._:@+~-]", text)))
+    return all(map(_WORDS_OF_A_NAME.fullmatch, re.split(r"[/._:@+~,\\-]", text)))
 
 
 def _looks_random(text):
     """12 or more letters and digits in a row, large and small ones mixed with digits, and 8 of them in no word; or 24 when all letters are small."""
-    return any(len(run) >= 24 and len(re.findall("[a-z][0-9]", run)) >= 4 or len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
+    return any(len(run) >= 24 and len(re.findall("[a-z][0-9]", run)) >= 3 or len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
 
 
 def _secrets_in(value, sure, deeper=2):
@@ -182,7 +185,7 @@ def _secrets_in(value, sure, deeper=2):
                 maybe.add(first)   # a token in the place of the user
             elif scheme or at and m[2]:
                 public.add(user)
-            if not at or not m[2] or "@sha256:" in text or re.match("[0-9]{1,5}/", password) or password.endswith(":") or not (scheme or sure) and _names(password):
+            if not at or not m[2] or "@sha256:" in text or re.match("[0-9]{1,5}/", password) or password.endswith(":") or not scheme and (password[0] == "@" or user in ("npm", "mailto", "jdbc")):
                 continue
             if scheme or ")/" in behind:
                 public.update(re.split("[/?:,]", behind))
@@ -203,7 +206,13 @@ def _secrets_in(value, sure, deeper=2):
         maybe.update(re.findall(r"(?a)(?:^|\s)-p(\S+)", text))   # mysql
         for word, part in _WITH_WORD.findall(text):
             (parts if "pass" in word.lower() else maybe).add(part)
-    # What psql, a shell and others print of a password with a sign in it: a half that looks like no name.
+            if word in ("-u", "--user"):
+                parts.update(_PAIR.findall(part))
+    parts.update(_PGPASS.findall(value))
+    # What psql and redis-cli print of a password with a raw sign: also a half that is a word with a number.
+    parts |= {p for part in (*parts, *([value] if sure == 2 else ())) if not re.search(r"(?a)[\s{]|://", part)
+              for p in re.split("[/@?#]", part, maxsplit=20) if "(" not in p and ("." not in p or sure == 2)}   # one with a dot can be the host
+    # What a shell and others print of it: a half that looks like no name.
     halves = {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part) and not _names(part)
               for signs in ("[/@?#:]", r"%[0-9A-Fa-f]{2}|[^\w.-]") for p in re.split(signs, part, maxsplit=20, flags=re.A)}
     if (m := _PAIR.search(value)) and "@sha256:" not in value and (sure or not _names(m[1]) and not m[1].startswith("sha-") or re.fullmatch("[a-z]+[0-9]{2,4}", m[1])):
@@ -215,7 +224,7 @@ def _secrets_in(value, sure, deeper=2):
     anywhere, words = set(), set()
     for text in {_decoded(value, 16), *(_decoded(p, 8) for p in parts | maybe)} - {""} if deeper else ():   # a key file in base64, "Basic", what docker keeps
         parts.add(text)
-        for all_of_them, found in zip((anywhere, words), _secrets_in(text, True, deeper - 1)):
+        for all_of_them, found in zip((anywhere, words), _secrets_in(text, 2, deeper - 1)):
             all_of_them |= found
     for given in (parts, maybe, halves):
         for part in {p.strip() for part in given for p in (part, part.rstrip("="), part.strip("{}"), re.sub(r"\\(.)", r"\1", part), urllib.parse.unquote(part))} - public:
@@ -238,7 +247,7 @@ def _compiled():
     global _ready
     with _lock:
         if _ready is None:
-            inside = [_secrets_in(v, v in _sure) for v in _values if len(v) >= LONG]
+            inside = [_secrets_in(v, _sure.get(v, 0)) for v in _values if len(v) >= LONG]
             parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
             found = {f for v in _values if len(v) >= LONG for f in forms(v)} | {f for v in parts for f in forms(v, coded='"' in v and "\n" not in v and len(v) < 200)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)

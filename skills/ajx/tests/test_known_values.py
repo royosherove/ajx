@@ -64,7 +64,7 @@ class Own(Auth):
 
 class KnownValuesTest(unittest.TestCase):
     def setUp(self):
-        for name, empty in (("_values", set()), ("_sure", set()), ("_ready", None)):
+        for name, empty in (("_values", set()), ("_sure", {}), ("_ready", None)):
             patch = mock.patch.object(known_values, name, empty)
             patch.start()
             self.addCleanup(patch.stop)
