@@ -114,10 +114,9 @@ def warning(spec, env, texts):
             scripts.update(its, (path for path, (starts, _) in runs.items() if thing in starts and not thing.startswith("container or")))
     if stacks:
         path, own = next(iter(stacks.items()))
-        end, limit = git_checks.settled(spec, path)
         says.append(f"the local Supabase stack has one name in every folder ({', '.join([*stacks][:3])}), so `supabase db reset` in an attempt empties your own local "
-                    f"""database. Give each attempt another stack: a first [[setup]] with {git_checks.where_run(spec)}'sed -i.bak "/project_id/s/\\"{own}\\"/\\"ajx-$AJX_RUN_TOKEN\\"/" {path}{end}' and a [[teardown]] """
-                    f"with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data{limit}")
+                    f"""database. Give each attempt another stack: a first [[setup]] with {git_checks.where_run(spec)}'{git_checks.stack_line(path, own)}' and a [[teardown]] """
+                    "with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data")
     if things:
         says.append(f"docker commands in {', '.join(sorted(scripts)[:6])} use one name in every folder ({', '.join(things[:4])}), so an attempt that runs them stops, replaces or changes your own. "
                     f"Give each attempt another one, and keep yours: write ${{AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}} (in a Makefile $${{AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there. If each docker command there gets the name with that text, all is well")

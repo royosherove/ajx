@@ -642,7 +642,7 @@
   },
   {
    "name": "as printed: a Supabase project, right work",
-   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
    "setup": "as printed",
    "worker": "true && echo 2 > calc",
    "check": "test \"$(git status --porcelain)\" = \" M calc\"",
@@ -830,6 +830,42 @@
    "note": "",
    "outcomes": [
     "failed"
+   ]
+  },
+  {
+   "name": "the same, and the check counts commits",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
+   "setup": "as printed",
+   "worker": "true",
+   "check": "test \"$(git rev-list --count origin/main..HEAD)\" -ge 1",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "the same, and the check asks for another commit",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
+   "setup": "as printed",
+   "worker": "true && echo 2 > calc",
+   "check": "test \"$(git diff --name-only origin/main)\" = calc",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "as printed: the worker takes the Supabase config back from git",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/* && git update-ref refs/remotes/origin/main HEAD",
+   "setup": "as printed",
+   "worker": "git checkout -q HEAD~0 && rm supabase/config.toml && git checkout supabase/config.toml",
+   "check": "grep \"ajx-$AJX_RUN_TOKEN\" supabase/config.toml && git diff --quiet origin/main",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
    ]
   }
  ]

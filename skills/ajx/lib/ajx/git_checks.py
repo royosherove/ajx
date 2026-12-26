@@ -28,9 +28,9 @@ _DECIDES = re.compile(r"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit
 _KEEPS = re.compile(r"""\b(\w+)=["']?\$\([^;\n)]*\bgit\s""", re.A)
 _A_COMMIT = re.compile(r"(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?", re.A)
 # A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
-_CHANGED_ID = re.compile(r"""\bsed\s(?:[^\n]*\s)?(?:-\w*i(\.\w+)?|--in-place)[^\n]*project_id[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b""", re.A)
-_SETTLES = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b", re.A)
-_BARE_INIT = re.compile(r"\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+\S+|-\S+|\.|#[^\n]*)|\s*[\d&]*>+\s*[^\s;&|]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s", re.A)
+_CHANGED_ID = re.compile(r"""\bsed\s+(?:-[A-Za-z]+\s+)*(?:-\w*i|--in-place)[^\n]*?project_id(?:/s/\\"([\w.-]+)\\"/)?[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b""", re.A)
+_SETTLES = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index|config\s+filter)\b", re.A)
+_BARE_INIT = re.compile(r"\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+[^\s-]\S*|-\S+|\.)|\s*[\d&]*>+\s*[^\s;&|<>]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s", re.A)
 _BRINGS_IGNORED = re.compile(r"\.gitignore|info/exclude")
 _PLAIN_PATH = re.compile(r"[\w./@ +-]+", re.A)   # fits between the quotes of a printed line
 _PLAIN_NAME = re.compile(r"[\w.*?@+\[\]-]+", re.A)
@@ -78,11 +78,13 @@ def where_run(spec):
     return ('location = "host", ' if any(p.get("backend") == "container" for p in spec["environments"].values()) else "") + "run = "
 
 
-def settled(spec, path, backup=".bak"):
-    """(the end of a [[setup]] command that changed path, so that git calls nothing changed, what it does not do)."""
-    limit = (f". This [[setup]] makes a commit in the workspace: a check against an older commit or another branch (`git diff origin/main`) still sees the change, so leave the file out there (':!{path}')"
-             if _asks_change(spec) else "")
-    return (f" && rm -f {path}{backup}" if backup else "") + f" && if git ls-files --error-unmatch {path} >/dev/null 2>&1; then {_COMMIT} -- {path}; fi", limit
+def stack_line(path, project):
+    """The command that gives the Supabase stack of the file at path a name of the attempt. Git puts the old name in for what it reads and the new
+    one in what it writes: it calls nothing changed, against any commit, and what the worker changes there is seen. No commit is made for it."""
+    new = "ajx-$AJX_RUN_TOKEN"
+    return (rf'''sed -i.bak "/project_id/s/\"{project}\"/\"{new}\"/" {path} && rm -f {path}.bak && if git ls-files --error-unmatch {path} >/dev/null 2>&1; then '''
+            rf'''git config filter.ajx.clean "sed s/{new}/{project}/" && git config filter.ajx.smudge "sed /project_id/s/\\\"{project}\\\"/\\\"{new}\\\"/" && '''
+            f'''mkdir -p .git/info && echo "/{path} filter=ajx" >> .git/info/attributes && {{ git add {path} 2>/dev/null || true; }}; fi''')
 
 
 def _ignored_above(spec, above):
@@ -161,10 +163,9 @@ def warnings(spec):
     out, asks = [], f"the check {checks[0]['name']!r} asks git about the files, and "
     changed = _CHANGED_ID.search(setup)
     if changed and (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()):
-        end, limit = settled(spec, changed[2], changed[1])
-        beside = ', and beside it location = "host"' if where_run(spec) != "run = " else ""
+        project = changed[1] or "<its project_id>"
         out.append(f"{asks}the [[setup]] that changes {changed[2]} leaves that for git to see before the worker starts: right work can fail, and no work can pass. "
-                   f"Write at the end of that run, in the same quotes: `{end}`{beside}{limit}")
+                   f"Write it as [[setup]] {where_run(spec)}'{stack_line(changed[2], project)}'")
     if above and _BARE_INIT.search(setup) and not _BRINGS_IGNORED.search(setup) and (files := _ignored_above(spec, above)):
         command, know = _make_one(spec, above)
         out.append(f"{asks}the [[setup]] that makes a repository does not know {', '.join(path for path, _ in files)}: what the tests leave and what you have built count as work, "

@@ -39,9 +39,9 @@ var (
 	// Where git's answer is only shown, or may be none.
 	onlyShown = regexp.MustCompile(`(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|$)`)
 	// A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
-	changedID     = regexp.MustCompile(`\bsed\s(?:[^\n]*\s)?(?:-\w*i(\.\w+)?|--in-place)[^\n]*project_id[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b`)
-	settles       = regexp.MustCompile(`\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b`)
-	bareInit      = regexp.MustCompile(`\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+\S+|-\S+|\.|#[^\n]*)|\s*[\d&]*>+\s*[^\s;&|]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s`)
+	changedID     = regexp.MustCompile(`\bsed\s+(?:-[A-Za-z]+\s+)*(?:-\w*i|--in-place)[^\n]*?project_id(?:/s/\\"([\w.-]+)\\"/)?[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b`)
+	settles       = regexp.MustCompile(`\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index|config\s+filter)\b`)
+	bareInit      = regexp.MustCompile(`\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+[^\s-]\S*|-\S+|\.)|\s*[\d&]*>+\s*[^\s;&|<>]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s`)
 	bringsIgnored = regexp.MustCompile(`\.gitignore|info/exclude`)
 	plainPath     = regexp.MustCompile(`^[\w./@ +-]+$`) // fits between the quotes of a printed line
 	plainPart     = regexp.MustCompile(`^[\w.*?@+\[\]-]+$`)
@@ -125,15 +125,13 @@ func whereRun(sp M) string {
 	return "run = "
 }
 
-// settledEnd is the end of a [[setup]] command that changed path, so that git calls nothing changed, and what it does not do.
-func settledEnd(sp M, path, backup string) (end, limit string) {
-	if backup != "" {
-		end = " && rm -f " + path + backup
-	}
-	if len(AsksWhatChanged(sp)) > 0 {
-		limit = ". This [[setup]] makes a commit in the workspace: a check against an older commit or another branch (`git diff origin/main`) still sees the change, so leave the file out there (':!" + path + "')"
-	}
-	return end + " && if git ls-files --error-unmatch " + path + " >/dev/null 2>&1; then " + startCommit + " -- " + path + "; fi", limit
+// stackLine is the command that gives the Supabase stack of the file at path a name of the attempt. Git puts the old name in for what it reads and the new
+// one in what it writes: it calls nothing changed, against any commit, and what the worker changes there is seen. No commit is made for it.
+func stackLine(path, project string) string {
+	return strings.NewReplacer("PATH", path, "OLD", project, "NEW", "ajx-$AJX_RUN_TOKEN").Replace(
+		`sed -i.bak "/project_id/s/\"OLD\"/\"NEW\"/" PATH && rm -f PATH.bak && if git ls-files --error-unmatch PATH >/dev/null 2>&1; then ` +
+			`git config filter.ajx.clean "sed s/NEW/OLD/" && git config filter.ajx.smudge "sed /project_id/s/\\\"OLD\\\"/\\\"NEW\\\"/" && ` +
+			`mkdir -p .git/info && echo "/PATH filter=ajx" >> .git/info/attributes && { git add PATH 2>/dev/null || true; }; fi`)
 }
 
 type ignoreFile struct {
@@ -243,16 +241,12 @@ func GitCheckWarnings(sp M) (out []string) {
 	above, own := repositoryAbove(sp)
 	asks := "the check " + Repr(util.Str(checks[0]["name"])) + " asks git about the files, and "
 	if at := changedID.FindStringSubmatchIndex(setup); at != nil && (own || gitMade.MatchString(setup[:at[0]])) && !settles.MatchString(setup[at[0]:]) {
-		path, backup := setup[at[4]:at[5]], ""
+		path, project := setup[at[4]:at[5]], "<its project_id>"
 		if at[2] >= 0 {
-			backup = setup[at[2]:at[3]]
-		}
-		end, limit := settledEnd(sp, path, backup)
-		if whereRun(sp) != "run = " {
-			limit = `, and beside it location = "host"` + limit
+			project = setup[at[2]:at[3]]
 		}
 		out = append(out, asks+"the [[setup]] that changes "+path+" leaves that for git to see before the worker starts: right work can fail, and no work can pass. "+
-			"Write at the end of that run, in the same quotes: `"+end+"`"+limit)
+			"Write it as [[setup]] "+whereRun(sp)+"'"+stackLine(path, project)+"'")
 	}
 	if files, names := ignoredAbove(sp, above); len(files) > 0 && bareInit.MatchString(setup) && !bringsIgnored.MatchString(setup) {
 		command, know := makeOne(sp, above)

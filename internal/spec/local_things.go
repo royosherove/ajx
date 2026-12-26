@@ -186,11 +186,10 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 		if !oneName.MatchString(id) {
 			id = "<its project_id>"
 		}
-		end, limit := settledEnd(sp, stacks[0], ".bak")
 		says = append(says, fmt.Sprintf("the local Supabase stack has one name in every folder (%s), so `supabase db reset` in an attempt empties your own local "+
-			`database. Give each attempt another stack: a first [[setup]] with %s'sed -i.bak "/project_id/s/\"%s\"/\"ajx-$AJX_RUN_TOKEN\"/" %s%s' and a [[teardown]] `+
-			"with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data%s",
-			strings.Join(stacks[:min(3, len(stacks))], ", "), whereRun(sp), id, stacks[0], end, limit))
+			`database. Give each attempt another stack: a first [[setup]] with %s'%s' and a [[teardown]] `+
+			"with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data",
+			strings.Join(stacks[:min(3, len(stacks))], ", "), whereRun(sp), stackLine(stacks[0], id)))
 	}
 	if scripts = util.Uniq(scripts); len(things) > 0 {
 		says = append(says, fmt.Sprintf("docker commands in %s use one name in every folder (%s), so an attempt that runs them stops, replaces or changes your own. "+
