@@ -424,7 +424,7 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.doesNotMatch(ui.stopWords(preflight).ask, /never starts/);
   const beside = running({ "a-r2": "execute" });
   beside.runs.push({ id: "a-r1", planned: true, current: "execute", stages: [], abandoned: { worker: "runs", may_run: true } });
-  assert.match(ui.stopWords(beside).ask, /a-r1: an ajx that was killed before left a worker that still runs\. Stop does not end that while this run is on\. .*press \u201cStop it and clean up\u201d/);
+  assert.match(ui.stopWords(beside).ask, /a-r1: an ajx that was killed before left a worker that still runs\. Stop ends the run that is on now, not that\. .*\u201cStop it and clean up\u201d.* If the run is over before your yes, Stop ends what was left/);
   assert.ok(!ui.stopWords(beside).cut.length, "a restart ends it");
   const only = running({ "a-r3": "execute" }, ["a-r2"]);
   only.process.runs = ["a-r3"];
