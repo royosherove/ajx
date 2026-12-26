@@ -46,6 +46,10 @@ func StillLeads(sp, cell M, workspace string, since, ended time.Time, done []str
 	b.leaveOut = func(path string) bool { rel, _ := filepath.Rel(b.root, path); return !named(filepath.ToSlash(rel)) }
 	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
+	from := b.fixture
+	if !ended.IsZero() { // an override that is as the person's is no less there
+		from = os.DevNull
+	}
 	b.seen = func(path, rel string) {
 		yours := filepath.Join(b.fixture, rel)
 		if stackFile.MatchString(rel) {
@@ -96,7 +100,7 @@ func StillLeads(sp, cell M, workspace string, since, ended time.Time, done []str
 			place := b.artifacts(store + smallText(path+"-wal"))
 			leads = place != "" && place == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}
-		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Dir(yours))) && (ended.IsZero() || server || !remove || b.cameBack(path, ended)) {
+		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Join(from, filepath.Dir(rel)))) && (ended.IsZero() || server || !remove || b.cameBack(path, ended)) {
 			out = append(out, Undone{rel, setup[i], remove})
 		}
 	}
@@ -104,7 +108,8 @@ func StillLeads(sp, cell M, workspace string, since, ended time.Time, done []str
 	return out
 }
 
-// cameBack: the file was written after that time, and the person's git tracks it and has these bytes: in a commit, a branch, a stash.
+// cameBack: the file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
+// stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between).
 func (b *waysBack) cameBack(path string, ended time.Time) bool {
 	data, err := os.ReadFile(path)
 	rel, _ := filepath.Rel(b.root, Resolve(path))
@@ -112,9 +117,16 @@ func (b *waysBack) cameBack(path string, ended time.Time) bool {
 		said, _ := askGit(b.fixture, time.Now().Add(20*time.Second), input, args...)
 		return strings.TrimSpace(said)
 	}
-	return err == nil && wroteAt(path).After(ended) && ask("", "--literal-pathspecs", "ls-files", "--", rel) != "" &&
+	if err != nil || !wroteAt(path).After(ended) {
+		return false
+	}
+	tracked := ask("", "--literal-pathspecs", "ls-files", "-s", "--", rel)
+	yours, _ := os.ReadFile(filepath.Join(b.fixture, rel))
+	return tracked != "" && string(yours) == string(data) ||
 		slices.ContainsFunc([]string{string(data), strings.ReplaceAll(string(data), "\r\n", "\n")}, func(text string) bool {
-			return ask("", "cat-file", "-t", ask(text, "hash-object", "--stdin")) == "blob"
+			id := ask(text, "hash-object", "--stdin")
+			return id != "" && (strings.Contains(tracked, id) ||
+				ask("", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=x", "--no-show-signature", "--find-object="+id, "--", rel) != "")
 		})
 }
 
@@ -167,7 +179,7 @@ func holdsPart(text, part string) bool {
 
 var (
 	canCure      = regexp.MustCompile(`\brm\b|-delete|backend|project_id`)
-	stopsOwn     = regexp.MustCompile(`^\s*supabase stop [^;&|\n]*--project-id[ =][^;&|\s]*\$\{?AJX_RUN_TOKEN\b[^;&|\n]*\s*$`)
+	stopsOwn     = regexp.MustCompile("^\\s*supabase stop(?: --no-backup)? --project-id[ =][\"']?[\\w-]*\\$(?:AJX_RUN_TOKEN|\\{AJX_RUN_TOKEN\\})[\\w-]*[\"']?(?: --no-backup)?(?: \\|\\| true)?\\s*$")
 	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
 	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)

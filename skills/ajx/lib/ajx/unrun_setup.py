@@ -57,7 +57,7 @@ def still_leads(spec, cell, workspace, since, ended, done):
         if waysback._database_head(path):   # the attempt's own store has its files in another place
             place, theirs = (look.artifacts(waysback._database_head(at) + os.fsencode(small_text(f"{at}-wal"))) for at in (path, yours))
             leads = place != "" and place == theirs
-        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))) and (not ended or server or not remove or _came_back(look, path, ended)):
+        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours) if not ended else os.devnull)) and (not ended or server or not remove or _came_back(look, path, ended)):
             out.append((rel, cmd, remove))
     text = "\n".join(cmd["run"] for cmd in setup)
 
@@ -69,22 +69,33 @@ def still_leads(spec, cell, workspace, since, ended, done):
 
 
 def _came_back(look, path, ended):
-    """The file was written after that time, and the person's git tracks it and has these bytes: in a commit, a branch, a stash."""
+    """The file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
+    stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between)."""
+    rel = os.path.relpath(os.path.realpath(path), look.root)
+
     def ask(given, *args):
         return ask_git(look.fixture, None, given, *args)[0].strip()
     try:
-        if os.stat(path).st_mtime_ns <= ended or not ask(b"", "--literal-pathspecs", "ls-files", "--", os.path.relpath(os.path.realpath(path), look.root)):
+        if os.stat(path).st_mtime_ns <= ended:
             return False
         with open(path, "rb") as handle:
             data = handle.read()
     except OSError:
         return False
-    return any(ask(b"", "cat-file", "-t", ask(text, "hash-object", "--stdin")) == "blob" for text in (data, data.replace(b"\r\n", b"\n")))
+    tracked = ask(b"", "--literal-pathspecs", "ls-files", "-s", "--", rel)
+    try:
+        with open(os.path.join(look.fixture, rel), "rb") as handle:
+            if tracked and handle.read() == data:
+                return True
+    except OSError:
+        pass
+    ids = [ask(text, "hash-object", "--stdin") for text in (data, data.replace(b"\r\n", b"\n"))]
+    return any(one and (one in tracked or ask(b"", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=x", "--no-show-signature", f"--find-object={one}", "--", rel) != "") for one in ids)
 
 
 def _stops_own_stack(spec):
     """Each [[teardown]] only stops the Supabase stack with the attempt's own name."""
-    return all(re.search(r"\A[ \t\n\r]*supabase stop [^;&|\n]*--project-id[ =][^;&| \t\n\r]*\$\{?AJX_RUN_TOKEN\b[^;&|\n]*[ \t\n\r]*\Z", cmd["run"], re.A) for cmd in spec.get("teardown") or ())
+    return all(re.search(r"""\A[ \t\n\r]*supabase stop(?: --no-backup)? --project-id[ =]["']?[\w-]*\$(?:AJX_RUN_TOKEN|\{AJX_RUN_TOKEN\})[\w-]*["']?(?: --no-backup)?(?: \|\| true)?[ \t\n\r]*\Z""", cmd["run"], re.A) for cmd in spec.get("teardown") or ())
 
 
 def _beside_cd(run):

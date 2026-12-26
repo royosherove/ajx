@@ -1093,6 +1093,109 @@
    "old": [
     "main.tf"
    ]
+  },
+  {
+   "name": "the worker's own .env, made from another file that git tracks",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".env.test": "DATABASE_URL=postgres://ci.shop-prod.io:5432/ci\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "ended": true,
+   "live": [],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".env.test": "DATABASE_URL=postgres://ci.shop-prod.io:5432/ci\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://ci.shop-prod.io:5432/ci\n"
+   }
+  },
+  {
+   "name": "a backend with the person's own override",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "override.tf": "terraform {\n  backend \"local\" {}\n}\n"
+   },
+   "setup": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "done": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "ended": true,
+   "live": []
+  },
+  {
+   "name": "the stack's name is back, and supabase stop --no-backup # not --project-id ajx-$AJX_RUN_TOKEN",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --no-backup # not --project-id ajx-$AJX_RUN_TOKEN"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and supabase stop --project-id ajx-$AJX_RUN_TOKEN --all",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --project-id ajx-$AJX_RUN_TOKEN --all"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and supabase stop --project-id ajx-$AJX_RUN_TOKEN --project-id shop",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --project-id ajx-$AJX_RUN_TOKEN --project-id shop"
+   ]
   }
  ]
 }
