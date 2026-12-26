@@ -72,6 +72,9 @@ var (
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 
+	// A cache of Gradle outside the project that keeps the full paths of the project.
+	gradlePlace = regexp.MustCompile(`(?m)^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir[ \t]*[=:][ \t]*(/.*?)[ \t\r]*$`)
+
 	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/`)
 	pdmCure  = regexp.MustCompile(`\.pdm-python|\bpdm (?:use|venv)\b`)
@@ -654,6 +657,11 @@ func (b *waysBack) names(path, rel, own string) {
 	}
 	if strings.HasPrefix(text, sqlite) {
 		b.stored(rel, text+smallText(path+"-wal"))
+		return
+	}
+	if m := gradlePlace.FindStringSubmatch(text); m != nil && filepath.Base(rel) == "gradle.properties" && isFile(m[1]+"/configuration-cache/configuration-cache.lock") {
+		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s puts Gradle's project cache in %s by the full path, so a workspace uses yours. A build there that has your Gradle home too "+
+			"(with cache = \"shared\", or a [[preflight]] in `ajx doctor`) works in your folder: it overwrites and deletes files there. Take org.gradle.projectcachedir out of the file, or give a path as seen from the project", rel, m[1])})
 		return
 	}
 	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {

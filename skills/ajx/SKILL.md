@@ -219,7 +219,7 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
 or in the first 8 MB of an SQLite database
 (one warning for all of them; logs, caches, reports and `.coverage` are left out), the store of MLflow (`mlflow.db` keeps the full path of `mlruns/`: a run that goes on in a workspace overwrites the
-user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store), the same path from the home folder
+user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store), a `gradle.properties` that puts Gradle's project cache outside the project by its full path, the same path from the home folder
 (`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
 program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that

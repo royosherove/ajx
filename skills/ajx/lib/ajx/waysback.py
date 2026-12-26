@@ -54,6 +54,8 @@ PAST_FILES = re.compile(
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
+# A cache of Gradle outside the project that keeps the full paths of the project.
+GRADLE_PLACE = re.compile(r"^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir[ \t]*[=:][ \t]*(/.*?)[ \t\r]*$", re.M)
 SQLITE = "SQLite format 3\0"   # what such a database begins with
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
@@ -356,6 +358,12 @@ class _WaysBack:
             if stored := _database_head(path):
                 self.stored(path, rel, stored)
                 return
+        m = GRADLE_PLACE.search(text) if os.path.basename(rel) == "gradle.properties" else None
+        if m and os.path.isfile(f"{m[1]}/configuration-cache/configuration-cache.lock"):
+            self.found.append(StartingFile(rel, (
+                f"starting files: {rel} puts Gradle's project cache in {m[1]} by the full path, so a workspace uses yours. A build there that has your Gradle home too "
+                "(with cache = \"shared\", or a [[preflight]] in `ajx doctor`) works in your folder: it overwrites and deletes files there. Take org.gradle.projectcachedir out of the file, or give a path as seen from the project")))
+            return
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
