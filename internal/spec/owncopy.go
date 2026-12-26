@@ -142,7 +142,7 @@ type ownCopy struct {
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
 	links, rest        bool   // what to settle: links; repositories and Python environments
 	leaveOut           func(path string) bool
-	working            *regexp.Regexp // see workingIn
+	working            map[int]int // see workingIn
 	made               *madeInCopy
 }
 
@@ -536,53 +536,51 @@ func helperOf(path string) int {
 // api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
 // such a number from any other.
 var (
-	saidPid   = regexp.MustCompile(`(?i)pids?["']?[ \t]*[=: \t][ \t]*["']?\z`) // before the number
-	namesPids = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:[^a-z]|\z)`)
-	noRecord  = regexp.MustCompile(`(?i)(?:\A|/)(?:logs?|node_modules)/|\.(?:log|out)(?:\.\d+)?\z`) // a log says the number too, and no stop reads it there
+	saidPid    = regexp.MustCompile(`(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?)[^\w\n]{1,5}\z`) // before the number
+	namesPids  = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:[^a-z]|\z)`)
+	noRecord   = regexp.MustCompile(`(?i)(?:\A|/)node_modules/|\.(?:log|out)(?:\.\d+)?\z`) // a log says the number too, and no stop reads it there
+	number     = regexp.MustCompile(`[0-9]+`)
+	partOfWord = regexp.MustCompile(`[\w.]`)
 )
 
-// workingIn finds the numbers of the processes that work in folder, the project, in a text; nil when none does.
-// shortcut: a server that works in a folder above the project, or that left it (a daemon in "/"), is not seen.
-func workingIn(folder string) *regexp.Regexp {
-	var pids []string
-	for _, pid := range util.ProcessesIn(folder) {
-		if pid > 1 && pid != os.Getpid() {
-			pids = append(pids, strconv.Itoa(pid))
+// workingIn has the numbers of the processes that work in folder, the project, and of their groups (`kill -- -123`), each with one such process.
+// shortcut: a server that works outside the project, or that left it (a daemon in "/"), is not seen.
+func workingIn(folder string) map[int]int {
+	working := map[int]int{}
+	pids := slices.DeleteFunc(util.ProcessesIn(folder), func(pid int) bool { return pid < 2 || pid == os.Getpid() })
+	for _, pid := range pids {
+		if group, err := syscall.Getpgid(pid); err == nil && group > 1 && group != syscall.Getpgrp() && !util.PidAlive(group) { // who began it has ended
+			working[group] = pid
 		}
 	}
-	if len(pids) == 0 {
-		return nil
+	for _, pid := range pids {
+		working[pid] = pid
 	}
-	slices.SortFunc(pids, func(x, y string) int { return len(y) - len(x) }) // 1234 is not 123
-	return regexp.MustCompile(strings.Join(pids, "|"))
+	return working
 }
 
 // serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project,
-// and the first of them, 0 for none. One of them is from the time when the file was written, or the file calls it a pid.
-func serversIn(path, rel string, working *regexp.Regexp) (string, int) {
+// and the first of them, 0 for none. A file with many numbers that calls none a pid is data, which has such a number by chance.
+func serversIn(path, rel string, working map[int]int) (string, int) {
 	st, err := os.Stat(path)
-	if working == nil || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || noRecord.MatchString(rel) {
+	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || noRecord.MatchString(rel) {
 		return "", 0
 	}
 	text, wrote := smallText(path), util.FormatTS(st.ModTime())
-	before, after := " \t\r\n=:,;|\"'", " \t\r\n:,;|\"'"
-	if start := strings.TrimLeft(text, " \t\r\n"); strings.HasPrefix(start, "{") || strings.HasPrefix(start, "[") { // elsewhere "[123]" is how a log says it
-		before, after = before+"{[", after+"}]"
-	}
-	settled, done, first, sure := "", 0, 0, false
-	for _, at := range working.FindAllStringIndex(text, -1) {
-		if at[0] > 0 && !strings.Contains(before, text[at[0]-1:at[0]]) || at[1] < len(text) && !strings.Contains(after, text[at[1]:at[1]+1]) {
+	numbers := number.FindAllStringIndex(text, -1)
+	settled, done, first, sure := "", 0, 0, len(numbers) <= 40
+	for _, at := range numbers {
+		pid, err := strconv.Atoi(text[at[0]:at[1]])
+		if err != nil || working[pid] == 0 || text[at[0]] == '0' || partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || partOfWord.MatchString(text[at[1]:min(len(text), at[1]+1)]) || strings.HasPrefix(text[at[1]:], "-") {
 			continue
 		}
-		pid, _ := strconv.Atoi(text[at[0]:at[1]])
 		said := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-20):at[0]])
-		if pid <= 100 && !said || !util.SameProcess(pid, "", wrote) {
+		if pid <= 100 && !said || !util.SameProcess(working[pid], "", wrote) {
 			continue // in a container each small number is a process
 		}
-		settled, done, first = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, pid)
-		sure = sure || said || beganWith(pid, st)
+		settled, done, first, sure = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, working[pid]), sure || said
 	}
-	if !sure || strings.Contains(text, "\x00") {
+	if first == 0 || !sure || strings.Contains(text, "\x00") {
 		return "", 0
 	}
 	return settled + text[done:], first

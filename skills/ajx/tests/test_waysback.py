@@ -112,7 +112,7 @@ class WaysBackTests(unittest.TestCase):
         for name, text in (("run/api", f"{server.pid}\n"), ("tests/status.json", f'{{"pid": {server.pid}, "port": 5000}}')):
             self.write(f"proj/{name}", text)
             said += [f.text for f in waysback.starting_files(spec)]
-        end = "so that a stop in a workspace does not end yours. If you need such a file as it is, commit it, or stop the process before you start ajx"
+        end = "so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx"
         self.assertEqual(said, [
             f"starting files: the number of a process of yours that runs now ({server.pid}) is in run/api. The copy has 999999999 there instead, {end}",
             f"starting files: the number of a process of yours that runs now ({server.pid}) is in tests/status.json and run/api. The copy starts without tests/status.json, and has 999999999 instead in run/api, {end}"])

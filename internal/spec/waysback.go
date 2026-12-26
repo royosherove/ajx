@@ -221,7 +221,7 @@ type waysBack struct {
 	notebook       string              // the first Jupyter notebook
 	fromHome       []string            // the person's folder as seen from the home folder
 	running        [2][]string         // the files with the number of a process of the person's that runs: left out of the copy, changed in it
-	working        *regexp.Regexp      // see workingIn
+	working        map[int]int         // see workingIn
 	process        int                 // the first of those
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
@@ -712,7 +712,7 @@ func (b *waysBack) sayRunning() {
 		how = "starts without " + someOf(left) + ", and has " + noProcess + " instead in " + someOf(changed)
 	}
 	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now (%d) is in %s. The copy %s, so that a stop in a workspace does not end yours. "+
-		"If you need such a file as it is, commit it, or stop the process before you start ajx", b.process, someOf(files), how)})
+		"If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx", b.process, someOf(files), how)})
 }
 
 // someOf names the first files.

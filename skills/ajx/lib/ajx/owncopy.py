@@ -632,16 +632,21 @@ def helper_of(path):
 # A start script of the person's own notes its servers in a form of its own: .pids with a line for each, run/api with a bare number,
 # api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
 # such a number from any other.
-_SAID_PID = re.compile(r"""pids?["']?[ \t]*[=: \t][ \t]*["']?\Z""", re.A | re.I)   # before the number
+_SAID_PID = re.compile(r"(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?)[^\w\n]{1,5}\Z", re.A)   # before the number
 _NAMES_PIDS = re.compile(r"(?:\A|[^a-z])pids?(?:[^a-z]|\Z)", re.A | re.I)
-_NO_RECORD = re.compile(r"(?:\A|/)(?:logs?|node_modules)/|\.(?:log|out)(?:\.\d+)?\Z", re.A | re.I)   # a log says the number too, and no stop reads it there
+_NO_RECORD = re.compile(r"(?:\A|/)node_modules/|\.(?:log|out)(?:\.\d+)?\Z", re.A | re.I)   # a log says the number too, and no stop reads it there
 
 
 def working_in(folder):
-    """Finds the numbers of the processes that work in folder, the project, in a text; None when none does.
-    shortcut: a server that works in a folder above the project, or that left it (a daemon in "/"), is not seen."""
-    pids = [str(pid) for pid in _processes_in(folder) if pid > 1 and pid != os.getpid()]
-    return re.compile("|".join(sorted(pids, key=len, reverse=True))) if pids else None   # 1234 is not 123
+    """The numbers of the processes that work in folder, the project, and of their groups (`kill -- -123`), each with one such process.
+    shortcut: a server that works outside the project, or that left it (a daemon in "/"), is not seen."""
+    pids, groups = [pid for pid in _processes_in(folder) if pid > 1 and pid != os.getpid()], {}
+    for pid in pids:
+        with suppress(OSError):
+            group = os.getpgid(pid)
+            if group > 1 and group != os.getpgrp() and not same_process({"pid": group}):   # who began it has ended
+                groups[group] = pid
+    return groups | {pid: pid for pid in pids}
 
 
 def _processes_in(folder):
@@ -662,22 +667,20 @@ def _processes_in(folder):
 
 def servers_in(path, rel, working):
     """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, and the
-    first of them, 0 for none. One of them is from the time when the file was written, or the file calls it a pid."""
+    first of them, 0 for none. A file with many numbers that calls none a pid is data, which has such a number by chance."""
     if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or _NO_RECORD.search(rel):
         return "", 0
     text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
-    before, after = " \t\r\n=:,;|\"'", " \t\r\n:,;|\"'"
-    if text.lstrip(" \t\r\n").startswith(("{", "[")):   # elsewhere "[123]" is how a log says it
-        before, after = before + "{[", after + "}]"
-    settled, done, first, sure = "", 0, 0, False
-    for m in working.finditer(text):
-        if text[:m.start()][-1:] not in before or text[m.end():m.end() + 1] not in after:
+    numbers = list(re.finditer("[0-9]+", text))
+    settled, done, first, sure = "", 0, 0, len(numbers) <= 40
+    for m in numbers:
+        pid = int(m[0][:19])
+        if pid not in working or m[0][0] == "0" or re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"[\w.-]", text[m.end():m.end() + 1], re.A):
             continue
-        pid, said = int(m[0]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 20):m.start()]))
-        if (pid > 100 or said) and same_process({"pid": pid, "at": at}):   # in a container each small number is a process
-            settled, done, first = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or pid
-            sure = sure or said or _began_with(pid, path)
-    return (settled + text[done:], first) if sure and "\0" not in text else ("", 0)
+        said = bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 20):m.start()]))
+        if (pid > 100 or said) and same_process({"pid": working[pid], "at": at}):   # in a container each small number is a process
+            settled, done, first, sure = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or working[pid], sure or said
+    return (settled + text[done:], first) if first and sure and "\0" not in text else ("", 0)
 
 
 def _began_with(pid, path):

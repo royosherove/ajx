@@ -389,7 +389,7 @@ class _WaysBack:
                    else f"has {NO_PROCESS} there instead" if changed else "starts without that")
             self.found.append(StartingFile((left + changed)[0], (
                 f"starting files: the number of a process of yours that runs now ({self.process}) is in {_some_of(left + changed)}. The copy {how}, so that a stop in a workspace does not end yours. "
-                "If you need such a file as it is, commit it, or stop the process before you start ajx")))
+                "If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")))
 
     def stored(self, path, rel, data):
         """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
