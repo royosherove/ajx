@@ -348,12 +348,8 @@ class _WaysBack:
             self.database(path, rel)
             return   # owncopy settles it
         _, pid, said = servers_in(path, rel, None if own else self.working)   # own: in a build of cargo the copy changes no number
-        if pid and in_git(path):
-            pass   # so in the last commit: the copy has it, and most such numbers are none of a process
-        elif said:
-            self.runs(1, rel, pid)
-        elif pid and not self.removed(rel):
-            self.runs(2, rel, pid)
+        if pid and not in_git(path) and (said or not self.removed(rel)):   # the last commit has most numbers that are none of a process
+            self.runs(1 if said else 2, rel, pid)
         text = small_text(path)
         if not text or text.startswith(SQLITE):
             if stored := _database_head(path):

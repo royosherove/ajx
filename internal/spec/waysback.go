@@ -651,12 +651,8 @@ func (b *waysBack) names(path, rel, own string) {
 		b.runs(0, rel, helper)
 		b.database(path, rel)
 		return
-	} else if _, pid, said := serversIn(path, rel, b.working); pid > 0 && inGit(path) {
-		// so in the last commit: the copy has it, and most such numbers are none of a process
-	} else if said {
-		b.runs(1, rel, pid)
-	} else if pid > 0 && !b.removed(rel) {
-		b.runs(2, rel, pid)
+	} else if _, pid, said := serversIn(path, rel, b.working); pid > 0 && !inGit(path) && (said || !b.removed(rel)) { // the last commit has most numbers that are none of a process
+		b.runs(map[bool]int{true: 1, false: 2}[said], rel, pid)
 	}
 	text := smallText(path)
 	if text == "" {
