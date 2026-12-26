@@ -25,12 +25,13 @@
   "After that a `supabase db reset` empties your own local database": "the Supabase name comes back from git"
  },
  "asks_as_a_whole": {
-  "A command that drops that (sudo without -E, a script or Makefile": "asks when a script or a command has the name, not for a compose file or .env",
+  "A command that drops that (sudo without -E, a script or Makefile": "asks when a script, a task file or a command works with docker or has the name, not for compose files or a .env alone",
   "To give each workspace its own, add before any other [[setup]]": "asks when the worker's commits land in the person's repository, not when jj or hg find none",
   "a cleanup `docker compose down -v` removes its containers and volumes": "asks with the line about the folder above",
   "It can change that, and right work can then read failed": "asks with the line about the folder above",
   "finds yours there, and can change it": "asks with the line about the folder above",
-  "the number of a process of yours that runs now is in": "asks only when the copy keeps the number"
+  "the number of a process of yours that runs now is in": "asks only when the copy keeps the number",
+  "ajx cannot tell whether your stack is reached": "of the line about a fixed compose name: it asks then"
  },
  "does_not_ask": {
   "what is built or installed with it uses your folder": "stops the start",
