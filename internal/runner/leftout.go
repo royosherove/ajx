@@ -662,8 +662,44 @@ func (r *Run) notKept(ctx context.Context, workspace string) ([]string, error) {
 // one compares before it runs anything: what a cleanup command changes is not taken for the
 // person's. Without a note (an older ajx, a kill) all of it counts as changed.
 
-// ChangedFolder is where that goes, beside the workspace and closed to others.
-func ChangedFolder(workspace string) string { return workspace + "-changed" }
+// ChangedFolder is where that goes, beside the workspace: the first name that is free, or that
+// is a folder of the person's own, closed to others. In a shared workspace_root another user can
+// have made one of that name.
+func ChangedFolder(workspace string) string {
+	at := workspace + "-changed"
+	for n := 1; lexists(at) && !ownClosed(at); n++ {
+		at = fmt.Sprintf("%s-changed-%d", workspace, n)
+	}
+	return at
+}
+
+func ownClosed(folder string) bool {
+	st, err := os.Lstat(folder)
+	return err == nil && util.CallersFolder(folder) && st.Mode().Perm()&0o077 == 0
+}
+
+// ChangedFolders are the folders that hold what was changed in this attempt.
+func ChangedFolders(state M) []string {
+	used := util.Strings(state["workspace_changed_in"])
+	if len(used) == 0 { // an older ajx did not note it
+		used = []string{util.S(util.Get(state, "paths", "workspace")) + "-changed"}
+		return slices.DeleteFunc(used, func(at string) bool { return !util.CallersFolder(at) })
+	}
+	return slices.DeleteFunc(used, func(at string) bool { return !isDir(at) })
+}
+
+// changedFolder makes the folder, or takes the one of an earlier cleanup, and notes it first.
+func (r *Run) changedFolder(workspace string) (string, error) {
+	at := ChangedFolder(workspace)
+	if err := os.Mkdir(at, 0o700); err != nil && !ownClosed(at) {
+		return "", err
+	}
+	if used := util.Strings(r.State["workspace_changed_in"]); !util.Contains(used, at) {
+		r.State["workspace_changed_in"] = anyList(append(used, at))
+		return at, r.save()
+	}
+	return at, nil
+}
 
 // ByHandStages finishes an attempt whose container is gone before its teardown ended well.
 const ByHandStages = "teardown,release,render,archive --cleaned-by-hand"
@@ -802,7 +838,7 @@ func moveOut(from, at string) error {
 // moveChanged takes what the person changed out of the workspace before the rest of names goes.
 // Not with the copies of a sign-in that the worker made there: they go first.
 func (r *Run) moveChanged(workspace string, names, copies []string) (rest []string, err error) {
-	changed, to := setOf(util.Strings(r.State["workspace_changed"])), ChangedFolder(workspace)
+	changed, to := setOf(util.Strings(r.State["workspace_changed"])), ""
 	if r.State["workspace_changed"] == nil {
 		return names, nil
 	}
@@ -820,11 +856,16 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 			rest = append(rest, name)
 			continue
 		}
+		if to == "" {
+			if to, err = r.changedFolder(workspace); err != nil {
+				return nil, err
+			}
+		}
 		at := filepath.Join(to, name)
 		if lexists(at) {
 			return nil, &fs.PathError{Path: at, Err: errors.New("is there already")}
 		}
-		if err := errors.Join(os.MkdirAll(to, 0o700), os.MkdirAll(filepath.Dir(at), 0o700)); err != nil {
+		if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
 			return nil, err
 		}
 		if err := moveOut(filepath.Join(workspace, name), at); err != nil {

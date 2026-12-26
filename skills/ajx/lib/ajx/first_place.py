@@ -182,6 +182,8 @@ def _not_used(run, home, saved):
         return ""
     if (run.state.get("first_place") or {}).get("ino") == str(os.stat(home).st_ino):
         why = "it has fewer files than the last command left there"
+    elif _anothers(run, home):
+        why = "it belongs to another user of this machine, who has to remove it when the command may not"
     else:
         why = (f"{_lacks(home, saved)} is missing there, or is not as it was saved (a copy that was cut looks the same; a change of yours counts "
                "after the first try there)")
@@ -239,7 +241,14 @@ def at_first_place(run):
     if known.get("ino") == str(info.st_ino) and known.get("dev") == str(info.st_dev):
         return known.get("entries") is None or _entries(home) >= known["entries"]
     saved = run.state["archived"]["workspace"]
-    return not os.path.exists(saved) or not _lacks(home, saved)
+    return not _anothers(run, home) and (not os.path.exists(saved) or not _lacks(home, saved))
+
+
+def _anothers(run, home):
+    """Another user made the folder at the first place, so no command of the trial starts in it. The person's own command can
+    give it the owner that the saved one has, as a container left it."""
+    owner, saved = os.lstat(home).st_uid, run.state["archived"]["workspace"]
+    return owner not in (0, os.geteuid()) and not (os.path.lexists(saved) and os.lstat(saved).st_uid == owner)
 
 
 def _entries(folder):

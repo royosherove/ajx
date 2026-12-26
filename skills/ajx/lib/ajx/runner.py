@@ -4200,7 +4200,7 @@ class Run(held_sign_in.Holder):
     def _move_changed(self, workspace, names, copies):
         """Take what the person changed out of the workspace before the rest of `names` goes, which is returned. Not with the
         copies of a sign-in that the worker made there: they go first."""
-        changed, to = self.state.get("workspace_changed"), leftout.changed_folder(workspace)
+        changed = self.state.get("workspace_changed")
         if not changed:
             return names
         for name in copies:
@@ -4208,11 +4208,15 @@ class Run(held_sign_in.Holder):
                 _drop(os.path.join(workspace, name))
         copies, changed = set(copies), changed if changed is True else set(changed)
         moved = [name for name in names if name not in copies and (changed is True or leftout.in_state(name) in changed)]
+        if moved:
+            to = leftout.make_changed_folder(workspace)
+            if to not in (used := self.state.get("workspace_changed_in") or []):
+                self.state["workspace_changed_in"] = [*used, to]
+                self.save()   # before anything is in it: a stop can come at any time
         for name in moved:
             at = os.path.join(to, name)
             if os.path.lexists(at):
                 raise OSError(errno.EEXIST, "is there already", at)
-            os.makedirs(to, 0o700, exist_ok=True)
             os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
             try:
                 leftout.move_out(os.path.join(workspace, name), at)

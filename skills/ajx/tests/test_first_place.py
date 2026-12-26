@@ -89,6 +89,15 @@ class FirstPlaceTests(unittest.TestCase):
             self.assertEqual(str(run.ctx()["workspace"]), str(self.saved))
         self.assertEqual(str(run.ctx()["workspace"]), str(self.home))
 
+    def test_a_folder_that_another_user_made_is_not_used(self):
+        shutil.copytree(self.saved, self.home)
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        self.assertTrue(first_place.at_first_place(run))
+        with mock.patch.object(first_place.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertTrue(first_place.at_first_place(run))   # a container gave the saved one that owner too
+            shutil.rmtree(self.saved)
+            self.assertFalse(first_place.at_first_place(run))
+
     def test_a_confirmed_cleanup_needs_no_folder(self):
         _testenv.put_back(lambda: self.go(["teardown"]))
         shutil.rmtree(self.home)

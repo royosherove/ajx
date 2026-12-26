@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 from fnmatch import fnmatchcase
 
+from . import closed_folder
+
 # What a git hook sets for its own repository, and what changes how names are read. The person's own settings stay.
 _NOT_FOR_US = re.compile(r"GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|"
                          r"NAMESPACE|IMPLICIT_WORK_TREE|SHALLOW_FILE|GRAFT_FILE|CEILING_DIRECTORIES|[A-Z]+_PATHSPECS)")
@@ -307,8 +309,35 @@ def listing(names):
 # person's. Without a note (an older ajx, a kill) all of it counts as changed.
 
 def changed_folder(workspace):
-    """Where that goes, beside the workspace and closed to others."""
-    return f"{workspace}-changed"
+    """Where that goes, beside the workspace: the first name that is free, or that is a folder of the person's own, closed to
+    others. In a shared workspace_root another user can have made one of that name."""
+    at, n = f"{workspace}-changed", 1
+    while os.path.lexists(at) and not _own_closed(at):
+        at, n = f"{workspace}-changed-{n}", n + 1
+    return at
+
+
+def _own_closed(folder):
+    return closed_folder.own(folder) and not os.lstat(folder).st_mode & 0o077
+
+
+def changed_folders(state):
+    """The folders that hold what was changed in this attempt."""
+    if used := state.get("workspace_changed_in"):
+        return [at for at in used if os.path.isdir(at)]
+    at = f"{(state.get('paths') or {}).get('workspace')}-changed"   # an older ajx did not note it
+    return [at] if closed_folder.own(at) else []
+
+
+def make_changed_folder(workspace):
+    """Make the folder, or take the one of an earlier cleanup."""
+    at = changed_folder(workspace)
+    try:
+        os.mkdir(at, 0o700)
+    except FileExistsError:
+        if not _own_closed(at):
+            raise
+    return at
 
 
 def move_out(source, target):

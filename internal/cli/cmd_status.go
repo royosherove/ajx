@@ -462,9 +462,7 @@ func readRun(d string) (runRow, []string, error) {
 		if isDir(home) && state["workspace_changed"] != nil && util.Get(state, "archived", "workspace") == home { // it could not be moved
 			in = append(in, home)
 		}
-		if to := runner.ChangedFolder(home); isDir(to) {
-			in = append(in, to)
-		}
+		in = append(in, runner.ChangedFolders(state)...)
 		if len(in) > 0 {
 			row.changed = filepath.Base(d) + ": what changed, or may have changed, in its workspace after ajx had worked there is in "
 			if in[0] == home {

@@ -1161,8 +1161,8 @@ before `cp` when a container's user made files that you cannot read, and first m
 copies, moves and removes nothing for this, and leaves that folder, with all that the commands write, to you: delete it when
 you need it no more. No later command of ajx takes, changes or removes anything in it, whatever comes first: a cleanup, `--cleaned-by-hand`,
 `archive`, a plain run. (ajx knows an original that it could not remove itself. When it cannot tell, it leaves the folder and
-says so.) A folder there that lacks files of the saved one, or has one of another size, or has fewer than the last command left, is
-not used. ajx then says why, and its command renames that folder to `<first place>.old-1` first, with all that is in it.
+says so.) A folder there that lacks files of the saved one, or has one of another size, or has fewer than the last command left, or that
+another user of the machine made, is not used. ajx then says why, and its command renames that folder to `<first place>.old-1` first, with all that is in it.
 A cleanup that is confirmed is not run again from the reports, unless the trial has a command now that this attempt never ran, or a
 `[[preflight]]` ran again since.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
@@ -1347,7 +1347,8 @@ runs no command and records `teardown.by_hand` in `state.json`.
 
 Meanwhile the workspace stays where it is. What you mend there and the reports leave out
 (`.env`, a commit) is not deleted when the cleanup ends well: ajx moves it to
-`<workspace>-changed` and names that folder.
+`<workspace>-changed` and names that folder (`<workspace>-changed-1` when something is there that is not a folder of
+your own closed to others).
 
 An owed cleanup runs with the `[env]` and `[auth]` values that the attempt ran with, or
 not at all: with another value the same command could remove another resource. When one

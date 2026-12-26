@@ -221,7 +221,12 @@ func (r *Run) notUsed(home, saved string) string {
 	if st, err := os.Lstat(home); err != nil || !st.IsDir() {
 		return ""
 	}
-	why := lacks(home, saved) + " is missing there, or is not as it was saved (a copy that was cut looks the same; a change of yours counts after the first try there)"
+	why := ""
+	if r.anothers(home) {
+		why = "it belongs to another user of this machine, who has to remove it when the command may not"
+	} else {
+		why = lacks(home, saved) + " is missing there, or is not as it was saved (a copy that was cut looks the same; a change of yours counts after the first try there)"
+	}
 	if _, ino := util.FileID(home); util.Get(r.State, "first_place", "ino") == ino {
 		why = "it has fewer files than the last command left there"
 	}
@@ -289,7 +294,17 @@ func (r *Run) atFirstPlace() bool {
 		return known["entries"] == nil || entries(home) >= util.Int(known["entries"], 0)
 	}
 	saved := util.S(r.archived()["workspace"])
-	return !exists(saved) || lacks(home, saved) == ""
+	return !r.anothers(home) && (!exists(saved) || lacks(home, saved) == "")
+}
+
+// anothers: another user made the folder at the first place, so no command of the trial starts in
+// it. The person's own command can give it the owner that the saved one has, as a container left it.
+func (r *Run) anothers(home string) bool {
+	var is, was syscall.Stat_t
+	if syscall.Lstat(home, &is) != nil || is.Uid == 0 || int(is.Uid) == os.Geteuid() {
+		return false
+	}
+	return syscall.Lstat(util.S(r.archived()["workspace"]), &was) != nil || was.Uid != is.Uid
 }
 
 func entries(folder string) (n int) {
