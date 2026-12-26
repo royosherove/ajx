@@ -255,7 +255,7 @@ func TestParityChatGPTAccountPays(t *testing.T) {
 		{name: "a named account behind a prefix", auth: work, more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"X=y\"]\n", file: ".codex-work", who: "saved", doctor: -1},
 		{name: "the person's own account", file: ".codex", who: "saved", says: "CODEX_API_KEY in your shell is not used"},
 		{name: "only a key", who: "codex", says: "CODEX_API_KEY is set"},
-		{name: "only a key, and setup saves it as a sign-in", more: "[[setup]]\nrun = 'printenv CODEX_API_KEY | codex login; mkdir -p ~/.codex; echo {\\\"OPENAI_API_KEY\\\": \\\"x\\\"} > ~/.codex/auth.json'\n", doctor: -1, who: "codex|saved"},
+		{name: "only a key and setup saves it as a sign-in", more: "[[setup]]\nrun = 'printenv CODEX_API_KEY | codex login; mkdir -p ~/.codex; printf \"{\\042OPENAI_API_KEY\\042: \\042x\\042}\" > ~/.codex/auth.json'\n", doctor: -1, who: "codex|saved"},
 		{name: "a named account that nobody signed in", auth: work, file: ".codex", doctor: 1, says: "is not that account. Sign in with"},
 		{name: "a key of the profile's own", auth: work + "env = { CODEX_API_KEY = \"${CODEX_API_KEY}\" }\n", file: ".codex-work", who: "codex", says: "CODEX_API_KEY is set"},
 		{name: "the way out that is printed", auth: "[auth.a]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }\n", file: ".codex", who: "codex", says: "OPENAI_API_KEY is set"},
