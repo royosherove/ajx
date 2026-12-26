@@ -126,7 +126,7 @@ inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
 named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
 its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the links that
-Bazel makes (`bazel-bin`, `bazel-out` and the like, known by where they lead) and the `out` folder of Mill, which each builds anew; the
+Bazel makes (`bazel-bin`, `bazel-out` and the like, known by where they lead) and Mill's `out` folder when git does not track it, which each builds anew; the
 output folder of any other trial whose `trial.toml` is inside the fixture
 (known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
@@ -145,7 +145,7 @@ A workspace stands alone. A file in which a server that runs keeps its process i
 `postmaster.pid`; not one that is so in the last commit) names no process there, and sbt's `project/target/active.json` is
 left out, so that a stop in a workspace never ends the user's. Left out too is the record of any other helper that runs for the
 project (`.dmypy.json`, eslint_d, shadow-cljs, a Next or Nuxt dev server): a small file, not tracked by git, with the number of a process that began at
-most five minutes before the file was written and still runs, and the port files beside it. The `helpers_left_out` list in the attempt's
+most five minutes before the file was written and still runs, and the port files that it wrote beside it. The `helpers_left_out` list in the attempt's
 `state.json` names them. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never

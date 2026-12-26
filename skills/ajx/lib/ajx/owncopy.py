@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
-from .spec import _inside, bazel_link
+from .spec import _inside, bazel_link, mill_output
 from .util import same_process
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
@@ -80,7 +80,8 @@ class _OwnCopy:
                 todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path, self.linked) for entry in os.scandir(dst)
                          if entry.is_dir() and entry.name not in ("objects", "refs", "worktrees")]
                 continue
-            helper, entries = 0, sorted(os.scandir(dst), key=lambda e: os.fsencode(e.name))   # helper: a process of the person that has its record in this folder
+            # record: when that of a process of the person's was written, in this folder.
+            record, entries = None, sorted(os.scandir(dst), key=lambda e: os.fsencode(e.name))
             for entry in entries:
                 source = os.path.join(src, entry.name)
                 if entry.name == ".git":
@@ -106,14 +107,15 @@ class _OwnCopy:
                     self.leave(dst, entry.path)   # sbt's client, and what talks to a Clojure REPL, goes to the server that it names
                 elif plain and entry.name == "kernel.json":
                     self.kernel(src, dst, entry.path)
-                elif plain and (pid := helper_of(entry.path)) and not tracked(source):
-                    helper = pid
+                elif plain and helper_of(entry.path) and not tracked(source):
+                    record = os.path.getmtime(entry.path)
                     self.leave(dst, entry.path)
-                elif plain and (pid := server_of(entry.path)) and not in_git(source):
-                    helper = pid
+                elif plain and server_of(entry.path) and not in_git(source):
+                    record = os.path.getmtime(source)
                     _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
-            for entry in entries if helper else ():
-                if os.path.isfile(entry.path) and not os.path.islink(entry.path) and HELPER_PORT.fullmatch(small_text(entry.path)) and _began_with(helper, entry.path) and not tracked(os.path.join(src, entry.name)):
+            for entry in entries if record is not None and dst != self.workspace else ():
+                if entry.name.lower().endswith("port") and os.path.isfile(entry.path) and not os.path.islink(entry.path) and abs(os.path.getmtime(entry.path) - record) < 60 \
+                        and HELPER_PORT.fullmatch(small_text(entry.path)) and not tracked(os.path.join(src, entry.name)):
                     self.leave(dst, entry.path)
         self.settled()
         return sorted(self.left)
@@ -204,7 +206,7 @@ class _OwnCopy:
         step = os.path.normpath(os.path.join(os.path.dirname(source), text))
         at = step
         while at != self.fixture and _inside(at, self.fixture):
-            if bazel_link(at):   # dist -> bazel-bin/dist: it leads nowhere until Bazel builds here
+            if bazel_link(at) or mill_output(at):   # dist -> bazel-bin/dist: it leads nowhere until the tool builds here
                 _replace_by_link(path, os.path.relpath(step, os.path.dirname(source)))
                 return True
             at = os.path.dirname(at)
@@ -590,28 +592,33 @@ def helper_of(path):
         with suppress(ValueError, RecursionError):
             return next((int(pid) for pid in HELPER_KEY.findall(text) if _began_with(int(pid), path) and json.loads(text)), 0)
         return 0
-    words = text.split()
+    words = re.findall(r"[^ \t]+", text)
     if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)):
         return 0
-    return next((int(word) for word in words if re.fullmatch("[0-9]{1,18}", word) and _began_with(int(word), path)), 0)
+    return next((int(word) for word in words if re.fullmatch("[0-9]{3,18}", word) and int(word) > 100 and _began_with(int(word), path)), 0)   # in a container each small number is a process
 
 
 def _began_with(pid, path):
-    """Whether the file is from the first minutes of the process, which still runs."""
+    """Whether the file is from the first minutes of the process, which still runs. Not of ajx itself."""
     from .worker_owner import process_start
     wrote = os.path.getmtime(path)
     at = datetime.datetime.fromtimestamp(int(wrote), datetime.timezone.utc).isoformat()
-    if pid < 2 or pid >= 1 << 31 or not same_process({"pid": pid, "at": at}):
+    if pid < 2 or pid >= 1 << 31 or pid == os.getpid() or not same_process({"pid": pid, "at": at}):
         return False
     began, since = process_start(pid)
-    return bool(began) and wrote < since + 300
+    return bool(began) and since - 2 < wrote < since + 300
 
 
 def kernel_env(text):
     """The Python environment that the text of a kernel.json names, "" for none."""
     try:
-        words = json.loads(text)["argv"]
-        return next((os.path.dirname(os.path.dirname(os.path.normpath(w))) for w in words if os.path.isabs(w) and re.search(r"/(?:bin|Scripts)/python[0-9.]*\Z", w)), "")
+        for word in json.loads(text)["argv"]:
+            if os.path.isabs(word) and re.search(r"/(?:bin|Scripts)/python[0-9.]*\Z", word):
+                return os.path.dirname(os.path.dirname(os.path.normpath(word)))
+            m = re.search(r"""(/[^\s"'`;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'`;]|\Z)""", word, re.A)   # in a command
+            if m and is_venv(m[1]):
+                return os.path.normpath(m[1])
+        return ""
     except (ValueError, TypeError, KeyError, RecursionError):
         return ""
 

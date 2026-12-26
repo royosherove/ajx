@@ -187,10 +187,10 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 	}
 }
 
-// millOutput: Mill builds the project beside dir in it.
+// millOutput: Mill builds the project beside dir in it. One that git tracks stays.
 func millOutput(dir string) bool {
 	return isFile(dir+"/mill-runner-state.json") && slices.ContainsFunc([]string{"build.mill", "build.sc", "build.mill.scala", "build.mill.yaml"},
-		func(name string) bool { return isFile(filepath.Join(filepath.Dir(dir), name)) })
+		func(name string) bool { return isFile(filepath.Join(filepath.Dir(dir), name)) }) && !tracked(dir)
 }
 
 // bazelPlace is where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.

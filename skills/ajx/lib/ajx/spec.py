@@ -1565,8 +1565,7 @@ def _fixture_rule(spec, fixture, dst=None):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
-                or os.path.isfile(f"{real}/mill-runner-state.json") and any(
-                    os.path.isfile(f"{os.path.dirname(real)}/{name}") for name in ("build.mill", "build.sc", "build.mill.scala", "build.mill.yaml"))
+                or mill_output(real)
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
@@ -1587,6 +1586,13 @@ def _fixture_rule(spec, fixture, dst=None):
         return out
 
     return left_out, ignore
+
+
+def mill_output(folder):
+    """Whether Mill builds the project beside the folder in it. One that git tracks stays."""
+    from .owncopy import tracked   # it imports this module
+    return os.path.isfile(folder + "/mill-runner-state.json") and any(
+        os.path.isfile(f"{os.path.dirname(folder)}/{name}") for name in ("build.mill", "build.sc", "build.mill.scala", "build.mill.yaml")) and not tracked(folder)
 
 
 # Where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.

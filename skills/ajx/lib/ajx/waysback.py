@@ -139,7 +139,7 @@ class _WaysBack:
         self.links = []     # the folders outside the project that the links on the way here lead to
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
-        self.notebooks = {}   # the kernels that notebooks ask for, and the first one that does
+        self.notebook = ""   # the first Jupyter notebook
         self.naming = []    # the files that name the person's folder, and the path they name
         homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
@@ -339,8 +339,8 @@ class _WaysBack:
             self.database(path, rel)
             return   # owncopy settles it
         text = small_text(path)
-        for name in NOTEBOOK_KERNEL.findall(text) if NOTEBOOK.search(rel) else ():
-            self.notebooks.setdefault(name, rel)
+        if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or TEXT_NOTEBOOK.match(text)):
+            self.notebook = rel
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
         for person in (*dict.fromkeys((self.fixture, self.typed)), *(() if own or prose else self.from_home)):
@@ -515,19 +515,20 @@ class _WaysBack:
                     look(venv, "active Python environment {}", "Deactivate it before you start ajx" + instead)
             if os.path.isabs(venv := str(env.get("UV_PROJECT_ENVIRONMENT", ""))) and not own(venv):
                 look(venv, "Python environment {}, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx" + instead)
-            runs = [str(command.get("run") or "") for command in [*spec["setup"], *checks]]
+            runs = "".join(str(command.get("run") or "").replace("\\\n", " ") + "\n" for command in [*spec["setup"], *checks])
             for name, file, venv in _user_kernels(env):
-                by = self.notebooks.get(name) or ("a command of the trial" if any(_asks_kernel(run, name) for run in runs) else "")
-                # The environment's own goes before the one in the home folder.
-                if not by or file in read or not own(venv) or any(_makes_kernel(run, name) for run in runs) or os.path.isfile(f"{venv}/share/jupyter/kernels/{name}/kernel.json"):
+                # The environment's own goes before the one in the home folder, for a jupyter that is in the environment too.
+                settled = ((os.path.isfile(f"{venv}/share/jupyter/kernels/{name}/kernel.json") or _makes_kernel(runs, name))
+                           and (os.path.isfile(f"{venv}/bin/jupyter") or "JUPYTER_PATH=" in runs))
+                if not self.notebook and not USES_NOTEBOOKS.search(runs) or file in read or not own(venv) or settled:
                     continue
                 read.add(file)
                 place = self.name_of(venv)
                 install = f"{_shell_path(place + '/bin/python')} -m ipykernel install --sys-prefix --name {_shell_path(name)}"
                 self.found.append(StartingFile(file, (
-                    f"the Jupyter kernel {name} ({file}) runs the Python of your project's own environment ({venv}), and {by} asks for it: "
-                    "in the workspace it runs your files, not the worker's, so right work can fail and broken work can pass, and a %pip install changes your environment. "
-                    f"Add a [[setup]] with run = {json.dumps(install, ensure_ascii=False)}, and start jupyter from {place} too")))
+                    f"the Jupyter kernel {name} ({file}) runs the Python of your project's own environment ({venv}). A notebook that asks for it runs your files in the workspace too, not the worker's: "
+                    f"right work can fail and broken work can pass, and a %pip install changes your environment. Add a [[setup]] with run = {json.dumps(install, ensure_ascii=False)}. "
+                    f"A jupyter that is not in {place} finds that kernel with JUPYTER_PATH={_shell_path(place + '/share/jupyter')} before its command")))
             folders = [folder for folder in str(env.get("PATH", "")).split(":") if os.path.isabs(folder)]
             first = [p for folder in folders for p in (f"{folder}/python3", f"{folder}/python") if os.path.isfile(p)][:1]
             for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) and not str(env.get("PYTHONNOUSERSITE", "")) else ():
@@ -628,19 +629,13 @@ class _WaysBack:
                                        bool(cures and re.search(cures, self.setup)), not cures))
 
 
-# A Jupyter notebook, also as the text that jupytext and Quarto keep, and the kernel it asks for.
-NOTEBOOK = re.compile(r"\.(?:ipynb|q?md|Rmd|py)\Z")
-NOTEBOOK_KERNEL = re.compile(r"""\bkernelspec"?[ \t]*:[\s#]*\{?[^{}]*?[\s#",]name"?[ \t]*:[ \t]*"?([\w.-]+)""", re.A)
-
-
-def _asks_kernel(command, name):
-    """Whether the command names the kernel (--kernel, --ExecutePreprocessor.kernel_name=, papermill -k)."""
-    return re.search(r"""(?:kernel[\w-]*[ \t=]+|\bpapermill\b[^\n]*[ \t]-k[ \t]*)["']?""" + re.escape(name) + r"""(?:["'\s;&|)]|\Z)""", command, re.A)
+USES_NOTEBOOKS = re.compile(r"\b(?:jupyter|jupytext|nbconvert|nbmake|nbval|papermill|quarto)\b", re.A)
+TEXT_NOTEBOOK = re.compile(r"(?:# )?---\r?\n(?:[^\n]*\n){0,30}?(?:# )?[ \t]*(?:kernelspec|jupyter):")   # as jupytext and Quarto keep one
 
 
 def _makes_kernel(command, name):
     """Whether the command makes that kernel in the environment that it runs."""
-    return any("prefix" in install and re.search(r"""--name[ \t=]+["']?""" + re.escape(name) + r"""(?:["'\s)]|\Z)""", install, re.A)
+    return any("prefix" in install and re.search(r"""--name[ \t=]+["']?""" + re.escape(name) + r"""(?:["'\s)]|\Z)""", install, re.A | re.I)
                for install in re.findall(r"\bipykernel[ \t]+install[^\n;&|]*", command, re.A))
 
 

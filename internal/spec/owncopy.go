@@ -166,7 +166,7 @@ func (c ownCopy) walk(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	helper := 0 // a process of the person that has its record in this folder
+	var record os.FileInfo // of a process of the person's, in this folder
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if e.Name() == ".git" {
@@ -213,12 +213,12 @@ func (c ownCopy) walk(src, dst string) error {
 				return err
 			}
 		} else if pid := helperOf(to); c.rest && !linked && pid > 0 && !tracked(from) {
-			helper = pid
+			record, _ = os.Stat(to)
 			if err := c.leave(dst, to); err != nil {
 				return err
 			}
 		} else if pid := serverOf(to, ""); c.rest && !linked && pid > 0 && !inGit(from) {
-			helper = pid
+			record, _ = os.Stat(from)
 			if err := rewrite(to, map[bool]string{true: "pid: "}[e.Name() == "puma.state"]+noProcess+"\n"); err != nil { // there still, for a [[setup]] that removes it
 				return err
 			}
@@ -226,7 +226,8 @@ func (c ownCopy) walk(src, dst string) error {
 	}
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if st, err := os.Lstat(to); helper > 0 && err == nil && st.Mode().IsRegular() && helperPort.MatchString(smallText(to)) && beganWith(helper, st) && !tracked(from) {
+		if st, err := os.Lstat(to); record != nil && dst != c.workspace && portName.MatchString(e.Name()) && err == nil && st.Mode().IsRegular() &&
+			st.ModTime().Sub(record.ModTime()).Abs() < time.Minute && helperPort.MatchString(smallText(to)) && !tracked(from) {
 			if err := c.leave(dst, to); err != nil {
 				return err
 			}
@@ -274,7 +275,7 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 		step = filepath.Join(filepath.Dir(from), step)
 	}
 	for at := filepath.Clean(step); at != c.fixture && inside(at, c.fixture); at = filepath.Dir(at) {
-		if bazelLink(at) { // dist -> bazel-bin/dist: it leads nowhere until Bazel builds here
+		if bazelLink(at) || millOutput(at) { // dist -> bazel-bin/dist: it leads nowhere until the tool builds here
 			link, _ := filepath.Rel(filepath.Dir(from), step)
 			return true, replaceByLink(to, link)
 		}
@@ -419,6 +420,8 @@ func kernelEnv(text string) string {
 	for _, word := range spec.Argv {
 		if filepath.IsAbs(word) && envPython.MatchString(word) {
 			return filepath.Dir(filepath.Dir(filepath.Clean(word)))
+		} else if m := kernelHome.FindStringSubmatch(word); m != nil && isVenv(m[1]) {
+			return filepath.Clean(m[1])
 		}
 	}
 	return ""
@@ -451,6 +454,8 @@ func serverOf(path, at string) int {
 var (
 	helperKey  = regexp.MustCompile(`"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]`)
 	helperPort = regexp.MustCompile(`\A(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*\z`) // all that a file beside it holds
+	portName   = regexp.MustCompile(`(?i)port\z`)
+	kernelHome = regexp.MustCompile(`(/[^\s"'` + "`" + `;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'` + "`" + `;]|$)`) // in a command
 )
 
 // helperOf is the process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four words,
@@ -470,25 +475,25 @@ func helperOf(path string) int {
 		}
 		return 0
 	}
-	words := strings.Fields(text)
+	words := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == '\t' })
 	if len(words) > 4 || strings.Contains(text, "\n") || pidFile.MatchString(filepath.Base(path)) {
 		return 0
 	}
 	for _, word := range words {
-		if pid, err := strconv.Atoi(word); err == nil && strings.Trim(word, "0123456789") == "" && beganWith(pid, st) {
+		if pid, err := strconv.Atoi(word); err == nil && pid > 100 && strings.Trim(word, "0123456789") == "" && beganWith(pid, st) { // in a container each small number is a process
 			return pid
 		}
 	}
 	return 0
 }
 
-// beganWith: the file is from the first minutes of the process pid, which still runs.
+// beganWith: the file is from the first minutes of the process pid, which still runs. Not of ajx itself.
 func beganWith(pid int, st os.FileInfo) bool {
-	if pid < 2 || !util.SameProcess(pid, "", util.FormatTS(st.ModTime())) {
+	if pid < 2 || pid == os.Getpid() || !util.SameProcess(pid, "", util.FormatTS(st.ModTime())) {
 		return false
 	}
 	_, since := util.ProcessStart(pid)
-	return !since.IsZero() && st.ModTime().Before(since.Add(5*time.Minute))
+	return !since.IsZero() && st.ModTime().After(since.Add(-2*time.Second)) && st.ModTime().Before(since.Add(5*time.Minute))
 }
 
 // tracked reports whether git has the file, changed or not, or cannot tell.
