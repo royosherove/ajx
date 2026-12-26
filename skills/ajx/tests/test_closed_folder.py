@@ -82,6 +82,9 @@ class ClosedFolderTests(unittest.TestCase):
                 with mock.patch.object(closed_folder, "chosen_group", lambda folder: group):
                     self.assertEqual("is open to the group with the number 4321" in closed_folder.warning(spec, {}, None), said)
                     self.assertEqual(closed_folder.warning(spec, {}, {"backend": "local"}), "")
+                    os.chmod(tmp, 0o755)
+                    both = closed_folder.warning({**spec, "setup": [{"run": "sudo -u postgres true"}]}, {}, None)
+                    self.assertEqual(("works as another user" in both, ". Also: the output folder" in both), (True, said))
 
     def test_a_full_disk_does_not_keep_the_saved_workspace_open(self):
         def full():

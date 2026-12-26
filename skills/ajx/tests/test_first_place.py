@@ -117,7 +117,7 @@ class FirstPlaceTests(unittest.TestCase):
         self.assertNotIn("sudo", first_place.back_command(str(self.saved), str(self.home)))
         for path, mode in ((self.saved / "ids.txt", 0o600), (self.saved / "d", 0o700)):
             path.chmod(0)
-            self.assertIn(" && sudo cp -a ", first_place.back_command(str(self.saved), str(self.home)))
+            self.assertIn(" && sudo find ", first_place.back_command(str(self.saved), str(self.home)))
             path.chmod(mode)
 
     def test_the_new_folder_is_closed_all_the_time_and_never_somebody_elses(self):

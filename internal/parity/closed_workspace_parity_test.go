@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -399,6 +400,40 @@ func TestParityOwedCommandUnderClosedReports(t *testing.T) {
 		r := runCLI(t, order[1], dir, args...)
 		if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwx------\ndrwxrwxr-x\n" || modeOf(t, saved) != 0o700 || modeOf(t, filepath.Dir(saved)) != runDir {
 			t.Errorf("%v: saw %q, now %o\n%s%s", order, seen, modeOf(t, saved), r.stdout, r.stderr)
+		}
+	}
+}
+
+// TestParityPutBackKeepsItsOwnGroup: a workspace that was kept in a workspace_root of a group has
+// that group, and so has the saved one. The folder that is put back is as the first one was: a
+// container with the caller's group can need that.
+func TestParityPutBackKeepsItsOwnGroup(t *testing.T) {
+	groups, _ := os.Getgroups()
+	groups = slices.DeleteFunc(groups, func(gid int) bool { return gid == os.Getegid() })
+	if len(groups) == 0 {
+		t.Skip("the caller is in one group only")
+	}
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		dir := printedTrial(t, "touch x", "true", "ls -ldn . | cut -c1-10 >> HERE/seen; ls -ldn . | tr -s ' ' | cut -d' ' -f4 >> HERE/seen; test -e HERE/second", "")
+		open := openPlace(t, dir)
+		put(t, open+"ws/mine", "")
+		if err := errors.Join(os.Chmod(dir+"fixture", 0o770), os.Chown(open+"ws", -1, groups[0]), os.Chmod(open+"ws", 0o750), os.Mkdir(open+"own", 0o700)); err != nil {
+			t.Skip(err)
+		}
+		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis", "--keep-workspace")
+		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis", "--stages", "archive")
+		put(t, dir+"second", "")
+		if saved := open + "own/runs/a-r1/workspace"; modeOf(t, saved) != 0o700 {
+			t.Errorf("%v: saved with %o", order, modeOf(t, saved))
+		}
+		args := []string{"run", "trial.toml", "--no-synthesis", "--stages", "teardown,render"}
+		if r := runCLI(t, order[1], dir, args...); !putBack(t, r.stderr) {
+			t.Fatalf("%+v", r)
+		}
+		r := runCLI(t, order[1], dir, args...)
+		seen, _ := os.ReadFile(dir + "seen")
+		if lines := strings.Fields(string(seen)); len(lines) != 4 || lines[0] != lines[2] || lines[1] != lines[3] {
+			t.Errorf("%v: the first cleanup and the second saw %q\n%s%s", order, seen, r.stdout, r.stderr)
 		}
 	}
 }

@@ -199,7 +199,7 @@ func groupWarning(sp, cell M) string {
 	if group < 0 || group == os.Geteuid() { // the caller's own group, as Linux makes for each user
 		return ""
 	}
-	return fmt.Sprintf("the output folder (%s) is open to the group with the number %d: that group can read the reports, but not the saved "+
+	return fmt.Sprintf("the output folder (%s) is open to the group with the number %d: that group can read the reports at most, not the saved "+
 		"workspaces in them, which ajx closes to everybody but you. To let it into one after the run: `chgrp %d <run folder>/workspace && chmod 750 <run folder>/workspace`", output, group, group)
 }
 
@@ -210,7 +210,11 @@ func openWorkspace(sp, cell M) string {
 	if others, _ := util.Admits(root); program == "" || !others {
 		return groupWarning(sp, cell)
 	}
+	also := groupWarning(sp, cell)
+	if also != "" {
+		also = ". Also: " + also
+	}
 	return program + " in " + where + " works as another user, who must get into the workspace, so ajx does not close it to the other users of " +
 		"this machine: they can read a file in it that is open to all, as most files are. To close it, set trial.workspace_root to a folder that " +
-		"only you and that user can enter"
+		"only you and that user can enter" + also
 }

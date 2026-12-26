@@ -227,15 +227,16 @@ def group_warning(spec):
     group = chosen_group(output) if output else -1
     if group in (-1, os.geteuid()):   # the caller's own group, as Linux makes for each user
         return ""
-    return (f"the output folder ({output}) is open to the group with the number {group}: that group can read the reports, but not the saved "
+    return (f"the output folder ({output}) is open to the group with the number {group}: that group can read the reports at most, not the saved "
             "workspaces in them, which ajx closes to everybody but you. To let it into one after the run: `chgrp {group} <run folder>/workspace && chmod 750 <run folder>/workspace`")
 
 
 def warning(spec, cell, profile):
     """A workspace that other users of the machine can read."""
     program, where = other_user(spec, cell, profile)
+    group = "" if profile else group_warning(spec)
     if not program or not admits(spec["trial"]["workspace_root"])[0]:
-        return "" if profile else group_warning(spec)
+        return group
     return (f"{program} in {where} works as another user, who must get into the workspace, so ajx does not close it to the other users "
             "of this machine: they can read a file in it that is open to all, as most files are. To close it, set trial.workspace_root "
-            "to a folder that only you and that user can enter")
+            "to a folder that only you and that user can enter" + (group and f". Also: {group}"))
