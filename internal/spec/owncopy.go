@@ -108,14 +108,17 @@ func (c ownCopy) settled() error {
 }
 
 // trackedCaches brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them deleted.
-// What cannot be brought is said by ChangedByTheCopy.
+// What cannot be brought is said by ChangedByTheCopy. Gradle's configuration cache leads to the person's folder: git is told not to look for it.
 func (c ownCopy) trackedCaches(from, top string) {
 	missing, _ := askGit(top, soon(), "", "ls-files", "-d", "-z")
+	hide := ""
 	for _, name := range strings.Split(missing, "\x00") {
 		cache, other := false, false // on the way to it: a folder of that name, another one that the copy leaves out
 		for dir := filepath.Dir(name); name != "" && dir != "."; dir = filepath.Dir(dir) {
 			if filepath.Base(dir) == pythonCache {
 				cache = true
+			} else if gradleCache(filepath.Join(from, dir)) {
+				hide, other = hide+name+"\x00", true
 			} else if c.leaveOut(filepath.Join(from, dir)) {
 				other = true
 			}
@@ -124,6 +127,9 @@ func (c ownCopy) trackedCaches(from, top string) {
 			_ = os.MkdirAll(filepath.Join(top, filepath.Dir(name)), 0o755)
 			_ = copyOne(filepath.Join(from, name), filepath.Join(top, name), st)
 		}
+	}
+	if hide != "" {
+		askGit(top, soon(), hide, "update-index", "--skip-worktree", "-z", "--stdin")
 	}
 }
 

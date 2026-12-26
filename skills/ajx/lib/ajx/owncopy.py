@@ -19,7 +19,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
-from .spec import _inside, bazel_link, fixture_leaves_out, mill_output
+from .spec import _inside, bazel_link, fixture_leaves_out, gradle_cache, mill_output
 from .util import same_process
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
@@ -176,12 +176,16 @@ class _OwnCopy:
 
     def tracked_caches(self, source, top):
         """Brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them
-        deleted. What cannot be brought is said by git_checks.changed_by_the_copy."""
+        deleted. What cannot be brought is said by git_checks.changed_by_the_copy. Gradle's configuration cache
+        leads to the person's folder: git is told not to look for it."""
+        hide = ""
         for name in filter(None, ask_git(top, None, "", "ls-files", "-d", "-z")[0].split("\0")):
             folder, path, cache, other = os.path.dirname(name), f"{source}/{name}", False, False
             while folder:   # on the way to it: a folder of that name, another one that the copy leaves out
                 if os.path.basename(folder) == "__pycache__":
                     cache = True
+                elif gradle_cache(f"{source}/{folder}"):
+                    hide, other = f"{hide}{name}\0", True
                 elif self.leaves_out(os.path.dirname(f"{source}/{folder}"), [os.path.basename(folder)]):
                     other = True
                 folder = os.path.dirname(folder)
@@ -189,6 +193,8 @@ class _OwnCopy:
                 with suppress(OSError):
                     os.makedirs(os.path.dirname(f"{top}/{name}"), exist_ok=True)
                     shutil.copy2(path, f"{top}/{name}")
+        if hide:
+            ask_git(top, None, hide, "update-index", "--skip-worktree", "-z", "--stdin")
 
     def pdm_python(self, src, dst, path):
         """Points the Python that each pdm command works with at the workspace's environment: also when the file names
@@ -795,7 +801,7 @@ def ask_git(top, until, given, *args):
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top), "LC_ALL": "C"}
     try:
-        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given.encode(), capture_output=True,
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=os.fsencode(given), capture_output=True,
                               timeout=20 if until is None else max(0, until - time.monotonic()))
     except subprocess.TimeoutExpired as slow:
         return os.fsdecode(slow.stdout or b""), "time"

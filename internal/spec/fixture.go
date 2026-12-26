@@ -132,7 +132,7 @@ func fixtureProblem(sp M, copying bool) string {
 // leads to them or into them, Python's caches, Nx's record of the daemon that
 // runs for the person (nx in the copy would ask that one, and `nx reset` end
 // it), what Mill builds (its notes name the person's folder in full, and a build in the copy would
-// remove the classes there), the links that Bazel makes, and dst, the copy's own target.
+// remove the classes there), Gradle's configuration cache (gradleCache), the links that Bazel makes, and dst, the copy's own target.
 // leftOut takes the resolved path of a folder or of a link's target; leaveOut
 // takes a folder or link as the copy meets it.
 func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string) bool) {
@@ -171,7 +171,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 		}
 		name := filepath.Base(real)
 		return name == consoleState || name == demoWorkspaces || name == pythonCache ||
-			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || outputOfTrialIn(real, fixture)
+			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) || outputOfTrialIn(real, fixture)
 	}
 	return leftOut, func(path string) bool {
 		if bazelLink(path) {
@@ -192,6 +192,12 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 func millOutput(dir string) bool {
 	return isFile(dir+"/mill-runner-state.json") && slices.ContainsFunc([]string{"build.mill", "build.sc", "build.mill.scala", "build.mill.yaml"},
 		func(name string) bool { return isFile(filepath.Join(filepath.Dir(dir), name)) }) && !tracked(dir)
+}
+
+// gradleCache: Gradle keeps its configuration cache in dir, with the full paths of the project: a build in a copy that has it works in the
+// person's folder. Gradle makes it anew. Also one that git tracks is left out (see trackedCaches).
+func gradleCache(dir string) bool {
+	return isFile(dir+"/configuration-cache.lock") || strings.HasSuffix(dir, "/.gradle/configuration-cache")
 }
 
 // bazelPlace is where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.

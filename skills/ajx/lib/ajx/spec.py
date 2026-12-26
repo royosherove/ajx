@@ -1572,8 +1572,8 @@ def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
     inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
     that runs for the person (nx in the copy would ask that one, and `nx reset` end it), what Mill builds (its
-    notes name the person's folder in full, and a build in the copy would remove the classes there), the links
-    that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    notes name the person's folder in full, and a build in the copy would remove the classes there),
+    Gradle's configuration cache (gradle_cache), the links that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
     target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
@@ -1590,7 +1590,7 @@ def _fixture_rule(spec, fixture, dst=None):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
-                or mill_output(real)
+                or mill_output(real) or gradle_cache(real)
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
@@ -1618,6 +1618,12 @@ def mill_output(folder):
     from .owncopy import tracked   # it imports this module
     return os.path.isfile(folder + "/mill-runner-state.json") and any(
         os.path.isfile(f"{os.path.dirname(folder)}/{name}") for name in ("build.mill", "build.sc", "build.mill.scala", "build.mill.yaml")) and not tracked(folder)
+
+
+def gradle_cache(folder):
+    """Whether Gradle keeps its configuration cache in the folder, with the full paths of the project: a build in a copy that
+    has it works in the person's folder. Gradle makes it anew. Also one that git tracks is left out (see owncopy.tracked_caches)."""
+    return os.path.isfile(folder + "/configuration-cache.lock") or folder.endswith("/.gradle/configuration-cache")
 
 
 # Where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.

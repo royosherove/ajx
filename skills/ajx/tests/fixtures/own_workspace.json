@@ -605,6 +605,16 @@
    "work": "for f in bazel-out bazel-bin bazel-testlogs bazel-proj bazel-old .bz/bin m/out; do test ! -e $f && test ! -L $f || { echo $f; exit 1; }; done; test \"$(readlink tools/app)\" = ../bazel-bin/app && test \"$(readlink full)\" = bazel-bin/app && test \"$(readlink m/app.jar)\" = out/a.jar && test ! -e m/app.jar && test -z \"$(git -C g status --porcelain)\" && test -s bazel-rules/a && test -d bazel-far && test -s app && test -s out/mill-runner-state.json && test -s n/out/a.js"
   },
   {
+   "name": "Gradle's configuration cache",
+   "make": "mkdir -p proj far/configuration-cache/k && cd proj && for d in .gradle .moved ../far g/.gradle; do mkdir -p $d/configuration-cache/k $d/9.2.1 && echo @R@/proj | tee $d/configuration-cache/configuration-cache.lock $d/configuration-cache/k/work.bin > $d/9.2.1/gc.properties; done && mkdir -p sub/.gradle/configuration-cache docs/configuration-cache && echo old > sub/.gradle/configuration-cache/gc.properties && echo mine > docs/configuration-cache/page.md && ln -s ../far .linked && ln -s .gradle/configuration-cache cc && git init -q g && echo 1 > g/a && git -C g add . && git -C g commit -qm one",
+   "fixture": "proj",
+   "persons": [
+    "proj",
+    "far"
+   ],
+   "work": "for d in .gradle .moved .linked sub/.gradle g/.gradle; do test ! -e $d/configuration-cache || { echo $d; exit 1; }; done; test ! -e cc && for d in .gradle .moved .linked g/.gradle; do test -s $d/9.2.1/gc.properties; done && test -s docs/configuration-cache/page.md && test -z \"$(git -C g status --porcelain)\" && git -C g diff --exit-code HEAD && echo 2 > g/a && git -C g add -A && git -C g commit -qm two && test \"$(git -C g show --name-only --format= HEAD)\" = a"
+  },
+  {
    "name": "Jupyter kernels of the project's environment",
    "make": "mkdir -p \"proj\" far && cd proj && git init -q && mkdir -p src .jup/kernels/t .jup/kernels/o && for e in .venv ../far/env; do @PYTHON@ -m venv --without-pip $e && mkdir -p $e/share/jupyter/kernels/k; done && ln -s ../far/env linked && printf '{\\n \"argv\": [\\n  \"@R@/proj/.venv/bin/python\",\\n  \"-m\",\\n  \"ipykernel_launcher\",\\n  \"{connection_file}\"\\n ],\\n \"env\": {\"PYTHONPATH\": \"@R@/proj/src:/other\"},\\n \"display_name\": \"caf\\\\u00e9 <1>\"\\n}' | tee .jup/kernels/t/kernel.json > .venv/share/jupyter/kernels/k/kernel.json && printf '{\"argv\": [\"@R@/far/env/bin/python3\", \"-m\", \"x\"]}' > ../far/env/share/jupyter/kernels/k/kernel.json && printf '{\"argv\": [\"/usr/bin/python3\", \"-m\", \"x\"]}' > .jup/kernels/o/kernel.json && git add -f .jup/kernels/t && git commit -qm one",
    "fixture": "proj",
