@@ -81,7 +81,9 @@ func GivenBeforeLogin(auth Auth, env map[string]string) []string {
 	if PayerOf[auth.Name()] != "login" {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(Payers[AgentOf(auth)][0]), func(name string) bool { return strings.TrimSpace(env[name]) == "" })
+	return slices.DeleteFunc(slices.Clone(Payers[AgentOf(auth)][0]), func(name string) bool {
+		return strings.TrimSpace(env[name]) == "" && (os.Getenv(name) == "" || !util.Contains(util.Strings(auth.Base().Conf["required_env"]), name))
+	})
 }
 
 // outranked are the variables of the caller's shell with which the agent would

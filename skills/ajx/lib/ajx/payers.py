@@ -65,7 +65,9 @@ def _given_before_login(auth, env):
     """The credentials that the trial itself gives the agent, wherever it does, beside a type that means the saved login."""
     if PAYER_OF.get(getattr(auth, "plugin_name", "")) != "login":
         return []
-    return [name for order in PAYERS.get(agent_of(auth), ()) for name in order if str(env.get(name) or "").strip()]
+    required = auth.conf.get("required_env") or () if isinstance(getattr(auth, "conf", None), dict) else ()
+    return [name for order in PAYERS.get(agent_of(auth), ()) for name in order
+            if str(env.get(name) or "").strip() or name in required and os.environ.get(name)]
 
 
 def login_pays(auth, env):

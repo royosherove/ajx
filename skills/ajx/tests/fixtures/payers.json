@@ -1012,6 +1012,23 @@
    "reporter": []
   },
   {
+   "name": "github-login-and-a-required-token",
+   "harness": "copilot-cli",
+   "auth": "type=\"github-login\"\nrequired_env=[\"GH_TOKEN\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "GH_TOKEN",
+    "COPILOT_GITHUB_TOKEN",
+    "GITHUB_TOKEN"
+   ],
+   "files": {},
+   "kept": [
+    "COPILOT_GITHUB_TOKEN"
+   ],
+   "reporter": []
+  },
+  {
    "name": "a-command-that-starts-claude-and-a-token-by-name",
    "harness": "mine",
    "auth": "type=\"env\"\nenv={CLAUDE_CODE_OAUTH_TOKEN=\"${MY_KEY}\"}\n",

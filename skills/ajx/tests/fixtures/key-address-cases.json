@@ -2811,5 +2811,19 @@
   },
   "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"copilot-cli\"\n[auth.github-login]\ntype=\"github-login\"\nenv={GH_TOKEN=\"${GH_TOKEN}\"}\n",
   "says": []
+ },
+ {
+  "name": "payer-stays-a-required-token-beside-another",
+  "want": "go",
+  "shell": {
+   "GH_TOKEN": "made-up-1",
+   "GITHUB_TOKEN": "made-up-2"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"GITHUB_TOKEN\", \"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"copilot-cli\"\nauth=\"g\"\n[auth.g]\ntype=\"github-login\"\nrequired_env=[\"GH_TOKEN\"]\n",
+  "says": []
  }
 ]
