@@ -1494,6 +1494,35 @@ func (ts *testServer) startAndWaitForWork(t *testing.T) string {
 	return seen
 }
 
+// The whole press, with a real run: TestParityRestartStartsTheAgentsThePageNamed.
+func TestAfterAStopNoAttemptStartsThatThePageDidNotName(t *testing.T) {
+	for state, want := range map[string]bool{
+		`{"setup_started":false,"stages":{"prepare":{"status":"running","at":"2020-01-01T00:00:01Z"}}}`:                      true,
+		`{"setup_started":true,"preflight_made":true,"stages":{"prepare":{"status":"running","at":"2020-01-01T00:00:01Z"}}}`: true,
+		`{"setup_started":true,"stages":{"prepare":{"status":"running","at":"2020-01-01T00:00:01Z"}}}`:                       false,
+		`{"setup_started":true,"stages":{"prepare":{"status":"done"}}}`:                                                      true,
+		`{"setup_started":false,"stages":{"prepare":{"status":"done"}}}`:                                                     true,
+		`{"setup_started":false,"stages":{"prepare":{"status":"done"},"execute":{"status":"running"}}}`:                      false,
+	} {
+		out := t.TempDir()
+		var st M
+		_ = json.Unmarshal([]byte(state), &st)
+		writeJSONFile(t, filepath.Join(out, "runs", "a-r1", "state.json"), st)
+		writeJSONFile(t, filepath.Join(out, ".lock"), M{"pid": 1, "host": "another"}) // an ajx is at work on it
+		if view := runView(M{}, out, "a-r1", true, 0); view["after_stop"] != want {
+			t.Errorf("%s: after_stop %v, abandoned %v", state, view["after_stop"], view["abandoned"])
+		}
+	}
+	d := newDemo(t, "0")
+	if _, err := runAgain(d.trial, AgainOpts{Actor: "user", Via: "console", Mode: "same-folder", left: true, told: []string{"demo-r2"}},
+		d.plan(), func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() }); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(runDirs(d.out()), ","); got != "demo-r2" {
+		t.Fatalf("started %s; the page had named demo-r2", got)
+	}
+}
+
 func TestRestartWithAChangedPlanIsRefusedBeforeTheRunIsStopped(t *testing.T) {
 	for _, mode := range AgainModes {
 		t.Run(mode, func(t *testing.T) {

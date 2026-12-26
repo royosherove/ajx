@@ -303,6 +303,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 			if _, _, err := preflightStart(t, plan); err != nil {
 				return err
 			}
+			if err := toldOther(body["starts"], wouldStart(t, "", false), "Nothing was started: "); err != nil {
+				return err
+			}
 			record(t, "user", "start_requested", M{"plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 			a.checking.Store(true)
 			return nil
@@ -440,6 +443,9 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if err := restartPreflight(t, sp, mode, plan); err != nil {
 				return err
 			}
+			if err := toldOther(body["starts"], wouldStart(t, mode, true), "Not restarted, and the run goes on: "); err != nil {
+				return err
+			}
 			if _, err := stopRun(t, "user", nil, body["unplaced_ok"]); err != nil {
 				return err
 			}
@@ -452,6 +458,9 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 				return err
 			}
 			if _, _, _, err := againPreflight(t, mode, plan); err != nil {
+				return err
+			}
+			if err := toldOther(body["starts"], wouldStart(t, mode, false), "Nothing was started: "); err != nil {
 				return err
 			}
 		}
@@ -468,6 +477,9 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 	}
 	accept := util.Truthy(body["accept_warnings"])
 	opts := AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept, left: restart, gate: &a.gate}
+	if body["starts"] != nil {
+		opts.told = util.Strings(body["starts"])
+	}
 	if restart {
 		opts.Ctx, opts.gate = waits.ctx, &waits.gate
 	}

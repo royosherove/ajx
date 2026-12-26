@@ -1433,11 +1433,17 @@ def _run_view(spec, out, rid, planned, feed_limit):
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
     if complete and cell and envcheck.task_outcome("succeeded", st) == "check_cut":
         complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
+    left = abandoned.look(d, st)
+    # Would a start after a stop, asked for now, run its worker? Not once [[setup]] began. After a [[preflight]] it does,
+    # also when that one's own cleanup comes first (runner._preflight_owes).
+    # One that is prepared already is not touched by the stop while it waits.
+    after_stop = to_start
+    if left is None and prepared == "running":
+        after_stop = not owned_env and (not st.get("setup_started") or st.get("preflight_made") is True)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     # no command helps before the person has looked for the worker
     recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
-    left = abandoned.look(d, st)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
                 "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out), CLI))}
@@ -1454,7 +1460,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
                           if started and feed_limit > 0 else ([], False))
     view = {
         "id": rid, "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
-        "complete": complete, "never_ran": never_ran, "to_start": to_start, "current": current,
+        "complete": complete, "never_ran": never_ran, "to_start": to_start, "after_stop": after_stop, "current": current,
         # the most model calls that a start makes for its report
         "report_calls": runner.report_calls(specmod.harness_for(spec, cell["harness"]), st, d, to_start) if cell and planned and not never_ran else 0,
         "stages": stages,
@@ -2318,15 +2324,15 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
 
 
 def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings=False, on_launch=None, left=False,
-              gate=None, stop=None):
+              told=None, gate=None, stop=None):
     """Start a new attempt of the same task: 'same-folder' adds one attempt for each worker to this output
     folder (the settings must be unchanged, so the attempts stay comparable) and starts only that; attempts
     that were left stay left, unless `left` (Restart here). 'fresh-folder' points output_dir at a new, empty
     folder. Finished and stopped attempts are kept, never run again. When the new attempt does not start, the
-    trial file is not changed."""
+    trial file is not changed. `told`: what the page said it starts; None: nobody was told."""
     trial = trial_file(trial)
     try:
-        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate, stop)
+        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, gate, stop)
     except ConsoleError as exc:
         # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
@@ -2369,7 +2375,7 @@ def _again_preflight(trial, mode, plan):
     return current, file_sha, rest
 
 
-def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate, stop):
+def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, gate, stop):
     """Check the new attempt first, and edit the trial file only when it starts. That edit changes the plan id,
     so it proves the new id is the plan the caller named plus the edit and nothing else: the file it edits is
     the one whose id matched, the file on disk afterwards is the one it wrote, and everything else the id
@@ -2381,11 +2387,17 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate, st
     entries, _ = read_entries(trial)
     text, kind, fields = _build_again(trial, mode, spec, before, entries)
     out = output_dir(trial, spec)
-    runs = named = _again_runs(spec, out, mode, entries)[1]
+    reps, named = _again_runs(spec, out, mode, entries)
+    runs = named
     if mode != "same-folder":
         runs = None
     elif left:
         named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
+        # What can start only since the stop was not named to the person: it stays left. The others go on as they are.
+        untold = [rid for rid in named if told is not None and rid not in told]
+        if untold:
+            named = [rid for rid in named if rid not in untold]
+            runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold]
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
     ready = _check_again(trial, actor, current, text, stop)
     _may_start(ready, accept_warnings)
@@ -2480,6 +2492,29 @@ def _again_runs(spec, out, mode, entries):
     if top > MAX_ATTEMPTS:
         return top, []
     return top, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, top)) if r == top]
+
+
+def _would_start(trial, mode="", restart=False):
+    """What the page's button starts when it is pressed now: "" is Start, else a mode of run again. `restart`: the run is
+    stopped first."""
+    spec, _ = load(trial)
+    out = output_dir(trial, spec)
+    ids = _again_runs(spec, out, mode, read_entries(trial)[0])[1] if mode else []
+    if not mode or restart and mode == "same-folder":
+        key = "after_stop" if restart else "to_start"
+        ids = [r["id"] for r in _runs(spec, out, 0) if r["planned"] and r[key]] + ids
+    return ids
+
+
+def _told_other(told, now_, kept):
+    """Refuse a press on a button whose page named other agents than it would start by now. `told` None: the caller
+    named none. `kept`: what did not happen."""
+    if told is None or told == now_:
+        return
+    other = Conflict(f"{kept}the attempts moved on since the page showed what this starts. It is now {agents(now_)}. "
+                     "Look at the numbers, then press again.")
+    other.extra = {"starts": now_}
+    raise other
 
 
 def starts(trial):
@@ -3410,6 +3445,7 @@ def _handler(app):
                     if app.busy():
                         raise Conflict("a readiness check or command is already running")
                     preflight_start(t, body.get("plan"))
+                    _told_other(body.get("starts"), _would_start(t), "Nothing was started: ")
                     record(t, "user", "start_requested", plan=str(body.get("plan") or "")[:12], pid=os.getpid())
                     app.checking.set()
 
@@ -3500,6 +3536,7 @@ def _handler(app):
                     if not job:
                         raise ConsoleError("nothing is running; use Run again")
                     _restart_preflight(t, spec, mode, plan)
+                    _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
                     stop(t, "user", sure=body.get("unplaced_ok"))
                     record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12],
                            pid=os.getpid())
@@ -3507,6 +3544,7 @@ def _handler(app):
                     _ensure_idle(t)
                     other_check(t)
                     _again_preflight(t, mode, plan)
+                    _told_other(body.get("starts"), _would_start(t, mode), "Nothing was started: ")
                 app.checking.set()
                 waits = app.restart = _Restart(app) if restart else None
 
@@ -3521,7 +3559,7 @@ def _handler(app):
                     if restart and waits.is_set():
                         raise Closing
                     run_again(t, actor="user", via="console", mode=mode, plan=plan,
-                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, left=restart,
+                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, left=restart, told=body.get("starts"),
                               gate=waits.gate if restart else app.gate, stop=waits or app.closing)
                 finally:
                     app.restart = None
