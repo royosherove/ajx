@@ -116,8 +116,13 @@ class WaysBackTests(unittest.TestCase):
             f"{start}tests/status.json ({server.pid}). The copy starts without that, so that a stop in a workspace does not end yours. "
             "If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours",
             f"{start}run/api, run/state and run/web ({server.pid} in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: "
-            'add a [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx'])
+            'add a first [[setup]] of its own with run = "rm -f run/api run/state run/web", or stop them before you start ajx'])
         spec["setup"] = [{"run": "rm -f run/api run/state run/web"}]
+        self.assertEqual(len(waysback.starting_files(spec)), 1)
+        for run, want in {"./stop.sh && npm ci": 2, "make stop": 2, "npm ci": 1, "echo no stop": 1, "docker compose stop": 1, "docker stop db": 1, "cat stopwords.txt > w": 1, "npm run stop": 2, "bash -e bin/stop": 2}.items():
+            spec["setup"] = [{"run": run}, {"run": "rm -f run/api run/state run/web"}]
+            self.assertEqual(len(waysback.starting_files(spec)), want, run)
+        spec["setup"] = [{"run": "rm -f run/api run/state run/web"}, {"run": "./stop.sh"}]
         self.assertEqual(len(waysback.starting_files(spec)), 1)
         for name in ("run/state", "tests/status.json"):
             (self.root / "proj" / name).unlink()

@@ -1947,6 +1947,41 @@ func (r *Run) nothingStarted() bool {
 		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
 }
 
+// protect runs, before the first [[teardown]] command, a [[setup]] that the attempt ended before and that takes the way to the
+// person's own things out of the workspace, when it only touches files. stays: why no [[teardown]] command may run, "" when they may.
+func (r *Run) protect(ctx *plugin.Ctx, retry string) (stays string, err error) {
+	if r.done("prepare") {
+		return "", nil
+	}
+	since, _ := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
+	live := func() []spec.Undone { return spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since) }
+	undone, ran := live(), map[string]bool{}
+	for _, one := range undone {
+		run := util.S(one.Setup["run"])
+		if ran[run] || !slices.ContainsFunc(undone, func(now spec.Undone) bool { return now.File == one.File }) || !spec.OnlyFiles(run) || ctx.RunToken == "" && strings.Contains(run, envcheck.RunTokenVar) {
+			continue
+		}
+		ran[run] = true
+		r.Log(fmt.Sprintf("[%s] before the cleanup ajx runs the [[setup]] `%s`: the attempt ended before it, and %s in the workspace still leads to your own servers or data", r.RunID, run, one.File))
+		res, err := r.command(one.Setup, ctx, "environment")
+		if err != nil {
+			return "", err
+		}
+		if !exitZero(res) {
+			undone = []spec.Undone{one}
+			break
+		}
+		undone = live()
+	}
+	if len(undone) == 0 {
+		return "", nil
+	}
+	stays = fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. Type `cd %s && %s`, then `ajx run <trial> --runs %s --stages %s`. "+
+		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, util.ShellQuote(ctx.Workspace), spec.StepFor(undone, ctx.RunToken), r.RunID, retry)
+	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
+	return "ajx did not run this command: " + stays, nil
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
@@ -2089,13 +2124,21 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
+		stays, err := r.protect(ctx, retry)
+		if err != nil {
+			return cut(err)
+		}
 		for _, cmd := range teardown {
 			var res M
 			var err error
+			why := stays
 			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				why = "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag"
+			}
+			if why != "" {
 				at := util.Now()
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
-					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"stderr":   why,
 					"location": cmd["location"]}
 			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)

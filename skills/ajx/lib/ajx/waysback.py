@@ -37,6 +37,7 @@ RECORDS = (
 # A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
 PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
+_STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)", re.A)   # ./stop.sh, sh bin/stop, make stop
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -153,17 +154,18 @@ class _WaysBack:
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.seen = lambda path, rel: None  # gets each file, for real_things
+        self.inner = False  # with copied: also what a link in the workspace leads to in it, by the link's name
 
     def walk(self):
         self.visit(self.root, ".")
 
     def visit(self, path, rel):
         """The copy has what is behind a link as its own."""
-        if is_venv(path):
+        if is_venv(path) and not (self.inner and path == self.root):   # `python3 -m venv .`
             if not self.copied and not self.links:
                 self.environment(path, rel)
             return
-        if self.build(path, rel):
+        if not self.inner and self.build(path, rel):
             return
         try:
             entries = sorted(os.scandir(path), key=lambda e: os.fsencode(e.name))
@@ -178,6 +180,13 @@ class _WaysBack:
                     self.packages(entry.path, name)
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
+            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and len(self.links) < 3:
+                if entry.is_dir():
+                    self.links.append(to)
+                    self.visit(entry.path, name)
+                    self.links.pop()
+                elif entry.is_file():
+                    self.seen(entry.path, name)
             elif not self.copied and entry.is_symlink() and not self.leave_out(path, [entry.name]):
                 to = os.path.realpath(entry.path)
                 if any(_inside(to, folder) or _inside(folder, to) for folder in (self.fixture, *self.links)):
@@ -394,13 +403,20 @@ class _WaysBack:
         if left:
             say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours")
         if kept:
-            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
+            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] of its own with run = "
                 f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx"))
 
     def removed(self, rel):
         """A [[setup]] removes the file. `cd sub && rm mlflow.db` removes another one."""
         from .real_things import _settled  # it imports this module
-        return _settled("".join(f"{line}\n" for line in self.setup.split("\n") if not re.search(r"\b(?:cd|pushd)\b", line, re.A)), rel)
+        setup = ""
+        for line in self.setup.split("\n"):
+            if re.search(r"\b(?:cd|pushd)\b", line, re.A):
+                continue
+            if _STOPS_SERVERS.search(line) and not _settled(setup + line, rel):
+                break   # it reads the note before that is gone
+            setup += f"{line}\n"
+        return _settled(setup, rel)
 
     def stored(self, path, rel, data):
         """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
@@ -413,7 +429,7 @@ class _WaysBack:
             if place := self.artifacts(data):
                 self.found.append(StartingFile(rel, asks.first(
                     f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {place} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
-                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = "
+                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] of its own with run = "
                     f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
                     "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
             return

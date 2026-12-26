@@ -21,6 +21,7 @@
   "a stop script that reads it in a workspace ends them": "the number of a running server that stays in the copy",
   "in an attempt empties your own local database": "the local Supabase stack",
   "stops, replaces or changes your own": "names of docker run",
+  "in this trial stops your own local Supabase stack too": "a command that names the person's stack",
   "After that a `supabase db reset` empties your own local database": "the Supabase name comes back from git"
  },
  "asks_as_a_whole": {
@@ -32,6 +33,7 @@
   "the number of a process of yours that runs now is in": "asks only when the copy keeps the number"
  },
  "does_not_ask": {
+  "in the workspace still leads to your own servers or data": "said at the cleanup: ajx runs the setup first, or no teardown",
   "what is built or installed with it uses your folder": "stops the start",
   "of your shell is not used: each attempt has a docker compose project of its own": "nothing is reached",
   "The copy starts without that, so that a stop in a workspace does not end yours": "ajx left the number out: yours is safe",

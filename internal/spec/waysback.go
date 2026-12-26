@@ -226,6 +226,7 @@ type waysBack struct {
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
+	inner          bool                   // with copied: also what a link in the workspace leads to in it, by the link's name
 }
 
 // look walks dir. The copy has what is behind a link as its own.
@@ -250,19 +251,27 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
-			if isVenv(path) {
+			if isVenv(path) && !(b.inner && path == b.root) { // `python3 -m venv .`
 				if !b.copied && len(b.links) == 0 {
 					b.environment(path, rel)
 				}
 				return filepath.SkipDir
 			}
-			if b.build(path, rel) {
+			if !b.inner && b.build(path, rel) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
+		} else if to := Resolve(path); b.inner && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) < 3 {
+			if isDir(path) {
+				b.links = append(b.links, to)
+				b.look(path)
+				b.links = b.links[:len(b.links)-1]
+			} else if isFile(path) {
+				b.seen(path, rel)
+			}
 		} else if d.Type()&os.ModeSymlink != 0 && !b.copied && !b.leaveOut(path) {
 			to := Resolve(path)
 			around := func(folder string) bool { return inside(to, folder) || inside(folder, to) }
@@ -723,7 +732,7 @@ func (b *waysBack) sayRunning() {
 			}
 			remove += " " + util.ShellQuote(file)
 		}
-		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx"))
+		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] of its own with run = "+tomlText(remove)+", or stop them before you start ajx"))
 	}
 }
 
@@ -769,7 +778,7 @@ func (b *waysBack) stored(rel, text string) {
 				named = "./" + rel
 			}
 			b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
-				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = %s: MLflow then makes a new store in the workspace. "+
+				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] of its own with run = %s: MLflow then makes a new store in the workspace. "+
 				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, tomlText("rm -f "+util.ShellQuote(named))))})
 		}
 		return
@@ -786,9 +795,12 @@ func (b *waysBack) stored(rel, text string) {
 func (b *waysBack) removed(rel string) bool {
 	setup := ""
 	for _, line := range strings.Split(b.setup, "\n") {
-		if !otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
-			setup += line + "\n"
+		if otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
+			continue
+		} else if stopsServers.MatchString(line) && !settledIn(setup+line, rel) {
+			break // it reads the note before that is gone
 		}
+		setup += line + "\n"
 	}
 	return settledIn(setup, rel)
 }
@@ -828,8 +840,9 @@ func (b *waysBack) artifacts(text string) string {
 }
 
 var (
-	lifecycle  = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`) // and the end of the row, or of its value: a path can have the word too
-	experiment = regexp.MustCompile(`/[0-9]+$`)
+	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
+	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                                                                                                                   // and the end of the row, or of its value: a path can have the word too
+	experiment   = regexp.MustCompile(`/[0-9]+$`)
 )
 
 // database: a copy of the files that a database writes to is no good one.
