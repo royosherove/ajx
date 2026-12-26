@@ -33,7 +33,7 @@ type Stray struct {
 	PID  int
 	ID   string // with the pid the same process, "" when not known
 	Name string
-	Of   string // without a number: "compose", "exec CONTAINER", "exec compose": what docker can be asked about. Else "exec " or ""
+	Of   string // without a number: "compose:", "exec CONTAINER", "exec compose:": what docker can be asked about. Else "exec " or ""
 }
 
 func strayOf(pid int) Stray {

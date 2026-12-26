@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -135,9 +136,12 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 
 // A cleanup that ended well says nothing about a command inside a container: only docker does, or the person.
 func TestAWorkerBehindDockerExecIsToldUntilItsContainerWasEnded(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ps gives no exact words, so no container is named")
+	}
 	tmp := t.TempDir()
 	docker := filepath.Join(tmp, "docker")
-	if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch "+tmp+"/gone;; ps) test -e "+tmp+"/gone || echo 1f2e box;; esac\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch "+tmp+"/gone;; ps) test -e "+tmp+"/gone || echo '1f2e box  ';; esac\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -178,6 +182,36 @@ func TestAWorkerBehindDockerExecIsToldUntilItsContainerWasEnded(t *testing.T) {
 	r = newRun(t, trial("docker rm -f box"), nil)
 	if _, err := r.Go(context.Background(), stages, true); err != nil || util.Get(r.State, "teardown", "status") != "ok" || r.State["still_running"] != nil {
 		t.Errorf("a cleanup that ends the container: %v %v", r.State["teardown"], err)
+	}
+}
+
+// Docker that gives no answer is no "gone", and what it never showed can be elsewhere: then a repeated cleanup counts, as for `docker run`.
+func TestACutComposeIsGoneOnlyWhenDockerShowedItBefore(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+	docker := func(script string) {
+		if err := os.WriteFile(filepath.Join(tmp, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := newRun(t, loadSpec(t, writeTrial(t, tmp, "[[teardown]]\nrun = \"true\"\n", "")), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare"}, true); err != nil {
+		t.Fatal(err)
+	}
+	mine := "echo '1f2e t-1 " + filepath.Base(util.S(r.paths()["workspace"])) + " /x'"
+	for _, c := range []struct{ name, before, after, told string }{
+		{"silent", "exit 1", "exit 1", "1"}, {"shown, then gone", mine, "true", ""}, {"shown, then silent", mine, mine + "; exit 1", "1"},
+		{"never shown", "true", "true", ""}, {"another stack", "echo '1f2e t-1 other /x'", "true", ""}, {"still there", mine, mine, "1"},
+	} {
+		r.State["still_running"], r.told, r.cut = []any{M{"pid": int64(0), "id": "", "of": "compose:", "name": "it"}}, nil, nil
+		delete(r.State, "teardown")
+		for n, script := range []string{c.before, c.after} {
+			docker(script)
+			r.dockerSilent, r.dockerTook, r.told = false, 0, [][]string{{}, {"it"}}[n] // the second: the cleanup before told it
+			if left := r.strays(); len(left) != []int{1, len(c.told)}[n] {
+				t.Errorf("%s, cleanup %d: %v", c.name, n+1, left)
+			}
+		}
 	}
 }
 

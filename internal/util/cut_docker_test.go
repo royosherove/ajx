@@ -9,7 +9,14 @@ import (
 	"time"
 )
 
+func asOnLinux(t *testing.T) {
+	was := exactWords
+	exactWords = true
+	t.Cleanup(func() { exactWords, wordsOf = was, processWords })
+}
+
 func TestWhichWordsStartAContainer(t *testing.T) {
+	asOnLinux(t)
 	for line, look := range map[string]string{
 		"docker run --rm x": "docker ps", "/usr/bin/docker container run x": "docker ps", "docker -H unix:///a run x": "docker ps",
 		"docker --context=b -D run x": "docker ps", "docker compose -f run.yml run --rm s": "docker ps", "docker-compose run s": "docker ps",
@@ -31,13 +38,13 @@ func TestWhichWordsStartAContainer(t *testing.T) {
 }
 
 func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
-	t.Cleanup(func() { wordsOf = processWords })
+	asOnLinux(t)
 	for lines, want := range map[string]string{
-		"docker compose up|docker-compose compose up":                                         "compose",
-		"docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": "compose||exec box|exec b2",
+		"docker compose up|docker-compose compose up":                                         "compose:",
+		"docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": "compose:||exec box|exec b2",
 		"docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x":         "exec box|exec b2",
 		"docker -H tcp://h exec box x":                                                        "exec ", "docker compose -p other up": "", "docker --context=a run x": "", "podman exec box x": "exec ",
-		"docker exec --new-option v box x": "exec ", "docker compose exec db sh": "exec compose",
+		"docker exec --new-option v box x": "exec ", "docker compose exec db sh": "exec compose:",
 	} {
 		wordsOf = func([]int) (words []string) {
 			for _, line := range strings.Split(lines, "|") {
@@ -53,10 +60,15 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 			t.Errorf("%s: %q, not %q", lines, got, want)
 		}
 	}
+	exactWords = false // ps on a Mac: `-e "AUTH=Bearer part"` is two words more, and the second is no container
+	wordsOf = func([]int) []string { return []string{"docker\x00exec\x00-e\x00AUTH=Bearer\x00part\x00box\x00x\x00"} }
+	if cut := cutDocker(nil, false); len(cut) != 1 || cut[0].Of != "exec " || strings.Contains(cut[0].Name, "part") {
+		t.Errorf("without exact words: %v", cut)
+	}
 }
 
 func TestWhichWorkerStartsThroughDocker(t *testing.T) {
-	for words, said := range map[string]bool{"docker exec -i c": true, "sudo docker exec c": true, `ssh h docker exec c "$@"`: true, "docker run --rm x": true, "nice": false, "ssh docker": false, "ssh docker cd /x": false, "sudo -u docker env A=b": false, "docker build .": false} {
+	for words, said := range map[string]bool{"docker exec -i c": true, "sudo docker exec c": true, `ssh h docker exec c "$@"`: true, "docker run --rm x": true, "nice": false, "ssh docker": false, "ssh docker cd /x": false, "ssh docker docker exec c": true, "sudo -u docker docker exec c": true, "sudo -u docker env A=b": false, "docker build .": false} {
 		if got := DockerWorker(strings.Fields(words)); (got != "") != said {
 			t.Errorf("%s: %q", words, got)
 		}

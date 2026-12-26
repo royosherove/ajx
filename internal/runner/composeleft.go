@@ -66,7 +66,11 @@ var composeContainers = []string{"ps", "-a", "--filter", "label=" + composeProje
 
 // askDocker gives the lines of docker's answer; false when it gives none.
 func askDocker(docker string, env []string, args ...string) ([]string, bool) {
-	limit, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	return askDockerFor(10*time.Second, docker, env, args...)
+}
+
+func askDockerFor(most time.Duration, docker string, env []string, args ...string) ([]string, bool) {
+	limit, stop := context.WithTimeout(context.Background(), most)
 	defer stop()
 	cmd := exec.CommandContext(limit, docker, args...)
 	cmd.Env, cmd.WaitDelay = env, time.Second // a wrapper can leave its child behind
@@ -112,33 +116,38 @@ func (r *Run) keepsGoneFolder(check M, ctx *plugin.Ctx) bool {
 	return slices.ContainsFunc(mounts, func(source string) bool { return within(strings.TrimPrefix(source, "/host_mnt"), home) })
 }
 
-// inDocker asks whether what a cut docker client may have left (util.Stray.Of) runs: a container that compose
-// started in the workspace or under this attempt's project name, or the container of an exec. answered: docker knows.
-// shortcut: a script that sets another docker for its command is not seen.
-func (r *Run) inDocker(of string) (there, answered bool) {
-	name := strings.TrimPrefix(of, "exec ")
-	if name == "" || r.dockerSilent {
-		return false, false
-	}
+// dockerList is every container that is not over: its id, names, and compose project and folder, for inDocker.
+// All questions of a run together take 10 seconds at most. answered: docker gave a whole answer.
+func (r *Run) dockerList() (lines []string, answered bool) {
 	docker, env := r.dockerOf(r.Ctx())
-	if docker == "" {
-		return false, false
+	if left := 10*time.Second - r.dockerTook; docker != "" && !r.dockerSilent && left > 0 {
+		began := time.Now()
+		lines, answered = askDockerFor(left, docker, env, "ps", "-a", "--no-trunc", "--filter", "status=created", "--filter", "status=restarting", "--filter", "status=running",
+			"--filter", "status=paused", "--format", `{{.ID}} {{.Names}} {{.Label "`+composeProject+`"}} {{.Label "`+composeProject+`.working_dir"}}`)
+		r.dockerTook += time.Since(began)
+		r.dockerSilent = !answered
 	}
-	args := []string{"ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}
-	if name == "compose" {
-		args = append([]string{"ps", "-a", "--filter", "status=created", "--filter", "status=restarting", "--filter", "status=running", "--filter", "status=paused"}, composeContainers[2:]...)
+	return lines, answered
+}
+
+// inDocker gives the id of a container that a cut docker client may have left (util.Stray.Of), "" for none: one that compose
+// started in the workspace or under this attempt's project name, or that of an exec. seen: what it gave before.
+func (r *Run) inDocker(lines []string, of, seen string) string {
+	name, home := strings.TrimPrefix(of, "exec "), util.S(r.paths()["workspace"])
+	for _, line := range lines {
+		part := strings.SplitN(line, " ", 4)
+		if len(part) < 4 {
+			continue
+		}
+		if name == "compose:" {
+			if own, others := ofHome([]string{part[2] + " " + part[3]}, []string{home, resolvePath(home)}, ""); own+len(others) > 0 {
+				return part[0]
+			}
+		} else if seen == part[0] || seen == "" && (slices.Contains(strings.Split(part[1], ","), name) || strings.HasPrefix(part[0], name)) {
+			return part[0]
+		}
 	}
-	lines, answered := askDocker(docker, env, args...)
-	r.dockerSilent = !answered
-	if name == "compose" {
-		home := util.S(r.paths()["workspace"])
-		own, others := ofHome(lines, []string{home, resolvePath(home)}, "")
-		return own+len(others) > 0, answered
-	}
-	return slices.ContainsFunc(lines, func(line string) bool {
-		id, names, _ := strings.Cut(line, " ")
-		return strings.HasPrefix(id, name) || slices.Contains(strings.Split(names, ","), name)
-	}), answered
+	return ""
 }
 
 func within(path, folder string) bool {

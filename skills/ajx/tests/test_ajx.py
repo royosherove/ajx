@@ -604,11 +604,29 @@ harness = "fake"
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertNotIn("still_running", again.state)
 
+    def test_a_cut_compose_is_gone_only_when_docker_showed_it_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "true", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.go(["prepare"])
+            mine = f"echo '1f2e t-1 {Path(run.state['paths']['workspace']).name} /x'"
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
+                for name, before, after, told in (("silent", "exit 1", "exit 1", 1), ("shown, then gone", mine, "true", 0), ("shown, then silent", mine, mine + "; exit 1", 1),
+                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
+                    run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+                    for script, tells, known in ((before, 1, []), (after, told, ["it"])):   # known: the cleanup before told it
+                        (tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
+                        (tmp / "docker").chmod(0o755)
+                        run.docker_silent, run.docker_took, run._told = False, 0, known
+                        self.assertEqual(len(run._strays()), tells, name)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "ps gives no exact words, so no container is named")
     def test_a_worker_behind_docker_exec_is_told_until_its_container_was_ended(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             docker = tmp / "docker"
-            docker.write_text(f"#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch {tmp}/gone;; ps) test -e {tmp}/gone || echo 1f2e box;; esac\nexit 0\n")
+            docker.write_text(f"#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch {tmp}/gone;; ps) test -e {tmp}/gone || echo '1f2e box  ';; esac\nexit 0\n")
             docker.chmod(0o755)
             path = mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"})
             path.start()

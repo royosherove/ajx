@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 from . import compose_name, first_place, util
 from .spec import _inside
@@ -70,10 +71,10 @@ def docker_in(env):
     return shutil.which("docker", path=env.get("PATH") or os.devnull)   # on the PATH of the commands
 
 
-def ask(docker, env, *args):
+def ask(docker, env, *args, most=10):
     """The lines of docker's answer, and whether it gave a whole one."""
     try:
-        res = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        res = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=most)
     except (OSError, subprocess.SubprocessError):
         return [], False
     return [line for line in res.stdout.decode("utf-8", "replace").split("\n") if line], res.returncode == 0
@@ -117,27 +118,35 @@ def keeps_gone_folder(run, check, ctx):
     return any(_inside(source.removeprefix("/host_mnt"), home) for source in mounts)
 
 
-def in_docker(run, of):
-    """Whether what a cut docker client may have left (cut_docker.named) runs: a container that compose started in the workspace or
-    under this attempt's project name, or the container of an exec. None: docker does not say.
-    shortcut: a script that sets another docker for its command is not seen."""
-    name = of.removeprefix("exec ")
+def containers(run):
+    """Every container that is not over: its id, names, and compose project and folder, for in_docker; None: docker does not say.
+    All questions of a run together take 10 seconds at most."""
     ctx = run.ctx()
     env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
-    docker = docker_in(env) if name and not run.docker_silent else None
-    if not docker:
+    docker, most = docker_in(env), 10 - run.docker_took
+    if not docker or run.docker_silent or most <= 0:
         return None
-    args = ("ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}")
-    if name == "compose":
-        args = ("ps", "-a", *(word for state in ("created", "restarting", "running", "paused") for word in ("--filter", f"status={state}")), *CONTAINERS[2:])
-    lines, answered = ask(docker, env, *args)
+    began = time.monotonic()
+    lines, answered = ask(docker, env, "ps", "-a", "--no-trunc", *(word for state in ("created", "restarting", "running", "paused") for word in ("--filter", f"status={state}")),
+                          "--format", f'{{{{.ID}}}} {{{{.Names}}}} {{{{.Label "{_PROJECT}"}}}} {{{{.Label "{_PROJECT}.working_dir"}}}}', most=most)
+    run.docker_took += time.monotonic() - began
     run.docker_silent = not answered
-    if not answered:
-        return None
-    if name == "compose":
-        home = (run.state.get("paths") or {}).get("workspace") or ""
-        return any(of_home(lines, [home, os.path.realpath(home)]))
-    return any(line.startswith(name) or name in line.partition(" ")[2].split(",") for line in lines)
+    return lines if answered else None
+
+
+def in_docker(run, lines, of, seen):
+    """The id of a container that a cut docker client may have left (`of` in cut_docker.named), "" for none: one that compose
+    started in the workspace or under this attempt's project name, or that of an exec. `seen`: what it gave before."""
+    name, home = of.removeprefix("exec "), (run.state.get("paths") or {}).get("workspace") or ""
+    for part in (line.split(" ", 3) for line in lines or ()):
+        if len(part) < 4:
+            continue
+        if name == "compose:":
+            if any(of_home([f"{part[2]} {part[3]}"], [home, os.path.realpath(home)])):
+                return part[0]
+        elif seen == part[0] or not seen and (name in part[1].split(",") or part[0].startswith(name)):
+            return part[0]
+    return ""
 
 
 def left(run, ctx):

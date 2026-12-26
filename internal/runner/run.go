@@ -72,6 +72,7 @@ type Run struct {
 	dockerSilent    bool               // docker gave no answer about a check
 	cut, told       []string           // the containers that commands stopped by this process may have left; those of an earlier cleanup's record
 	gone            []string           // those of them that docker said do not run
+	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
@@ -1495,16 +1496,30 @@ func (r *Run) strays() []any {
 		r.told = append(r.told, "")
 	}
 	kept, names := []any{}, []any{}
+	var list []string
+	var asked, answered bool
 	for _, s := range util.Maps(r.State["still_running"]) {
 		name, of := util.S(s["name"]), util.S(s["of"])
 		runs := util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}.Runs()
 		if util.Int(s["pid"], 0) == 0 {
-			there, answered := r.inDocker(of)
-			if answered && !there {
-				r.gone = append(r.gone, name)
-				continue
+			open := strings.HasPrefix(of, "exec")
+			if of != "" && of != "exec " { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
+				if !asked {
+					list, answered = r.dockerList()
+					asked = true
+				}
+				seen := util.S(s["seen"])
+				there := r.inDocker(list, of, seen)
+				if answered && there == "" && seen != "" {
+					r.gone = append(r.gone, name)
+					continue
+				}
+				if there != "" {
+					s["seen"] = there
+				}
+				open = open || there != "" || !answered
 			}
-			runs = !slices.Contains(r.told, name) || !r.cleanedByHand && (there || strings.HasPrefix(of, "exec"))
+			runs = !slices.Contains(r.told, name) || !r.cleanedByHand && open
 		}
 		if runs {
 			kept, names = append(kept, s), append(names, name)
@@ -1963,6 +1978,9 @@ func (r *Run) stageTeardown() error {
 			_ = r.teardownNotRun(err)
 		}
 		return cut(err)
+	}
+	if len(util.List(r.State["still_running"])) > len(beside) { // told just now by a repair: docker is asked before the commands too
+		r.strays()
 	}
 	if len(teardown) > 0 {
 		_ = r.signInHeld() // before these commands: what they change is no agent's doing

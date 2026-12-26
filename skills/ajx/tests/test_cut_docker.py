@@ -26,7 +26,7 @@ class CutDockerTest(unittest.TestCase):
         self.env = {"PATH": f"{docker.parent}{os.pathsep}{_guard.system_path()}"}
 
     def _named(self, line, ended=False):
-        with mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0"]):
+        with mock.patch.object(cut_docker, "_EXACT", True), mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0"]):
             return [one["name"] for one in cut_docker.named([], ended)]
 
     def test_which_clients_are_told(self):
@@ -46,17 +46,21 @@ class CutDockerTest(unittest.TestCase):
 
     def test_each_cut_client_is_told_and_what_docker_can_be_asked(self):
         for lines, want in {
-                "docker compose up|docker-compose compose up": ["compose"],
-                "docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": ["compose", "", "exec box", "exec b2"],
+                "docker compose up|docker-compose compose up": ["compose:"],
+                "docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": ["compose:", "", "exec box", "exec b2"],
                 "docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x": ["exec box", "exec b2"],
                 "docker -H tcp://h exec box x": ["exec "], "docker compose -p other up": [""], "docker --context=a run x": [""], "podman exec box x": ["exec "],
-                "docker exec --new-option v box x": ["exec "], "docker compose exec db sh": ["exec compose"]}.items():
-            with mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0" for line in lines.split("|")]):
+                "docker exec --new-option v box x": ["exec "], "docker compose exec db sh": ["exec compose:"]}.items():
+            with mock.patch.object(cut_docker, "_EXACT", True), mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0" for line in lines.split("|")]):
                 self.assertEqual([one["of"] for one in cut_docker.named([])], want, lines)
+        # ps on a Mac: `-e "AUTH=Bearer part"` is two words more, and the second is no container
+        with mock.patch.object(cut_docker, "_EXACT", False), mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0exec\0-e\0AUTH=Bearer\0part\0box\0x\0"]):
+            [one] = cut_docker.named([])
+        self.assertEqual((one["of"], "part" in one["name"]), ("exec ", False))
 
     def test_which_worker_starts_through_docker(self):
         for words, said in {"docker exec -i c": True, "sudo docker exec c": True, 'ssh h docker exec c "$@"': True, "docker run --rm x": True,
-                            "nice": False, "ssh docker": False, "ssh docker cd /x": False, "sudo -u docker env A=b": False, "docker build .": False}.items():
+                            "nice": False, "ssh docker": False, "ssh docker cd /x": False, "ssh docker docker exec c": True, "sudo -u docker docker exec c": True, "sudo -u docker env A=b": False, "docker build .": False}.items():
             self.assertEqual(bool(cut_docker.worker(words.split())), said, words)
 
     def test_a_cut_docker_run_is_named(self):

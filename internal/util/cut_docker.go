@@ -30,7 +30,6 @@ const dockerWords = `(?:[^\x00]*/)?(docker|podman|nerdctl|com\.docker\.cli)(-com
 
 var (
 	dockerClient = regexp.MustCompile(`^(?:(?:[^\x00]*/)?(?:sudo\x00(?:-[ug]\x00[^\x00]*\x00|-[^\x00]*\x00)*|(?:env|sh|bash|dash|zsh|python[\d.]*)\x00))?` + dockerWords)
-	dockerInside = regexp.MustCompile(`(?:^|\x00)` + dockerWords)
 	// elsewhere: another docker or another compose project than the trial's commands get.
 	elsewhere = regexp.MustCompile(`(?:^|\x00)(?:-[^-\x00]*[Hcp]|--(?:host|context|config|project-name))`)
 	// leavesNothing: nothing runs on after these. Any other word is told, one that ajx does not know too.
@@ -40,7 +39,10 @@ var (
 	execContainer = regexp.MustCompile(`^(?:-[dit]*[euw]\x00[^\x00]*\x00|-[dit]*[euw][^\x00]+\x00|-[dit]+\x00|--(?:env|env-file|user|workdir|detach-keys)\x00[^\x00]*\x00|--[a-z-]+=[^\x00]*\x00|--(?:detach|interactive|tty|privileged)\x00)*([A-Za-z0-9][\w.-]*)\x00`)
 )
 
-var wordsOf = processWords // tests give their own
+var (
+	wordsOf    = processWords            // tests give their own
+	exactWords = runtime.GOOS == "linux" // else ps gives one line, and a value with a space in it moves every word behind it
+)
 
 func processWords(pids []int) (words []string) {
 	if runtime.GOOS == "linux" {
@@ -83,13 +85,13 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 		if found[2] != "" || strings.Contains(found[4], "compose\x00") {
 			client += " compose"
 			if here {
-				of = "compose"
+				of = "compose:" // no container has such a name
 			}
 		}
 		s := Stray{Of: of, Name: "a container of a `" + client + "` command that was cut at " + at + " (ajx cannot tell which one: look with `" + tool + " ps` at the docker that the command used)"}
 		if found[5] == "exec" {
 			where := "a container (`" + tool + " ps` shows which there are)"
-			if name := execContainer.FindStringSubmatch(found[6]); name != nil && client == tool {
+			if name := execContainer.FindStringSubmatch(found[6]); name != nil && client == tool && exactWords {
 				where, box = "the container "+name[1], name[1]
 				if here {
 					of = box
@@ -107,12 +109,15 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 
 // DockerWorker says before the start what a stop does not end when these words start the worker through docker; else "".
 func DockerWorker(words []string) string {
-	found := dockerInside.FindStringSubmatch(strings.Join(strings.Fields(strings.Join(words, " ")), "\x00") + "\x00")
-	if found == nil || !slices.Contains([]string{"exec", "run", "start"}, found[5]) { // `ssh docker cd x`: a host
-		return ""
+	words = strings.Fields(strings.Join(words, " "))
+	for i := range words {
+		found := dockerClient.FindStringSubmatch(strings.Join(words[i:], "\x00") + "\x00")
+		if found != nil && slices.Contains([]string{"exec", "run", "start"}, found[5]) { // `ssh docker cd x`: a host
+			return "starts the worker through " + found[1] + ", so a stop or a time limit ends only the client here, and the agent in the container can go on working and " +
+				"spending until you end it there (`" + found[1] + " restart CONTAINER`)"
+		}
 	}
-	return "starts the worker through " + found[1] + ", so a stop or a time limit ends only the client here, and the agent in the container can go on working and " +
-		"spending until you end it there (`" + found[1] + " restart CONTAINER`)"
+	return ""
 }
 
 // atWork: the worker itself has not ended. Its owner's last word stays unread here: the stop that follows needs it.
