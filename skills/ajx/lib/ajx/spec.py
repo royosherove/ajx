@@ -1236,11 +1236,12 @@ _ENV_TEXT = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z]\w*|_\w+))", re.A)
 # A shell reads these again and fills them in then; of CODEX_HOME ajx does it.
 _FILLED_LATER = re.compile(r"BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR)|VISUAL|\w*PAGER|CODEX_HOME", re.A)
 # ajx or the agent sets, drops or moves these: a line that is left out does not leave the shell's value there.
-_NOT_AS_IN_SHELL = re.compile(r"GIT_|CLAUDE|(?:BASH_)?ENV$|" + "|".join(CACHE_VARS))
+_NOT_AS_IN_SHELL = re.compile(r"GIT_|CLAUDE|AJX_|COMPOSE_PROJECT_NAME$|ZDOTDIR$|PWD$|(?:BASH_)?ENV$")
 
 
 def _text_warnings(spec, plan):
     """Values under [env] with a variable that a person expects to be filled in, as under [auth]: the worker gets the text."""
+    isolated = spec["trial"].get("cache") == "isolated"   # ajx sets the cache folders
     known, said = {*os.environ, *env_refs(json.dumps(spec.get("auth"), default=str))}, {}
     for cell in {c["id"]: c for c, _ in plan}.values():
         auth, inside, own = auth_for(spec, cell), environment_for(spec, cell), cell.get("env") or {}
@@ -1249,7 +1250,7 @@ def _text_warnings(spec, plan):
             whole = value in (f"${name}", f"${{{name}}}")
             refs = {m[0]: m[1] or m[2] for m in _ENV_TEXT.finditer(value)
                     if (m[1] or m[2]) in known and value[max(m.start() - 1, 0):m.start()] not in ("\\", "$")}
-            if not refs or name in filled or _FILLED_LATER.fullmatch(name) and not whole:
+            if not refs or name in filled or isolated and name in CACHE_VARS or _FILLED_LATER.fullmatch(name) and not whole:
                 continue
             braced = ", ".join(dict.fromkeys(f"${{{ref}}}" for ref in refs.values()))
             place = (f"[auth.{auth.profile}]" if auth.profile in (spec.get("auth") or {}) else

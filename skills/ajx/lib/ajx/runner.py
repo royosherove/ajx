@@ -586,6 +586,20 @@ def version_line(spec):
     return f"Product version when these attempts ran: {inputfiles.listing(versions)}. `ajx run` compares it with today's." if versions else ""
 
 
+def _raw_versions(spec):
+    """A version recorded by ajx 1.2.3 or before can hold a value that the trial names and that is another one today, so
+    that nothing here knows it."""
+    auth = json.dumps(spec.get("auth"), default=str)
+    for _, run, _ in inputfiles._attempts(spec["trial"]["output_dir"]) if '"required_env"' in auth or "${" in auth else ():
+        try:
+            record = inputfiles._dict(read_json(run / "environment.json", {}))
+        except (OSError, ValueError):
+            continue
+        if record and "product_version_outside" not in record:
+            return True
+    return False
+
+
 def refuse_version(spec, log):
     """Raise when product_version_cmd prints another version today than when the recorded attempts were made: they
     are no answer about today's product. What cannot be compared is said through log. A command that prints
@@ -593,8 +607,9 @@ def refuse_version(spec, log):
     recorded, cmd = recorded_versions(spec), spec["trial"].get("product_version_cmd")
     if not recorded:
         return
+    raw = _raw_versions(spec)
     if not cmd:
-        versions = sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
+        versions = [known_values.REDACTED] if raw else sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
         log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({known_values.hide(inputfiles.listing(versions))}): "
             f"product_version_cmd is gone from {Path(spec['path']).name}. {REUSE}")
         return
@@ -619,7 +634,7 @@ def refuse_version(spec, log):
             same = today is None or same_version(spec, before, line)
             today = before if today and same else today
             then = known_values.hide(before)   # an older ajx recorded what is hidden now
-            if known_values.REDACTED in (today or "") and known_values.REDACTED not in then:
+            if (raw or known_values.REDACTED in (today or "")) and known_values.REDACTED not in then:
                 then = known_values.REDACTED
             if today is None:
                 doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)

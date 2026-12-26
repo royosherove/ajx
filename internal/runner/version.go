@@ -90,7 +90,11 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 	}
 	old := olderIn(sp)
 	if cmd == "" {
-		gone := util.Hide("ajx cannot tell whether the product is still the version of the recorded attempts (" + spec.InputList(firstVersions(recorded)) +
+		versions := spec.InputList(firstVersions(recorded))
+		if rawIn(sp, old) {
+			versions = util.Redacted
+		}
+		gone := util.Hide("ajx cannot tell whether the product is still the version of the recorded attempts (" + versions +
 			"): product_version_cmd is gone from " + filepath.Base(util.S(sp["path"])))
 		if old && len(judged) > 0 {
 			return spec.Errorf("use a new output directory: %s, and an older ajx made attempts in this one. Nothing was run or checked again", gone)
@@ -136,7 +140,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 				today = was.Before
 			}
 			then := util.Hide(was.Before) // an older ajx recorded what is hidden now
-			if strings.Contains(today, util.Redacted) && !strings.Contains(then, util.Redacted) {
+			if (strings.Contains(today, util.Redacted) || rawIn(sp, old)) && !strings.Contains(then, util.Redacted) {
 				then = util.Redacted
 			}
 			gives := !strings.HasPrefix(today, noVersion)
@@ -198,6 +202,13 @@ func olderIn(sp M) bool {
 		_, asked := record["product_version_outside"]
 		return len(record) > 0 && !asked
 	})
+}
+
+// rawIn: a version recorded in an old folder can hold a value that the trial
+// names and that is another one today, so that nothing here knows it.
+func rawIn(sp M, old bool) bool {
+	auth := util.Compact(sp["auth"])
+	return old && (strings.Contains(auth, `"required_env"`) || strings.Contains(auth, "${"))
 }
 
 // unfitFor names the unfit attempts among judged, with each reason; "" for none.

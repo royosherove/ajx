@@ -152,6 +152,38 @@ func TestParityAnotherBuildBehindAHiddenVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		asked("the same build without the key", 0, "a part of it is hidden, and ajx cannot compare it")
+		// An older ajx recorded the id as it was, and it is another one today: no line and no result file shows it.
+		record := filepath.Join(out, "runs", "demo-r1", "environment.json")
+		data, _ := os.ReadFile(record)
+		var v map[string]any
+		if err := json.Unmarshal(data, &v); err != nil {
+			t.Fatal(err)
+		}
+		delete(v, "product_version_outside")
+		v["product_version_before"], v["product_version_after"] = name+" "+one, name+" "+one
+		data, _ = json.Marshal(v)
+		put(t, record, string(data))
+		build(two)
+		text, _ := os.ReadFile(trial)
+		for _, edit := range []string{"product_version_cmd = \"cat ", "# "} {
+			put(t, trial, strings.Replace(string(text), "product_version_cmd = \"cat ", edit, 1))
+			py, gov := runCLI(t, "py", base, "run", trial, "--no-synthesis"), runCLI(t, "go", base, "run", trial, "--no-synthesis")
+			same(t, first+", an older record", py, gov, dirs)
+			ci := runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--skip-doctor", "--no-synthesis")
+			said := ci.stdout + ci.stderr
+			for _, line := range strings.Split(gov.stdout+py.stdout, "\n") {
+				if strings.Contains(line, "cannot tell") {
+					said += line + "\n"
+				}
+			}
+			for _, file := range []string{"ci-result.json", "junit.xml", "ci-summary.md"} {
+				held, _ := os.ReadFile(filepath.Join(out, file))
+				said += string(held)
+			}
+			if ci.code != 2 || strings.Contains(said, one) || !strings.Contains(said, "cannot tell") {
+				t.Errorf("%s, an older record: ci exit %d\n%s", first, ci.code, said)
+			}
+		}
 	}
 }
 

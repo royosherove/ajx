@@ -407,10 +407,10 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
 		return s.refuseOutput(err)
 	}
-	var unsure []string
+	unsure := []any{} // the result files are read without the log
 	if err := runner.RefuseUnsure(ctx, sp, util.Strings(planned), func(line string) {
 		s.o.Say("ci: " + line)
-		unsure = append(unsure, line)
+		unsure = append(unsure, reason("inputs_unsure", SevWarning, line, nil))
 	}); err != nil && !util.Interrupted(err) {
 		// The result files that are there can say "passed", of another build: a job that keeps them gets this answer.
 		s.mu.Lock()
@@ -438,7 +438,7 @@ func (s *Session) run(ctx context.Context) int {
 		s.mu.Unlock()
 		return code
 	}
-	s.result["reasons"] = []any{}
+	s.result["reasons"] = unsure
 	s.mu.Unlock()
 	id := "plan " + util.Clip(planSha, 12)
 	if noID != nil {
@@ -546,7 +546,7 @@ func (s *Session) run(ctx context.Context) int {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
 	}
-	for _, line := range append(unsure, since.UnsureLines()...) { // the result files are read without the log
+	for _, line := range since.UnsureLines() { // the result files are read without the log
 		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
 	}
 	for _, r := range reasons { // else only the result files have it

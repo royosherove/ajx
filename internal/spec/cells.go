@@ -305,7 +305,7 @@ var (
 	// A shell reads these again and fills them in then; of CODEX_HOME ajx does it.
 	filledLater = regexp.MustCompile(`^(?:BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR)|VISUAL|\w*PAGER|CODEX_HOME)$`)
 	// ajx or the agent sets, drops or moves these: a line that is left out does not leave the shell's value there.
-	notAsInShell = regexp.MustCompile(`^(?:GIT_|CLAUDE|(?:BASH_)?ENV$|` + strings.Join(CacheVars, "|") + ")")
+	notAsInShell = regexp.MustCompile(`^(?:GIT_|CLAUDE|AJX_|COMPOSE_PROJECT_NAME$|ZDOTDIR$|PWD$|(?:BASH_)?ENV$)`)
 	otherInside  = []string{"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"}
 )
 
@@ -316,6 +316,7 @@ func textWarnings(sp M, plan []PlanItem) (out []string) {
 	for _, name := range plugin.EnvRefs(util.Compact(sp["auth"])) {
 		known[name] = ""
 	}
+	isolated := util.Get(sp, "trial", "cache") == "isolated" // ajx sets the cache folders
 	var said groups
 	seen := map[string]bool{}
 	for _, it := range plan {
@@ -341,7 +342,7 @@ func textWarnings(sp M, plan []PlanItem) (out []string) {
 					others = others || slices.Contains(otherInside, ref)
 				}
 			}
-			if _, over := filled[name]; len(texts) == 0 || over || filledLater.MatchString(name) && !whole {
+			if _, over := filled[name]; len(texts) == 0 || over || isolated && slices.Contains(CacheVars, name) || filledLater.MatchString(name) && !whole {
 				continue
 			}
 			place := fmt.Sprintf(`a table of its own such as [auth.mine], with type = "%s", and auth = "mine" in the cell`, auth.Name())
