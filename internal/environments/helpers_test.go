@@ -407,7 +407,7 @@ func (f *fakeDocker) call(args []string, handle util.M, timeout float64) (Docker
 		}
 		f.put(name, util.M{
 			"Id": identity, "Name": "/" + name, "Image": testImage, "HostConfig": host, "Mounts": actual,
-			"Config": util.M{"Labels": labels, "User": option(args, "--user"),
+			"Config": util.M{"Labels": labels, "User": option(args, "--user"), "Env": toAnyStrings(options(args, "--env")),
 				"Entrypoint": []any{option(args, "--entrypoint")}, "Cmd": toAnyStrings(args[imageAt+1:])},
 			"State": util.M{"Running": true, "Paused": false, "Restarting": false},
 		})

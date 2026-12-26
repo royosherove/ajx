@@ -126,6 +126,8 @@ from .worker_owner import collect
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# What Docker or a shell (dash, bash, busybox, ksh, zsh) sets by itself.
+_SHELL_NAMES = ("HOME", "HOSTNAME", "PWD", "OLDPWD", "SHLVL", "LOGNAME", "_", "A__z")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _IMAGE = re.compile(r"(?:sha256:[0-9a-f]{64}|[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64})\Z")
 _CONTAINER_ID = re.compile(r"[0-9a-f]{64}\Z")
@@ -1832,15 +1834,16 @@ class EnvironmentRunner(Runner):
         for key in sorted(full_env):
             # Docker reads values from the CLI's explicit process env. Values never enter argv.
             args.extend(["--env", key])
-        # env -i prevents image ENV/defaults from leaking. Expansion happens inside the container,
-        # with quoted names generated only from validated identifiers; never interpolate values.
-        assignments = " ".join(f'"{key}=${{{key}}}"' for key in sorted(full_env))
+        # Docker hands the values to the shell as its environment, and they stay there: `env -i KEY=value` would put
+        # them on a command line. What the container, Docker or the shell added is taken out by name instead.
+        added = [*_SHELL_NAMES, *(entry.partition("=")[0] for entry in (data.get("Config") or {}).get("Env") or ())]
+        script = "umask 077; exec /usr/bin/env" + "".join(
+            " -u " + key for key in dict.fromkeys(added) if key not in full_env and _ENV_NAME.fullmatch(key)) + ' -- "$@"'
         self._started = {"mark": "ajx-env-" + uuid.uuid4().hex[:16], "container": data["Id"],
                          "since": (data.get("State") or {}).get("StartedAt"), "id": None,
                          "others": set(data.get("ExecIDs") or ()),  # commands that ran in the container before it
                          "enough": threading.Event()}
         self._learn(self._docker_prefix(ctx, handle), self._started)
-        script = "umask 077; exec /usr/bin/env -i " + assignments + ' "$@"'
         return args + [data["Id"], "/bin/sh", "-c", script, self._started["mark"], *argv]
 
     def _learn(self, prefix, started):
