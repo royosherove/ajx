@@ -161,9 +161,9 @@ func orByHand(ways, byHand string) string {
 		return ways
 	}
 	if ways != "" {
-		return ways + " Or remove yourself what the task made, and say so: " + byHand
+		return ways + " Or remove yourself what the task made, and say so (no teardown runs then): " + byHand
 	}
-	return " Remove yourself what the task made, and say so: " + byHand
+	return " Remove yourself what the task made, and say so (no teardown runs then): " + byHand
 }
 
 // putBack says why these stages (none: a plain run) must wait until the person has put the
