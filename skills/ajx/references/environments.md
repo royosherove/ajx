@@ -366,7 +366,9 @@ A `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in your shell would go before that acc
 cleanup still get them), and `ajx doctor` says that it is not used. The account pays for each call, unless:
 
 - the trial gives the key itself, in `[env]` or in the `env` of the cell or the sign-in: then the key pays;
-- the trial names no folder and yours holds no sign-in: then the key goes on to pay;
+- the trial names no folder and yours holds no sign-in when the attempt begins: then the key goes on to pay;
+- the settings or options that this Codex reads choose another model provider or address: then all stays as you set it up;
+- the words of the runner name the key (docker's `args = ["-e", "CODEX_API_KEY"]`);
 - the trial names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
 
 To pay with the key, name it: `type = "openai-api"` with `env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`.

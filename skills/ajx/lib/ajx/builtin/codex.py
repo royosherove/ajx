@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import tempfile
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_t
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from .own_address import _codex_args, _codex_setting, _own_settings, _strings, _toml, call_of, callers_drop, key_stays
+from .own_address import _codex_args, _codex_provider, _codex_setting, _own_settings, _saved_key, _strings, _toml, call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
                     own_codex_home)
 
@@ -182,33 +183,45 @@ class CodexChatGPT(Auth):
         agent's folder holds none."""
         return {"CODEX_HOME": str(self.sign_in_source().parent)}
 
-    def _provider(self, cell):
-        """(where the options and the settings that this cell's Codex reads send its calls, "" for OpenAI; the variables that
-        hold a key for it)"""
-        conf, home = {}, ""
-        if cell.get("config") == "user" and not cell.get("agent_configuration"):
+    def _elsewhere(self, cell):
+        """The options and the settings that this cell's Codex reads choose a model provider or an address of their own, so its
+        calls are not the account's."""
+        args, conf, home = [*self.extra_args(), *_strings(cell.get("args"))], {}, ""
+        if cell.get("config") == "user" and not cell.get("agent_configuration") and "--ignore-user-config" not in args:
             home = str(self.sign_in_source().parent)
             conf = _toml(_own_settings(os.path.join(home, "config.toml"))[0]) or {}
-        return _codex_setting(_codex_args(conf, [*self.extra_args(), *_strings(cell.get("args"))], home))[:2]
+        conf = _codex_args(conf, args, home)
+        return bool(_codex_setting(conf)[0]) or _codex_provider(conf) != "openai" or any(map(_LOCAL_PROVIDER.match, args))
 
-    def withhold(self, cell):
+    def _signed_in(self):
+        """A sign-in is saved there. One that ajx cannot read counts."""
+        text, unread = _own_settings(self.sign_in_source())
+        try:
+            found = json.loads(text) if text else {}
+        except (ValueError, RecursionError):
+            found = {}
+        return unread or isinstance(found, dict) and any(value for name, value in found.items() if name not in ("auth_mode", "last_refresh"))
+
+    def withhold(self, cell, state):
         """The caller's own key and token when there is a ChatGPT account that has to pay: Codex would take them before it.
-        Who names no account and has none saved goes on with the key."""
-        if not self.sign_in_source().exists() and not self.conf.get("codex_home"):
+        Who names no account and had none saved when the attempt began goes on with the key."""
+        home = str(self.conf.get("codex_home") or "")
+        named = home and "{" not in home   # ajx does not know a folder that only the attempt has
+        if not named and (state.get("sign_in_copied") is False or not self._signed_in()):
             return ()
-        names = self._provider(cell)[1]
-        return tuple(name for name in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN") if name not in names)
+        if self._elsewhere(cell):   # a ChatGPT token is not for that address, a saved key can be
+            return ("CODEX_ACCESS_TOKEN",) if _saved_key(self.sign_in_source().parent)[0] else ()
+        return "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"
 
     def no_account(self, call):
         """Why the call of a named account may not start: nobody signed in there, and until now a key of the caller's paid in
         its place."""
-        name, home = withheld_key(call.env), self.sign_in_source().parent
-        if (not name or self.sign_in_source().exists() or type(self).prepare is not CodexChatGPT.prepare   # a plugin's own sign-in
-                or env_name_matches(name, self.unset()) or self._provider(call.cell)[0] or name not in self.withhold(call.cell)
-                or any(map(_CHOOSES_PROVIDER.match, [*call.args, *_strings(call.cell.get("args"))]))):
+        name, home = withheld_key(call.env), str(self.sign_in_source().parent)
+        if (not name or name not in call.withheld or env_name_matches(name, self.unset()) or self._signed_in()
+                or type(self).prepare is not CodexChatGPT.prepare):   # a plugin's own sign-in
             return ""
         return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
-                f'Sign in with `mkdir -p "{home}" && CODEX_HOME="{home}" codex login`, or {pay_with(name)}')
+                f"Sign in with `mkdir -p {shlex.quote(home)} && {login_at(home)}`, or {pay_with(name)}")
 
     def prepare(self, ctx):
         src = self.sign_in_source()
@@ -236,6 +249,14 @@ class CodexChatGPT(Auth):
         return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
 
 
+_LOCAL_PROVIDER = re.compile(r"--(oss|local-provider)(=|\Z)")
+
+
+def login_at(home):
+    """The command that signs in to the account in this folder."""
+    return "codex login" if home == own_codex_home() else f"CODEX_HOME={shlex.quote(home)} codex login"
+
+
 def withheld_key(env):
     """The caller's key or token that this agent does not get, "" when there is none or the trial gives one of its own."""
     names = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
@@ -244,7 +265,7 @@ def withheld_key(env):
 
 def pay_with(name):
     if name == "CODEX_ACCESS_TOKEN":
-        return 'use the token: auth = "inherit"'
+        return 'use the token: auth = "token", and [auth.token] with type = "env" and env = { CODEX_ACCESS_TOKEN = "${CODEX_ACCESS_TOKEN}" }'
     return 'use the key: auth = "key", and [auth.key] with type = "openai-api" and env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }'
 
 

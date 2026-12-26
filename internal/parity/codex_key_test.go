@@ -255,6 +255,7 @@ func TestParityChatGPTAccountPays(t *testing.T) {
 		{name: "a named account behind a prefix", auth: work, more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"X=y\"]\n", file: ".codex-work", who: "saved", doctor: -1},
 		{name: "the person's own account", file: ".codex", who: "saved", says: "CODEX_API_KEY in your shell is not used"},
 		{name: "only a key", who: "codex", says: "CODEX_API_KEY is set"},
+		{name: "only a key, and setup saves it as a sign-in", more: "[[setup]]\nrun = 'printenv CODEX_API_KEY | codex login; mkdir -p ~/.codex; echo {\\\"OPENAI_API_KEY\\\": \\\"x\\\"} > ~/.codex/auth.json'\n", doctor: -1, who: "codex|saved"},
 		{name: "a named account that nobody signed in", auth: work, file: ".codex", doctor: 1, says: "is not that account. Sign in with"},
 		{name: "a key of the profile's own", auth: work + "env = { CODEX_API_KEY = \"${CODEX_API_KEY}\" }\n", file: ".codex-work", who: "codex", says: "CODEX_API_KEY is set"},
 		{name: "the way out that is printed", auth: "[auth.a]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }\n", file: ".codex", who: "codex", says: "OPENAI_API_KEY is set"},
@@ -276,7 +277,7 @@ func TestParityChatGPTAccountPays(t *testing.T) {
 						"[reporter]\nharness = \"codex\"\n" + use + c.auth + c.more + kept +
 						"[[cells]]\nid = \"c\"\nharness = \"codex\"\n" + use + c.cell}
 				if c.file != "" {
-					files["home/"+c.file+"/auth.json"] = "{}"
+					files["home/"+c.file+"/auth.json"] = `{"tokens": {"id_token": "x"}}`
 				}
 				for name, text := range files {
 					if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
@@ -314,7 +315,7 @@ func TestParityChatGPTAccountPays(t *testing.T) {
 					if code != 2 || len(who) > 0 {
 						t.Errorf("run: exit %d, want 2 and no call: %q\n%s", code, who, out)
 					}
-				} else if calls := strings.Count(string(who), c.who+" at openai.com\n"); code != 0 || calls < 3 || calls != strings.Count(string(who), "\n") {
+				} else if calls := len(regexp.MustCompile("(?m)^("+c.who+") at openai.com$").FindAll(who, -1)); code != 0 || calls < 3 || calls != strings.Count(string(who), "\n") {
 					t.Errorf("run: exit %d, calls %q, want only %q\n%s", code, who, c.who, out)
 				}
 			})

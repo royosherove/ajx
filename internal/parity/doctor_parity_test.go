@@ -603,7 +603,7 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 		}
 	}
 	trial := strings.ReplaceAll(strings.ReplaceAll(doctorTrial, "@TASK@", c.task)+c.cells, "@DIR@", dir)
-	files := map[string]string{"task-prompt.md": "say hello\n", "saved/auth.json": `{"last_refresh":"` + time.Now().UTC().Format(time.RFC3339) + `"}`}
+	files := map[string]string{"task-prompt.md": "say hello\n", "saved/auth.json": `{"tokens":{"id_token":"x"},"last_refresh":"` + time.Now().UTC().Format(time.RFC3339) + `"}`}
 	if c.breakRoot {
 		files["plain-file"] = "x"
 		trial = strings.Replace(trial, dir+"/ws", dir+"/plain-file/ws", 1)

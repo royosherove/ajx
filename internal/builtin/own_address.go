@@ -50,20 +50,22 @@ func elsewhere(address any, itself *regexp.Regexp) bool {
 // Call is one agent as the trial starts it (the worker with its account call, or
 // the reporter), and what it gets.
 type Call struct {
-	Cell    M
-	Auth    plugin.Auth
-	Env     map[string]string // what the trial gives it
-	Drop    []string          // what of the caller's own does not get there
-	Direct  bool              // it runs here: its command line and its variables get there together
-	Boxed   bool              // it runs in a box: the caller's own keys and settings do not get there
-	h       plugin.Harness
-	args    []string          // those that each of its calls gets
-	execute []string          // the command of an [adapters.*] agent
-	taken   []string          // what the sign-in takes away of the caller's own
-	mends   bool              // a step of the trial may sign Codex in before this call
-	helper  bool              // a command in the starting files gives the key
-	fixture string            // the starting files
-	places  map[string]string // where the trial names an address
+	Cell     M
+	Auth     plugin.Auth
+	Env      map[string]string // what the trial gives it
+	Drop     []string          // what of the caller's own does not get there
+	Direct   bool              // it runs here: its command line and its variables get there together
+	Boxed    bool              // it runs in a box: the caller's own keys and settings do not get there
+	State    M                 // of the attempt, when there is one
+	h        plugin.Harness
+	withheld []string          // the caller's own that would count before the sign-in
+	args     []string          // those that each of its calls gets
+	execute  []string          // the command of an [adapters.*] agent
+	taken    []string          // what the sign-in takes away of the caller's own
+	mends    bool              // a step of the trial may sign Codex in before this call
+	helper   bool              // a command in the starting files gives the key
+	fixture  string            // the starting files
+	places   map[string]string // where the trial names an address
 	claude, codex,
 	reads, // the person's own settings
 	unsure, // a command of the trial's own, which ajx does not know
@@ -78,7 +80,12 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		return c
 	}
 	cell, reporter := c.Cell, isReporter(c.Cell)
-	c.Drop = slices.Concat(c.Drop, plugin.Withheld(c.Auth, cell, c.Env))
+	var runner M
+	if !reporter {
+		runner = util.MapOr(util.Or(cell["runner"], sp["runner"]))
+	}
+	c.withheld = plugin.Withheld(c.Auth, cell, c.Env, c.State, plugin.RunnerWords(runner))
+	c.Drop = slices.Concat(c.Drop, c.withheld)
 	c.h, c.places, c.taken = h, map[string]string{}, c.Drop
 	if c.Boxed {
 		c.Drop = NoCallersKey
@@ -103,7 +110,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	c.args = c.Auth.ExtraArgs()
 	clean := cell["config"] != "user" || util.Truthy(cell["agent_configuration"])
 	for _, step := range append(util.Maps(sp["setup"]), util.Maps(sp["preflight"])...) { // a clean worker has its copy by then
-		c.mends = c.mends || (reporter || !clean) && (step["signs_in"] != nil || strings.Contains(util.S(step["run"]), "codex"))
+		c.mends = c.mends || (reporter || !clean) && (step["signs_in"] != nil || codexLogin.MatchString(util.S(step["run"])))
 	}
 	adapter, own := M{}, "[adapters."+util.S(cell["harness"])+"]"
 	switch h := h.(type) {
@@ -138,8 +145,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	if reporter {
 		return c
 	}
-	runner := util.MapOr(util.Or(cell["runner"], sp["runner"]))
-	words, handed := c.wordsGive(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"])))
+	words, handed := c.wordsGive(plugin.RunnerWords(runner))
 	for name, value := range words {
 		place := "the runner"
 		if handed[name] {
@@ -467,13 +473,20 @@ func (c Call) codexSettings(folder string) (setting, file string, keys []string,
 	return setting, short(path), slices.DeleteFunc(keys, func(key string) bool { return key == "" }), false
 }
 
+var codexLogin = regexp.MustCompile(`\bcodex\b.*\blogin\b`)
+
+// codexProviderOf is the model provider that this configuration chooses.
+func codexProviderOf(conf M) string {
+	profile := util.MapOr(util.MapOr(conf["profiles"])[util.S(conf["profile"])])
+	return util.OrStr(strings.TrimSpace(util.S(profile["model_provider"])), util.OrStr(strings.TrimSpace(util.S(conf["model_provider"])), "openai"))
+}
+
 // codexSendsElsewhere is the setting by which Codex goes to an address that is
 // not OpenAI's, "" for none; the variables and the texts that hold a key for it;
 // and whether the key of Codex itself goes there (own).
 func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool) {
 	text := func(v any) string { return strings.TrimSpace(util.S(v)) }
-	profile := util.MapOr(util.MapOr(conf["profiles"])[util.S(conf["profile"])])
-	provider := util.OrStr(text(profile["model_provider"]), util.OrStr(text(conf["model_provider"]), "openai"))
+	provider := codexProviderOf(conf)
 	setting, address, own := "openai_base_url", conf["openai_base_url"], true
 	if provider != "openai" {
 		def := util.MapOr(util.MapOr(conf["model_providers"])[provider])
@@ -928,14 +941,14 @@ func callersDrop(ctx *plugin.Ctx) []string {
 	if boxed(ctx) {
 		return NoCallersKey
 	}
-	return slices.Concat(ctx.UnsetEnv, plugin.Withheld(ctx.Auth, ctx.Cell, ctx.Env))
+	return slices.Concat(ctx.UnsetEnv, plugin.WithheldFrom(ctx, ctx.Env))
 }
 
 // callOf is the call that ctx starts.
 func callOf(ctx *plugin.Ctx, h plugin.Harness) Call {
 	_, local := ctx.Runner.(*LocalRunner)
 	_, managed := ctx.Runner.(plugin.ManagedRunner)
-	return NewCall(ctx.Spec, Call{Cell: ctx.Cell, Auth: ctx.Auth, Env: ctx.Env, Drop: ctx.UnsetEnv, Boxed: boxed(ctx), Direct: ctx.Runner == nil || local || managed}, h)
+	return NewCall(ctx.Spec, Call{Cell: ctx.Cell, Auth: ctx.Auth, Env: ctx.Env, Drop: ctx.UnsetEnv, State: ctx.State, Boxed: boxed(ctx), Direct: ctx.Runner == nil || local || managed}, h)
 }
 
 func keyStays(ctx *plugin.Ctx, h plugin.Harness) error {

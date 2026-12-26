@@ -154,7 +154,7 @@ type RunOpts struct {
 func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, error) {
 	drop := append(append([]string{}, b.StripEnv...), ctx.UnsetEnv...)
 	env := util.MergeEnv(ctx.Env, o.ExtraEnv)
-	drop = append(drop, Withheld(ctx.Auth, ctx.Cell, env)...)
+	drop = append(drop, WithheldFrom(ctx, env)...)
 	env = util.MergeEnv(env, ForAgent(ctx.Auth, env, drop))
 	environment := ctx.EnvironmentProfile != nil
 	mr, managed := ctx.Runner.(ManagedRunner)
@@ -332,16 +332,34 @@ func ForAgent(auth Auth, env map[string]string, drop []string) map[string]string
 
 // Withheld are the caller's own variables that the auth type keeps from the
 // agent's own program, and from no setup, check or cleanup command: with them
-// another sign-in would count. What the trial itself sets (env) stays.
-func Withheld(auth Auth, cell M, env map[string]string) (out []string) {
-	if a, ok := auth.(interface{ Withhold(cell M) []string }); ok {
-		for _, name := range a.Withhold(cell) {
-			if _, own := env[name]; !own {
+// another sign-in would count. What the trial itself hands over stays: in env,
+// or by name in the words of its runner (docker's -e NAME). state is the attempt's.
+func Withheld(auth Auth, cell M, env map[string]string, state M, words []string) (out []string) {
+	if a, ok := auth.(interface{ Withhold(cell, state M) []string }); ok {
+		for _, name := range a.Withhold(cell, state) {
+			if _, own := env[name]; !own && !strings.Contains(strings.Join(words, "\n"), name) {
 				out = append(out, name)
 			}
 		}
 	}
 	return out
+}
+
+// RunnerWords are the prefix and the args of the trial's runner.
+func RunnerWords(conf M) []string {
+	return append(util.Strings(conf["prefix"]), util.Strings(conf["args"])...)
+}
+
+func runnerWords(ctx *Ctx) []string {
+	if ctx.Runner == nil || ctx.Runner.Base() == nil {
+		return nil
+	}
+	return RunnerWords(ctx.Runner.Base().Conf)
+}
+
+// WithheldFrom is Withheld for the call that ctx starts.
+func WithheldFrom(ctx *Ctx, env map[string]string) []string {
+	return Withheld(ctx.Auth, ctx.Cell, env, ctx.State, runnerWords(ctx))
 }
 
 // AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a

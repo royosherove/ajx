@@ -488,7 +488,7 @@ func WorkerView(sp M, h plugin.Harness, auth plugin.Auth, ctx *plugin.Ctx) M {
 		unset = auth.Unset()
 	}
 	drop := append(append([]string{}, h.Base().StripEnv...), unset...)
-	drop = append(drop, plugin.Withheld(auth, ctx.Cell, util.MergeEnv(ctx.Env, extra))...)
+	drop = append(drop, plugin.WithheldFrom(ctx, util.MergeEnv(ctx.Env, extra))...)
 	extra = util.MergeEnv(extra, plugin.ForAgent(auth, util.MergeEnv(ctx.Env, extra), drop))
 	merged := util.MergeEnv(ctx.Env, extra)
 	var process map[string]string

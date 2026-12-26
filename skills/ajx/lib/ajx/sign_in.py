@@ -257,7 +257,7 @@ def _date(value):
 
 
 def _codex(query):
-    from .builtin.codex import pay_with, withheld_key
+    from .builtin.codex import login_at, pay_with, withheld_key
     auth, env = query.auth, query.env
     if auth.name == "codex-provider" or query.passes("model_provider", "profile", "--oss") or "-p" in query.args:
         return _given(env, *_credential_refs(auth)) or (OPEN, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask")
@@ -293,7 +293,7 @@ def _codex(query):
         elif not saved and not openai and env.get("OPENAI_API_KEY"):
             text += ". Codex does not read OPENAI_API_KEY by itself: use the auth type openai-api, and ajx gives it that key"
         elif saved or query.clean:
-            text += ". Sign in with `codex login`"
+            text += f". Sign in with `{login_at(str(auth.sign_in_source().parent)) if hasattr(auth, 'sign_in_source') else 'codex login'}`"
         if not saved and not query.clean and not openai:
             return OPEN, text + "; a model provider in your Codex configuration may not need it"
     elif state == GIVEN and openai and not query.clean:

@@ -39,8 +39,8 @@ def dumped(value):
 def typed(raw, said):
     """Do what the text tells: change the trial file, with the words that it prints."""
     if "is not that account" in said:   # the way without `codex login`
-        table = re.search(r'and \[auth\.key\] with (type = "[^"]*") and (env = .*)$', said)
-        raw.setdefault("auth", {}).update({"key": tomllib.loads("\n".join(table.groups()))} if table else {})
+        name, *lines = re.search(r'and \[auth\.(\w+)\] with (type = "[^"]*") and (env = .*)$', said).groups()
+        raw.setdefault("auth", {})[name] = tomllib.loads("\n".join(lines))
         (raw["reporter"] if said.startswith("reporter: ") else raw["cells"][0])["auth"] = re.search(r': auth = "(\w+)"', said)[1]
         return
     said = said.replace('"..."', json.dumps(GATEWAY)).replace("the key itself, or a ${VARIABLE} that holds it", KEY)

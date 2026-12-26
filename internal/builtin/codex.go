@@ -320,46 +320,90 @@ func (a *CodexChatGPT) SavedSignInEnv() map[string]string {
 	return map[string]string{"CODEX_HOME": filepath.Dir(a.SignInSource())}
 }
 
-// provider is where the options and the settings that this cell's Codex reads
-// send its calls, "" for OpenAI, and the variables that hold a key for it.
-func (a *CodexChatGPT) provider(cell M) (setting string, names []string) {
+// elsewhere: the options and the settings that this cell's Codex reads choose a
+// model provider or an address of their own, so its calls are not the account's.
+func (a *CodexChatGPT) elsewhere(cell M) bool {
+	args := slices.Concat(a.ExtraArgs(), util.Strings(cell["args"]))
 	var conf M
 	home := ""
-	if util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]) {
+	if util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]) && !util.Contains(args, "--ignore-user-config") {
 		home = filepath.Dir(a.SignInSource())
 		text, _ := ownSettings(filepath.Join(home, "config.toml"))
 		_, _ = toml.Decode(util.TOMLText(text), &conf)
 	}
-	setting, names, _, _ = codexSendsElsewhere(codexArgs(conf, slices.Concat(a.ExtraArgs(), util.Strings(cell["args"])), home))
-	return setting, names
+	conf = codexArgs(conf, args, home)
+	setting, _, _, _ := codexSendsElsewhere(conf)
+	return setting != "" || codexProviderOf(conf) != "openai" || slices.ContainsFunc(args, localProvider.MatchString)
+}
+
+var localProvider = regexp.MustCompile(`^--(oss|local-provider)(=|$)`)
+
+// signedIn: a sign-in is saved there. One that ajx cannot read counts.
+func (a *CodexChatGPT) signedIn() bool {
+	text, unread := ownSettings(a.SignInSource())
+	if unread != "" {
+		return true
+	}
+	v, err := newScope().decode([]byte(text))
+	for name, value := range util.MapOr(v) {
+		if name != "auth_mode" && name != "last_refresh" && util.Truthy(value) {
+			return err == nil
+		}
+	}
+	return false
+}
+
+// named: the trial names the account's folder. ajx does not know one that only
+// the attempt has.
+func (a *CodexChatGPT) named() bool {
+	home := util.S(a.Conf["codex_home"])
+	return home != "" && !strings.Contains(home, "{")
 }
 
 // Withhold are the caller's own key and token when there is a ChatGPT account
 // that has to pay: Codex would take them before it. Who names no account and
-// has none saved goes on with the key.
-func (a *CodexChatGPT) Withhold(cell M) []string {
-	if _, err := os.Stat(a.SignInSource()); err != nil && util.S(a.Conf["codex_home"]) == "" {
+// had none saved when the attempt began goes on with the key.
+func (a *CodexChatGPT) Withhold(cell, state M) []string {
+	if !a.named() && (state["sign_in_copied"] == false || !a.signedIn()) {
 		return nil
 	}
-	_, names := a.provider(cell)
-	return slices.DeleteFunc([]string{codexKey, codexToken}, func(name string) bool { return util.Contains(names, name) })
+	if a.elsewhere(cell) {
+		if key, _ := savedKey(filepath.Dir(a.SignInSource())); key != "" { // a ChatGPT token is not for that address, a saved key can be
+			return []string{codexToken}
+		}
+		return nil
+	}
+	return []string{codexKey, codexToken}
 }
 
 // noAccount is why the call of a named account may not start: nobody signed in
 // there, and until now a key of the caller's paid in its place.
 func (a *CodexChatGPT) noAccount(c Call) string {
 	name := withheldKey(c.Env)
-	if _, err := os.Stat(a.SignInSource()); err == nil || name == "" || util.Dropped(name, a.Unset()) {
-		return ""
-	}
-	if setting, _ := a.provider(c.Cell); setting != "" || !util.Contains(a.Withhold(c.Cell), name) ||
-		slices.ContainsFunc(slices.Concat(c.args, util.Strings(c.Cell["args"])), choosesProvider.MatchString) {
+	if name == "" || !util.Contains(c.withheld, name) || util.Dropped(name, a.Unset()) || a.signedIn() {
 		return ""
 	}
 	home := filepath.Dir(a.SignInSource())
-	return "the trial names the Codex account in " + home + ", but no sign-in is saved there, and " + name + " in your shell is not that account. Sign in with `mkdir -p \"" +
-		home + "\" && CODEX_HOME=\"" + home + "\" codex login`, or " + payWith(name)
+	return "the trial names the Codex account in " + home + ", but no sign-in is saved there, and " + name + " in your shell is not that account. Sign in with `mkdir -p " +
+		shellWord(home) + " && " + loginAt(home) + "`, or " + payWith(name)
 }
+
+// loginAt is the command that signs in to the account in this folder.
+func loginAt(home string) string {
+	if home == util.OwnCodexHome() {
+		return "codex login"
+	}
+	return "CODEX_HOME=" + shellWord(home) + " codex login"
+}
+
+func shellWord(s string) string {
+	if plainShellWord.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 // withheldKey is the caller's key or token that this agent does not get, "" when
 // there is none or the trial gives one of its own.
@@ -372,7 +416,7 @@ func withheldKey(env map[string]string) string {
 
 func payWith(name string) string {
 	if name == codexToken {
-		return `use the token: auth = "inherit"`
+		return `use the token: auth = "token", and [auth.token] with type = "env" and env = { CODEX_ACCESS_TOKEN = "${CODEX_ACCESS_TOKEN}" }`
 	}
 	return `use the key: auth = "key", and [auth.key] with type = "openai-api" and env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`
 }
