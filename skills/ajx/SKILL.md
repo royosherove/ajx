@@ -127,7 +127,7 @@ inside the fixture, and links that lead to it or into it:
 named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
 its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the links that
 Bazel makes (`bazel-bin`, `bazel-out` and the like, known by where they lead) and Mill's `out` folder when git does not track it, which each builds anew;
-Gradle's configuration cache (`.gradle/configuration-cache`, also when git tracks it: with it a build in a workspace works in the user's own folder); the
+Gradle's configuration cache (`.gradle/configuration-cache`: with it a build in a workspace can work in the user's own folder), when git does not track it; the
 output folder of any other trial whose `trial.toml` is inside the fixture
 (known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
@@ -219,7 +219,7 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
 or in the first 8 MB of an SQLite database
 (one warning for all of them; logs, caches, reports and `.coverage` are left out), the store of MLflow (`mlflow.db` keeps the full path of `mlruns/`: a run that goes on in a workspace overwrites the
-user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store), a `gradle.properties` that puts Gradle's project cache outside the project by its full path, the same path from the home folder
+user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store), Gradle's configuration cache when git tracks it, or when `gradle.properties` puts it outside the project by a full path, the same path from the home folder
 (`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
 program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that

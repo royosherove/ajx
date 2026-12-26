@@ -1586,18 +1586,20 @@ def _fixture_rule(spec, fixture, dst=None):
     if dst:
         own.append(str(Path(dst).resolve()))
 
+    from .owncopy import tracked   # it imports this module
+
     def left_out(real):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
-                or mill_output(real) or gradle_cache(real)
+                or mill_output(real) or gradle_cache(real) and not tracked(real)
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if git_lock(path) or bazel_link(path):
+            if git_lock(path) or bazel_link(path) or linked_cache(path):
                 out.append(name)
                 continue
             link = os.path.islink(path)
@@ -1622,8 +1624,14 @@ def mill_output(folder):
 
 def gradle_cache(folder):
     """Whether Gradle keeps its configuration cache in the folder, with the full paths of the project: a build in a copy that
-    has it works in the person's folder. Gradle makes it anew. Also one that git tracks is left out (see owncopy.tracked_caches)."""
+    has it can work in the person's folder. Gradle makes it anew. One that git tracks stays, for git would call it deleted: waysback.starting_files names it."""
     return os.path.isfile(folder + "/configuration-cache.lock") or folder.endswith("/.gradle/configuration-cache")
+
+
+def linked_cache(path):
+    """Whether path is a link in the place of Gradle's configuration cache. The lock has the name of the folder it leads to then."""
+    from .owncopy import listed   # it imports this module
+    return os.path.islink(path) and gradle_cache(path) and not listed(path)
 
 
 # Where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.
@@ -1684,7 +1692,7 @@ def fixture_filter(spec, dst=None):
                         if not entry.is_dir():
                             continue
                         target = os.path.realpath(entry.path, strict=True)
-                        if _own_above(target, fixture) or bazel_link(entry.path):
+                        if _own_above(target, fixture) or bazel_link(entry.path) or linked_cache(entry.path):
                             continue
                     elif not entry.is_dir():
                         continue

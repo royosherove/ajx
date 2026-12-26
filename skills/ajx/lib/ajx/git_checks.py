@@ -303,12 +303,11 @@ def changed_by_the_copy(spec, workspace):
 
 def _changed_in(fixture, workspace):
     out = []
-    for listed in filter(None, ask_git(workspace, None, "", "ls-files", "-s", "-t", "-z")[0].split("\0")):
+    for listed in filter(None, ask_git(workspace, None, "", "ls-files", "-s", "-z")[0].split("\0")):
         about, _, name = listed.partition("\t")
-        state, _, about = about.partition(" ")
         a, b = os.path.join(fixture, name), os.path.join(workspace, name)
         was, now = _stat(a, name), _stat(b, name)
-        if was is None or state == "S":   # git does not look for it
+        if was is None:
             continue
         if about.startswith("160000"):   # a submodule
             if not os.path.lexists(f"{b}/.git") or not _changed_in(a, b):

@@ -415,12 +415,11 @@ func ChangedByTheCopy(sp M, workspace string) []any {
 }
 
 func changedIn(fixture, workspace string) (out []string) {
-	inGit, _ := askGit(workspace, soon(), "", "ls-files", "-s", "-t", "-z")
+	inGit, _ := askGit(workspace, soon(), "", "ls-files", "-s", "-z")
 	for _, listed := range strings.Split(inGit, "\x00") {
 		about, name, _ := strings.Cut(listed, "\t")
-		state, about, _ := strings.Cut(about, " ")
 		was, err := os.Lstat(filepath.Join(fixture, name))
-		if name == "" || err != nil || state == "S" { // S: git does not look for it
+		if name == "" || err != nil {
 			continue
 		}
 		is, err := os.Lstat(filepath.Join(workspace, name))

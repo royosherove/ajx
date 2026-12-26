@@ -86,6 +86,8 @@ const (
 	distclean = "as make distclean does; make clean is not enough"
 )
 
+const gradleWorks = " A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "
+
 const leadsThere = ": a build, a test or an install in a copy would use or change files there, not the worker's"
 
 var (
@@ -251,6 +253,11 @@ func (b *waysBack) look(dir string) {
 				if name == "node_modules" && b.texts && !b.leaveOut(path) {
 					b.packages(path, rel)
 				}
+				return filepath.SkipDir
+			}
+			if b.texts && gradleCache(path) {
+				b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: git tracks %s, where Gradle keeps the full paths of your project, so each workspace has it too."+gradleWorks+
+					"Take it out of git (`git rm -r --cached %s`): a copy then starts without it", rel, util.ShellQuote(rel))})
 				return filepath.SkipDir
 			}
 			if isVenv(path) {
@@ -660,8 +667,8 @@ func (b *waysBack) names(path, rel, own string) {
 		return
 	}
 	if m := gradlePlace.FindStringSubmatch(text); m != nil && filepath.Base(rel) == "gradle.properties" && isFile(m[1]+"/configuration-cache/configuration-cache.lock") {
-		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s puts Gradle's project cache in %s by the full path, so a workspace uses yours. A build there that has your Gradle home too "+
-			"(with cache = \"shared\", or a [[preflight]] in `ajx doctor`) works in your folder: it overwrites and deletes files there. Take org.gradle.projectcachedir out of the file, or give a path as seen from the project", rel, m[1])})
+		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s puts Gradle's project cache in %s by the full path, so a workspace uses yours."+gradleWorks+
+			"Take org.gradle.projectcachedir out of the file, or give a path as seen from the project", rel, m[1])})
 		return
 	}
 	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {

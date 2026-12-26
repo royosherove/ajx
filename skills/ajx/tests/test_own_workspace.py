@@ -3,6 +3,7 @@ environment the starting files came from. The cases are shared with the Go suite
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -112,7 +113,7 @@ class OwnWorkspaceTests(unittest.TestCase):
         self.trial(case)
         path = self.root / "trial" / "trial.toml"
         path.write_text(path.read_text().replace("own-workspace-idle", "idle").replace("[[setup]]", "[[preflight]]")
-                        + '[reporter]\nharness = "idle"\n')
+                        + '[[preflight]]\nrun = \'case "$GRADLE_USER_HOME" in */cache/gradle_user_home) ;; *) exit 1;; esac\'\n[reporter]\nharness = "idle"\n')
         (path.parent / "plugins").mkdir()
         (path.parent / "plugins" / "idle.py").write_text(
             "from ajx.base import Harness\nfrom ajx.plugins import register\n\n\n@register('harness', 'idle')\n"
@@ -120,7 +121,7 @@ class OwnWorkspaceTests(unittest.TestCase):
         env = {**os.environ, **{k: self.fill(v) for k, v in case["env"].items()}}
         done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "doctor", str(path)], env=env,
                               capture_output=True, text=True)
-        self.assertRegex(done.stdout, r"preflight .*: ok", done.stdout + done.stderr)
+        self.assertEqual(len(re.findall(r"preflight .*: ok", done.stdout)), 2, done.stdout + done.stderr)
         self.assertEqual(list((self.root / "proj/.venv").glob("changed-by-*")), [])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")

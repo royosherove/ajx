@@ -606,13 +606,14 @@
   },
   {
    "name": "Gradle's configuration cache",
-   "make": "mkdir -p proj far/configuration-cache/k && cd proj && for d in .gradle .moved ../far g/.gradle; do mkdir -p $d/configuration-cache/k $d/9.2.1 && echo @R@/proj | tee $d/configuration-cache/configuration-cache.lock $d/configuration-cache/k/work.bin > $d/9.2.1/gc.properties; done && mkdir -p sub/.gradle/configuration-cache docs/configuration-cache && echo old > sub/.gradle/configuration-cache/gc.properties && echo mine > docs/configuration-cache/page.md && ln -s ../far .linked && ln -s .gradle/configuration-cache cc && git init -q g && echo 1 > g/a && git -C g add . && git -C g commit -qm one",
+   "make": "mkdir -p proj far/configuration-cache/k away && cd proj && for d in .gradle .moved ../far g/.gradle; do mkdir -p $d/configuration-cache/k $d/9.2.1 && echo @R@/proj | tee $d/configuration-cache/configuration-cache.lock $d/configuration-cache/k/work.bin > $d/9.2.1/gc.properties; done && mkdir -p sub/.gradle/configuration-cache docs/configuration-cache in/.gradle out/.gradle in/gc && echo old > sub/.gradle/configuration-cache/gc.properties && echo mine > docs/configuration-cache/page.md && ln -s ../far .linked && ln -s .gradle/configuration-cache cc && ln -s ../gc in/.gradle/configuration-cache && ln -s ../../../away out/.gradle/configuration-cache && echo old | tee in/gc/gc.lock > ../away/away.lock && git init -q g && echo 1 > g/a && git -C g add . && git -C g commit -qm one",
    "fixture": "proj",
    "persons": [
     "proj",
-    "far"
+    "far",
+    "away"
    ],
-   "work": "for d in .gradle .moved .linked sub/.gradle g/.gradle; do test ! -e $d/configuration-cache || { echo $d; exit 1; }; done; test ! -e cc && for d in .gradle .moved .linked g/.gradle; do test -s $d/9.2.1/gc.properties; done && test -s docs/configuration-cache/page.md && test -z \"$(git -C g status --porcelain)\" && git -C g diff --exit-code HEAD && echo 2 > g/a && git -C g add -A && git -C g commit -qm two && test \"$(git -C g show --name-only --format= HEAD)\" = a"
+   "work": "for d in .gradle .moved .linked sub/.gradle in/.gradle out/.gradle; do test ! -e $d/configuration-cache && test ! -L $d/configuration-cache || { echo $d; exit 1; }; done; test ! -e cc && for d in .gradle .moved .linked g/.gradle; do test -s $d/9.2.1/gc.properties; done && test -s docs/configuration-cache/page.md && test -s in/gc/gc.lock && test -z \"$(git -C g status --porcelain)\" && test -s g/.gradle/configuration-cache/k/work.bin"
   },
   {
    "name": "Jupyter kernels of the project's environment",

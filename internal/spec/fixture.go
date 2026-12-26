@@ -171,10 +171,10 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 		}
 		name := filepath.Base(real)
 		return name == consoleState || name == demoWorkspaces || name == pythonCache ||
-			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) || outputOfTrialIn(real, fixture)
+			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) && !tracked(real) || outputOfTrialIn(real, fixture)
 	}
 	return leftOut, func(path string) bool {
-		if bazelLink(path) {
+		if bazelLink(path) || linkedCache(path) {
 			return true
 		}
 		real, err := filepath.EvalSymlinks(path)
@@ -194,10 +194,16 @@ func millOutput(dir string) bool {
 		func(name string) bool { return isFile(filepath.Join(filepath.Dir(dir), name)) }) && !tracked(dir)
 }
 
-// gradleCache: Gradle keeps its configuration cache in dir, with the full paths of the project: a build in a copy that has it works in the
-// person's folder. Gradle makes it anew. Also one that git tracks is left out (see trackedCaches).
+// gradleCache: Gradle keeps its configuration cache in dir, with the full paths of the project: a build in a copy that has it can work in
+// the person's folder. Gradle makes it anew. One that git tracks stays, for git would call it deleted: StartingFiles names it.
 func gradleCache(dir string) bool {
 	return isFile(dir+"/configuration-cache.lock") || strings.HasSuffix(dir, "/.gradle/configuration-cache")
+}
+
+// linkedCache: path is a link in the place of Gradle's configuration cache. The lock has the name of the folder it leads to then.
+func linkedCache(path string) bool {
+	to, _ := os.Readlink(path)
+	return to != "" && gradleCache(path) && !listed(path)
 }
 
 // bazelPlace is where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.
@@ -262,7 +268,7 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 				if err != nil || !st.IsDir() {
 					continue
 				}
-				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) || bazelLink(path) {
+				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) || bazelLink(path) || linkedCache(path) {
 					continue
 				}
 			} else if !e.IsDir() {

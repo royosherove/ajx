@@ -1640,18 +1640,25 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				here = append(here, cmd)
 			}
 		}
+		env := g.env
+		if g.ctx == nil && util.S(util.Get(sp, "trial", "cache")) == "isolated" { // as in a run
+			env = util.MergeEnv(env)
+			for _, v := range spec.CacheVars {
+				env[v] = filepath.Join(tmp, "cache", strings.ToLower(v))
+			}
+		}
 		run := func(ctx context.Context) func(util.M) util.M {
 			return func(cmd util.M) util.M {
 				limit := util.Int(cmd["timeout"], 600)
 				if g.ctx == nil || inside(cmd) {
-					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: g.env})
+					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: env})
 				}
 				at := g.ctx.Clone()
 				at.Go = ctx
 				return plugin.ContextShell(util.Str(cmd["run"]), at, limit, "host")
 			}
 		}
-		recs, err := envcheck.RunPreflight(ctx, here, ws, g.env, envcheck.PreflightOpts{Executor: run(ctx)})
+		recs, err := envcheck.RunPreflight(ctx, here, ws, env, envcheck.PreflightOpts{Executor: run(ctx)})
 		cut := err != nil || slices.ContainsFunc(recs, func(rec util.M) bool { return util.Truthy(rec["timed_out"]) })
 		problem, left := envcheck.RemoveCompose(here, tmp, cut, run(context.Background()), &silenced) // also after a stop
 		spec.NotePreflights(sp, from, util.Now())

@@ -1189,13 +1189,17 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 here.append(cmd)
                 late.append(after)
 
-        def executor(cmd, group=group, ws=ws):
+        env = group["env"]
+        if not group["ctx"] and spec["trial"]["cache"] == "isolated":   # as in a run
+            env = {**env, **{v: str(Path(tmp) / "cache" / v.lower()) for v in specmod.CACHE_VARS}}
+
+        def executor(cmd, group=group, ws=ws, env=env):
             if not group["ctx"] or inside(cmd):
-                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
+                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=env)
             return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
         started, cut = now(), True
         try:
-            records = envcheck.run_preflight(here, ws, group["env"], executor=executor)
+            records = envcheck.run_preflight(here, ws, env, executor=executor)
             cut = any(rec["timed_out"] for rec in records)
         finally:   # also when Ctrl-C cuts it: the command may have written by then
             problem, left = doctor_compose.remove(here, tmp, cut, executor, silences)
