@@ -31,7 +31,8 @@ A workspace holds copies of your starting files with the modes they have, and
 `trial.workspace_root` is `/tmp` when you set nothing. Where other users of the
 machine can get to that folder, AJX makes each workspace inside one more folder
 that only you can enter, and closes the copy in the reports too. They cannot read
-the files, also with `--keep-workspace`. The copies that `validate` and `doctor`
+the files, also with `--keep-workspace`, and also when a folder above that is closed
+now is opened later. The copies that `validate` and `doctor`
 make lie in closed folders as well. Containers that have the workspace mounted are
 not affected, whatever user they run as, but for the last case below.
 
@@ -45,6 +46,12 @@ a check carries a note when something came there while another attempt ran. In a
 closed folder without files of yours each workspace has a folder of its own around
 it too, and `../x` is nowhere but there, also for a `[[setup]]`.
 
+A workspace that lies directly in a closed folder is open itself while the attempt
+runs: do not open that folder then. When the run ends and the workspace stays there
+(`--keep-workspace`, or an archive that could not finish), AJX closes it, so a
+container of another user that still has it mounted is refused from then on. A
+later run opens it again, but not when others can get to it by then.
+
 It stays open, or open to some, in these cases:
 
 - A `runner.prefix` that plainly works as another user (`sudo -u x`, `su x`,
@@ -54,7 +61,7 @@ It stays open, or open to some, in these cases:
   in the saved workspace. `validate`, `doctor` and `run` say so before a worker
   starts.
 - A `workspace_root` or an output folder that you gave to a group, and that others
-  cannot enter: your choice counts. When others can enter it too, the group can
+  cannot enter: your choice counts, for that group and nobody else. When others can enter it too, the group can
   still enter the workspaces of a `workspace_root` with the setgid bit
   (`chmod g+s`), but not the saved workspaces in the output folder.
 - A saved workspace that a container gave to another user (`chown`), where AJX may

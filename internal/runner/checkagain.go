@@ -39,7 +39,43 @@ func (r *Run) makeWorkspaceParent() error {
 		return err
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	return util.MakeClosed(parent, util.ClosedMode(root, other != ""))
+	mode, group := util.ClosedMode(root, other != "")
+	return util.MakeClosed(parent, mode, group)
+}
+
+// closeHome closes a workspace that stays at its first place without a closed folder around
+// it: the folders above are closed now, and a person can open them later. What runs there
+// again opens it. A folder that was put back gets the mode back that it had.
+func (r *Run) closeHome() {
+	home := util.S(r.paths()["workspace"])
+	if st, err := os.Lstat(home); err != nil || !st.IsDir() || r.copied {
+		return
+	}
+	if mode, opened := r.State["first_place_mode"]; opened {
+		if syscall.Chmod(home, uint32(util.Int(mode, 0o700))&0o7777) == nil {
+			delete(r.State, "first_place_mode")
+			_ = r.save()
+		}
+		return
+	}
+	other, _ := spec.OtherUser(r.Spec, r.Cell)
+	if other != "" || r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || !r.keeping && r.Status("archive") == "" ||
+		!r.ownedPath(home) || util.WorkerMayRun(r.State) {
+		return
+	}
+	mode, group := util.ClosedMode(filepath.Dir(home), false)
+	var st syscall.Stat_t
+	if syscall.Lstat(home, &st) != nil || st.Mode&0o077&^uint32(mode) == 0 {
+		return
+	}
+	if r.State["workspace_mode"] == nil {
+		r.State["workspace_mode"] = int64(st.Mode & 0o7777)
+	}
+	_ = r.save() // first: a cut in between must not lose it
+	if group >= 0 && os.Chown(home, -1, group) != nil {
+		mode = 0o700
+	}
+	_ = syscall.Chmod(home, uint32(st.Mode)&(0o7000|uint32(mode)))
 }
 
 // dropWorkspaceParent removes that folder once nothing is in it.
@@ -72,6 +108,14 @@ func (r *Run) closeWorkspace(path string) {
 func (r *Run) openWorkspace(path string) {
 	if mode := util.Int(r.State["workspace_mode"], 0); mode != 0 {
 		_ = syscall.Chmod(path, uint32(mode)&0o7777)
+	}
+}
+
+// openHome opens a workspace at its first place again, but not where a folder above was opened since.
+func (r *Run) openHome() {
+	home := util.S(r.paths()["workspace"])
+	if _, more := util.Admits(filepath.Dir(home)); !more || util.S(r.paths()["workspace_parent"]) != "" {
+		r.openWorkspace(home)
 	}
 }
 
@@ -113,8 +157,8 @@ func (r *Run) closeRunDir() error {
 // (holdRunDir): else another user can hold the folder already.
 func (r *Run) openArchived() {
 	saved := util.S(r.archived()["workspace"])
-	if saved == "" { // an ajx was killed while it moved it: it is still in its closed folder
-		r.openWorkspace(util.S(r.paths()["workspace"]))
+	if saved == "" || saved == util.S(r.paths()["workspace"]) { // it is still where it was: see closeHome, or an ajx was killed while it moved it
+		r.openHome()
 		return
 	}
 	if util.Int(r.State["workspace_mode"], 0) == 0 || !strings.HasPrefix(saved, r.RunDir) || !isDir(saved) {

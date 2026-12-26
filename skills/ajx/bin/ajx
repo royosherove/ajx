@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -1624,7 +1624,7 @@ def cmd_status(args):
                   " (stage marker age; process liveness unverified)")
         files = (st.get("paths") or {}).get("workspace")
         cut = "interrupted" if left and left["stage"] == "archive" else stages.get("archive")
-        if files and not older_worker and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
+        if files and not older_worker and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") and not first_place.their_folder(st) \
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             elsewhere = elsewhere or bool(copied)
             if not copied:

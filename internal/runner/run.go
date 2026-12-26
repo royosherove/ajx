@@ -893,6 +893,8 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "first_place")
+	delete(r.State, "first_place_mode")
+	delete(r.State, "workspace_left")
 	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
 	delete(r.State, "files_gone")
@@ -2531,8 +2533,12 @@ func (r *Run) stageRender() error {
 }
 
 // ownedPath reports whether p may be touched: owned_paths absent (old
-// states) or listing it.
+// states) or listing it. The folder that a person put back at the first place of the
+// workspace is not ajx's any more, whatever the list says.
 func (r *Run) ownedPath(p string) bool {
+	if p != "" && p == util.S(r.paths()["workspace"]) && TheirFolder(r.State) {
+		return false
+	}
 	owned, present := r.State["owned_paths"]
 	if !present || owned == nil {
 		return true
@@ -2936,7 +2942,8 @@ func (r *Run) stageArchive() error {
 	}
 	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
-	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
+	st, _ := os.Lstat(oldCopy)
+	if !(util.S(moved["workspace"]) == oldCopy && st != nil && st.IsDir()) && !holds(oldCopy, util.S(paths["workspace"])) {
 		found := r.found // just now, before ajx's own copy went
 		if found == nil {
 			now, err := r.signInCopies(copied)
@@ -2954,6 +2961,10 @@ func (r *Run) stageArchive() error {
 		src := util.S(paths[key])
 		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
+		}
+		if key == "workspace" && TheirFolder(r.State) {
+			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. The worker's files are in the reports already, and ajx does not take the folder that is "+
+				"there now for its own. Delete it when you need it no more", r.RunID, src))
 		}
 		if src == "" || !r.ownedPath(src) {
 			continue
@@ -3041,6 +3052,9 @@ func (r *Run) stageArchive() error {
 		if util.S(moved[key]) != target {
 			moved[key] = target
 			r.State["archived"] = util.Copy(moved)
+			if dev, ino := util.FileID(src); key == "workspace" && copied { // see TheirFolder
+				r.State["workspace_left"] = M{"dev": dev, "ino": ino}
+			}
 			if err := r.save(); err != nil { // Keep moved evidence findable even if a later cleanup step fails.
 				return err
 			}
@@ -3063,6 +3077,9 @@ func (r *Run) stageArchive() error {
 	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {
 		return err
+	}
+	if !lexists(util.S(paths["workspace"])) { // what comes there now is the person's
+		delete(r.State, "workspace_left")
 	}
 	r.State["archived"] = moved
 	if err := r.save(); err != nil {

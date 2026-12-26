@@ -419,6 +419,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}()
 	defer r.projectCloses()
 	defer r.noteBeside()
+	defer r.closeHome()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -465,6 +466,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	keepWorkspace = r.keeps(stages, keepWorkspace)
 	r.keeping = keepWorkspace
+	if util.S(r.archived()["workspace"]) == "" {
+		r.openHome() // closed by closeHome
+	}
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -704,7 +708,7 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 		return keep
 	}
 	held := HeldNote(r.RunDir)
-	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
+	if at := util.S(r.paths()["workspace"]); exists(at) && !TheirFolder(r.State) && (len(stages) == 0 || names) {
 		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
 			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)
 		if len(stages) == 0 && !r.skip("prepare") {
@@ -811,7 +815,7 @@ func (r *Run) filesLeft() {
 	if HeldNote(r.RunDir) != "" {
 		return // that note names it, and comes first
 	}
-	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.Status("execute") != "" && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {
+	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.Status("execute") != "" && src != "" && src != r.archived()["workspace"] && exists(src) && !TheirFolder(r.State) && !util.Truthy(r.State["files_gone"]) {
 		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
 	}
 }

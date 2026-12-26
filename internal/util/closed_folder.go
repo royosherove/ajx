@@ -38,19 +38,45 @@ func Admits(folder string) (others, more bool) {
 	}
 }
 
-// ClosedMode is the mode of the folder above a workspace in root. otherUser: the
-// trial runs something as another user, who must get through.
-func ClosedMode(root string, otherUser bool) fs.FileMode {
-	if _, more := Admits(root); !more {
-		return 0o755 // who gets as far as root is meant to
-	}
+// ClosedMode is the mode of the folder above a workspace in root, and the group that it
+// goes to (-1: as it is made). It is closed where root is closed too: a person can open
+// root later. otherUser: the trial runs something as another user, who must get through.
+func ClosedMode(root string, otherUser bool) (fs.FileMode, int) {
 	if otherUser {
-		return 0o711 // its random names cannot be listed
+		return 0o711, -1 // its random names cannot be listed
+	}
+	if gid := chosenGroup(root); gid >= 0 {
+		return 0o750, gid
 	}
 	if st, err := os.Stat(root); err == nil && st.Mode()&fs.ModeSetgid != 0 && st.Mode().Perm()&0o022 == 0o020 {
-		return 0o750 // a folder that a group shares: what is made in it belongs to the group
+		return 0o750, -1 // a folder that a group shares: what is made in it belongs to the group
 	}
-	return 0o700
+	return 0o700, -1
+}
+
+// chosenGroup is the group that a person let into root, or into a folder above it, and
+// nobody else; -1: every user gets there, or only the caller.
+func chosenGroup(root string) int {
+	if _, more := Admits(root); more {
+		return -1
+	}
+	found := -1
+	for dir := RealPath(root); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		st, err := os.Stat(dir)
+		if err != nil {
+			continue
+		}
+		own, ok := st.Sys().(*syscall.Stat_t)
+		if !ok || own.Uid != 0 && int(own.Uid) != os.Geteuid() || st.Mode().Perm()&0o001 != 0 {
+			continue
+		}
+		if gid := int(own.Gid); st.Mode().Perm()&0o010 == 0 || gid == os.Getegid() && gid == os.Geteuid() {
+			return -1
+		} else if found < 0 {
+			found = gid
+		}
+	}
+	return found
 }
 
 // CallersFolder: a real folder of the caller is there, no link to one.
@@ -64,8 +90,8 @@ func CallersFolder(path string) bool {
 }
 
 // MakeClosed makes path with that mode, whatever the umask. One that is there
-// already must be ours.
-func MakeClosed(path string, mode fs.FileMode) error {
+// already must be ours. group: see ClosedMode.
+func MakeClosed(path string, mode fs.FileMode, group int) error {
 	err := os.Mkdir(path, 0o700)
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
@@ -76,6 +102,9 @@ func MakeClosed(path string, mode fs.FileMode) error {
 	}
 	if !CallersFolder(path) {
 		return fmt.Errorf("%s is there already and is not a folder of yours", path)
+	}
+	if group >= 0 && os.Chown(path, -1, group) != nil {
+		mode = 0o700 // not a group of the caller
 	}
 	return os.Chmod(path, mode|st.Mode()&fs.ModeSetgid)
 }

@@ -42,19 +42,40 @@ def admits(folder):
 
 
 def mode_in(root, other_user):
-    """The mode of the folder above a workspace in root. other_user: the trial runs something as another user, who must
+    """The mode of the folder above a workspace in root, and the group that it goes to (-1: as it is made). It is closed
+    where root is closed too: a person can open root later. other_user: the trial runs something as another user, who must
     get through."""
-    if not admits(root)[1]:
-        return 0o755   # who gets as far as root is meant to
     if other_user:
-        return 0o711   # its random names cannot be listed
+        return 0o711, -1   # its random names cannot be listed
+    if (group := _chosen_group(root)) >= 0:
+        return 0o750, group
     try:
         mode = os.stat(root).st_mode
     except OSError:
         mode = 0
     if mode & stat.S_ISGID and mode & 0o022 == 0o020:
-        return 0o750   # a folder that a group shares: what is made in it belongs to the group
-    return 0o700
+        return 0o750, -1   # a folder that a group shares: what is made in it belongs to the group
+    return 0o700, -1
+
+
+def _chosen_group(root):
+    """The group that a person let into root, or into a folder above it, and nobody else; -1: every user gets there, or
+    only the caller."""
+    if admits(root)[1]:
+        return -1
+    found, at = -1, os.path.realpath(root)
+    while at != os.path.dirname(at):
+        try:
+            info = os.stat(at)
+        except OSError:
+            info = None
+        if info and info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o001:
+            if not info.st_mode & 0o010 or info.st_gid == os.getegid() == os.geteuid():
+                return -1
+            if found < 0:
+                found = info.st_gid
+        at = os.path.dirname(at)
+    return found
 
 
 def own(path):
@@ -66,14 +87,19 @@ def own(path):
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
 
 
-def make(path, mode):
-    """Make path with that mode, whatever the umask. One that is there already must be ours."""
+def make(path, mode, group=-1):
+    """Make path with that mode, whatever the umask. One that is there already must be ours. group: see mode_in."""
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
     if not own(path):
         raise OSError(f"{path} is there already and is not a folder of yours")
+    if group >= 0:
+        try:
+            os.chown(path, -1, group)
+        except OSError:
+            mode = 0o700   # not a group of the caller
     os.chmod(path, mode | os.lstat(path).st_mode & stat.S_ISGID)
 
 

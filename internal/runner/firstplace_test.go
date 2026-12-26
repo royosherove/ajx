@@ -271,8 +271,8 @@ func TestThePutBackFolderIsClosedAllTheTime(t *testing.T) {
 		if err != nil || !strings.HasPrefix(readFile(t, top+"/during"), "drwx------") {
 			t.Errorf("%s: %v %s\n%s\n%s", name, err, said, line, readFile(t, top+"/during"))
 		}
-		want := c.saved // in a folder that others cannot get to, a container of another user can need it
-		if _, more := util.Admits(root); more && !c.parent {
+		want := c.saved
+		if !c.parent { // a folder above that is closed now can be opened later
 			want = 0o700
 		}
 		for path, mode := range map[string]os.FileMode{home: want, saved: c.saved, home + "/open": 0o775, home + "/open/.env": 0o664, filepath.Dir(home): map[bool]os.FileMode{true: 0o700, false: 0o755}[c.parent]} {

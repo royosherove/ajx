@@ -2095,7 +2095,7 @@ class Run(held_sign_in.Holder):
         if held_sign_in.note_of(self.run_dir):
             return   # that note names it, and comes first
         if src and self.status("execute") and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
-                and src != (self.state.get("archived") or {}).get("workspace"):
+                and src != (self.state.get("archived") or {}).get("workspace") and not first_place.their_folder(self.state):
             self.log(f"[{self.run_id}] the worker's files are still in {src}; run the same command again to move them into "
                      "the run folder")
 
@@ -2228,7 +2228,8 @@ class Run(held_sign_in.Holder):
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
-        self.state.pop("first_place", None)
+        for key in ("first_place", "first_place_mode", "workspace_left"):
+            self.state.pop(key, None)
         self.first_place = ""
         self.state["root_asked"] = root_inside.starts_here(self.spec, self.environment_profile)   # nobody asks for a container
         self.state.pop("workspace_mode", None)
@@ -2859,7 +2860,38 @@ class Run(held_sign_in.Holder):
         root = os.path.dirname(parent)
         os.makedirs(root, exist_ok=True)
         other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-        closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+        closed_folder.make(parent, *closed_folder.mode_in(root, bool(other)))
+
+    def _close_home(self):
+        """Close a workspace that stays at its first place without a closed folder around it: the folders above are closed
+        now, and a person can open them later. What runs there again opens it. A folder that was put back gets the mode back
+        that it had."""
+        paths = self.state.get("paths") or {}
+        home = paths.get("workspace")
+        if not home or os.path.islink(home) or not os.path.isdir(home) or self.copied:
+            return
+        with suppress(OSError):
+            if "first_place_mode" in self.state:
+                os.chmod(home, self.state["first_place_mode"])
+                del self.state["first_place_mode"]
+                self.save()
+                return
+            if self.environment_profile or closed_folder.other_user(self.spec, self.cell, None)[0] or paths.get("workspace_parent") \
+                    or not (self._keeping or self.status("archive")) or self._live_root("workspace") != home or util.worker_may_run(self.state):
+                return
+            now_open = stat.S_IMODE(os.stat(home).st_mode)
+            mode, group = closed_folder.mode_in(os.path.dirname(home), False)
+            if not now_open & 0o077 & ~mode:
+                return
+            self.state.setdefault("workspace_mode", now_open)
+            with suppress(OSError):   # no room: it is closed all the same
+                self.save()   # first: a cut in between must not lose it
+            if group >= 0:
+                try:
+                    os.chown(home, -1, group)
+                except OSError:
+                    mode = 0o700
+            os.chmod(home, now_open & (0o7000 | mode))
 
     def _links_changed(self, workspace):
         """Say which links could not stay as they are in the copy."""
@@ -2943,6 +2975,13 @@ class Run(held_sign_in.Holder):
             with suppress(OSError):
                 os.chmod(path, mode)
 
+    def _open_home(self):
+        """Open a workspace at its first place again, but not where a folder above was opened since."""
+        paths = self.state.get("paths") or {}
+        home = paths.get("workspace") or ""
+        if paths.get("workspace_parent") or not closed_folder.admits(os.path.dirname(home))[1]:
+            self._open_workspace(home)
+
     def _checks_owed(self):
         """This attempt goes into the reports before its checks were made, and a later command makes them in the saved
         folder. (A cut cleanup is repeated only when somebody asks for it by name, perhaps never.)"""
@@ -2978,8 +3017,8 @@ class Run(held_sign_in.Holder):
         names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
         folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
-        if not saved:   # an ajx was killed while it moved it: it is still in its closed folder
-            self._open_workspace((self.state.get("paths") or {}).get("workspace") or "")
+        if saved in ("", (self.state.get("paths") or {}).get("workspace")):   # it is still where it was: see _close_home, or an ajx was killed while it moved it
+            self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
             if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
@@ -3963,8 +4002,7 @@ class Run(held_sign_in.Holder):
         paths = self.state.get("paths") or {}
         workspace = paths.get("workspace")
         self.state.pop("workspace_waits", None)
-        if not workspace or not os.path.isdir(workspace) or os.path.islink(workspace) \
-                or workspace not in (self.state.get("owned_paths") or [workspace]):
+        if not self._live_root("workspace") or not os.path.isdir(workspace) or os.path.islink(workspace):
             return False
         origins = {f".ajx-mounts/{i}": mount["source"]
                    for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
@@ -4073,14 +4111,16 @@ class Run(held_sign_in.Holder):
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
         old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
-        stays = not (older_tried and moved.get("workspace") == old_copy) \
+        stays = not (moved.get("workspace") == old_copy and os.path.isdir(old_copy) and not os.path.islink(old_copy)) \
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
-            owned = self.state.get("owned_paths")
+            if key == "workspace" and first_place.their_folder(self.state):
+                self.log(f"[{self.run_id}] archive: {src} stays as it is. The worker's files are in the reports already, and ajx does not take the "
+                         "folder that is there now for its own. Delete it when you need it no more")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
                 self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
-            if not src or not (owned is None or src in owned):
+            if not src or not self._live_root(key):
                 continue
             target = str(self.run_dir / dest)
             if not Path(src).exists():
@@ -4150,6 +4190,8 @@ class Run(held_sign_in.Holder):
             if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)
+                if key == "workspace" and copied:   # see first_place.their_folder
+                    self.state["workspace_left"] = first_place._mark(src)
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
             if copied and not _tree_covers(target, src, same=True):
                 differs.append(f"{src} (copy: {target})")
@@ -4170,6 +4212,8 @@ class Run(held_sign_in.Holder):
                 pass
         self._drop_workspace_parent()
         self._remove_host_context()
+        if not os.path.lexists(paths.get("workspace") or ""):   # what comes there now is the person's
+            self.state.pop("workspace_left", None)
         self.state["archived"] = moved
         self.save()
         # evidence pointers recorded before the move
@@ -4389,6 +4433,7 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
+                    self._close_home()
                     if (names := self._beside_new()) or self.state.get("left_beside") and self._beside_before is not None:
                         self.state["left_beside"] = names
                         with suppress(OSError):
@@ -4442,6 +4487,8 @@ class Run(held_sign_in.Holder):
         self.refuse_values(stages)
         first_place.use(self, stages)
         self._keeping = keep_workspace = self._keeps(stages, keep_workspace)
+        if not (self.state.get("archived") or {}).get("workspace"):
+            self._open_home()   # closed by _close_home
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
@@ -4615,7 +4662,7 @@ class Run(held_sign_in.Holder):
             return keep
         held = held_sign_in.note_of(self.run_dir)
         at = (self.state.get("paths") or {}).get("workspace")
-        if at and os.path.exists(at) and (not stages or "archive" in stages):
+        if at and os.path.exists(at) and not first_place.their_folder(self.state) and (not stages or "archive" in stages):
             way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
             if not stages and not self._skip("prepare") and not self._setup_cut():
