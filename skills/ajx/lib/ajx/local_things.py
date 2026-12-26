@@ -60,7 +60,7 @@ def _runs(name, text, chosen):
     text = _BRACES.sub(r"${\1}", text)   # of just and Task
     make, text = bool(_MAKE.search(name)) or "just" in name.lower(), re.sub(r"\\\r?\n", " ", text).replace("\r\n", "\n").replace('\\"', '"')
     for a_list in (_LIST, _EACH_OF):   # V=(a b) and for x in a b: x="a b"
-        text = a_list.sub(lambda m: f' {m[1]}="{re.sub("[\"\']", "", m[2]).replace(chr(10), " ")}"{m[3]}', text.replace("[@]}", "}").replace("[*]}", "}"))
+        text = a_list.sub(lambda m: f' {m[1]}="' + re.sub("[\"\'\n]", lambda c: " " if c[0] == "\n" else "", m[2]) + f'"{m[3]}', text.replace("[@]}", "}").replace("[*]}", "}"))
     if _MAKE.search(name):   # make takes a single $ for its own: the cure is not there then
         text = _NO_CURE.sub(r"\1", text)
     text = _HERE_TEXT.sub(r"\1\2\n", text.replace("$$", "$") if make else text)   # text for a person, or for another machine
