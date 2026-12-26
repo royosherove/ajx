@@ -731,7 +731,9 @@ func (b *waysBack) names(path, rel, own string) {
 		b.notebook = rel
 	}
 	if text == "" || strings.Contains(text, "\x00") {
-		if _, remove := b.cacheOf(rel); b.texts && own == "" && remove != "" { // nobody can write another path into it
+		if !b.texts || own != "" { // the cleanup and the look into a workspace know no caches
+			return
+		} else if _, remove := b.cacheOf(rel); remove != "" { // nobody can write another path into it
 			if text == "" {
 				text = b.head(path)
 			}
@@ -850,7 +852,7 @@ func startOf(path string, size int64) string {
 // stored: an SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
 // person's: a run that goes on in the copy overwrites them there.
 func (b *waysBack) stored(rel, text string) {
-	if quietStores.MatchString(rel) {
+	if !b.texts || quietStores.MatchString(rel) {
 		return
 	}
 	if strings.Contains(text, "artifact_location") && strings.Contains(text, "artifact_uri") {

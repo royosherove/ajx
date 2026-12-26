@@ -561,7 +561,7 @@ class _WaysBack:
     def stored(self, path, rel, data):
         """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
         person's: a run that goes on in the copy overwrites them there."""
-        if QUIET_STORES.search(rel):
+        if not self.texts or QUIET_STORES.search(rel):
             return
         if os.path.isfile(f"{path}-wal"):
             data += os.fsencode(small_text(f"{path}-wal"))
