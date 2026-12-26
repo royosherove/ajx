@@ -54,11 +54,11 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 		}
 		run := util.S(setup[i]["run"])
 		remove := removedIn(besideCd(run), rel)
-		if remove && besideCd(run) == run && slices.Contains(done, run) {
-			return // it was gone: what is there now is the attempt's own
+		text, theirs := smallText(path), smallText(yours)
+		if remove && besideCd(run) == run && slices.Contains(done, run) && (text == "" || text != theirs) {
+			return // it was gone: what is there now is the attempt's own, or git brought it back
 		}
 		// The copy keeps the time of a file, and the person can have changed theirs since.
-		text, theirs := smallText(path), smallText(yours)
 		copied := text != "" && (text == theirs || wroteAt(path).Before(since) && !wroteAt(yours).Before(since))
 		still := func(part string) bool { // also when an earlier [[setup]] changed the file elsewhere
 			return copied || holdsPart(theirs, part)
@@ -139,7 +139,7 @@ func holdsPart(text, part string) bool {
 
 var (
 	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
-	initConfig   = regexp.MustCompile(`"config":\s*\{[^}]*\}`)
+	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)
 )

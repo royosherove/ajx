@@ -461,7 +461,10 @@
     "rm -rf .terraform",
     "terraform init"
    ],
-   "live": []
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}\n"
+   }
   },
   {
    "name": "what terraform init wrote with another key",
@@ -566,6 +569,52 @@
    ],
    "live": [
     ".pids"
+   ]
+  },
+  {
+   "name": "a folder of the project that is a Python environment by now",
+   "files": {
+    "backend/.pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd backend && python3 -m venv .",
+    "rm -f backend/.pids"
+   ],
+   "live": [
+    "backend/.pids"
+   ],
+   "workspace": {
+    "backend/pyvenv.cfg": "home = /usr/bin\n",
+    "backend/bin/python": ""
+   }
+  },
+  {
+   "name": "another key behind a role",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"assume_role\": [{\"role_arn\": \"r\", \"tags\": {}}], \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"assume_role\": [{\"role_arn\": \"r\", \"tags\": {}}], \"key\": \"ajx-1\"}, \"hash\": 1}}\n"
+   }
+  },
+  {
+   "name": "git brought the file back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "git checkout -- . && npm ci"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
    ]
   }
  ]

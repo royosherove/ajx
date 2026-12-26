@@ -161,7 +161,7 @@ class _WaysBack:
 
     def visit(self, path, rel):
         """The copy has what is behind a link as its own."""
-        if is_venv(path) and not (self.inner and path == self.root):   # `python3 -m venv .`
+        if is_venv(path) and not (self.inner and not is_venv(os.path.join(self.fixture, rel))):   # `python3 -m venv .` in a folder of the project
             if not self.copied and not self.links:
                 self.environment(path, rel)
             return

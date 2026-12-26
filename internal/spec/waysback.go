@@ -251,7 +251,7 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
-			if isVenv(path) && !(b.inner && path == b.root) { // `python3 -m venv .`
+			if isVenv(path) && !(b.inner && !isVenv(filepath.Join(b.fixture, rel))) { // `python3 -m venv .` in a folder of the project
 				if !b.copied && len(b.links) == 0 {
 					b.environment(path, rel)
 				}

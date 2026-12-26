@@ -31,11 +31,11 @@ def still_leads(spec, cell, workspace, since, done):
         if not cmd:
             return
         remove = _removed(_beside_cd(cmd["run"]), rel)
-        if remove and _beside_cd(cmd["run"]) == cmd["run"] and cmd["run"] in done:
-            return   # it was gone: what is there now is the attempt's own
+        text, theirs = small_text(path), small_text(yours)
+        if remove and _beside_cd(cmd["run"]) == cmd["run"] and cmd["run"] in done and (text == "" or text != theirs):
+            return   # it was gone: what is there now is the attempt's own, or git brought it back
         leads = servers_in(path, rel, working) > 0
         # The copy keeps the time of a file, and the person can have changed theirs since.
-        text, theirs = small_text(path), small_text(yours)
         copied = text != "" and (text == theirs or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since))
 
         def still(part):   # also when an earlier [[setup]] changed the file elsewhere
@@ -45,7 +45,7 @@ def still_leads(spec, cell, workspace, since, done):
                 if _has(f["name"], rel) and (held := re.search(f["holds"], text, re.A)):
                     part = held if f["what"] == "Terraform backend" else re.search(r'"lineage":[ \t\n\r]*"[^"]+"', text)   # each new Terraform state has its own
                     if rel.endswith(".terraform/terraform.tfstate"):   # what `terraform init` wrote, and the workspace
-                        part = re.search(r'"config":[ \t\n\r]*\{[^}]*\}', text)
+                        part = re.search(r'"config":[ \t\n\r]*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}', text)
                         if small_text(f"{os.path.dirname(path)}/environment") != small_text(f"{os.path.dirname(yours)}/environment"):
                             continue
                     leads = leads or still(part[0] if part else "")
