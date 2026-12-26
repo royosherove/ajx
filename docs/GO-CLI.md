@@ -618,11 +618,12 @@ with `0` at once:
 - what `ajx ci` could not see end is named (reason `still_running`), with its
   number or its container and the command that ends it. Only the client of
   `docker run`, `docker compose up` or `docker exec` is a process of a command:
-  its container, or the command in it, can stay at work. ajx says so, and to look
-  with `docker ps`, because it cannot tell which container it was. It counts as
-  gone once you have looked and repeat the cleanup by its name
-  (`ajx run <trial> --runs <attempt> --stages teardown,render`), not when a plain
-  run repeats it. After
+  its container, or the command in it, can stay at work. ajx says so. It looks for
+  the container of a `docker run` by its image and words, names what fits, and
+  confirms no cleanup while docker shows it. When it finds none, it says to look
+  with `docker ps`. Then the container counts as gone once you repeat the cleanup
+  by its name (`ajx run <trial> --runs <attempt> --stages teardown,render`), not
+  when a plain run repeats it. After
   `docker exec` it names the container, and a repeated cleanup confirms only
   when docker says that this container does not run any more: else end the
   command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
@@ -1323,8 +1324,8 @@ an environment profile: `--stages teardown,release,render,archive`). For the att
 `ajx ci --output DIR`, add `--output DIR`: `ajx run <trial> --output DIR --runs <attempt> ...`
 finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
-repeats the cleanup until it is `ok` and does nothing else. (After a cut `docker run` only
-the command with `--stages` confirms it: ajx cannot see that container.)
+repeats the cleanup until it is `ok` and does nothing else. (After a cut `docker run` whose
+container ajx cannot find, only the command with `--stages teardown,render` confirms it.)
 
 Once the files of the attempt are in the reports, that command first has to have them back at their first place:
 `status` names the command for it (`First: ...`), and the console shows it below "Retry task cleanup" and in Activity

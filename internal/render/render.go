@@ -101,7 +101,7 @@ func RepairCommand(stages M, runID, named string) string {
 	return ""
 }
 
-const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
+const containerGone = "its container is removed, so the commands that ran in it cannot be repeated; remove what is left yourself, then type `ajx run <trial> --runs <attempt> --stages teardown,release,render,archive --cleaned-by-hand`"
 
 // TeardownGone: the container was removed before its teardown was ok. The
 // record is in state.json and in environment.json.

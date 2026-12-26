@@ -3,13 +3,15 @@
 docker compose names its project after the folder it works in. A cleanup that is owed can miss what the attempt made (an older
 ajx ran it in the saved folder), and compose says then that all is well. ajx changes no command for it: it asks docker what is
 left. (Go: internal/runner/composeleft.go.)"""
+import json
 import os
 import re
 import shutil
 import subprocess
 import time
+from contextlib import suppress
 
-from . import compose_name, first_place, util
+from . import compose_name, cut_docker, first_place, util
 from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
@@ -150,6 +152,28 @@ def in_docker(run, lines, of, seen):
         elif not seen and part[0].startswith(name):   # as docker: a name goes before the start of an id
             by_id = part[0]
     return by_id
+
+
+def run_left(run, lines, name, seen):
+    """The ids of the containers that a cut `docker run` can have left, with a space between; "" for none. `seen`: what it gave
+    before. Else they are found by what the client was asked: see cut_docker.fits.
+    shortcut: one that a repair or another docker client left is not found, then only the person knows."""
+    ids = [line.split(" ", 1)[0] for line in lines or ()]
+    clients, most = cut_docker.asked.get(name), 10 - run.docker_took
+    if seen or not ids or not clients or most <= 0:
+        return " ".join(one for one in ids if one in seen.split())
+    ctx = run.ctx()
+    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    began, boxes, found = time.monotonic(), [], []
+    told, _ = ask(docker_in(env), env, "inspect", "--type", "container", "--format", cut_docker.BOX, *ids, most=most)
+    run.docker_took += time.monotonic() - began
+    for line in told:   # one can go meanwhile: then docker tells the others and fails
+        with suppress(ValueError):
+            boxes.append(json.loads(line))
+    for client in clients:
+        how = [cut_docker.fits(client, box) for box in boxes]
+        found += [box["id"] for box, one in zip(boxes, how) if one and one == max(how) and box["id"] not in found]
+    return " ".join(found)
 
 
 def left(run, ctx):

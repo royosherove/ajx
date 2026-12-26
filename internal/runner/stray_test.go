@@ -156,6 +156,14 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 		if left == nil || !strings.Contains(left.Way, "`ajx run <trial> --runs f-r1 --stages teardown,render` ") || !strings.Contains(left.Way, c.starts) {
 			t.Errorf("%s, the way on: %v", c.name, left)
 		}
+		if td := go1(false, "render"); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 { // it repeats the cleanup too
+			t.Errorf("%s, a call that does not name the teardown: %v", c.name, td)
+		}
+		cut := newRun(t, sp, nil) // the named one is cut while its commands run: they proved nothing
+		cut.cleanupNamed = true
+		if beside, open := cut.lookBeside(); len(beside) != 0 || len(open) != 1 || len(util.List(cut.State["still_running"])) != 1 {
+			t.Errorf("%s, before the commands: %v %v %v", c.name, beside, open, cut.State["still_running"])
+		}
 		if td := go1(c.name == "setup", "teardown", "render"); td["status"] != "ok" {
 			t.Errorf("%s, by its name: %v", c.name, td)
 		}
@@ -228,10 +236,14 @@ func TestACutComposeIsGoneOnlyWhenDockerShowedItBefore(t *testing.T) {
 	}
 	mine := "echo '1f2e t-1 " + filepath.Base(util.S(r.paths()["workspace"])) + " /x'"
 	for _, c := range []struct{ name, before, after, told string }{
+		{"run, still there", "echo '1f2e web  '", "echo '1f2e web  '", "1"}, {"run, gone", "echo '1f2e web  '", "true", ""}, {"run, then silent", "echo '1f2e web  '", "exit 1", "1"},
 		{"silent", "exit 1", "exit 1", "1"}, {"shown, then gone", mine, "true", ""}, {"shown, then silent", mine, mine + "; exit 1", "1"},
 		{"never shown", "true", "true", ""}, {"another stack", "echo '1f2e t-1 other /x'", "true", ""}, {"still there", mine, mine, "1"},
 	} {
 		r.State["still_running"], r.told, r.cut = []any{M{"pid": int64(0), "id": "", "of": "compose:", "name": "it"}}, nil, nil
+		if r.cleanupNamed = strings.HasPrefix(c.name, "run"); r.cleanupNamed { // the retry line does not settle what docker still shows
+			r.State["still_running"] = []any{M{"pid": int64(0), "id": "", "of": "", "name": "it", "seen": "1f2e"}}
+		}
 		delete(r.State, "teardown")
 		for n, script := range []string{c.before, c.after} {
 			docker(script)

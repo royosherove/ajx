@@ -624,6 +624,13 @@ harness = "fake"
                 way = leftover.why_not_started(spec, spec["cells"][0], 1)
                 self.assertIn("`ajx run <trial> --runs f-r1 --stages teardown,render` ", way)
                 self.assertIn(starts, way)
+                self.assertEqual(go(["render"])["status"], "failed")   # it repeats the cleanup too, and the person did not name that
+                cut = runner.Run(spec, spec["cells"][0], 1, [].append)   # the named one is cut while its commands run: they proved nothing
+                cut._cleanup_named = True
+                self.assertEqual(cut._look_beside(), ([], ["a container of `docker run`"]))
+                self.assertEqual(len(cut.state["still_running"]), 1)
+                elsewhere = leftover.why_not_started({**spec, "_own_output_dir": "/x"}, spec["cells"][0], 1)
+                self.assertEqual(elsewhere.count(" --runs "), elsewhere.count(" --output "))
                 self.assertEqual(go(["teardown", "render"], by_hand=name == "setup")["status"], "ok")   # the person looked
 
     def test_a_cut_compose_is_gone_only_when_docker_showed_it_before(self):
@@ -635,8 +642,12 @@ harness = "fake"
             mine = f"echo '1f2e t-1 {Path(run.state['paths']['workspace']).name} /x'"
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 for name, before, after, told in (("silent", "exit 1", "exit 1", 1), ("shown, then gone", mine, "true", 0), ("shown, then silent", mine, mine + "; exit 1", 1),
-                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
+                                                  ("run, still there", "echo '1f2e web  '", "echo '1f2e web  '", 1), ("run, gone", "echo '1f2e web  '", "true", 0),
+                                                  ("run, then silent", "echo '1f2e web  '", "exit 1", 1), ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
                     run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+                    run._cleanup_named = name.startswith("run")   # the retry line does not settle what docker still shows
+                    if run._cleanup_named:
+                        run.state["still_running"] = [{"pid": 0, "id": "", "of": "", "name": "it", "seen": "1f2e"}]
                     for script, tells, known in ((before, 1, []), (after, told, ["it"])):   # known: the cleanup before told it
                         (tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
                         (tmp / "docker").chmod(0o755)

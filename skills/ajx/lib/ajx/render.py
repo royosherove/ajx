@@ -322,7 +322,7 @@ def repair_command(stages, run_id, named):
     return f"ajx run <trial> --runs {run_id}" if stages.get("execute") in ("done", "error", "interrupted") else ""
 
 
-_CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated"
+_CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated; remove what is left yourself, then type `ajx run <trial> --runs <attempt> --stages teardown,release,render,archive --cleaned-by-hand`"
 
 
 def teardown_gone(record):

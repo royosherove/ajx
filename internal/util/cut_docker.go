@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -43,6 +44,99 @@ var (
 	wordsOf    = processWords            // tests give their own
 	exactWords = runtime.GOOS == "linux" // else ps gives one line, and a value with a space in it moves every word behind it
 )
+
+// AskedOfDocker is what a cut client of the trial's own docker was asked: `run`, `start`, and the words behind it.
+type AskedOfDocker struct {
+	Verb  string
+	Words []string
+	Since time.Time // when it began; zero: not known
+}
+
+// askedOfDocker keeps that by Stray.Name, in this process only: the words can hold a password.
+var askedOfDocker = struct {
+	sync.Mutex
+	of map[string][]AskedOfDocker
+}{of: map[string][]AskedOfDocker{}}
+
+// CutAsked is what the clients of a Stray were asked; nil when another process cut them, or docker cannot be asked.
+func CutAsked(name string) []AskedOfDocker {
+	askedOfDocker.Lock()
+	defer askedOfDocker.Unlock()
+	return slices.Clone(askedOfDocker.of[name])
+}
+
+const cannotTell, fitsIt = " (ajx cannot tell which one", " (docker shows what fits it: "
+
+// CutShown is the text of a Stray once docker showed what fits it.
+func CutShown(name string, ids []string) string {
+	var short []string
+	for _, id := range ids {
+		short = append(short, id[:min(12, len(id))])
+	}
+	end := "ID"
+	if len(short) == 1 {
+		end = short[0]
+	}
+	what, _, _ := strings.Cut(name, cannotTell)
+	return what + fitsIt + "`" + strings.Join(short, "`, `") + "`. When it is yours, end it with `docker rm -f " + end +
+		"`. When not, look for yours with `docker ps`, then repeat the cleanup with --cleaned-by-hand)"
+}
+
+// SameCut: the row of a run that has this text is about that Stray, also since docker showed it.
+func SameCut(row, name string) bool {
+	what, _, found := strings.Cut(name, cannotTell)
+	return row == name || found && strings.HasPrefix(row, what+fitsIt)
+}
+
+// DockerBoxFormat makes `docker inspect` give each container as one DockerBox.
+const DockerBoxFormat = `{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"image":{{json .Config.Image}},"cmd":{{json .Config.Cmd}},` +
+	`"env":{{json .Config.Env}},"labels":{{json .Config.Labels}},"binds":{{json .HostConfig.Binds}}}`
+
+type DockerBox struct {
+	ID, Name, Image string
+	Created         time.Time
+	Cmd, Env, Binds []string
+	Labels          map[string]string
+}
+
+// Fits tells how well this container fits what the client was asked, 0: not at all. The client alone knows its number. The one
+// that it left has all that another one can have of its words, so no other fits better.
+func (a AskedOfDocker) Fits(c DockerBox) (how int) {
+	name := strings.TrimPrefix(c.Name, "/")
+	if a.Verb != "run" && a.Verb != "create" {
+		if slices.ContainsFunc(a.Words, func(w string) bool { return w == name || len(w) > 11 && strings.HasPrefix(c.ID, w) }) {
+			return 1
+		}
+		return 0
+	}
+	if c.Created.Before(a.Since.Add(-10 * time.Second)) { // the clocks are read apart
+		return 0
+	}
+	ran := strings.Join(strings.Fields(strings.Join(c.Cmd, " ")), " ")
+	fits := false
+	for i, w := range a.Words {
+		rest := strings.Join(a.Words[i+1:], " ")
+		fits = fits || w == c.Image && (rest == "" || rest == ran)
+	}
+	if !fits {
+		return 0
+	}
+	own := slices.Concat(c.Env, c.Binds, []string{"--name=" + name})
+	for k, v := range c.Labels {
+		own = append(own, k+"="+v)
+	}
+	how = 1
+	for i, w := range a.Words {
+		if i > 0 && a.Words[i-1] == "--name" {
+			w = "--name=" + w
+		}
+		_, value, _ := strings.Cut(w, "=") // --label=a=b
+		if slices.Contains(own, w) || strings.HasPrefix(w, "--") && slices.Contains(own, value) {
+			how++
+		}
+	}
+	return how
+}
 
 func processWords(pids []int) (words []string) {
 	if runtime.GOOS == "linux" {
@@ -91,7 +185,18 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 				of = "compose:" // no container has such a name
 			}
 		}
-		s := Stray{Of: of, Name: "a container of a `" + client + "` command" + away + " that was cut at " + at + " (ajx cannot tell which one: look with `" + tool + " ps` at the docker that the command used)"}
+		s := Stray{Of: of, Name: "a container of a `" + client + "` command" + away + " that was cut at " + at + cannotTell + ": look with `" + tool + " ps` at the docker that the command used)"}
+		if here && of == "" && found[5] != "exec" {
+			asked := AskedOfDocker{Verb: found[5], Words: strings.Fields(strings.ReplaceAll(found[6], "\x00", " "))}
+			for _, pid := range pids {
+				if _, began := ProcessStart(pid); !began.IsZero() && (asked.Since.IsZero() || began.Before(asked.Since)) {
+					asked.Since = began
+				}
+			}
+			askedOfDocker.Lock()
+			askedOfDocker.of[s.Name] = append(askedOfDocker.of[s.Name], asked)
+			askedOfDocker.Unlock()
+		}
 		if found[5] == "exec" {
 			where := "a container (`" + tool + " ps` shows which there are)"
 			if name := execContainer.FindStringSubmatch(found[6]); name != nil && client == tool && exactWords {

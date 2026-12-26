@@ -65,6 +65,25 @@ class CutDockerTest(unittest.TestCase):
                             "nice": False, "ssh docker": False, "ssh docker cd /x": False, "ssh docker docker exec c": True, "sudo -u docker docker exec c": True, "sudo -u docker env A=b": False, "docker build .": False}.items():
             self.assertEqual(bool(cut_docker.worker(words.split())), said, words)
 
+    def test_the_container_of_a_cut_docker_run_is_found(self):
+        began = 1798272000   # 2026-12-26T08:00:00Z. cut_docker_test.go has the same table
+        for asked, image, cmd, labels, created, want in (
+                ("run --rm web python -c x y", "web", ["python", "-c", "x y"], {}, "08:00:01", 1), ("run --rm web", "web", ["serve"], None, "08:00:01.123456789", 1),
+                ("run --rm web a", "web", ["b"], {}, "08:00:01", 0), ("run --rm web a", "db", ["a"], {}, "08:00:01", 0), ("run --rm web a", "web", ["a"], {}, "07:59:00", 0),
+                ("run --label=t=1 -e K=v -v /a:/w --name box web a", "web", ["a"], {"t": "1"}, "08:00:01", 5),
+                ("run --label=t=1 -e K=v -v /a:/w --name other web a", "web", ["a"], {"t": "2"}, "08:00:01", 3),
+                ("start -a box", "web", ["a"], {}, "07:59:00", 1), ("start -a 0123456789ab", "web", ["a"], {}, "07:59:00", 1), ("start -a other", "web", ["a"], {}, "08:00:01", 0)):
+            verb, *words = asked.split()
+            box = {"id": "0123456789abcdef", "name": "/box", "image": image, "created": f"2026-12-26T{created}Z", "cmd": cmd, "env": ["K=v"], "binds": ["/a:/w"], "labels": labels}
+            self.assertEqual(cut_docker.fits((verb, words, began), box), want, asked)
+        with mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0run\0web\0"]):
+            [one] = cut_docker.named([])
+        shown = cut_docker.shown(one["name"], ["0123456789abcdef"])
+        self.assertIn("`docker rm -f 0123456789ab`", shown)
+        self.assertTrue(cut_docker.same(shown, one["name"]))
+        self.assertFalse(cut_docker.same(shown, one["name"].replace("cut at 2", "cut at 3")))
+        self.assertEqual(cut_docker.asked[one["name"]][-1][:2], ("run", ["web"]))
+
     def test_a_cut_docker_run_is_named(self):
         for command, named in {"docker -H tcp://u:pass-word@h run --rm x": 1, "docker run x | cat": 1, "docker run x & wait": 1, "docker logs -f x": 1, "docker build x": 0}.items():
             said = []

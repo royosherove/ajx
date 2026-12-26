@@ -138,3 +138,45 @@ func TestEndNowNamesWhatTheRunItselfCut(t *testing.T) {
 		t.Errorf("not noted: %q", ending.cut)
 	}
 }
+
+// The container that a cut `docker run` left is found by what the client was asked. test_cut_docker.py has the same table.
+func TestTheContainerOfACutDockerRunIsFound(t *testing.T) {
+	began := time.Date(2026, 12, 26, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		asked, image, cmd, labels string
+		after                     time.Duration
+		how                       int
+	}{
+		{"run --rm web python -c x y", "web", "python|-c|x y", "", 1, 1}, {"run --rm web", "web", "serve", "", 1, 1},
+		{"run --rm web a", "web", "b", "", 1, 0}, {"run --rm web a", "db", "a", "", 1, 0}, {"run --rm web a", "web", "a", "", -60, 0},
+		{"run --label=t=1 -e K=v -v /a:/w --name box web a", "web", "a", "t=1", 1, 5}, {"run --label=t=1 -e K=v -v /a:/w --name other web a", "web", "a", "t=2", 1, 3},
+		{"start -a box", "web", "a", "", -60, 1}, {"start -a 0123456789ab", "web", "a", "", -60, 1}, {"start -a other", "web", "a", "", 1, 0},
+	} {
+		words := strings.Fields(c.asked)
+		key, value, _ := strings.Cut(c.labels, "=")
+		box := DockerBox{ID: "0123456789abcdef", Name: "/box", Image: c.image, Created: began.Add(c.after * time.Second), Cmd: strings.Split(c.cmd, "|"),
+			Env: []string{"K=v"}, Binds: []string{"/a:/w"}, Labels: map[string]string{key: value}}
+		if how := (AskedOfDocker{words[0], words[1:], began}).Fits(box); how != c.how {
+			t.Errorf("%s: %d for %+v", c.asked, how, box)
+		}
+	}
+	name := cutDockerName(t)
+	shown := CutShown(name, []string{"0123456789abcdef"})
+	if !strings.Contains(shown, "`docker rm -f 0123456789ab`") || !SameCut(shown, name) || !SameCut(name, name) || SameCut(shown, strings.Replace(name, "cut at 2", "cut at 3", 1)) {
+		t.Errorf("%s\n%s", name, shown)
+	}
+	if asked := CutAsked(name); len(asked) == 0 || asked[len(asked)-1].Verb != "run" {
+		t.Errorf("asked %v", asked)
+	}
+}
+
+func cutDockerName(t *testing.T) string {
+	before := wordsOf
+	defer func() { wordsOf = before }()
+	wordsOf = func([]int) []string { return []string{"docker\x00run\x00web\x00"} }
+	cut := cutDocker(nil, false)
+	if len(cut) != 1 {
+		t.Fatal(cut)
+	}
+	return cut[0].Name
+}

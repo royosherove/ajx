@@ -2590,7 +2590,7 @@ func TestParityStatusNamesALeftContainer(t *testing.T) {
 		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
 		"kept":    {"unix:///var/run/docker.sock", `{"status":"deferred_teardown","confirmed":false}`, "container ajx-box was left running on purpose: its [[teardown]] did not succeed", "is not confirmed removed"},
 		"over":    {"/old", `{"status":"deferred_teardown","confirmed":false}`, "teardown was interrupted before it finished", "ajx-box"},
-		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},
+		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "archive`"},
 	} {
 		dir := realpath(t.TempDir())
 		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)

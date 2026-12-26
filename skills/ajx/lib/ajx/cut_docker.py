@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 
 from . import worker_owner
 
@@ -27,6 +28,45 @@ _CONTAINER = re.compile(r"(?a)(?:-[dit]*[euw]\0[^\0]*\0|-[dit]*[euw][^\0]+\0|-[d
                         r"--(?:detach|interactive|tty|privileged)\0)*([A-Za-z0-9][\w.-]*)\0")
 
 _EXACT = sys.platform.startswith("linux")   # else ps gives one line, and a value with a space in it moves every word behind it
+
+
+asked = {}   # name: what the clients of such a stray were asked (verb, words, when they began or 0). In this process only: the words can hold a password
+
+
+_CANNOT_TELL, _FITS_IT = " (ajx cannot tell which one", " (docker shows what fits it: "
+
+
+def shown(name, ids):
+    """The text of a stray once docker showed what fits it."""
+    short = [one[:12] for one in ids]
+    return (f"{name.split(_CANNOT_TELL)[0]}{_FITS_IT}`{'`, `'.join(short)}`. When it is yours, end it with `docker rm -f "
+            f"{short[0] if len(short) == 1 else 'ID'}`. When not, look for yours with `docker ps`, then repeat the cleanup with --cleaned-by-hand)")
+
+
+def same(row, name):
+    """The row of a run that has this text is about that stray, also since docker showed it."""
+    what, found, _ = name.partition(_CANNOT_TELL)
+    return row == name or bool(found) and row.startswith(what + _FITS_IT)
+
+
+BOX = ('{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"image":{{json .Config.Image}},"cmd":{{json .Config.Cmd}},'
+       '"env":{{json .Config.Env}},"labels":{{json .Config.Labels}},"binds":{{json .HostConfig.Binds}}}')   # `docker inspect` gives each container so
+
+
+def fits(client, box):
+    """How well this container fits what the client was asked, 0: not at all. The client alone knows its number. The one that it
+    left has all that another one can have of its words, so no other fits better."""
+    (verb, words, since), name = client, box["name"].removeprefix("/")
+    if verb not in ("run", "create"):
+        return int(any(word == name or len(word) > 11 and box["id"].startswith(word) for word in words))
+    if datetime.fromisoformat(box["created"].replace("Z", "+00:00")).timestamp() < since - 10:   # the clocks are read apart
+        return 0
+    ran = " ".join(" ".join(box["cmd"] or ()).split())
+    if not any(word == box["image"] and " ".join(words[i:]) in ("", ran) for i, word in enumerate(words, 1)):
+        return 0
+    own = {*(box["env"] or ()), *(box["binds"] or ()), f"--name={name}", *(f"{k}={v}" for k, v in (box["labels"] or {}).items())}
+    words = [f"--name={word}" if before == "--name" else word for before, word in zip(["", *words], words)]
+    return 1 + sum(word in own or word.startswith("--") and word.partition("=")[2] in own for word in words)   # --label=a=b
 
 
 def _words(pids):
@@ -51,8 +91,8 @@ def named(pids, ended=False):
     for. It repeats nothing of their words but the container of an exec: an address can hold a password. `ended`: the command
     itself had ended, and this is what it left in the background. `of`: "compose:", "exec CONTAINER", "exec compose:": what docker
     can be asked about (compose_left.containers). Else "exec " or ""."""
-    cut, at = [], worker_owner._stamp()
-    for words in _words(list(pids)):
+    cut, at, pids = [], worker_owner._stamp(), list(pids)
+    for words in _words(pids):
         found = _CLIENT.match(words)
         if not found or _LEAVES_NOTHING.fullmatch(found[5]) or ended and _ONLY_LOOKS.fullmatch(found[5]):
             continue
@@ -63,7 +103,10 @@ def named(pids, ended=False):
         client = f"{tool} compose" if compose else tool
         if compose and here:
             of = "compose:"   # no container has such a name
-        text = f"a container of a `{client}` command{away} that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` at the docker that the command used)"
+        text = f"a container of a `{client}` command{away} that was cut at {at}{_CANNOT_TELL}: look with `{tool} ps` at the docker that the command used)"
+        if here and not compose and found[5] != "exec":
+            began = [when for pid in pids if (when := worker_owner.process_start(pid)[1])]
+            asked.setdefault(text, []).append((found[5], found[6].replace("\0", " ").split(), min(began, default=0)))
         if found[5] == "exec":
             where = f"a container (`{tool} ps` shows which there are)"
             if not compose and _EXACT and (name := _CONTAINER.match(found[6])):

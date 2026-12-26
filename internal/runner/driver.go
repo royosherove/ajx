@@ -427,7 +427,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
-	r.cleanupNamed = CleanupOnly(stages)
+	r.cleanupNamed = CleanupOnly(stages) && util.Contains(stages, "teardown")
 	if !r.copied && exists(r.processRecordPath()) {
 		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
 	}
@@ -488,7 +488,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		r.Log(r.waits)
 		return r.State, err
 	}
-	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" {
+	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" && !(r.cleanedByHand && r.setupStarted()) {
 		// As with failed preparation, release before archiving and purging credentials.
 		// Retry unconfirmed cleanup against the same paths, even with --stages prepare.
 		if !r.done("archive") {

@@ -60,7 +60,8 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
-	cleanupNamed    bool     // the person named the stages of this call, and they only clean up
+	cleanupNamed    bool     // the person named the teardown, and stages that only clean up
+	forgets         []any    // what strays forgot because of that: see lookBeside
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	toldOpen        bool   // that others can read the workspace now: see openHome
@@ -1484,7 +1485,7 @@ func (r *Run) stopCheckLeftovers() {
 func (r *Run) noteStray(s util.Stray) {
 	row := M{"pid": int64(s.PID), "id": s.ID, "name": s.Name}
 	if s.PID == 0 {
-		if row["of"] = s.Of; slices.ContainsFunc(util.Maps(r.State["still_running"]), func(known M) bool { return known["name"] == s.Name }) {
+		if row["of"] = s.Of; slices.ContainsFunc(util.Maps(r.State["still_running"]), func(known M) bool { return util.SameCut(util.S(known["name"]), s.Name) }) {
 			return
 		}
 	}
@@ -1504,10 +1505,11 @@ func (r *Run) noteStray(s util.Stray) {
 	r.Log(fmt.Sprintf("[%s] a command was stopped, but ajx could not end this process of it: %s. End it yourself", r.RunID, s.Name))
 }
 
-// strays names those of them that run now, and forgets the others. Nobody can ask about a
-// container: it is forgotten when the record of an earlier cleanup named it and the person
-// repeats that by its name, because they were told there to look first. A cleanup that a plain
-// run repeats forgets none. A command inside a container stays also then: a cleanup that ended
+// strays names those of them that run now, and forgets the others. The container of
+// a `docker run` is forgotten when docker showed it once and does not any more. When docker never
+// showed it, nobody can ask: it is forgotten when the record of an earlier cleanup named it and the
+// person repeats that by its name, because they were told there to look first. A cleanup that a
+// plain run repeats forgets none of these. A command inside a container stays also then: a cleanup that ended
 // well says nothing about it, only docker or the person does (--cleaned-by-hand).
 func (r *Run) strays() []any {
 	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
@@ -1519,18 +1521,29 @@ func (r *Run) strays() []any {
 	kept, names := []any{}, []any{}
 	var list []string
 	var asked, answered bool
+	r.forgets = nil
 	for _, s := range util.Maps(r.State["still_running"]) {
 		name, of := util.S(s["name"]), util.S(s["of"])
 		runs := util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}.Runs()
 		if util.Int(s["pid"], 0) == 0 {
 			open := strings.HasPrefix(of, "exec") || of == "" && !r.cleanupNamed
-			if of != "" && of != "exec " { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
+			seen := util.S(s["seen"])
+			if of != "" && of != "exec " || of == "" && (seen != "" || util.CutAsked(name) != nil) { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
 				if !asked {
 					list, answered = r.dockerList()
 					asked = true
 				}
-				seen := util.S(s["seen"])
-				there := r.inDocker(list, of, seen)
+				there := ""
+				if of != "" {
+					there = r.inDocker(list, of, seen)
+				} else if there = r.runLeft(list, name, seen); there != "" && seen == "" {
+					r.gone = append(r.gone, name) // it has another text from now on
+					told := slices.Contains(r.told, name)
+					if name = util.CutShown(name, strings.Fields(there)); told {
+						r.told = append(r.told, name)
+					}
+					s["name"] = name
+				}
 				if answered && there == "" && seen != "" {
 					r.gone = append(r.gone, name)
 					continue
@@ -1538,12 +1551,14 @@ func (r *Run) strays() []any {
 				if there != "" {
 					s["seen"] = there
 				}
-				open = open || there != "" || !answered
+				open = open || there != "" || !answered && (of != "" || seen != "")
 			}
 			runs = !slices.Contains(r.told, name) || !r.cleanedByHand && open
 		}
 		if runs {
 			kept, names = append(kept, s), append(names, name)
+		} else if util.Int(s["pid"], 0) == 0 {
+			r.forgets = append(r.forgets, s)
 		}
 	}
 	delete(r.State, "still_running")
@@ -1551,6 +1566,19 @@ func (r *Run) strays() []any {
 		r.State["still_running"] = kept
 	}
 	return names
+}
+
+// lookBeside is strays before the cleanup ran: what is forgotten stays on record until it has, for a stop can cut it.
+func (r *Run) lookBeside() (names, open []any) {
+	names = r.strays()
+	open = slices.Clone(names)
+	for _, s := range util.Maps(r.forgets) {
+		open = append(open, s["name"])
+	}
+	if len(r.forgets) > 0 {
+		r.State["still_running"] = append(util.List(r.State["still_running"]), r.forgets...)
+	}
+	return names, open
 }
 
 func (r *Run) stageVerify() (err error) {
@@ -1947,7 +1975,7 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran", r.RunID))
 		return r.save()
 	}
-	beside := r.strays() // the stopped commands that run beside this cleanup
+	beside, open := r.lookBeside() // the stopped commands that run beside this cleanup
 	note := func() {
 		if len(owed) > 0 {
 			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
@@ -1962,8 +1990,8 @@ func (r *Run) stageTeardown() error {
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
 		// the stage is still "running", and a rerun does repeat it.)
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
-		if len(beside) > 0 {
-			util.Map(r.State["teardown"])["still_running"] = slices.Clone(beside)
+		if len(open) > 0 {
+			util.Map(r.State["teardown"])["still_running"] = open
 		}
 		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
@@ -2000,8 +2028,8 @@ func (r *Run) stageTeardown() error {
 		}
 		return cut(err)
 	}
-	if len(util.List(r.State["still_running"])) > len(beside) { // told just now by a repair: docker is asked before the commands too
-		r.strays()
+	if len(util.List(r.State["still_running"])) > len(open) { // told just now by a repair: docker is asked before the commands too
+		r.lookBeside()
 	}
 	if len(teardown) > 0 {
 		_ = r.signInHeld() // before these commands: what they change is no agent's doing

@@ -41,7 +41,7 @@ func CleanupOwed(runDir string, state M) string {
 	}
 	if !util.WorkerSettled(state) { // a stop that no run made told only the launch record
 		for _, s := range util.CutOnRecord(filepath.Join(runDir, "execute.process.json")) {
-			if !util.Contains(owed, s.Name+" may still run") {
+			if !slices.ContainsFunc(owed, func(one string) bool { return util.SameCut(strings.TrimSuffix(one, " may still run"), s.Name) }) {
 				owed = append(owed, s.Name+" may still run")
 			}
 		}
