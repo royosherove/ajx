@@ -1319,6 +1319,19 @@ func TeardownSummary(results []M, defined int, ran bool) M {
 	return M{"status": status, "commands": int64(len(results)), "failed": failed, "auth_errors": util.List(errs)}
 }
 
+// NotRun says which [[teardown]] commands had not ended well when the person confirmed the cleanup; "" for none.
+func NotRun(teardown M) string {
+	var names []string
+	for _, run := range util.Strings(teardown["not_run"]) {
+		names = append(names, "`"+util.OneLine(run, 200)+"`")
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "its cleanup was confirmed by hand, and this [[teardown]] had not ended well and was not run again: " + strings.Join(names, ", ") +
+		". What it removes is still there, unless you removed it"
+}
+
 // WorkerProblem says in plain words why the worker of a run did not end well:
 // the time limit, an interruption, an error exit, a signal or a failed launch.
 // "" means that it exited 0, or that the run records nothing about it.

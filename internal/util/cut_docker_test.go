@@ -70,7 +70,7 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 		return []string{"docker\x00run\x00-e\x00K=part\x00x\x00", "docker\x00--new\x00part\x00run\x00x\x00"}
 	}
 	for n, says := range []string{"`docker run`", "`docker`"} { // the command is named, but no word that can be a value
-		if name := cutDocker(nil, false)[n].Name; !strings.Contains(name, says) || !strings.Contains(name, "cannot tell whether") || !strings.Contains(name, "--cleaned-by-hand") || strings.Contains(name, "part") {
+		if name := cutDocker(nil, false)[n].Name; !strings.Contains(name, says) || !strings.Contains(name, "cannot tell whether") || !strings.Contains(name, "and end it") || strings.Contains(name, "part") {
 			t.Error(name)
 		}
 	}

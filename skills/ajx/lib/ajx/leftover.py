@@ -121,8 +121,8 @@ def why_not_started(spec, cell, rep, changed=False):
     idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
-    if render.by_hand(run.state) and not changed and not render.teardown_gone(run.state):
-        way = f"Its cleanup is yours to confirm: {first_place.by_hand_way(run)}. " + (f"Then `ajx run <trial> --runs {run.run_id}` starts it" if why == runner.PREFLIGHT_OPEN else way)
+    if render.client_cut(run.state) and not changed and not render.teardown_gone(run.state):
+        way = f"Its cleanup is yours to confirm. {render.cleanup_way(run.state, cleanup_command(run.state, run.run_id))}. " + (f"Then `ajx run <trial> --runs {run.run_id}` starts it" if why == runner.PREFLIGHT_OPEN else way)
         never = "does not start yet" if why == runner.PREFLIGHT_OPEN else "never starts"
         return f"{run.run_id}: its worker {never}: {why}. {specmod.name_output(spec, way)}"
     if why == runner.PREFLIGHT_OPEN and not changed and not first_place.in_project(run):
@@ -140,6 +140,10 @@ def why_not_started(spec, cell, rep, changed=False):
 def left_to_person(spec, run_id):
     """first_place.left_to_person for an attempt of the plan."""
     return _asked_of(spec, specmod.run_plan(spec) if spec else (), run_id, first_place.left_to_person)
+
+
+def cleanup_command(state, run_id):
+    return f"ajx run <trial> --runs {run_id} --stages {first_place.cleanup_stages(state)}"
 
 
 def before_cleanup(spec, run_id):

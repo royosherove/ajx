@@ -30,7 +30,7 @@ from pathlib import Path
 from . import compose_name, doctor_compose, erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe, withheld_from
-from .util import child_env, env_name_matches, run_shell
+from .util import child_env, env_name_matches, one_line, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
 CREDENTIAL_PATTERNS = (
@@ -789,6 +789,13 @@ def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
                      + ([f"{missing} check(s) did not find a program they need"] if missing else [])
                      + ([f"{notes} check(s) in doubt"] if notes > 0 else []) + ([closed] if closed else [])
                      + ([problem] if problem else []))
+
+
+def not_run(teardown):
+    """Which [[teardown]] commands had not ended well when the person confirmed the cleanup; "" for none."""
+    names = ", ".join(f"`{one_line(run, 200)}`" for run in (teardown or {}).get("not_run") or ())
+    return (f"its cleanup was confirmed by hand, and this [[teardown]] had not ended well and was not run again: {names}. What it removes is still there, "
+            "unless you removed it") if names else ""
 
 
 def teardown_summary(results, defined, ran):

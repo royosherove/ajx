@@ -60,7 +60,7 @@ class CutDockerTest(unittest.TestCase):
             for one, says in zip(cut_docker.named([]), ("`docker run`", "`docker`"), strict=True):   # the command is named, but no word that can be a value
                 self.assertIn(says, one["name"])
                 self.assertIn("cannot tell whether", one["name"])
-                self.assertIn("--cleaned-by-hand", one["name"])
+                self.assertIn("and end it", one["name"])
                 self.assertNotIn("part", one["name"])
         with mock.patch.object(cut_docker, "_EXACT", False), mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0exec\0-e\0AUTH=Bearer\0part\0box\0x\0"]):
             [one] = cut_docker.named([])

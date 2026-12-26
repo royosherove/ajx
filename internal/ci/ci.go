@@ -603,8 +603,9 @@ type RunRecord struct {
 	StageErrors    []util.M
 	Stages         util.M
 	Cleanup        string
-	CleanupAgain   string // the command that repeats a cleanup which did not end well
+	CleanupAgain   string // the way on for a cleanup which did not end well
 	CleanupOK      bool
+	CleanupNote    string // what a cleanup confirmed by hand did not run
 	ReportDone     bool
 	ReportProblems []string
 	Seconds        any
@@ -659,7 +660,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	// teardown is only harmless when no preparation or execution was attempted.
 	attemptStarted := util.Truthy(stages["prepare"]) || util.Truthy(stages["execute"]) ||
 		util.Truthy(st["paths"]) || util.Truthy(st["setup_started"]) || fileExists(filepath.Join(dir, "setup.json"))
-	r.CleanupAgain = runner.CleanupAgain(st, dir)
+	r.CleanupAgain, r.CleanupNote = runner.CleanupAgain(st, dir), envcheck.NotRun(util.MapOr(st["teardown"]))
 	r.CleanupOK = r.Cleanup == "ok" || r.Cleanup == "none defined" || (r.Cleanup == "not run" && !attemptStarted)
 	if _, present := st["worker_cleanup"]; present && !util.WorkerSettled(st) {
 		r.CleanupOK = false
@@ -821,7 +822,7 @@ func (s *Session) again(r RunRecord) string {
 	if r.CleanupAgain == "" {
 		return ""
 	}
-	return s.command(". `ajx ci` does not repeat it: `" + r.CleanupAgain + "`")
+	return s.command(". `ajx ci` does not repeat it" + render.Follows(": ", r.CleanupAgain))
 }
 
 // withoutProgram is what the first check that did not find a program saw.
@@ -891,6 +892,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 		if r.OutputLost != "" {
 			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		if r.CleanupNote != "" {
+			reasons = append(reasons, reason("cleanup_by_hand", SevWarning, r.ID+": "+r.CleanupNote, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.CleanupOK {
 			inc("cleanup_confirmed")

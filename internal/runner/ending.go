@@ -64,8 +64,8 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 }
 
 func repeat(state M, runDir string) string {
-	if command := CleanupAgain(state, runDir); command != "" {
-		return "; repeat it with `" + command + "`"
+	if way := CleanupAgain(state, runDir); way != "" {
+		return render.Follows("; repeat it with ", way)
 	}
 	return ""
 }

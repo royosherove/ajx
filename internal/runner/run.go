@@ -1926,6 +1926,27 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 	return carry, owed
 }
 
+// notEndedWell are the commands of a cleanup that did not end well at their last run, or never ran.
+func (r *Run) notEndedWell(now []M, owed []string) []any {
+	open := []any{}
+	before := util.MapOr(r.State["teardown"])
+	if before["status"] == "ok" && before["not_run"] == nil || r.nothingStarted() {
+		return open
+	}
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	records := util.Maps(saved)
+	slices.Reverse(records)
+	for _, cmd := range now {
+		i := slices.IndexFunc(records, func(rec M) bool {
+			return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] && (r.EnvironmentProfile == nil || rec["location"] == cmd["location"])
+		})
+		if i < 0 || !exitZero(records[i]) || util.Truthy(records[i]["timed_out"]) || util.Truthy(records[i]["auth_errors"]) {
+			open = append(open, cmd["run"])
+		}
+	}
+	return append(open, anyList(owed)...)
+}
+
 // ownCleanupDone: the attempt's own commands had ended well once, or the person
 // said so. What later runs of other commands do is told, but nothing is owed.
 func (r *Run) ownCleanupDone() bool {
@@ -1981,7 +2002,9 @@ func (r *Run) stageTeardown() error {
 	if r.EnvironmentProfile != nil {
 		retry = "teardown,release,render,archive"
 	}
+	again := func() string { return render.CleanupWay(r.State, "ajx run <trial> --runs "+r.RunID+" --stages "+retry) }
 	if r.cleanedByHand {
+		open := r.notEndedWell(teardown, owed)
 		if !isTerminal(r.Status("execute")) && r.done("prepare") && r.inProject() == "" { // there no worker starts any more
 			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
 		}
@@ -1991,7 +2014,12 @@ func (r *Run) stageTeardown() error {
 		if left := r.strays(); len(left) > 0 {
 			rec := util.MapOr(r.State["teardown"])
 			if status := util.S(rec["status"]); status == "" || status == "ok" || status == "skipped" {
-				rec = M{"status": "failed", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+				if len(teardown) == 0 || status == "ok" {
+					status = "failed"
+				} else {
+					status = "skipped" // its commands never ran
+				}
+				rec = M{"status": status, "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 			}
 			rec["still_running"], r.State["teardown"] = left, rec
 			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s may still run, of a command that ajx stopped, and can still make things. "+
@@ -2001,6 +2029,10 @@ func (r *Run) stageTeardown() error {
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now(), "by_hand_for": runsOf(teardown)}
 		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
+		if len(open) > 0 {
+			util.Map(r.State["teardown"])["not_run"] = open
+			r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.NotRun(util.Map(r.State["teardown"]))))
+		}
 		return r.save()
 	}
 	if r.nothingStarted() {
@@ -2049,8 +2081,7 @@ func (r *Run) stageTeardown() error {
 				return err
 			}
 			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun %s it; "+
-				"resources the task created may still exist; finish it with "+
-				"`ajx run <trial> --runs %s --stages %s`", r.RunID, rerun, r.RunID, retry+render.ByHand(r.State)))
+				"resources the task created may still exist%s", r.RunID, rerun, render.Follows("; finish it with ", again())))
 		}
 		return err
 	}
@@ -2170,9 +2201,8 @@ func (r *Run) stageTeardown() error {
 			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
 			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
 	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
-		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
-			"then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
-			r.RunID, retry+render.ByHand(r.State), render.TeardownOwed(r.State)))
+		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json%s%s", r.RunID,
+			pyStr(util.Get(r.State, "teardown", "status")), render.Follows(", then ", again()), render.TeardownOwed(r.State)))
 	}
 	if unrun != "" {
 		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown

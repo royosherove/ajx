@@ -779,6 +779,14 @@ func SimulatedNotice(run M) string {
 	return `<div class="notice"><strong>Simulated run.</strong> ` + Esc(strings.Join(notes, " ")) + `</div>`
 }
 
+func handNotice(teardown any) string {
+	note := envcheck.NotRun(rec(teardown))
+	if note == "" {
+		return ""
+	}
+	return `<div class="notice warn"><strong>Cleaned up by hand:</strong> ` + Esc(note) + `.</div>`
+}
+
 // ReviewNotice names a simulated run and warns about an incomplete review, failed extraction or unconfirmed cleanup.
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
@@ -805,6 +813,8 @@ func ReviewNotice(run, data M) string {
 	case "failed", "auth_errors", "skipped", "unfinished":
 		b.WriteString(`<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. ` +
 			`Inspect this run’s <a href="teardown.json">teardown record</a>.</div>`)
+	default:
+		b.WriteString(handNotice(run["teardown"]))
 	}
 	return b.String() + EnvironmentCleanupNotice(run, "")
 }
@@ -1698,6 +1708,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		case "failed", "auth_errors", "skipped", "unfinished":
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
 		default:
+			out = append(out, handNotice(M{"not_run": row["teardown_not_run"]}))
 			if row["cleanup_not_confirmed"] != nil { // it never ended, so it has no record
 				out = append(out, `<div class="notice bad">Cleanup not confirmed: `+Esc(row["cleanup_not_confirmed"])+`. Resources may still exist; <code>ajx status</code> says what is left now.</div>`)
 			}

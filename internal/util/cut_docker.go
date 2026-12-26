@@ -102,7 +102,7 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 				asked += " " + found[5]
 			}
 			s.Name = "a container of a `" + asked + "` command" + away + " that was cut at " + at + " (ajx cannot tell whether it still runs: look with `" + tool +
-				" ps` at the docker that the command used, end it, then repeat the cleanup with --cleaned-by-hand)"
+				" ps` at the docker that the command used, and end it)"
 		}
 		if found[5] == "exec" {
 			where := "a container (`" + tool + " ps` shows which there are)"
@@ -113,7 +113,7 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 				}
 			}
 			s = Stray{Of: "exec " + of, Name: "a command inside " + where + ", whose `" + client + " exec`" + away + " was cut at " + at + " (an agent there can go on working and spending: `" +
-				tool + " top " + box + "` shows it, `" + tool + " restart " + box + "` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)"}
+				tool + " top " + box + "` shows it, `" + tool + " restart " + box + "` ends it and all else in there)"}
 		}
 		if !slices.Contains(cut, s) {
 			cut = append(cut, s)

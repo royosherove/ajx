@@ -3070,6 +3070,7 @@
           : "after each attempt: task cleanup, then the profile is released and its folders move into the evidence";
       const [tone, text] = busy.length ? ["now", `${DOING[cur(busy[0])]} · ${ids(busy)}`]
         : bad.length ? ["bad", `not confirmed for ${ids(bad)}: see its card`]
+        : rs.some((r) => r.teardown_note) ? ["none", `confirmed by hand for ${ids(rs.filter((r) => r.teardown_note))}: see its card`]
           : done.length ? ["ok", `done for ${C.plural(done.length, "attempt")}${done.length < rs.length ? `; ${after}` : ""}`] : ["none", after];
       return h("div", { class: "lv-envfoot lv-" + tone },
         tone === "now" ? h("i", { class: "lv-dot lv-pulse", style: pulse(), "aria-hidden": "true" }) : null,
@@ -3359,9 +3360,8 @@
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
       const left = r.still_running || [];
-      const hand = left.some((name) => name.includes("cannot tell whether")), retry = (r.recovery || []).find((x) => x.stages.startsWith("teardown"));
-      const alive = hand ? h("div", { class: "small", text: `A command that AJX stopped may have left something at work: ${left.join(", ")}.` },
-        retry ? [" A retry does not confirm it. When it is gone, say so in a terminal: ", h("code", { text: `${retry.command} --cleaned-by-hand` })] : null)
+      const alive = r.cleanup_way ? h("div", { class: "small", text: left.length ? `A command that AJX stopped may have left something at work: ${left.join(", ")}. ` : "" },
+        `${(r.recovery || []).length ? "A retry alone does not confirm it. " : ""}${r.cleanup_way}.`.split("`").map((text, i) => i % 2 ? h("code", { text }) : text))
         : left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` })
         : r.left_behind ? h("div", { class: "small", text: `${r.left_behind[0].toUpperCase()}${r.left_behind.slice(1)}.` }) : null;
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
@@ -3387,10 +3387,10 @@
       const n = "teardown_commands" in r && tds === "done" ? r.teardown_commands.length : ((s.plan_model.account || {}).teardown || []).length;
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
-        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+        : td === "ok" ? step(r.teardown_note ? "warn" : "ok", "Task cleanup", r.teardown_note ? `${r.teardown_note.replace("its cleanup was ", "")}.` : r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
-              : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
+              : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
                   : isCopy(r) ? step("none", "Task cleanup", "belongs to the folder this one was copied from")
@@ -3664,7 +3664,7 @@
   function cleanupText(r) {
     const td = r.teardown, env = r.environment_cleanup;
     const parts = [];
-    if (td === "ok") parts.push(h("span", { class: "badge good", text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
+    if (td === "ok") parts.push(h("span", { class: `badge ${r.teardown_note ? "warn" : "good"}`, title: r.teardown_note || null, text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
     else if (td === "failed") parts.push(h("span", { class: "badge bad", text: "task cleanup failed" }));
     else if (td === "auth_errors") parts.push(h("span", { class: "badge bad", text: "cleanup hit credential errors" }));
     else if (td === "skipped") parts.push(h("span", { class: "badge warn", text: "cleanup did not run" }));

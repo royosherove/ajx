@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -148,7 +149,7 @@ func TestACutDockerRunIsToldUntilThePersonConfirms(t *testing.T) {
 		if left := WhyNotStarted(sp, util.Maps(sp["cells"])[0], 1); left == nil || !strings.Contains(left.Way, way) || !strings.Contains(left.Way, c.starts) {
 			t.Errorf("%s, the way on: %v", c.name, left)
 		}
-		if said := CleanupAgain(newRun(t, sp, nil).State, "f-r1"); "`"+said+"`" != way {
+		if said := CleanupAgain(newRun(t, sp, nil).State, "f-r1"); !strings.HasSuffix(said, way) || strings.Count(said, "`ajx run") != 1 {
 			t.Errorf("%s: %s", c.name, said)
 		}
 		cut := newRun(t, sp, nil) // the cleanup itself was cut: the person who names it confirms it at once
@@ -158,6 +159,49 @@ func TestACutDockerRunIsToldUntilThePersonConfirms(t *testing.T) {
 		}
 		if r := next(true, "teardown", "render"); util.Get(r.State, "teardown", "status") != "ok" || r.State["still_running"] != nil {
 			t.Errorf("%s, by hand: %v", c.name, r.State["teardown"])
+		}
+	}
+}
+
+// A teardown that failed beside a cut docker client runs again first: the person's word stands for the client only.
+func TestAFailedTeardownRunsAgainBeforeThePersonConfirms(t *testing.T) {
+	again, hand := "`ajx run <trial> --runs f-r1 --stages teardown,render`", "`ajx run <trial> --runs f-r1 --stages teardown,render --cleaned-by-hand`"
+	for _, flagAlone := range []bool{true, false} {
+		tmp := t.TempDir()
+		free := filepath.Join(tmp, "free")
+		sp := loadSpec(t, writeTrial(t, tmp, "[[setup]]\nrun = \"exit 3\"\n[[teardown]]\nrun = \"true\"\n[[teardown]]\nrun = \"test -e "+free+"\"\n", ""))
+		var logs []string
+		next := func(byHand bool, stages ...string) M {
+			r := newRun(t, sp, func(s string) { logs = append(logs, s) })
+			if r.cleanedByHand = byHand; r.Status("prepare") == "" {
+				r.Ctx().Stray(util.Stray{Name: "a container of `docker run`"})
+			}
+			if _, err := r.Go(context.Background(), stages, true); err != nil {
+				t.Fatal(err)
+			}
+			return r.State
+		}
+		said := CleanupAgain(next(false), "f-r1")
+		if first := strings.Index(said, again); first < 0 || first > strings.Index(said, hand) || !strings.Contains(said, "no teardown runs then") || !strings.Contains(strings.Join(logs, "\n"), said) {
+			t.Errorf("the order: %s\n%s", said, strings.Join(logs, "\n"))
+		}
+		if flagAlone {
+			for range 2 { // typed twice
+				if td := util.MapOr(next(true, "teardown", "render")["teardown"]); td["status"] != "ok" || len(util.List(td["not_run"])) != 1 ||
+					!strings.Contains(envcheck.NotRun(td), "test -e "+free) || !strings.Contains(strings.Join(logs, "\n"), "was not run again") {
+					t.Errorf("the flag alone: %v", td)
+				}
+			}
+			continue
+		}
+		if err := os.WriteFile(free, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if said := CleanupAgain(next(false, "teardown", "render"), "f-r1"); strings.Contains(said, again) || !strings.Contains(said, hand) {
+			t.Errorf("once it ended well: %s", said)
+		}
+		if td := util.MapOr(next(true, "teardown", "render")["teardown"]); td["status"] != "ok" || td["not_run"] != nil {
+			t.Errorf("at the end: %v", td)
 		}
 	}
 }

@@ -204,16 +204,16 @@ func HeldNote(runDir string) string {
 	return ""
 }
 
-// CleanupAgain is the command that repeats a cleanup which is on record as not
-// confirmed; "" when none can: nothing is recorded, or something else comes first.
+// CleanupAgain is the way on (render.CleanupWay) for a cleanup which is on record as not
+// confirmed; "" when there is none: nothing is recorded, or something else comes first.
 func CleanupAgain(state M, runDir string) string {
 	runID := filepath.Base(runDir)
 	_, problem := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]
 	ended := util.S(util.Get(state, "stages", "teardown", "status"))
-	if !problem || ended != "done" && ended != "interrupted" || render.TeardownGone(state) || util.WorkerMayRun(state) || HeldNote(runDir) != "" {
+	if !problem || ended != "done" && ended != "interrupted" || util.WorkerMayRun(state) || HeldNote(runDir) != "" {
 		return ""
 	}
-	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + render.ByHand(state)
+	return render.CleanupWay(state, "ajx run <trial> --runs "+runID+" --stages "+cleanupStages(state))
 }
 
 // noteWorkerLeft records what the worker left running for the checks, so that a

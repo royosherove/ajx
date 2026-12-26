@@ -626,6 +626,42 @@ harness = "fake"
                 state = go(["teardown", "render"], by_hand=True)
                 self.assertEqual((state["teardown"]["status"], state.get("still_running")), ("ok", None))
 
+    def test_a_failed_teardown_runs_again_before_the_person_confirms(self):   # their word stands for the cut docker client only
+        again = "`ajx run <trial> --runs f-r1 --stages teardown,render`"
+        hand = again[:-1] + " --cleaned-by-hand`"
+        for flag_alone in (True, False):
+            with self.subTest(flag_alone=flag_alone), tempfile.TemporaryDirectory() as tmp:
+                free = Path(tmp).resolve() / "free"
+                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "exit 3"\n[[teardown]]\nrun = "true"\n[[teardown]]\nrun = "test -e {free}"\n')
+                spec, logs = specmod.load(Path(tmp) / "trial.toml"), []
+
+                def go(stages=None, by_hand=False):
+                    run = runner.Run(spec, spec["cells"][0], 1, logs.append)
+                    run.cleaned_by_hand = by_hand
+                    if not run.status("prepare"):
+                        run.ctx()["stray"]({"pid": 0, "id": "", "name": "a container of `docker run`"})
+                    run.go(stages)
+                    return run.state
+
+                def way(state):
+                    return render.cleanup_way(state, leftover.cleanup_command(state, "f-r1"))
+                said = way(go())
+                self.assertLess(said.index(again), said.index(hand))
+                self.assertIn("no teardown runs then", said)
+                self.assertIn(said, "\n".join(logs))
+                if flag_alone:
+                    for _ in range(2):   # typed twice
+                        teardown = go(["teardown", "render"], True)["teardown"]
+                        self.assertEqual((teardown["status"], teardown["not_run"]), ("ok", [f"test -e {free}"]))
+                    self.assertIn("was not run again", "\n".join(logs))
+                    continue
+                free.touch()
+                said = way(go(["teardown", "render"]))
+                self.assertNotIn(again, said)
+                self.assertIn(hand, said)
+                teardown = go(["teardown", "render"], True)["teardown"]
+                self.assertEqual((teardown["status"], teardown.get("not_run")), ("ok", None))
+
     def test_the_person_confirms_also_with_an_environment(self):   # its preflight was cut before anything was set up
         with tempfile.TemporaryDirectory() as tmp:
             self._trial(Path(tmp), 'environment = "e"\nauth = "z"', '[auth.z]\ntype = "env"\nenv = { ZZ = "1" }\n[environments.e]\nbackend = "local"\n[[teardown]]\nrun = "true"\n')
