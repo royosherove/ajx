@@ -84,6 +84,33 @@ CLEANED_UP_FIRST = "this attempt was cleaned up before its worker started, so no
 PREFLIGHT_OPEN = "an earlier run stopped after a [[preflight]] that uses $AJX_RUN_TOKEN had begun, and what that made is cleaned up first"
 
 
+def _older_preflight_owes(state, spec, run_dir):
+    """v1.2.3 prepared an attempt again after a failed or cut [[preflight]] and forgot the token under which that had made
+    something. Until the next prepare the token is still on record, so its cleanup is owed (see Run._preflight_owes)."""
+    marks = inputfiles._dict(state.get("stages"))
+    prepare = inputfiles._dict(marks.get("prepare"))
+    status = prepare.get("status")
+    if older.key_known(state, "setup_started") or status in (None, "", "done") or not state.get("run_token") \
+            or not spec["teardown"] or status == "interrupted" and spec["setup"]:   # see Run._cleanup_counts
+        return False
+    if inputfiles._dict(state.get("teardown")).get("status") == "ok":
+        try:
+            if seconds_between(prepare.get("at"), inputfiles._dict(marks.get("teardown")).get("at")) >= 0:
+                return False
+        except (TypeError, ValueError, AttributeError):
+            pass
+    commands = [cmd["run"] for cmd in spec["preflight"]]
+    if status == "error":   # what ran is on record, also when the trial file has another command by now
+        try:
+            # It can be of a try before, whose token is still the one on record when the last try stopped early. ajx cannot tell, so it is owed.
+            commands = [str(inputfiles._dict(cmd).get("cmd") or "") for cmd in read_json(Path(run_dir) / "preflight.json", []) or []]
+        except (OSError, ValueError, RecursionError, TypeError):
+            commands = []
+    elif state.get("owned_paths") is None:
+        return False
+    return any(waysback.uses_run_token(spec, cmd, Path(run_dir) / "workspace") for cmd in commands)
+
+
 def _preflight_gone(state):
     """What a [[preflight]] made is cleaned up, and no [[setup]] ran (see Run._preflight_owes). An older ajx keeps the mark
     and runs [[setup]]."""
@@ -1716,6 +1743,7 @@ class Run(held_sign_in.Holder):
     worker_ran = False  # by this process
     extracted = False  # this call got asks from the reporter
     retold = False  # this call wrote a journey
+    _older_owes = False  # an older ajx left the mark `preflight_made` to this one
     remade = False  # this call did narrate or extract again
 
     def __init__(self, spec, cell, rep, log, read_only=False):
@@ -1744,9 +1772,16 @@ class Run(held_sign_in.Holder):
         if not isinstance(self.state, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
                                     "new output directory")
+        if self.state.get("setup_started") is False and not older.key_known(self.state, "setup_started"):
+            del self.state["setup_started"]   # of a try before an older ajx prepared the attempt again: that one wrote none
+            older.drop_teardown(self.state, self.run_dir)
         if older.setup_began(self.state, spec, self.run_dir):
             self.state["setup_started"] = self.state["setup_by_older"] = True
             older.drop_teardown(self.state, self.run_dir)
+        elif not specmod.environment_for(spec, cell) and _older_preflight_owes(self.state, spec, self.run_dir):   # a named environment has its own way
+            self.state.pop("teardown", None)   # of an earlier prepare, or one that did not end well
+            self.state["stages"].pop("teardown", None)
+            self.state["setup_started"] = self.state["preflight_made"] = self._older_owes = True
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
@@ -4269,7 +4304,7 @@ class Run(held_sign_in.Holder):
         if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
             self.state["archive_error"] = self.state["stages"]["archive"].get("error")
-        if not older.key_known(self.state, "preflight_made"):
+        if not self._older_owes and not older.key_known(self.state, "preflight_made"):
             self.state.pop("preflight_made", None)   # it may have run [[setup]] since
         if self.state.get("run_token"):
             self.state["prepare_token"] = self.state["run_token"]

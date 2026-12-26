@@ -308,7 +308,8 @@ harness's version command, a model or task identity command and a preflight
 fail their check when the program is missing, exits non-zero or does not
 answer within its time limit, whatever it printed. An identity command or a
 preflight that exits 0 but prints only a credential error fails too (a
-preflight with `allow_auth_errors` aside). A built-in agent whose auth
+preflight with `allow_auth_errors` aside). A preflight that uses `$AJX_RUN_TOKEN` is not run
+but `NOT CHECKED`: what it makes, only the cleanup of an attempt removes. A built-in agent whose auth
 profile has no `identity_cmd` is asked itself, without a model call: see
 [how doctor asks a sign-in](../skills/ajx/references/environments.md#how-doctor-asks-a-sign-in). The agent's program is looked
 for where the run looks for it: on the `PATH` that the worker gets, and for a container or
@@ -337,7 +338,7 @@ attempts older than a changed file or setting, or another `ajx` at work there. I
 would start no worker there: an attempt whose `[[setup]]` had begun and did not finish is never set up
 twice, nor is its named environment made twice (also when a `[[preflight]]` in it failed), so `doctor` is `NOT READY` and names the way on (a new `output_dir`, or that attempt's folder
 deleted once its cleanup is done), as `status` does. What a `[[preflight]]` made under `$AJX_RUN_TOKEN` is cleaned up first
-when it failed or was cut; after that the attempt starts as before (not one with a named environment). ajx sees the token in the text of the preflight
+when it failed or was cut, also in an attempt of v1.2.3; after that the attempt starts as before (not one with a named environment). ajx sees the token in the text of the preflight
 and of a script or makefile that it names, for whatever that does with it, not deeper. With other attempts left to run it says so in one
 line and stays ready. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
