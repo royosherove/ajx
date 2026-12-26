@@ -4117,30 +4117,31 @@ class Run(held_sign_in.Holder):
 
     def _compare_workspace(self, stages):
         """Find what the person changed since the last command: see leftout.changed_folder."""
-        self._compared = True
         if (self.state.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
             self.state["workspace_promised"] = True   # ajx said that it stays until the teardown ended well: also when a retry finds the container gone
         if stages and "teardown" not in stages and ("archive" in stages or "release" in stages):   # the person gives that teardown up
             self.state.pop("workspace_promised", None)
-        seen, home = self.state.pop("workspace_seen", None), self._waits_at()
-        changed = self.state.get("workspace_changed") or []
-        if not home or changed is True:
-            return
-        if seen is None:
-            if not self.status("execute") and not self.state.get("setup_started"):
-                return   # nobody worked there
-            changed = True
-        else:
-            try:
-                had = set(changed)
-                changed = [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
-                                       and (key := leftout.in_state(name)) not in had and seen.get(key) != leftout.look(home, name))]
-            except (leftout.GitSilent, OSError):
-                changed = True
-        if changed:
+        if changed := self._changed_since(self.state.get("workspace_seen")):
             self.state["workspace_changed"] = changed
+        self.state.pop("workspace_seen", None)
+        self._compared = True   # only now: a stop before this leaves the last note as it was
+        if changed:
             with suppress(OSError):   # _last_save tries again
                 self.save()
+
+    def _changed_since(self, seen):
+        """The names that the person changed since `seen` was noted, with those of earlier commands; True: ajx cannot tell."""
+        home, changed = self._waits_at(), self.state.get("workspace_changed") or []
+        if not home or changed is True:
+            return changed
+        if seen is None:   # nobody worked there before prepare was done, but a [[setup]]
+            return bool(changed or self.status("execute") or self.done("prepare") or self.state.get("setup_started"))
+        had = set(changed)
+        try:
+            return [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
+                                and (key := leftout.in_state(name)) not in had and seen.get(key) != leftout.look(home, name))]
+        except (leftout.GitSilent, OSError):
+            return True
 
     def _note_workspace(self):
         """Write down how what is not kept looks when a command ends."""

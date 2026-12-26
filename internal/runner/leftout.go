@@ -722,7 +722,7 @@ func (r *Run) compareWorkspace(stages []string) {
 	seen, noted := r.State["workspace_seen"].(M)
 	delete(r.State, "workspace_seen")
 	home := r.waitsAt()
-	if home == "" || r.State["workspace_changed"] == true || !noted && r.Status("execute") == "" && !r.setupStarted() { // nobody worked there
+	if home == "" || r.State["workspace_changed"] == true || !noted && r.Status("execute") == "" && !r.done("prepare") && !r.setupStarted() { // nobody worked there
 		return
 	}
 	names, err := []string(nil), error(nil)
