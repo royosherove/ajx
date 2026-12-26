@@ -406,6 +406,21 @@ func TestThePreflightMarkOfAnOlderPrepareCountsForNothing(t *testing.T) {
 	}
 }
 
+// v1.2.3 was cut after this ajx had tried the attempt: what is on record of that try, a confirmed cleanup too, says nothing.
+func TestAnOlderAjxCutWithASetupIsNotTakenForTheTryBefore(t *testing.T) {
+	sp := loadSpec(t, writeTrial(t, resolvePath(t.TempDir()), "[[preflight]]\nrun = 'mkdir made-$AJX_RUN_TOKEN'\n[[setup]]\nrun = 'true'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n", ""))
+	cell := util.Maps(sp["cells"])[0]
+	dir := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", util.S(cell["id"])+"-r1")
+	state := M{"run_token": "b", "prepare_token": "a", "setup_started": false, "owned_paths": []any{}, "paths": M{}, "teardown": M{"status": "ok"},
+		"stages": M{"prepare": M{"status": "interrupted", "at": "2026-12-01T10:00:05.000Z"}, "teardown": M{"status": "done", "at": "2026-12-01T10:00:01.000Z"}}}
+	if err := errors.Join(os.MkdirAll(dir, 0o700), util.WriteJSON(filepath.Join(dir, "state.json"), state)); err != nil {
+		t.Fatal(err)
+	}
+	if run := newRun(t, sp, nil); run.State["teardown"] != nil || run.whyNotStarted() == "" {
+		t.Fatalf("%v", run.State)
+	}
+}
+
 // What a [[preflight]] made under its run token is cleaned up under that token before the attempt is prepared
 // again with another one. A [[preflight]] that only looks starts no [[teardown]].
 func TestAFailedPreflightIsCleanedUpUnderItsOwnToken(t *testing.T) {

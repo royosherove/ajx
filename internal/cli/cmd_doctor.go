@@ -653,7 +653,7 @@ const (
 		"add a [[preflight]] that asks it, and no worker starts when it fails"
 	whyContainerRuns = "It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, " +
 		"and starts no worker when it fails"
-	whyTokenRuns = "It uses $AJX_RUN_TOKEN, itself or in a file that it runs, so it can make something that only the cleanup of an attempt " +
+	whyTokenRuns = "Its text, or that of a file that it names, has $AJX_RUN_TOKEN, so it may make something that only the cleanup of an attempt " +
 		"removes. `ajx run` runs it in each attempt, right before the worker, and starts no worker when it fails"
 	whyTokenLate = ". There are several cells: the preflight of a later one runs only when its turn comes, after the workers of earlier ones were paid for"
 	whyLater     = "`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; " +
@@ -1632,7 +1632,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 					why += whyTokenLate
 				}
 				r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], why)
-				after = util.OrStr(after, "an earlier preflight, which uses $AJX_RUN_TOKEN, runs first")
+				after = util.OrStr(after, "an earlier preflight, which has $AJX_RUN_TOKEN, runs first")
 			} else {
 				if after != "" {
 					lates[len(here)] = after

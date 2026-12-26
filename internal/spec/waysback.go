@@ -1256,15 +1256,41 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 }
 
 // UsesRunToken: a command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN.
-// A path counts whatever variable stands before it. shortcut: what that file runs in turn is not read, nor a program that
-// the command names without its path.
+// A path counts whatever variable, folder or program stands before it. shortcut: what that file runs in turn is not read,
+// nor a program without its path, nor a path that the command puts together itself (a loop, a $(...)).
 func UsesRunToken(sp M, command, workspace string) bool {
 	const name = "AJX_RUN_TOKEN"
+	if strings.Contains(command, name) {
+		return true
+	} else if OnlyLooks.MatchString(command) {
+		return false // it runs none of the files that it names
+	}
 	trial := util.S(sp["path"])
 	dir := filepath.Dir(trial)
-	var files []string
+	seen := map[string]bool{trial: true}
+	names := func(file string) bool {
+		file = filepath.Clean(file)
+		had := seen[file]
+		seen[file] = true
+		return !had && filepath.IsAbs(file) && strings.Contains(smallText(file), name)
+	}
+	in := func(text string) bool { // each path in it, as seen from each folder in it
+		words, folders := pathWord.FindAllString(text, -1), []string{"/", dir, workspace}
+		for _, word := range words {
+			if filepath.IsAbs(word) && isDir(word) && !slices.Contains(folders, word) {
+				folders = append(folders, word)
+			}
+		}
+		return slices.ContainsFunc(words, func(word string) bool {
+			return filepath.IsAbs(word) && names(word) || slices.ContainsFunc(folders[1:], func(folder string) bool { return names(filepath.Join(folder, word)) })
+		})
+	}
+	if in(variableOrQuote.ReplaceAllString(command, "")) {
+		return true
+	}
+	texts := map[string]bool{}
 	for _, cell := range append(util.Maps(sp["cells"]), nil) { // each cell can have other variables
-		text, _ := withValues(command, false, func(name string) string {
+		text, _ := withValues(homeAlone.ReplaceAllString(command, "${1}$$HOME${2}"), false, func(name string) string {
 			if name == "AJX_TRIAL_DIR" {
 				return dir
 			} else if otherVars[name] {
@@ -1272,17 +1298,23 @@ func UsesRunToken(sp M, command, workspace string) bool {
 			}
 			return cmp.Or(util.S(util.Get(cell, "env", name)), util.S(util.Get(sp, "env", name)), os.Getenv(name))
 		}, nil)
-		files = append(files, filesRun(workspace, text)...)
+		if texts[text] {
+			continue
+		}
+		texts[text] = true
+		if strings.Contains(text, name) || in(unquoted.Replace(text)) || slices.ContainsFunc(filesRun(workspace, text), names) {
+			return true
+		}
 	}
-	for _, path := range pathWord.FindAllString(variableOrQuote.ReplaceAllString(command, ""), -1) {
-		files = append(files, path, filepath.Join(dir, path), filepath.Join(workspace, path))
-	}
-	return strings.Contains(command, name) || slices.ContainsFunc(files, func(file string) bool {
-		return file != trial && filepath.IsAbs(file) && strings.Contains(smallText(file), name)
-	})
+	return false
 }
 
-var variableOrQuote, pathWord = regexp.MustCompile(`["']|\$\{?\w+\}?`), regexp.MustCompile(`[\w./@%+-]+`)
+const look = "\\s*(?:true|(?:test|\\[|command -v) (?:[^;&|<`(\\\\\\n]|>&)*)\\s*"
+
+// OnlyLooks: commands that start no program and no file of the trial.
+var OnlyLooks = regexp.MustCompile("^" + look + "(?:&&" + look + ")*$")
+
+var variableOrQuote, pathWord, homeAlone = regexp.MustCompile(`["']|\$\{?\w+\}?`), regexp.MustCompile(`[\w./@%+-]+`), regexp.MustCompile(`(^|\s)~(\s|[;&|)]|$)`)
 
 // filesRun are the files that a command runs, one step down: the makefile of make, what a shell or Python is given, and
 // programs named by their path.
@@ -1400,7 +1432,7 @@ var (
 	makeName      = regexp.MustCompile(`(?i)(?:makefile|\.mk|\.make)$`)
 	commandWord   = regexp.MustCompile(`(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>` + "`" + `])*|(?:\\.|[^\s"'\\;&|()<>` + "`" + `])+|[;&|()\n]`)
 	runsFile      = regexp.MustCompile(`^(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)$`)
-	makeOption    = regexp.MustCompile(`(?m)^(-[a-eg-zBRS]*C|-f|--directory|--file|--makefile)[=\n]?(.+)$`)
+	makeOption    = regexp.MustCompile(`(?m)^(-[a-eg-zBRS]*C|-f|--directory|--file|--makefile)[=\n]*(.+)$`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
 	nameParts     = regexp.MustCompile(`[-_.]+`)

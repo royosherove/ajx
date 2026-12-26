@@ -216,17 +216,17 @@ func TestDoctorLeavesAPreflightThatUsesTheRunTokenToTheRun(t *testing.T) {
 	}
 	pre := func(name, run string) string { return "[[preflight]]\nname='" + name + "'\nrun='" + run + "'\n" }
 	rewrite(t, path, func(text string) string {
-		return text + pre("early", "exit 0") + pre("makes", `mkdir "`+made+`/$AJX_RUN_TOKEN"`) + pre("script", `sh "$AJX_TRIAL_DIR/pre.sh" "`+made+`"`) +
-			pre("home", `sh ~/pre.sh "`+made+`"`) + pre("folder", `cd "$HOME" && sh pre.sh "`+made+`"`) + pre("needs", `test -n "$(ls "`+made+`")"`) + pre("plain", "true") + "[[teardown]]\nrun='touch \"" + made + "/teardown\"'\n"
+		return text + pre("early", "exit 0") + pre("looks", `test -f "$AJX_TRIAL_DIR/pre.sh"`) + pre("makes", `mkdir "`+made+`/$AJX_RUN_TOKEN"`) + pre("script", `sh "$AJX_TRIAL_DIR/pre.sh" "`+made+`"`) +
+			pre("home", `sh ~/pre.sh "`+made+`"`) + pre("folder", `cd "$HOME" && sh pre.sh "`+made+`"`) + pre("program", `cd ~ && nice sh pre.sh "`+made+`"`) + pre("needs", `test -n "$(ls "`+made+`")"`) + pre("plain", "true") + "[[teardown]]\nrun='touch \"" + made + "/teardown\"'\n"
 	})
 	check := func(late bool) {
 		t.Helper()
 		code, out, diagnostic := run(t, "doctor", path, "--json")
 		text := strings.Join(util.Strings(decode(t, out)["lines"]), "\n")
-		if code != doctorUnchecked || decode(t, out)["ready"] != nil || strings.Contains(text, "\nREADY") || strings.Count(uncheckedChecks(t, out), ":preflight:") != 5 ||
-			!strings.Contains(text, ": preflight makes. It uses $AJX_RUN_TOKEN, itself or in a file that it runs") || !strings.Contains(text, ": preflight script. It uses $AJX_RUN_TOKEN") ||
-			!strings.Contains(text, ": preflight needs. It failed here (exit 1), but an earlier preflight, which uses $AJX_RUN_TOKEN, runs first") ||
-			!strings.Contains(text, "preflight early: ok") || !strings.Contains(text, "preflight plain: ok") || strings.Contains(text, "There are several cells") != late {
+		if code != doctorUnchecked || decode(t, out)["ready"] != nil || strings.Contains(text, "\nREADY") || strings.Count(uncheckedChecks(t, out), ":preflight:") != 6 ||
+			!strings.Contains(text, ": preflight makes. Its text, or that of a file that it names, has $AJX_RUN_TOKEN") || !strings.Contains(text, ": preflight script. Its text, or that of a file") ||
+			!strings.Contains(text, ": preflight needs. It failed here (exit 1), but an earlier preflight, which has $AJX_RUN_TOKEN, runs first") ||
+			!strings.Contains(text, "preflight early: ok") || !strings.Contains(text, "preflight looks: ok") || !strings.Contains(text, "preflight plain: ok") || strings.Contains(text, "There are several cells") != late {
 			t.Fatalf("%d %s %s", code, out, diagnostic)
 		}
 		if left, _ := os.ReadDir(made); len(left) != 0 {

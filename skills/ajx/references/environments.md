@@ -187,9 +187,11 @@ while a trial runs.
 | `[[preflight]]` that uses `$AJX_RUN_TOKEN`, with or without a profile | `NOT CHECKED`: the run runs it before each worker | the same |
 
 What a preflight makes under `$AJX_RUN_TOKEN` is removed by the `[[teardown]]` of its attempt. `doctor` has no attempt and
-runs no `[[teardown]]`, so it leaves such a preflight to the run, also when it only looks. AJX sees the token in the text of the
-preflight and of a script or makefile that it names by a path, not deeper: a preflight whose token stands only in a script behind
-that one, or in a program on the `PATH`, is run by `doctor`, with the token `doctor`, and what it makes stays. To have a check asked by `doctor`, put it in a `[[preflight]]` of its own without the token.
+runs no `[[teardown]]`, so it leaves such a preflight to the run, also when that only looks. One that is nothing but `test`, `[`
+or `command -v` on files is run. AJX sees the token in the text of the preflight and of a script or makefile that it names by a
+path, whatever that does with it. It does not see it in a script behind that one, in a program named without its path, or behind
+a path that the command puts together (a loop, a `$(...)`): `doctor` runs those with the token `doctor`, and what they make
+stays. To have a check asked by `doctor`, put it in a `[[preflight]]` of its own without the token.
 With several cells, a run comes to the preflight of a later cell after the workers of earlier ones were paid for.
 
 A `NOT CHECKED` line makes the verdict `NOT FULLY CHECKED` (exit code 4), not

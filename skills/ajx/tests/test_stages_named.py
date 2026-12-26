@@ -133,6 +133,21 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                     run._detect_interrupted()
                     self.assertEqual(run.why_not_started(), runner.PREFLIGHT_OPEN)
 
+    def test_an_older_ajx_cut_with_a_setup_is_not_taken_for_the_try_before(self):
+        """What is on record of a try of this ajx before, a confirmed cleanup too, says nothing."""
+        self.make()
+        text = self.trial.read_text()
+        self.trial.write_text(text.replace("[[verify]]", "[[setup]]\nrun = 'true'\n[[teardown]]\nrun = 'true'\n[[verify]]"))
+        run_dir = self.out / "runs" / "a-r1"
+        run_dir.mkdir(parents=True)
+        (run_dir / "state.json").write_text(json.dumps({
+            "run_token": "b", "prepare_token": "a", "setup_started": False, "owned_paths": [], "paths": {}, "teardown": {"status": "ok"}, "stages": {
+                "prepare": {"status": "interrupted", "at": "2026-12-01T10:00:05.000Z"}, "teardown": {"status": "done", "at": "2026-12-01T10:00:01.000Z"}}}))
+        spec = specmod.load(self.trial)
+        run = runner.Run(spec, spec["cells"][0], 1, lambda line: None)
+        self.assertNotIn("teardown", run.state)
+        self.assertTrue(run.why_not_started())
+
     def cli(self, *args, fail=""):
         return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180,
                               env={**self.env, "AJX_FAKE_FAIL": fail})

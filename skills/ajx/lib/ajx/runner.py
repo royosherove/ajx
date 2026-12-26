@@ -1771,6 +1771,9 @@ class Run(held_sign_in.Holder):
         if not isinstance(self.state, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
                                     "new output directory")
+        if self.state.get("setup_started") is False and not older.key_known(self.state, "setup_started"):
+            del self.state["setup_started"]   # of a try before an older ajx prepared the attempt again: that one wrote none
+            older.drop_teardown(self.state, self.run_dir)
         if older.setup_began(self.state, spec, self.run_dir):
             self.state["setup_started"] = self.state["setup_by_older"] = True
             older.drop_teardown(self.state, self.run_dir)

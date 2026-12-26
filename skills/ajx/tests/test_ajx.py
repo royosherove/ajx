@@ -1928,16 +1928,17 @@ class DoctorValidateTest(unittest.TestCase):
         (self.tmp / "pre.sh").write_text('mkdir "$1/script-$AJX_RUN_TOKEN"\n')
         body = "".join(f"[[preflight]]\nname = '{name}'\nrun = '{run}'\n" for name, run in {
             "early": "exit 0", "makes": f'mkdir "{made}/$AJX_RUN_TOKEN"', "script": f'sh "{self.tmp}/pre.sh" "{made}"',
-            "named": f'sh $SCRIPTS/pre.sh "{made}"', "folder": f'cd "$SCRIPTS" && sh pre.sh "{made}"',
+            "looks": 'test -f "$AJX_TRIAL_DIR/pre.sh"', "program": f'nice sh "$SCRIPTS/pre.sh" "{made}"', "named": f'sh $SCRIPTS/pre.sh "{made}"', "folder": f'cd "$SCRIPTS" && sh pre.sh "{made}"',
             "needs": f'test -n "$(ls "{made}")"', "plain": "true"}.items()) + f"[[teardown]]\nrun = 'touch \"{made}/teardown\"'\n[env]\nSCRIPTS = '{self.tmp}'\n"
         cell = '[[cells]]\nid = "%s"\nharness = "fake"\n'
         for cells in (cell % "a", cell % "a" + cell % "b"):
             code, out = self._doctor_with(body, cells)
             self.assertEqual(code, 4, out)
             self.assertNotIn("\nREADY", out)
-            for said in (": preflight makes. It uses $AJX_RUN_TOKEN, itself or in a file that it runs", ": preflight script. It uses $AJX_RUN_TOKEN",
-                         ": preflight needs. It failed here (exit 1), but an earlier preflight, which uses $AJX_RUN_TOKEN, runs first",
-                         "preflight early: ok", "preflight plain: ok"):
+            for said in (": preflight makes. Its text, or that of a file that it names, has $AJX_RUN_TOKEN", ": preflight script. Its text, or that of a file",
+                         ": preflight needs. It failed here (exit 1), but an earlier preflight, which has $AJX_RUN_TOKEN, runs first",
+                         ": preflight program. Its text", ": preflight named. Its text", ": preflight folder. Its text",
+                         "preflight early: ok", "preflight looks: ok", "preflight plain: ok"):
                 self.assertIn(said, out)
             self.assertEqual("There are several cells" in out, cells.count("id") == 2, out)
             self.assertEqual(list(made.iterdir()), [])

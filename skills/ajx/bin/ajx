@@ -375,7 +375,7 @@ WHY_CONTAINER = ("Only the container can answer, and doctor does not start it. T
                  "add a [[preflight]] that asks it, and no worker starts when it fails")
 WHY_CONTAINER_RUNS = ("It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, "
                       "and starts no worker when it fails")
-WHY_TOKEN_RUNS = ("It uses $AJX_RUN_TOKEN, itself or in a file that it runs, so it can make something that only the cleanup of an attempt "
+WHY_TOKEN_RUNS = ("Its text, or that of a file that it names, has $AJX_RUN_TOKEN, so it may make something that only the cleanup of an attempt "
                   "removes. `ajx run` runs it in each attempt, right before the worker, and starts no worker when it fails")
 WHY_TOKEN_LATE = ". There are several cells: the preflight of a later one runs only when its turn comes, after the workers of earlier ones were paid for"
 WHY_LATER = ("`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; "
@@ -1183,7 +1183,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 after = "an earlier preflight runs inside the container first"
             elif waysback.uses_run_token(spec, cmd["run"], ws):   # doctor has no attempt whose cleanup would remove what it makes
                 _uncheck(unchecked, scope, f"preflight {cmd['name']}", WHY_TOKEN_RUNS + (WHY_TOKEN_LATE if len(spec["cells"]) > 1 else ""))
-                after = after or "an earlier preflight, which uses $AJX_RUN_TOKEN, runs first"
+                after = after or "an earlier preflight, which has $AJX_RUN_TOKEN, runs first"
             else:
                 here.append(cmd)
                 late.append(after)
