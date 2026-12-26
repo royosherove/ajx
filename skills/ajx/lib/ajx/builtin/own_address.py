@@ -144,8 +144,9 @@ def _deep(old, new):
 _PROFILE_ARG = re.compile(r"(?:--profile(?:=|\Z)|-p=?)(.*)")
 
 
-def _codex_args(conf, args):
-    """conf with what the options of a command line set over it."""
+def _codex_args(conf, args, home):
+    """conf with what the options of a command line set over it. A profile is a table of config.toml, in newer versions a file
+    beside it (in home, if read)."""
     for i, arg in enumerate(args):
         if arg in ("-c", "--config"):
             value = args[i + 1] if i + 1 < len(args) else ""
@@ -154,7 +155,10 @@ def _codex_args(conf, args):
         elif arg.startswith("-c"):
             value = arg[2:].removeprefix("=")
         elif of := _PROFILE_ARG.fullmatch(arg):
-            value = "profile=" + (of[1] or (args[i + 1] if i + 1 < len(args) else ""))
+            name = of[1] or (args[i + 1] if i + 1 < len(args) else "")
+            value = f"profile={name}"
+            if home and name == os.path.basename(name):
+                conf = _deep(conf, _toml(_own_settings(os.path.join(home, f"{name}.config.toml"))[0]) or {})
         else:
             continue
         found = _toml(value)
@@ -260,7 +264,7 @@ class Call:
                 self._give(_env(harness.conf.get("clean_env")), table, True)
             self.args = [*self.execute, *_strings(cell.get("args")), *self.args]
             # one that gives the agent a folder of its own is as a clean cell
-            self._give(self._words_give(self.execute), table, True)
+            self._give(self._words_give(self.execute)[0], table, True)
             at_home = "{config_dir}" in self.env.get("HOME", "")
             codex, claude = self._starts("codex"), self._starts("claude")
             self.codex = "{config_dir}" in self.env.get("CODEX_HOME", "") and not claude or codex and (at_home or "--ignore-user-config" in self.args)
@@ -271,13 +275,9 @@ class Call:
         if self.reporter:
             return
         runner = _table(cell.get("runner") or spec.get("runner"))
-        for name, value in self._words_give(_strings(runner.get("prefix")) + _strings(runner.get("args"))).items():
-            place = "the runner"
-            if value and self.env.get(name) == value:
-                place = self.places.get(name, "")   # it only hands this on
-            elif value == os.environ.get(name, "").strip():
-                place = "your shell"
-            self._give({name: value}, place, True)
+        words, handed = self._words_give(_strings(runner.get("prefix")) + _strings(runner.get("args")))
+        for name, value in words.items():
+            self._give({name: value}, self.places.get(name) or "your shell" if name in handed else "the runner", True)
         self.fixture = fixture = _table(spec.get("task")).get("fixture_dir") or ""
         for name in ("settings.json", "settings.local.json") if fixture and self.claude and not self.unsure else ():
             try:   # it wins over all of these
@@ -288,15 +288,21 @@ class Call:
                 continue
 
     def _words_give(self, words):
-        """The variables that these words set: docker takes the value that its own caller has, and so does a shell for $NAME."""
-        out = {}
+        """The variables that these words set: docker takes the value that its own caller has, and so does a shell for $NAME
+        (the second result names those)."""
+        out, handed = {}, set()
 
         def give(word, named):
             for name, value in _WORD_GIVEN.findall(word):
                 of = _SHELL_REF.fullmatch(value)   # else it keeps its $, and ajx cannot tell
-                out[name] = _given(of[1] or of[2], self.env, self.taken) or of[3] or "" if of else value
+                handed.discard(name)
+                if of and (known := _given(of[1] or of[2], self.env, self.taken)) and (of[1] or of[2]) == name:
+                    handed.add(name)
+                known = known or of[3] or "" if of else value
+                out[name] = known if known or name.endswith("_URL") else value
             if named and re.fullmatch(_NAMES, word) and (value := _given(word, self.env, self.taken)):
                 out[word] = value
+                handed.add(word)
         for i, word in enumerate(words):
             option, one, value = word.partition("=")
             if not one and i:
@@ -308,7 +314,7 @@ class Call:
                 continue
             give(word, False)
             give(value, option in ("-e", "--env"))
-        return out
+        return out, handed
 
     def _give(self, env, place, over=False):
         """Later ones win. Not over: self.env has it already, or it is weaker."""
@@ -347,7 +353,8 @@ class Call:
             own = {**own, **given}
             address = _text(own.get(_CLAUDE_BASE)) or _given(_CLAUDE_BASE, self.env, self.drop)
             keys, shell = _claude_keys(own, self.env, self.drop), _claude_keys({}, {}, ())
-            if (keys and shell and _elsewhere(address, _ANTHROPIC_ITSELF) and place == "your shell" and not _same_key(keys, shell)
+            keys = {_CLAUDE_KEYS[0]: keys[_CLAUDE_KEYS[0]]} if keys.get(_CLAUDE_KEYS[0]) else keys   # it goes before the key
+            if (keys and shell and "$" not in keys[_same_key(keys, keys)] and _elsewhere(address, _ANTHROPIC_ITSELF) and place == "your shell" and not _same_key(keys, shell)
                     and not _claude_in_cloud(self.env, self.drop, own)):
                 return "", (f"the key of auth {self.auth.profile} ({_same_key(keys, keys)}){goes}{_CLAUDE_BASE} in your shell, which is there "
                             f"for another key{fine}")
@@ -381,7 +388,7 @@ class Call:
             login = f"the login in {_short(os.path.join(folder, 'auth.json'))}"
         conf = (_toml(_own_settings(file)[0]) or {}) if reads else {}
         place = _short(file) if _codex_setting(conf)[0] else "args"
-        setting, _, _, own = _codex_setting(_codex_args(conf, words))
+        setting, _, _, own = _codex_setting(_codex_args(conf, words, os.path.dirname(file) if reads else ""))
         if setting and own:
             return "", f"{login}{goes}{setting} in {place}{fine}"
         if _elsewhere(self.auth.env().get("OPENAI_BASE_URL"), _OPENAI_ITSELF):
@@ -415,8 +422,10 @@ class Call:
                 or self._chooses_provider()):
             return ""
         base, key = str(self.auth.env().get("OPENAI_BASE_URL", "")).strip(), self._codex_key()[0]
-        beside = str(self.auth.env().get("OPENAI_API_KEY", "")).strip()   # another key than Codex's: the address is for that one
-        return base if _PLAIN_ADDRESS.fullmatch(base) and key and beside in ("", key) else ""
+        beside = str(self.auth.env().get("OPENAI_API_KEY", "")).strip()
+        # Without a key of its own for Codex there, another key: the address is for that one.
+        pair = beside in ("", key) or self.auth.env().get("CODEX_API_KEY")
+        return base if _PLAIN_ADDRESS.fullmatch(base) and key and pair else ""
 
     def _codex_has_address(self):
         """ajx hands this call the address of its key."""
@@ -545,7 +554,7 @@ class Call:
         key, name, folder = self._codex_key()
         if self.is_codex or self.own and self._starts("codex"):
             conf = (_toml(_own_settings(self._config_file(folder))[0]) or {}) if self.reads else {}
-            setting, names, texts, itself = _codex_setting(_codex_args(conf, words))
+            setting, names, texts, itself = _codex_setting(_codex_args(conf, words, os.path.dirname(self._config_file(folder)) if self.reads else ""))
             place = _short(self._config_file(folder)) if setting and _codex_setting(conf)[0] == setting else "args"
             keys = {**{of: _given(of, self.env, self.drop) for of in names}, **{f"its text {i}": text for i, text in enumerate(texts)},
                     **({name: key} if itself else {})}

@@ -2112,5 +2112,90 @@
   "says": [
    "your shell has this key (ANTHROPIC_API_KEY) together with an ANTHROPIC_BASE_URL, which this agent does not get, so the key of auth inherit would go to the provider's own address (https://api.anthropic.com). Write the right one (that one counts too) as ANTHROPIC_BASE_URL in [auth.inherit] with type = \"inherit\" and env = { ANTHROPIC_BASE_URL = \"...\" }. If that address is not for this key, leave it as it is"
   ]
+ },
+ {
+  "name": "claude-login-shells-address-typed-in-the-runner",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"claude-subscription\"\nrunner={type=\"wrapper\",prefix=[\"env\",\"ANTHROPIC_BASE_URL=https://gw.example/v1\"]}\n",
+  "says": [
+   "your Claude login goes to another address by ANTHROPIC_BASE_URL in the runner. Leave it as it is when you mean that; else take the address away"
+  ]
+ },
+ {
+  "name": "codex-profile-file",
+  "want": "stop",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"gwkey-made-up-0001\"}",
+   ".codex/corp.config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nbase_url=\"https://gw.example/v1\"\nrequires_openai_auth=true\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nargs=[\"--profile\",\"corp\"]\n",
+  "says": [
+   "the cell's own args name an address for the worker only (model_provider in args), and the call in which the agent then tells how the work went has the same key (~/.codex/auth.json). Move them to args = [...] in [auth.codex-chatgpt] (type = \"codex-chatgpt\")",
+   "reporter: the trial names model_provider in args for the worker only, and the reporter has the same key (~/.codex/auth.json), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"codex-chatgpt\", env = { OPENAI_BASE_URL = \"...\" } and args = [\"-c\", 'openai_base_url=\"...\"']"
+  ]
+ },
+ {
+  "name": "codex-profile-file-login",
+  "want": "note",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/corp.config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nbase_url=\"https://gw.example/v1\"\nrequires_openai_auth=true\n"
+  },
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nargs=[\"--profile=corp\"]\n",
+  "says": [
+   "the login in ~/.codex/auth.json goes to another address by model_provider in args. Leave it as it is when you mean that; else take the address away"
+  ]
+ },
+ {
+  "name": "codex-profile-file-with-a-model",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"OPENAI_API_KEY\": \"ownkey-made-up-0002\"}",
+   ".codex/fast.config.toml": "model=\"x\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nargs=[\"--profile\",\"fast\"]\n",
+  "says": []
+ },
+ {
+  "name": "codex-key-beside-an-unused-one",
+  "want": "go",
+  "shell": {
+   "GWK": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype=\"env\"\nenv={CODEX_API_KEY=\"${GWK}\",OPENAI_API_KEY=\"unused\",OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": []
+ },
+ {
+  "name": "another-token-to-the-shells-gateway",
+  "want": "note",
+  "shell": {
+   "ANTHROPIC_API_KEY": "gwkey-made-up-0001",
+   "ANTHROPIC_BASE_URL": "https://gw.example/v1",
+   "MINE": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"d\"\n[auth.d]\ntype=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${MINE}\"}\n",
+  "says": [
+   "the key of auth d (ANTHROPIC_AUTH_TOKEN) goes to another address by ANTHROPIC_BASE_URL in your shell, which is there for another key. Leave it as it is when you mean that; else take the address away"
+  ]
+ },
+ {
+  "name": "key-that-only-the-runner-knows",
+  "want": "go",
+  "shell": {
+   "CLAUDE_CODE_OAUTH_TOKEN": "login"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"kiro-cli\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nrunner={type=\"wrapper\",prefix=[\"bash\",\"-c\",'ANTHROPIC_BASE_URL=https://gw.example/v1 ANTHROPIC_AUTH_TOKEN=$GW_TOKEN exec \"$0\" \"$@\"']}\n",
+  "says": []
  }
 ]

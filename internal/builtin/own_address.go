@@ -118,7 +118,8 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		c.execute = util.Strings(adapter["execute"])
 		c.args = slices.Concat(c.execute, util.Strings(cell["args"]), c.args)
 		// one that gives the agent a folder of its own is as a clean cell
-		give(c.wordsGive(util.Strings(adapter["execute"])), own, true)
+		given, _ := c.wordsGive(util.Strings(adapter["execute"]))
+		give(given, own, true)
 		isolated := func(name, program, other string) bool {
 			return !c.starts(other) && strings.Contains(c.Env[name], "{config_dir}") || c.starts(program) && strings.Contains(c.Env["HOME"], "{config_dir}")
 		}
@@ -133,13 +134,11 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		return c
 	}
 	runner := util.MapOr(util.Or(cell["runner"], sp["runner"]))
-	words := c.wordsGive(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"])))
+	words, handed := c.wordsGive(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"])))
 	for name, value := range words {
 		place := "the runner"
-		if was := c.Env[name]; was == value && was != "" {
-			place = c.places[name] // it only hands this on
-		} else if value == strings.TrimSpace(os.Getenv(name)) {
-			place = "your shell"
+		if handed[name] {
+			place = util.OrStr(c.places[name], "your shell")
 		}
 		give(map[string]string{name: value}, place, true)
 	}
@@ -165,18 +164,22 @@ var (
 )
 
 // wordsGive are the variables that these words set: docker takes the value that
-// its own caller has, and so does a shell for $NAME.
-func (c Call) wordsGive(words []string) map[string]string {
-	out := map[string]string{}
+// its own caller has, and so does a shell for $NAME (handed).
+func (c Call) wordsGive(words []string) (out map[string]string, handed map[string]bool) {
+	out, handed = map[string]string{}, map[string]bool{}
 	give := func(word string, named bool) {
 		for _, at := range wordGiven.FindAllStringSubmatch(word, -1) {
-			out[at[1]] = at[2]
+			out[at[1]], handed[at[1]] = at[2], false
 			if of := shellRef.FindStringSubmatch(at[2]); of != nil { // else it keeps its $, and ajx cannot tell
-				out[at[1]] = util.OrStr(givenKey(of[1]+of[2], c.Env, c.taken), of[3])
+				v := givenKey(of[1]+of[2], c.Env, c.taken)
+				handed[at[1]] = v != "" && of[1]+of[2] == at[1]
+				if v = util.OrStr(v, of[3]); v != "" || strings.HasSuffix(at[1], "_URL") {
+					out[at[1]] = v
+				}
 			}
 		}
 		if v := givenKey(word, c.Env, c.taken); named && v != "" && wordNamed.MatchString(word) {
-			out[word] = v
+			out[word], handed[word] = v, true
 		}
 	}
 	for i, word := range words {
@@ -196,7 +199,7 @@ func (c Call) wordsGive(words []string) map[string]string {
 		give(word, false)
 		give(value, option == "-e" || option == "--env")
 	}
-	return out
+	return out, handed
 }
 
 // starts: a command of the trial's own names this program.
@@ -254,8 +257,11 @@ func (c Call) loginElsewhere() (why, note string) {
 		own = both(own, given)
 		address := util.OrStr(util.S(own[claudeBase]), givenKey(claudeBase, c.Env, c.Drop))
 		keys, shell := claudeKeysOf(own, c.Env, c.Drop), claudeKeysOf(M{}, nil, nil)
-		if len(keys) > 0 && elsewhere(address, anthropicAddress) && place == "your shell" && len(shell) > 0 && sameKey(keys, shell) == "" && !claudeInCloud(c.Env, c.Drop, own) {
-			return "", "the key of auth " + c.Auth.Base().Profile + " (" + sameKey(keys, keys) + ")" + goes + claudeBase + " in your shell, which is there for another key" + fine
+		if token := keys[claudeKeys[0]]; token != "" { // it goes before the key
+			keys = map[string]string{claudeKeys[0]: token}
+		}
+		if name := sameKey(keys, keys); len(keys) > 0 && !strings.Contains(keys[name], "$") && elsewhere(address, anthropicAddress) && place == "your shell" && len(shell) > 0 && sameKey(keys, shell) == "" && !claudeInCloud(c.Env, c.Drop, own) {
+			return "", "the key of auth " + c.Auth.Base().Profile + " (" + name + ")" + goes + claudeBase + " in your shell, which is there for another key" + fine
 		}
 		if !elsewhere(address, anthropicAddress) || len(keys) > 0 || claudeInCloud(c.Env, c.Drop, own) || own[keyHelper] == true || c.helper {
 			return "", ""
@@ -300,14 +306,16 @@ func (c Call) loginElsewhere() (why, note string) {
 		login = "the login in " + short(filepath.Join(folder, "auth.json"))
 	}
 	var conf M
+	home := ""
 	if text, _ := ownSettings(file); reads {
+		home = filepath.Dir(file)
 		_, _ = toml.Decode(util.TOMLText(text), &conf)
 	}
 	place := "args"
 	if at, _, _, _ := codexSendsElsewhere(conf); at != "" {
 		place = short(file)
 	}
-	if setting, _, _, own := codexSendsElsewhere(codexArgs(conf, slices.Concat(c.args, util.Strings(c.Cell["args"])))); setting != "" && own {
+	if setting, _, _, own := codexSendsElsewhere(codexArgs(conf, slices.Concat(c.args, util.Strings(c.Cell["args"])), home)); setting != "" && own {
 		return "", login + goes + setting + " in " + place + fine
 	}
 	if elsewhere(c.Auth.Env()[openaiBase], openaiAddress) {
@@ -346,8 +354,8 @@ func (c Call) CodexAddress() string {
 		return ""
 	}
 	base := strings.TrimSpace(c.Auth.Env()[openaiBase])
-	beside := strings.TrimSpace(c.Auth.Env()[openaiKey]) // another key than Codex's: the address is for that one
-	if key, _, _ := c.codexKeyOf(); key == "" || beside != "" && beside != key || !plainAddress.MatchString(base) {
+	beside := strings.TrimSpace(c.Auth.Env()[openaiKey]) // without a key of its own for Codex there, another key than Codex's: the address is for that one
+	if key, _, _ := c.codexKeyOf(); key == "" || beside != "" && beside != key && c.Auth.Env()[codexKey] == "" || !plainAddress.MatchString(base) {
 		return ""
 	}
 	return base
@@ -476,8 +484,9 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 
 var profileArg = regexp.MustCompile(`^(?:--profile(?:=|$)|-p=?)(.*)$`)
 
-// codexArgs is conf with what the options of a command line set over it.
-func codexArgs(conf M, args []string) M {
+// codexArgs is conf with what the options of a command line set over it. A profile
+// is a table of config.toml, in newer versions a file beside it (in home, if read).
+func codexArgs(conf M, args []string, home string) M {
 	for i, arg := range args {
 		value, one := strings.CutPrefix(arg, "--config=")
 		if arg == "-c" || arg == "--config" {
@@ -492,6 +501,12 @@ func codexArgs(conf M, args []string) M {
 			if value, one = "profile="+of[1], true; of[1] == "" && i+1 < len(args) {
 				value += args[i+1]
 			}
+			var file M
+			if name := strings.TrimPrefix(value, "profile="); home != "" && name == filepath.Base(name) {
+				text, _ := ownSettings(filepath.Join(home, name+".config.toml"))
+				_, _ = toml.Decode(util.TOMLText(text), &file)
+			}
+			conf = deep(conf, file)
 		}
 		name, text, _ := strings.Cut(value, "=")
 		var set M
@@ -663,13 +678,14 @@ func (c Call) Uses() (uses []Use) {
 	key, name, folder := c.codexKeyOf()
 	if isCodex || own && c.starts("codex") {
 		var conf M
-		home, place := "", "args"
+		home, place, at := "", "args", ""
 		if c.reads {
+			at = filepath.Dir(c.configFile(folder))
 			_, home, _, _ = c.codexSettings(folder)
 			text, _ := ownSettings(c.configFile(folder))
 			_, _ = toml.Decode(util.TOMLText(text), &conf)
 		}
-		setting, names, texts, itself := codexSendsElsewhere(codexArgs(conf, args))
+		setting, names, texts, itself := codexSendsElsewhere(codexArgs(conf, args, at))
 		if at, _, _, _ := codexSendsElsewhere(conf); at != "" && at == setting {
 			place = home
 		}
