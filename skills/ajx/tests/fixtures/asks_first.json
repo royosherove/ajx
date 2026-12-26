@@ -1,5 +1,6 @@
 {
  "asks": {
+  "works in your folder: it overwrites and deletes files there": "Gradle's configuration cache that git tracks, or outside the project",
   "what builds, tests or installs through the link can work in that folder": "a linked package's build is changed",
   "overwrites your files, `mlflow gc` deletes them": "MLflow's files",
   "works in your folder, not in the workspace, and may change it there": "files that name the project's full path",
