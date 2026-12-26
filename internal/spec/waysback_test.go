@@ -190,6 +190,36 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
+// One that git tracks stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out.
+func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
+	root := Resolve(t.TempDir())
+	cache := filepath.Join(root, "proj/a b/.gradle/configuration-cache")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "work.bin"), []byte(root), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	for _, step := range []struct {
+		command string
+		says    int
+	}{{"git init -q && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache", 0}, {"cd 'a b' && mv .gradle/configuration-cache ../gc && ln -s ../../gc .gradle/configuration-cache && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache", 0}} {
+		cmd := exec.Command("sh", "-c", step.command)
+		cmd.Dir = root + "/proj"
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		found := StartingFiles(sp)
+		if len(found) != step.says || step.says == 1 && !strings.Contains(found[0].Text, "`git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache`") {
+			t.Errorf("%s: %v", step.command, found)
+		}
+		if FixtureLeavesOut(sp)(cache) != (step.says == 0) {
+			t.Errorf("%s: left out %v", step.command, step.says == 1)
+		}
+	}
+}
+
 // Nothing leads back once a [[setup]] command set the build folder up in the workspace, also when that is inside the project.
 func TestABuildFolderMadeInTheWorkspaceIsItsOwn(t *testing.T) {
 	root := Resolve(t.TempDir())

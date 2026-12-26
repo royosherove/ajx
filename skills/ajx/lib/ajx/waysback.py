@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from . import asks, doctor_compose, spec as specmod
 from .owncopy import ABS_LITERAL, GIT_OWN, ask_git, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
-from .spec import _inside
+from .spec import _inside, gradle_cache
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
 # places that it uses. configure writes its folder down always, so that alone says nothing.
@@ -62,6 +62,8 @@ _ONLY_LOOKS = re.compile(r"(?:command -v|which|test|\[|\S+ (?:-v|-V|--?version|v
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
+# A cache of Gradle outside the project that keeps the full paths of the project.
+GRADLE_PLACE = re.compile(r"^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir[ \t]*[=:][ \t]*(/.*?)[ \t\r]*$", re.M)
 SQLITE = "SQLite format 3\0"   # what such a database begins with
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
@@ -174,6 +176,9 @@ class _WaysBack:
 
     def visit(self, path, rel):
         """The copy has what is behind a link as its own."""
+        if self.texts and rel != "." and gradle_cache(path):
+            self.tracked_gradle(rel)
+            return
         if is_venv(path):
             if not self.copied and not self.links:
                 self.environment(path, rel)
@@ -194,6 +199,8 @@ class _WaysBack:
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
             elif not self.copied and entry.is_symlink() and not self.leave_out(path, [entry.name]):
+                if self.texts and gradle_cache(entry.path):
+                    self.tracked_gradle(name)
                 to = os.path.realpath(entry.path)
                 if any(_inside(to, folder) or _inside(folder, to) for folder in (self.fixture, *self.links)):
                     continue
@@ -203,6 +210,13 @@ class _WaysBack:
                     self.links.pop()
                 else:
                     self.names(entry.path, name)
+
+    def tracked_gradle(self, rel):
+        """git rm runs in the folder that holds the cache, for that can lie in a repository of its own."""
+        self.found.append(StartingFile(rel, asks.first(
+            f"starting files: git tracks {rel}, where Gradle keeps the full paths of your project, so each workspace has it too."
+            " A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "
+            f"Take it out of git and commit that (in your project folder: `git -C {shlex.quote(os.path.dirname(rel) or '.')} rm -r -f --cached -- {shlex.quote(os.path.basename(rel))}`): a copy then starts without it")))
 
     def packages(self, folder, rel):
         """Names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word: most
@@ -374,6 +388,13 @@ class _WaysBack:
             if stored := _database_head(path):
                 self.stored(path, rel, stored)
                 return
+        m = GRADLE_PLACE.search(text) if os.path.basename(rel) == "gradle.properties" else None
+        if m and os.path.isfile(f"{m[1]}/configuration-cache/configuration-cache.lock"):
+            self.found.append(StartingFile(rel, asks.first(
+                f"starting files: {rel} puts Gradle's project cache in {m[1]} by the full path, so a workspace uses yours."
+                " A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "
+                "Take org.gradle.projectcachedir out of the file, or give a path as seen from the project")))
+            return
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
         if not text or "\0" in text:

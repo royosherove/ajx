@@ -715,7 +715,12 @@ def kernel_env(text):
 
 def tracked(path):
     """Whether git has the file, changed or not, or cannot tell."""
-    folder, name = os.path.split(os.path.realpath(path))
+    return listed(os.path.realpath(path))
+
+
+def listed(path):
+    """tracked for a link itself."""
+    folder, name = os.path.split(path)
     said, problem = ask_git("/", None, "", "-C", folder, "--literal-pathspecs", "ls-files", "--", name)
     return bool(said) or problem in ("owner", "time")
 

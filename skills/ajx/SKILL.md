@@ -126,7 +126,8 @@ inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
 named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
 its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the links that
-Bazel makes (`bazel-bin`, `bazel-out` and the like, known by where they lead) and Mill's `out` folder when git does not track it, which each builds anew; the
+Bazel makes (`bazel-bin`, `bazel-out` and the like, known by where they lead) and Mill's `out` folder when git does not track it, which each builds anew;
+Gradle's configuration cache (`.gradle/configuration-cache`: with it a build in a workspace can work in the user's own folder), when git does not track it; the
 output folder of any other trial whose `trial.toml` is inside the fixture
 (known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
@@ -220,7 +221,7 @@ counts as one in the fixture. A full path into the fixture in any other text fil
 in the first 8 MB of an SQLite database, or in a binary or larger file (its first 32 MB) of a cache of a known tool (such as `.cpcache`, `var/cache`, `bootstrap/cache`, `framework/cache`, and `target` beside `dbt_project.yml`, `pom.xml`, `build.sbt`, `project.clj` or `Cargo.toml`)
 (one warning for all of them; logs, some caches that work in any place, reports and `.coverage` are left out; it prints the `[[setup]]` that removes such a cache, as `rm -rf var/cache`, when git tracks nothing in it but what keeps the folder, and is gone when that stands above every other `[[setup]]` command, and also begins the first `[[preflight]]` when one there does more than look: preflights run earlier, in `doctor` too), the metastore of Spark or Hive
 (`metastore_db` keeps the full path of the tables, mostly in `spark-warehouse`: a write or `drop table` in a workspace replaces or deletes the user's files; a warning of its own, with a `[[setup]]` that removes both), the store of MLflow (`mlflow.db` keeps the full path of `mlruns/`: a run that goes on in a workspace overwrites the
-user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store; when git tracks what such a `[[setup]]` removes, it marks that first, so that a check that asks git does not count it), the same path from the home folder
+user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store; when git tracks what such a `[[setup]]` removes, it marks that first, so that a check that asks git does not count it), Gradle's configuration cache when git tracks it, or when `gradle.properties` puts it outside the project by a full path, the same path from the home folder
 (`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
 program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that
