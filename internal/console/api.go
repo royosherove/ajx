@@ -59,8 +59,9 @@ type AgainOpts struct {
 	Actor, Via, Mode, Plan, Quote string
 	AcceptWarnings                bool
 
-	left bool  // also start the attempts that are left in this folder (Restart here)
-	gate *gate // of the console that starts it
+	left bool     // also start the attempts that are left in this folder (Restart here)
+	told []string // what the page said it starts; nil: nobody was told
+	gate *gate    // of the console that starts it
 }
 
 // ServeOpts configure Serve.

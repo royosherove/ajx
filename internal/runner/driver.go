@@ -189,6 +189,9 @@ func (r *Run) detectInterrupted() error {
 	if !r.copied {
 		for _, record := range util.GlobIn(r.RunDir, "*.process.json") {
 			if record != r.processRecordPath() { // a model call that a killed ajx left at work: this one would run beside it
+				for _, s := range util.CutOf(record) {
+					r.noteStray(s)
+				}
 				util.EndCall(record, r.Log)
 			}
 		}
