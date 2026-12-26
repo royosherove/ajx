@@ -89,8 +89,11 @@ func TestParityRestartStartsTheAgentsThePageNamed(t *testing.T) {
 				}
 				look(func(util.M) bool {
 					_, err := os.Stat(filepath.Join(base, "began"))
-					return err == nil && runs[0]["current"] == "prepare"
+					return err == nil
 				})
+				if look(func(util.M) bool { return true }); runs[0]["current"] != "prepare" { // asked after the command began: the answer before can be older
+					t.Fatalf("not in prepare: %v", runs[0]["stages"])
+				}
 				named, other := []string{"demo-r2"}, []string{"demo-r1", "demo-r2"}
 				if c.again {
 					named, other = other, named
