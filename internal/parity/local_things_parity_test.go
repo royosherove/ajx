@@ -1,0 +1,75 @@
+package parity
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestParityLocalThingsOfThePerson: a command of the project that works on one local thing whatever folder it runs in is told before
+// the start: the stack of a Supabase project_id, a container or a volume of `docker run`. Text and names of the attempt's own are not.
+func TestParityLocalThingsOfThePerson(t *testing.T) {
+	const config, stack = "supabase/config.toml", "the local Supabase stack has one name in every folder (supabase/config.toml), so"
+	const start = "docker rm -f shop-db\ndocker run -d --name shop-db -v shop_data:/d postgres\n"
+	const both = "(container shop-db, volume shop_data), so"
+	for _, c := range []struct{ file, text, more, told string }{
+		{config, "# project_id = \"old\"\nproject_id = \"shop\"\n[db]\nport = 1\n", "", stack}, {"web/" + config, "project_id=\"shop\"\n", "", "(web/supabase/config.toml), so"},
+		{config, "project_id = \"shop\"\n", "", `sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml`},
+		{config, "project_id = 'shop'\n", "", `\"<its project_id>\"`}, {config, "# project_id = \"shop\"\n[remotes.x]\nproject_id = \"y\"\n", "", ""},
+		{"supabase/config.jsonc", "{\n  // \"project_id\": \"old\",\n  \"auth\": {\"x\": {\"project_id\": \"no\"}},\n  \"project_id\": \"shop\"\n}\n", "", `\"shop\"`},
+		{"supabase/config.json", "{\"auth\": {\"project_id\": \"no\"}}", "", ""}, {"supabase/config.json", "{\"project_id\": \"shop\"}", "", "(supabase/config.json), so"},
+		{config, "project_id = \"env(COMPOSE_PROJECT_NAME)\"\n", "", ""}, {config, "project_id = \"env(SB)\"\n", "[env]\nSB = \"mine\"\n", ""},
+		{config, "project_id = \"shop\"\n[experimental.stack]\nenabled = true\n", "", ""}, {"config.toml", "project_id = \"shop\"\n", "", ""},
+		{config, "project_id = \"shop\"\n", "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml'\n", ""},
+
+		{"db.sh", start, "", "docker run in db.sh gives one name in every folder " + both}, {"db.sh", start, "", "write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} in front"},
+		{"Makefile", "DB ?= shop-db\ndb:\n\t@docker rm -f $(DB)\n\t@docker run -d --name $(DB) \\\n\t  -v shop_data:/d postgres\n", "", both},
+		{"Makefile", "db:\n\t-docker rm -f shop-db\n\tdocker run --name=shop-db x\n", "", "write $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-} in front"},
+		{"Makefile", "DB ?= shop-db\ndb:\n\tdocker rm -f $(DB)\n\tdocker run -d --name $(DB) postgres\n", "[env]\nDB = \"mine\"\n", ""},
+		{"package.json", "{\"scripts\": {\"db\": \"docker rm -f shop-db; docker run -d --name \\\"shop-db\\\" -v shop_data:/d postgres\"}}\n", "", both},
+		{"db", "NAME=\"shop-db\"\nif x; then sudo podman container run -it --name \"${NAME}\" --mount type=volume,source=shop_data,target=/d postgres; fi\npodman stop $NAME\n", "", both},
+		{"Taskfile.yml", "tasks:\n  db:\n    cmds:\n      - docker rm -f shop-db\n      - docker run --name shop-db x\n", "", "(container shop-db), so"},
+		{"db.sh", "ID=$(docker run --rm -v shop_data:/d postgres)\n", "", "(volume shop_data), so"}, {"db.sh", "DOCKER=podman\n$DOCKER run -v shop_data:/d postgres\n", "", "(volume shop_data), so"},
+		{"a/b/c/db.sh", start, "", "docker run in a/b/c/db.sh"}, {"a/b/c/d/db.sh", start, "", ""}, {"README.md", start, "", ""}, {"db.py", start, "", ""}, {".github/workflows/ci.yml", start, "", ""},
+		{"db.sh", "docker run --name shop-db postgres\n", "", ""}, // yours is there: it fails and changes nothing
+		{"db.sh", "docker rm -f shop-db\ndocker run --rm --name shop-db postgres\n", "", ""},
+		{"db.sh", "docker run --rm -v \"$PWD\":/a -v ./x:/b -v /c:/c -v ~/d:/d -v c:/e --mount type=bind,source=/f,target=/f x\n", "", ""},
+		{"db.sh", "docker run --rm -v go-cache:/root/x -v mods:/go/pkg/mod x\n", "", ""},
+		{"db.sh", "for N in $COMPOSE_PROJECT_NAME-db x-$AJX_RUN_TOKEN x-$$ $(basename \"$PWD\")-db $1; do docker rm -f $N; done\n" +
+			"docker run --name $COMPOSE_PROJECT_NAME-db x\ndocker run --name x-$AJX_RUN_TOKEN x\ndocker run --name x-$$ x\ndocker run --name $(basename \"$PWD\")-db x\ndocker run --name $1 -v \"${1}_data\":/d x\n", "", ""},
+		{"Makefile", "db:\n\tdocker rm -f shop-$$$$\n\tdocker run --name shop-$$$$ x\n", "", ""}, {"db.sh", strings.ReplaceAll(start, "shop", "${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop"), "", ""},
+		{"Makefile", "db:\n" + strings.ReplaceAll("\t"+strings.ReplaceAll(start, "\n", "\n\t"), "shop", "$${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}shop") + "\n", "", ""},
+		{"db.sh", "# docker run -v shop_data:/d x\ntrue # docker run -v shop_data:/d x\necho \"docker run -v shop_data:/d x\"\nlog 'docker run -v shop_data:/d x'\ncat <<EOF\n  docker run -v shop_data:/d x\nEOF\n" +
+			"ssh h docker run -v shop_data:/d x\n", "", ""},
+		{"db.sh", "docker run " + strings.Repeat("$( \"${a ", 20000) + "\n" + strings.Repeat("docker run --name $a <<x\n", 3000), "", ""}, // no hang
+	} {
+		dir := printedTrial(t, "true", "true", "true", c.more)
+		put(t, dir+"fixture/"+c.file, c.text)
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
+			said[i] = strings.Join(regexp.MustCompile(`cell a: .* (?:has|gives) one name in every folder.*`).FindAllString(r.stdout+r.stderr, -1), "\n")
+			if r.code != 0 || (said[i] != "") != (c.told != "") || !strings.Contains(said[i], c.told) || strings.Contains(said[i], "\n") {
+				t.Errorf("%s %s %.300q: %q\n%s", which, c.file, c.text, said[i], r.stderr)
+			}
+		}
+		diff(t, c.file, said[0], said[1])
+	}
+	// One line, with that of a compose volume, in each command that comes before a start.
+	dir := printedTrial(t, "true", "true", "true", "")
+	put(t, dir+"fixture/compose.yml", "services:\n  web:\n    image: x\nvolumes:\n  data:\n    name: shop_pgdata\n")
+	put(t, dir+"fixture/"+config, "project_id = \"shop\"\n")
+	put(t, dir+"fixture/db.sh", start)
+	for _, args := range [][]string{{"validate"}, {"doctor", "--offline"}, {"run", "--dry-run"}} {
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
+			lines := regexp.MustCompile(`cell a: .*(?:shop_pgdata|Supabase|docker run).*`).FindAllString(r.stdout+r.stderr, -1)
+			said[i] = strings.Join(lines, "\n")
+			if len(lines) != 1 || !regexp.MustCompile(`a docker volume has .* Also, the local Supabase .* Also, docker run in db\.sh `).MatchString(said[i]) {
+				t.Errorf("%s %v: %q\n%s", which, args, said[i], r.stderr)
+			}
+		}
+		diff(t, args[0], said[0], said[1])
+	}
+}

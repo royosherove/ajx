@@ -430,6 +430,19 @@ doctor names the folder, which can hold copies of your starting files, and print
   `external: true`, and set `OWN_VOLUME = "false"` under `[env]` of `trial.toml`. Not in your `.env`: compose reads that for your own stack too, and
   your `down -v` could then delete the volume. A volume without a `name:` has its key as name: write that. When the line in `[env]` is missing, compose finds no such volume for an attempt
   and stops; yours is not touched. `sudo` without `-E` drops these variables: the attempt then works on your volume.
+- `docker run` knows no project: a container or a volume that a script starts by a name of its own is the same one in every folder, and so is
+  the local stack of a Supabase project, whose name is the `project_id` in `supabase/config.toml` (or `.jsonc`, `.json`). A `make db` with
+  `docker rm -f shop-db` replaces your container, a `supabase db reset` empties your local database. `ajx validate`, `ajx doctor` and
+  `ajx run` say so before a start, in one line. The cures:
+
+  | What | Write |
+  |---|---|
+  | Supabase | in `trial.toml`: `[[setup]]` with `run = 'sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml'`, and `[[teardown]]` with `run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'`. `git diff` in the workspace shows that change. `SUPABASE_PROJECT_ID` in `[env]` is no cure: older versions of the Supabase CLI ignore it |
+  | `docker run` in a script | `${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db` in place of `shop-db`, at each place (`$${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}shop-db` in a Makefile), and `[[teardown]]` with `run = 'docker rm -f $AJX_RUN_TOKEN-shop-db; docker volume rm $AJX_RUN_TOKEN-shop_data'` |
+
+  They look three folders down, in shell scripts, Makefiles, justfiles, Taskfiles and `package.json`. Not told: a container that no other docker command
+  of that script works on (while yours is there, the second `docker run` only fails), one with `--rm` and no named volume, a volume that is a cache, a name
+  that comes from an argument or another file, and a `docker run` in a command of the trial.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.
