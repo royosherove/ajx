@@ -678,6 +678,9 @@ func cmdConsole(ns *Namespace) (int, error) {
 			left = nil
 		}
 		outf("run again (%s): this starts %s; checking readiness first (ajx validate, then ajx doctor)...\n", mode, console.Agents(runs))
+		if mode == "fresh-folder" {
+			outf("%s", console.LeftSays(trial))
+		}
 		entry, err := console.RunAgain(trial, console.AgainOpts{Actor: "agent", Via: "chat", Mode: mode, Plan: ns.Str("plan"),
 			Quote: ns.Str("quote"), AcceptWarnings: ns.Bool("accept_warnings")})
 		if err != nil {

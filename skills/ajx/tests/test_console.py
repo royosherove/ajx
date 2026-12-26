@@ -466,6 +466,33 @@ class SnapshotTest(DemoCase):
         self.assertEqual((snap["output"]["started"], snap["output"]["complete"], snap["output"]["resumable"]), (1, 0, True))
         self.assertIn("fresh output folder", snap["locks"]["prompt"])
 
+    def test_a_fresh_folder_keeps_naming_the_cleanup_it_leaves(self):
+        done = {s: "done" for s in ("prepare", "execute", "verify", "teardown", "render")}
+        self._state(done, teardown={"status": "failed", "failed": [0]})
+        old, logs = self.out(), console.state_dir(self.trial) / "logs"
+        logs.mkdir()
+        (logs / "a.log").write_text("the run\n")
+        n = console.record(self.trial, "user", "job_started", job="run", pid=self._gone(), log="a.log")["n"]
+        console.record(self.trial, "console", "job_finished", job_n=n, exit_code=1)
+        self.assertIn(f"the cleanup of demo-r1 in {old}. Why, and how to finish it: ajx status {old}", console.left_says(self.trial))
+        console.fresh_output(self.trial, sha256_bytes(self.trial.read_bytes()))
+        (left,) = console.snapshot(self.trial)["left_cleanups"]
+        self.assertEqual((left["dir"], [a["id"] for a in left["attempts"]]), (str(old), ["demo-r1"]))
+        self.assertIn(f" --output {old} --runs demo-r1 --stages teardown,render", left["attempts"][0]["command"])
+        self.assertTrue((logs / "a.log").read_text().endswith(f"ajx status {old}\n"))
+        state = json.loads((old / "runs" / "demo-r1" / "state.json").read_text())
+        for key, value in (("teardown", {"status": ["odd"]}), ("still_running", 7), ("environment_cleanup", {"error": 7}), ("teardown", {"status": "failed", "owed": 7})):
+            write_json(old / "runs" / "demo-r1" / "state.json", {**state, "environment": {"name": "box"}, key: value})
+            console.snapshot(self.trial)   # a damaged record of a folder that was left never stops the page
+        write_json(old / "runs" / "demo-r1" / "state.json", {**state, "teardown": {"status": "ok"}})
+        self.assertEqual(console.snapshot(self.trial)["left_cleanups"], [])
+
+    @staticmethod
+    def _gone():
+        proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+        proc.wait()
+        return proc.pid
+
     def test_a_changed_task_cannot_resume_an_output_folder(self):
         self._state({"prepare": "done", "execute": "done", "render": "done"})
         write_json(self.out() / "matrix-plan.json", {"task_prompt_sha256": "0" * 64, "order": ["demo-r1"]})
