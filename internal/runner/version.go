@@ -55,8 +55,9 @@ func RefuseToday(ctx context.Context, sp M, log func(string)) error {
 	return refuseToday(ctx, sp, log, false)
 }
 
-// RefuseUnsure is RefuseToday for a caller that answers "passed": a version that
-// was recorded with a hidden part and cannot be compared is an error too.
+// RefuseUnsure is RefuseToday for a caller that answers "passed": a version with
+// a hidden part that cannot be compared is an error too, and so is each version
+// or image of an older ajx's attempt that ajx cannot tell to be today's.
 func RefuseUnsure(ctx context.Context, sp M, log func(string)) error {
 	return refuseToday(ctx, sp, log, true)
 }
@@ -64,7 +65,7 @@ func RefuseUnsure(ctx context.Context, sp M, log func(string)) error {
 func refuseToday(ctx context.Context, sp M, log func(string), sure bool) error {
 	err := refuseVersion(ctx, sp, log, sure)
 	if err == nil {
-		err = refuseImage(ctx, sp, log)
+		err = refuseImage(ctx, sp, log, sure)
 	}
 	if err == nil || util.Interrupted(err) {
 		return err
@@ -86,8 +87,16 @@ func refuseVersion(ctx context.Context, sp M, log func(string), sure bool) error
 		return nil
 	}
 	if cmd == "" {
-		log("ajx cannot tell whether the product is still the version of the recorded attempts (" + spec.InputList(firstVersions(recorded)) +
-			"): product_version_cmd is gone from " + filepath.Base(util.S(sp["path"])) + ". " + reuse)
+		gone := "ajx cannot tell whether the product is still the version of the recorded attempts (" + spec.InputList(firstVersions(recorded)) +
+			"): product_version_cmd is gone from " + filepath.Base(util.S(sp["path"]))
+		for _, attempts := range recorded {
+			for _, was := range attempts {
+				if sure && was.Older {
+					return spec.Errorf("%s, and an older ajx made them. Nothing was run or checked again. Use a new output directory", gone)
+				}
+			}
+		}
+		log(gone + ". " + reuse)
 		return nil
 	}
 	known := map[string][2]string{} // environment -> version, so that equal cells ask once
@@ -104,7 +113,8 @@ func refuseVersion(ctx context.Context, sp M, log func(string), sure bool) error
 		known[key] = [2]string{shown, line}
 		return known[key], err
 	}
-	var changed, reasons, hidden []string
+	var changed, reasons []string
+	unfit := map[string]bool{} // no answer for a caller that must be sure
 	unsure := map[string][]string{}
 	doubt := func(why, id string) {
 		if unsure[why] == nil {
@@ -126,6 +136,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), sure bool) error
 			if today != "" && same {
 				today = was.Before
 			}
+			unfit[id] = was.Older && (today != was.Before || strings.HasPrefix(today, noVersion))
 			switch {
 			case today == "":
 				doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", id)
@@ -134,7 +145,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), sure bool) error
 			case strings.HasPrefix(today, noVersion):
 				doubt("product_version_cmd gives no version here: "+today, id)
 			case !comparable:
-				hidden = append(hidden, id)
+				unfit[id] = true
 				doubt(notComparable, id)
 			case was.Outside != "" && was.Outside != was.Before:
 				doubt("the command prints something else outside an attempt (it may read what the setup makes)", id)
@@ -165,14 +176,29 @@ func refuseVersion(ctx context.Context, sp M, log func(string), sure bool) error
 			"about today's, and nothing was run or checked again; use a new output directory. If product_version_cmd prints more than the "+
 			"version, take it out of the trial file and run again: ajx then says that it cannot compare", spec.InputList(changed))
 	}
-	if sure && len(hidden) > 0 {
-		return spec.Errorf("ajx cannot tell whether the product is still the version of %s: %s, so they are no answer about today's product. "+
-			"Use a new output directory; or, when a job keeps this one, let it keep .ajx-console/settings.key, which is beside the trial file, too", spec.InputList(hidden), notComparable)
+	if left := unfitFor(reasons, unsure, unfit); sure && left != "" {
+		or := ""
+		if strings.Contains(left, notComparable) {
+			or = "; or, when a job keeps this one, let it keep .ajx-console/settings.key, which is beside the trial file, too"
+		}
+		return spec.Errorf("ajx cannot tell whether the product is still the version of %s, so they are no answer about today's product, "+
+			"and nothing was run or checked again. Use a new output directory%s", left, or)
 	}
 	for _, why := range reasons {
 		log("ajx cannot tell whether the product is still the version of " + spec.InputList(unsure[why]) + ": " + why + ". " + reuse)
 	}
 	return nil
+}
+
+// unfitFor names the unfit attempts, with each reason; "" for none.
+func unfitFor(reasons []string, unsure map[string][]string, unfit map[string]bool) string {
+	var out []string
+	for _, why := range reasons {
+		if ids := slices.DeleteFunc(slices.Clone(unsure[why]), func(id string) bool { return !unfit[id] }); len(ids) > 0 {
+			out = append(out, spec.InputList(ids)+": "+why)
+		}
+	}
+	return strings.Join(out, "; and of ")
 }
 
 // met is what attempts of the folder met or may have left on the machine, also
