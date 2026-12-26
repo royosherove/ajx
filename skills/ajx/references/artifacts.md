@@ -323,7 +323,7 @@ in every later run of that attempt, which names it. Only an archive without a cl
   writes does not count, nor does what you change while a command of AJX runs. A program that still runs there between two commands does. Of a workspace that an older AJX or a killed one left,
   at whatever moment, all of these files are moved: AJX cannot tell.
 - An attempt that was killed in its preparation can be prepared again in a new folder. The old folder stays where it is, and the
-  next run names it once. The same holds for a copy of the starting files that a kill cut short. You delete such a folder.
+  next run names it once. The same holds for a copy of the starting files that was not finished. You delete such a folder.
 - When the container of an environment profile is gone before its teardown ended well, a retry
   fails and the workspace stays. `status` prints the command for after you cleaned up by
   hand; `--stages release,render,archive` gives the teardown up.

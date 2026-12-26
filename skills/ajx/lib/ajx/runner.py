@@ -4458,7 +4458,7 @@ class Run(held_sign_in.Holder):
             if not os.path.isdir(half) and self.status("prepare") == "interrupted":
                 half = os.path.join(paths["cache_dir"], "workspace")   # as an older ajx named it
             if _holds_files(half) and not self._copied_here:
-                self.log(f"[{self.run_id}] ajx was stopped while it copied your starting files. What it had copied stays at {half}, with "
+                self.log(f"[{self.run_id}] ajx did not finish the copy of your starting files. What it had copied stays at {half}, with "
                          "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
             else:
                 with suppress(OSError):

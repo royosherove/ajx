@@ -3206,7 +3206,7 @@ func (r *Run) stageArchive() error {
 			half = filepath.Join(cache, "workspace") // as an older ajx named it
 		}
 		if holdsFiles(half) && !r.copiedHere {
-			r.Log(fmt.Sprintf("[%s] ajx was stopped while it copied your starting files. What it had copied stays at %s, with all "+
+			r.Log(fmt.Sprintf("[%s] ajx did not finish the copy of your starting files. What it had copied stays at %s, with all "+
 				"that you changed there. It can hold secrets; keep what you need of it, then delete it", r.RunID, half))
 		} else {
 			_ = removeOwnTree(cache) // a Go module cache is read-only
