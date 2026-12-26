@@ -934,10 +934,13 @@ def readiness(trial, current_plan=None):
 
 
 # Words of the warnings that an attempt can change the person's own data, or things outside the workspace. No attempt
-# starts here past one that nobody accepted. The Go console has the same.
+# starts here past one that nobody accepted. The Go console has the same. "is fixed in": the name of a compose project stands in
+# a script, a Makefile or a command, which can use it in place of the one that ajx gives. In a compose file or .env it does
+# nothing in an attempt, so nobody is asked about that.
 _OWN_THINGS = re.compile(
     r"reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|"
-    r"reaches your own stack|docker compose takes that file and the folders that it names|can change (?:it|that|them)\b|may change it there|"
+    r"is fixed in (?:.*[ /])?(?:[^ ./,]+|[^ /,]+\.(?:\w*sh|mk|mak|just|jsonc?|toml))(?:, .*)?\. Every command gets|"
+    r"reaches your own stack of the same name|docker compose takes that file and the folders that it names|can change (?:it|that|them)\b|may change it there|"
     r"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|"
     r"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment", re.A)
 
@@ -945,7 +948,8 @@ _OWN_THINGS = re.compile(
 def _shell_id():
     """Stands for the variables of this process. Some warnings come from them, and a plan does not hold them: a start from
     another shell checks again, as it does after a check of an older ajx, which kept no such id."""
-    found = sorted(name + b"=" + value for name, value in os.environb.items() if name not in (b"PWD", b"OLDPWD", b"SHLVL", b"_"))
+    found = sorted(name + b"=" + value for name, value in os.environb.items() if name not in (b"PWD", b"OLDPWD", b"SHLVL", b"_",
+                                                                                                 b"PYTHONUNBUFFERED"))   # _job_env
     return hashlib.sha256(b"\0".join(found)).hexdigest()
 
 

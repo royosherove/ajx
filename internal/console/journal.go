@@ -520,10 +520,14 @@ func readiness(trial, currentPlan string) M {
 	return r
 }
 
+// composeScript: the name of a compose project stands in a script, a Makefile or a command, which can use it in place of
+// the one that ajx gives. In a compose file or .env it does nothing in an attempt, so nobody is asked about that.
+const composeScript = `is fixed in (?:.*[ /])?(?:[^ ./,]+|[^ /,]+\.(?:\w*sh|mk|mak|just|jsonc?|toml))(?:, .*)?\. Every command gets`
+
 // ownThings are words of the warnings that an attempt can change the person's own data, or things
 // outside the workspace. No attempt starts here past one that nobody accepted. The Python console has the same.
 var ownThings = regexp.MustCompile("reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|" +
-	"reaches your own stack|docker compose takes that file and the folders that it names|can change (?:it|that|them)\\b|may change it there|" +
+	composeScript + "|reaches your own stack of the same name|docker compose takes that file and the folders that it names|can change (?:it|that|them)\\b|may change it there|" +
 	"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|" +
 	"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment")
 
@@ -532,7 +536,7 @@ var ownThings = regexp.MustCompile("reach real things outside it|works on your o
 func shellID() string {
 	vars := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
-		return name == "PWD" || name == "OLDPWD" || name == "SHLVL" || name == "_"
+		return name == "PWD" || name == "OLDPWD" || name == "SHLVL" || name == "_" || name == "PYTHONUNBUFFERED" // jobEnv sets it for a console
 	})
 	slices.Sort(vars)
 	return sha256Hex([]byte(strings.Join(vars, "\x00")))

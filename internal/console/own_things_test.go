@@ -100,6 +100,17 @@ func TestAStartTrustsOnlyACheckOfItsOwnShellAndATickWhatThePageShowed(t *testing
 	}
 }
 
+// ajx gives a compose project a name of its own. Only a script or a command can use the fixed one all the same.
+func TestAComposeProjectWithANameAsksOnlyWhenAScriptHasIt(t *testing.T) {
+	for places, want := range map[string]bool{"compose.yaml": false, "a/docker-compose.yml, .env, b/compose.yaml": false, "ops/docker-compose.prod.yml": false,
+		"Makefile": true, "compose.yaml, Makefile": true, "a b/reset.sh, compose.yaml": true, "bin/dev": true, "a command of the trial": true, "package.json, a/x.yml": true} {
+		line := "cell a: the name of a docker compose project is fixed in " + places + ". Every command gets another name. A command that drops that (a script or Makefile, -p) reaches your own stack of the fixed name"
+		if got := len(ownLines(M{"warnings": []any{line}})) > 0; got != want {
+			t.Errorf("%s: asks %v", places, got)
+		}
+	}
+}
+
 // None of these lines is cut from a long list. The record on disk is as an older ajx writes it: what stands in one counts too.
 func TestALineAboutThePersonsOwnThingsIsNeverCut(t *testing.T) {
 	d := newDemo(t, "0")
@@ -125,7 +136,7 @@ func TestTheWordsForThePersonsOwnThingsAreThoseOfTheWarnings(t *testing.T) {
 		}
 	}
 	text := regexp.MustCompile("[\"`]\\s*\\+\\s*[\"`]").ReplaceAllString(source.String(), "")
-	for _, words := range strings.Split(strings.Replace(ownThings.String(), `(?:it|that|them)\b`, "them", 1), "|") {
+	for _, words := range strings.Split(strings.NewReplacer(`(?:it|that|them)\b`, "them", composeScript, "the name of a docker compose project is fixed in ").Replace(ownThings.String()), "|") {
 		if !strings.Contains(text, words) {
 			t.Errorf("no warning says %q", words)
 		}
