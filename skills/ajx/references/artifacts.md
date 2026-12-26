@@ -433,7 +433,8 @@ doctor names the folder, which can hold copies of your starting files, and print
   Makefile, `-p`, and a compose file in a subfolder, which has the name of its folder. They look three folders down, in files up
   to 256 KB, not in source code. A path in a command to a compose project outside the starting files is not looked at.
   Where such a name is there and a script, a Makefile or any other file works with docker, AJX cannot tell which name docker gets.
-  The line then says where to look, and the console starts nothing before you accept it.
+  The line then says where to look, and the console starts nothing before you accept it. For
+  a compose file in a subfolder that holds only where `sudo docker compose` is used.
   A `container_name:` is not changed either.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put
