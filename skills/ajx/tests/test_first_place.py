@@ -89,6 +89,29 @@ class FirstPlaceTests(unittest.TestCase):
             self.assertEqual(str(run.ctx()["workspace"]), str(self.saved))
         self.assertEqual(str(run.ctx()["workspace"]), str(self.home))
 
+    def test_nothing_runs_in_a_folder_that_another_user_made(self):
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        shutil.copytree(self.saved, self.home)
+        run.state["paths"].pop("workspace_parent", None)   # that one lets nobody in
+        stat, reports = os.stat, mock.Mock(st_uid=os.geteuid() + 1)
+        with mock.patch.object(first_place.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")   # with sudo: the reports have the same owner
+        with mock.patch.object(first_place.os, "geteuid", return_value=os.geteuid() + 1), \
+                mock.patch.object(first_place.os, "stat", side_effect=lambda path, **kw: reports if path == run.run_dir else stat(path, **kw)):
+            why = first_place.must_put_back(run, ["teardown"])
+            self.assertIn("belongs to another user of this machine, or a container gave it away, so ajx runs nothing there", why)
+            self.assertIn("--cleaned-by-hand", why)
+            self.assertNotIn("mkdir", why)
+            with mock.patch.object(first_place.os, "geteuid", return_value=0), mock.patch.dict(os.environ, {"SUDO_UID": str(os.getuid())}):
+                self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")   # with sudo, and the reports are root's
+            with mock.patch.object(first_place.os, "geteuid", return_value=0), mock.patch.dict(os.environ, {"SUDO_UID": "77777"}):
+                self.assertIn("`sudo chown 77777 ", first_place.must_put_back(run, ["teardown"]))
+            for known in ("workspace_left", "first_place"):   # a container gave away the original, or the folder of the last try
+                run.state[known] = first_place._mark(self.home)
+                self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")
+                del run.state[known]
+        self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")
+
     def test_a_confirmed_cleanup_needs_no_folder(self):
         _testenv.put_back(lambda: self.go(["teardown"]))
         shutil.rmtree(self.home)

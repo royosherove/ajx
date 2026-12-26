@@ -62,6 +62,8 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	copiedHere      bool   // this process copied the starting files: nobody else was in the copy
+	keptNamed       bool   // keeps has said where the workspace of an earlier run stays
 	compared        bool   // with the note of the last command: see compareWorkspace
 	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
@@ -806,6 +808,9 @@ func EnvironmentFixture(sp M, workspace string) error {
 	})
 }
 
+// copyBegun, in the cache folder, is the workspace of a named environment until all starting files are in it. A kill leaves it there.
+const copyBegun = ".ajx-starting-files"
+
 func (r *Run) stagePrepare() error {
 	if util.Truthy(r.Spec["_cleanup_only"]) {
 		return spec.Errorf("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -877,6 +882,10 @@ func (r *Run) stagePrepare() error {
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}
+	if gone := util.S(r.paths()["workspace"]); holdsFiles(gone) && !r.copied && !r.savedApart() && !r.keptNamed { // else keeps names it
+		r.Log(fmt.Sprintf("[%s] this attempt is prepared again, in a new folder. The one of the try before stays at %s, with all "+
+			"that you changed there. It can hold secrets; keep what you need of it, then delete it", r.RunID, gone))
+	}
 	r.State["paths"] = paths
 	r.State["cell_contract"] = util.MapOr(CellsContract(r.Spec)["cells"])[util.Str(r.Cell["id"])]
 	r.State["command_values"] = spec.CommandValues(r.Spec, r.Cell) // see valuesProblem
@@ -942,8 +951,9 @@ func (r *Run) stagePrepare() error {
 		}
 		into := workspace
 		if r.EnvironmentProfile != nil { // it is closed itself then, and never open before that
-			into = filepath.Join(util.S(paths["cache_dir"]), "workspace")
+			into = filepath.Join(util.S(paths["cache_dir"]), copyBegun)
 		}
+		r.copiedHere = true
 		if err := copyTree(fixture, into, leaveOut); err != nil {
 			return err
 		}
@@ -3169,7 +3179,7 @@ func (r *Run) stageArchive() error {
 		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
 		}
-		if key == "workspace" && TheirFolder(r.State) {
+		if key == "workspace" && (TheirFolder(r.State) || holdsFiles(src) && !r.ownedPath(src)) { // or killed before it was noted as ajx's
 			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. It is not the folder that ajx took into the reports, or ajx cannot tell, so it is "+
 				"yours. Keep what you need of it, then delete it", r.RunID, src))
 		}
@@ -3279,7 +3289,16 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
-		_ = removeOwnTree(cache) // a Go module cache is read-only
+		half := filepath.Join(cache, copyBegun)
+		if !isDir(half) && r.Status("prepare") == "interrupted" {
+			half = filepath.Join(cache, "workspace") // as an older ajx named it
+		}
+		if holdsFiles(half) && !r.copiedHere {
+			r.Log(fmt.Sprintf("[%s] ajx did not finish the copy of your starting files. What it had copied stays at %s, with all "+
+				"that you changed there. It can hold secrets; keep what you need of it, then delete it", r.RunID, half))
+		} else {
+			_ = removeOwnTree(cache) // a Go module cache is read-only
+		}
 	}
 	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {
