@@ -36,7 +36,20 @@ what is public in a value (`postgres://`, the host of an address, a `BEGIN` line
 file) can stay there. So are the variables of
 `required_env` (in an `[auth]` profile of any type), a `${VAR}` in the `url` of an `http` check, and an `[env]` or cell `env` value of 6 or more
 characters whose name says that it is a secret (`KEY`, `TOKEN`, `PASSWORD` and the like), and what your shell has for a sign-in
-that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like). The limits: a value of
+that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like).
+
+The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
+or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,
+`X-Api-Key: ...`, `"private_key": "..."`), what follows `Bearer`, and all of these in a value that is itself base64. A program
+that cannot read an address prints that part: `psql` the whole password when it holds a raw `%`, and `psql` and `redis-cli` what
+stands before or behind a raw `/` or `@`, so those halves are hidden as well. A private key is hidden also when its lines
+are broken anew. What of a part stays readable, because hiding it would blank ordinary output: a word of letters alone
+under 12 characters (`postgres`, `admin`, `changeme`), a number under 8 digits, 4 or 5 plain characters (`app1`), and
+a password that is also the user, the host or the database of its address. A part of 4 to 7 characters, or one that looks like a
+name under 20 characters (`hunter22`, `my-secret-pw`), is hidden only as a word of its own, and
+one under 8 characters not in base64 or hex.
+
+The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
 variable's name says that it is a secret), a shorter one only after `=` and not in base64 or hex; where a recorded output
 is cut, up to 6 characters of a value in base64 or hex can stay, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters can stay where ajx cannot join the lines; a value

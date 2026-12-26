@@ -29,7 +29,8 @@ SENSITIVE_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENT
                    "HEADER", "PRIVATE", "CERT")
 
 LONG = 8      # hidden wherever it stands; a shorter value only as a word of its own
-_BEFORE, _AFTER = "\0 \t\r\n\"'`=:,;([{<>&@", "\0 \t\r\n\"'`,;)]}<>&@\\"
+_BEFORE, _AFTER = "\0 \t\r\n\"'`=:,;([{<>&@", "\0 \t\r\n\"'`,:;)]}<>&@\\"
+_COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")   # grep --color puts it into a value
 _lock = threading.Lock()
 _values = set()
 _ready = None   # what _compiled answers, made when first needed
@@ -63,7 +64,7 @@ def note(name, value, least=1):
     if value.startswith("/") and "\0" not in value and os.path.exists(value):
         return
     # A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
-    seen = {value, value.strip(), value.replace("\r\n", "\n"), value.encode(errors="surrogateescape").decode(errors="replace")}
+    seen = {value, value.strip(), value.replace("\r\n", "\n"), _COLOUR.sub("", value), value.encode(errors="surrogateescape").decode(errors="replace")}
     with _lock:
         if not seen <= _values:
             _values.update(seen)
@@ -102,20 +103,111 @@ def forms(value, coded=True):
     return {f for f in out if len(f) >= LONG}
 
 
+# A secret inside a value. The names beside one, but not those of a file, a type or the id of a key; the words before one.
+_NAMED = re.compile(r"([A-Za-z0-9_.-]{2,60})[\"']?[ \t]{0,9}[:=][ \t]{0,9}(\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*')?")
+_SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|COOKIE|AUTH|AUTHORIZATION|SIG|SIGNATURE)$")
+_OTHER_NAME = re.compile(r"(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER)$")
+_WITH_WORD = re.compile(r"(?i)(?:^|[\s:=,;\"'])(?:bearer|basic|token|bot|apikey|password|passwd)[ \t]+[\"']?([^\s\"',;]+)", re.A)
+_ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#@\s\"']*)(:?)", re.A)
+_PAIR = re.compile(r"^[^:/@\s\"'{]{1,64}:([^/\s]\S{7,})$", re.A)
+_ADDRESS_ENDS = (re.compile(r"[\s\"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A), re.compile(r"\s|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A))
+_VALUE_ENDS = (re.compile(r"[\r\n]"), re.compile(r"[ \t\r\n;]"), re.compile(r"[ \t\r\n;&,\"'\\<>)}\]]"))
+_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----([A-Za-z0-9+/=\s\\]+)-----END", re.A)
+_TOKEN = re.compile("[A-Za-z].*[0-9]|[0-9].*[A-Za-z]")
+_QUOTED = re.compile(r'"((?:[^"\\]|\\[\s\S])*)"')
+# A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22.
+_WORD, _NAME = re.compile("[A-Z]?[a-z]+|[A-Z]+"), re.compile("(?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+")
+
+
+def _unquoted(text):
+    """What a JSON text says, or it as it stands."""
+    try:
+        return json.loads(f'"{text}"').encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    except ValueError:
+        return text
+
+
+def _decoded(text):
+    """The text that `text` holds in base64, or ""."""
+    text = "".join(text.split()).rstrip("=").replace("-", "+").replace("_", "/")
+    try:
+        out = base64.b64decode(text + "=" * (-len(text) % 4), validate=True).decode() if len(text) >= 16 else ""
+    except ValueError:
+        return ""
+    return out if re.fullmatch(r"[^\x00-\x08\x0b-\x1f\x7f]*", out) else ""
+
+
+def _before(text, at, end):
+    """`text` from `at` to the first match of `end`."""
+    return text[at:m.start()] if (m := end.search(text, at)) else text[at:]
+
+
+def _secrets_in(value):
+    """(the parts of a value that are a secret of their own, those that are hidden only as a word): the password of an address,
+    of "user:password" or beside a name that says so, and a token behind "Bearer". psql and redis-cli print it alone, or what
+    stands before or behind a raw "/" or "@" in it, when they cannot read an address.
+
+    shortcut: a part that is a short word, or the user, the host or the database too, stays readable: to hide "postgres"
+    would blank ordinary output, and one under 8 characters is not looked for in base64 and hex, which is slow. Upgrade if ajx can tell where in an output a password stands."""
+    parts, public = {p for p in _PAIR.findall(value) if not re.fullmatch("[a-z0-9]+([._-][a-z0-9]+)+", p)}, set()
+    for text in (value, *(_unquoted(t) for t in _QUOTED.findall(value) if "\\" in t)):
+        for m in _ADDRESS.finditer(text):
+            password, at, behind = _before(text, m.end(), _ADDRESS_ENDS[m.start() == 0]).rpartition("@")
+            if not at:
+                continue
+            scheme = m.start(1) > m.start()
+            token = scheme and len(m[1]) >= 16 and _TOKEN.search(m[1])   # in the place of the user
+            (parts if token else public if scheme or m[2] else set()).add(m[1])
+            if m[2]:
+                public.update(re.split("[/?:,]", behind) if scheme else ())
+                first, more, _ = re.split("[/?#]", password + at, maxsplit=1)[0].rpartition("@")   # where the standard ends it
+                pieces = re.split("[/?#@:]", password)
+                parts |= {first, password, password[len(pieces[0]) + 1:], password[:-len(pieces[-1]) - 1],
+                          *(p for p in pieces if not more or "." not in p or first == password)}   # one with a dot can be the host
+        for m in _NAMED.finditer(text):
+            name = re.sub("[-.]", "_", re.sub("([a-z])([A-Z])", r"\1_\2", m[1])).upper()
+            if _SECRET_NAME.search(name) and not _OTHER_NAME.search(name):
+                if m[2]:
+                    parts |= {m[2][1:-1], _unquoted(m[2][1:-1])}
+                else:   # one line can have a thousand names
+                    parts |= {p for i, end in enumerate(_VALUE_ENDS) if len((p := _before(text, m.end(), end)).encode(errors="replace")) <= 4096 or i == 2}
+        parts.update(_WITH_WORD.findall(text))
+    anywhere, words = set(), set()
+    for text in filter(None, map(_decoded, (value, *parts))):   # a key file in base64, "Basic", what docker keeps
+        parts.add(text)
+        for all_of_them, found in zip((anywhere, words), _secrets_in(text)):
+            all_of_them |= found
+    # What psql makes of a password that a command puts into an address: of one that looks like no name.
+    halves = {p for part in (value, *parts) if not re.search(r"(?a)[\s{]|://", part) for p in re.split("[/@?#]", part) if not re.search("[():]", p)}
+    for part in {p.strip() for part in parts | halves for p in (part, part.rstrip("="), urllib.parse.unquote(part))} - public:
+        size = len(part)
+        if size < 4 or part.lower() in _WORDS or "://" in part or size < 12 and _WORD.fullmatch(part) or size < LONG and re.fullmatch("[0-9]+", part) \
+                or size < 6 and re.fullmatch("[A-Za-z0-9._-]+", part) or part.startswith("/") and "\0" not in part and os.path.exists(part):
+            continue
+        if size >= LONG and not (size < 20 and _NAME.fullmatch(part)):
+            anywhere.add(part)
+        elif part in parts or not _NAME.fullmatch(part):
+            words.add(part)
+    return anywhere, words
+
+
 def _compiled():
     """(the forms of the long values, the short values, the lines of values that have several, the _probes of the long
-    values and the short ones as they stand in decoded bytes)"""
+    values and the short ones as they stand in decoded bytes, the _probes of private keys, whose lines can be broken anew)"""
     global _ready
     with _lock:
         if _ready is None:
-            found = {f for v in _values if len(v) >= LONG for f in forms(v)}
+            inside = [_secrets_in(v) for v in _values if len(v) >= LONG]
+            parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
+            found = {f for v in _values if len(v) >= LONG for f in forms(v)} | {f for v in parts for f in forms(v, coded=False)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
             as_bytes = lambda items: [v.encode("utf-8", "surrogateescape").decode("latin-1") for v in order(items)]  # noqa: E731
-            _ready = (order(found), order(v for v in _values if len(v) < LONG),
-                      order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
+            _ready = (order(found), order({v for v in _values if len(v) < LONG} | words),
+                      order({part.strip() for v in _values | parts if len(v.splitlines()) > 1 for part in v.splitlines()
                              if len(part.strip()) >= 4}),
-                      _probes(as_bytes({f for v in _values if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)})),
-                      as_bytes({v for v in _values if 4 <= len(v) < LONG}))   # "=x" stands in many a decoded byte
+                      _probes(as_bytes({f for v in _values | parts | words if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)})),
+                      as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
+                      _probes({re.sub(r"\\[nr]|[\s\\]", "", body) for v in _values | parts for body in _KEY_BLOCK.findall(v)}))
         return _ready
 
 
@@ -284,60 +376,72 @@ def _without(text, spans):
     return out + text[end:]
 
 
-def hide(text):
-    """`text` without the noted values."""
+def _hidden(text, find):
+    """`text` without the spans that find(text) gives. Colour codes are looked through: a value can have one in it."""
+    if "\x1b" not in text:
+        return _without(text, find(text))
+    codes, before, gone = [], [0], 0   # where each stood in the text without them, and how much was gone by then
+    for m in _COLOUR.finditer(text):
+        codes.append(m.start() - gone)
+        before.append(gone := gone + len(m[0]))
+    place = lambda at: at + before[bisect.bisect_right(codes, at)]  # noqa: E731
+    return _without(text, [(place(a), place(b - 1) + 1) for a, b in find(_COLOUR.sub("", text))])
+
+
+def hide(text, start=False, end=False, line=False):
+    """`text` without the noted values. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
+    line of a value that has several."""
     if not isinstance(text, str) or not text or not _values:
         return text
-    found, short, _, probes, plain_short = _compiled()
-    text = _without(text, [*_coded(text, probes, plain_short), *((at, at + len(form)) for form in found for at in _places(text, form))])
-    return _without(text, _words(text, short))
+    found, short, lines, probes, plain_short, keys = _compiled()
+    found = [*found, *lines] if line else found
+    text = _hidden(text, lambda text: [
+        *_coded(text, probes, plain_short), *(_pieces(text, keys) if keys[0] else ()), *((at, at + len(form)) for form in found for at in _places(text, form)),
+        *(_cut_start(text, found) if start else ()), *(_cut_end(text, found) if end else ())])
+    return _hidden(text, lambda text: _words(text, short))
 
 
-def hide_tail(text, keep):
-    """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
-    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
-    cut = len(text.encode("utf-8", "replace")) >= keep
-    text = text[-keep:]
-    if cut:
-        start = len(text) - len(text.lstrip("\ufffd"))   # a character that was cut
-        head, most = text[start:start + 4], 0
-        for form in _compiled()[0] if len(head) == 4 else ():
-            at = form.find(head, 1)
-            while at > 0:
-                if text.startswith(form[at:], start):
-                    most = max(most, len(form) - at)
-                at = form.find(head, at + 1)
-        if most:
-            text = REDACTED + text[start + most:]
-    return hide(text)
+def _cut_start(text, found):
+    """The end of a value at the start of `text`."""
+    start = len(text) - len(text.lstrip("\ufffd"))   # a character that was cut
+    head, most = text[start:start + 4], 0
+    for form in found if len(head) == 4 else ():
+        at = form.find(head, 1)
+        while at > 0:
+            if text.startswith(form[at:], start):
+                most = max(most, len(form) - at)
+            at = form.find(head, at + 1)
+    return [(0, start + most)] if most else []
 
 
-def _without_end(text):
-    """`text` without the part of a value at its end."""
+def _cut_end(text, found):
+    """The start of a value at the end of `text`."""
     body = text.rstrip("\ufffd")   # a character that was cut
     first = len(body)
-    for form in _compiled()[0]:
+    for form in found:
         at = body.find(form[:4], max(0, len(body) - len(form)))
         while 0 <= at < first:
             if form.startswith(body[at:]):
                 first = at
             at = body.find(form[:4], at + 1)
-    return body[:first] + REDACTED if first < len(body) else text
+    return [(first, len(text))] if first < len(body) else []
+
+
+def hide_tail(text, keep):
+    """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
+    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
+    return hide(text[-keep:], start=len(text.encode("utf-8", "replace")) >= keep)
 
 
 def hide_cut(text):
     """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
-    return hide(_without_end(text))
+    return hide(text, end=True)
 
 
 def hide_line(line):
     """`hide` for one line of an output, or a piece of a long one: it can begin and end inside a value, or be one
     line of a value that has several."""
-    line = _without_end(line)
-    line = hide_tail(line, len(line)) if line else line
-    for part in _compiled()[2]:
-        line = line.replace(part, REDACTED)
-    return line
+    return hide(line, start=True, end=True, line=True)
 
 
 def hide_all(value):
