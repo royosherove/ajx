@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -189,12 +190,28 @@ func deeperWorkspace(sp M) string {
 	return ""
 }
 
+// groupWarning: the person gave the output folder to a group that they are not in, and only
+// a member can give it a saved workspace.
+func groupWarning(sp, cell M) string {
+	output := util.S(util.Get(sp, "trial", "output_dir"))
+	if output == "" || os.Geteuid() == 0 || EnvironmentFor(sp, cell) != nil {
+		return ""
+	}
+	group := util.ChosenGroup(output)
+	mine, err := os.Getgroups()
+	if err != nil || group < 0 || group == os.Getegid() || slices.Contains(mine, group) {
+		return ""
+	}
+	return fmt.Sprintf("the output folder (%s) is open to the group with the number %d, and you are not in it, so ajx cannot give it the saved workspaces: "+
+		"that group can read the reports, but not the files of the worker. Join the group first when it needs them", output, group)
+}
+
 // openWorkspace warns of a workspace that other users of the machine can read.
 func openWorkspace(sp, cell M) string {
 	program, where := OtherUser(sp, cell)
 	root := util.S(util.Get(sp, "trial", "workspace_root"))
 	if others, _ := util.Admits(root); program == "" || !others {
-		return ""
+		return groupWarning(sp, cell)
 	}
 	return program + " in " + where + " works as another user, who must get into the workspace, so ajx does not close it to the other users of " +
 		"this machine: they can read a file in it that is open to all, as most files are. To close it, set trial.workspace_root to a folder that " +

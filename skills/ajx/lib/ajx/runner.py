@@ -3020,24 +3020,37 @@ class Run(held_sign_in.Holder):
             with suppress(OSError):
                 os.rmdir(parent)
 
-    def _closes_saved(self):
-        return closed_folder.admits(self.run_dir.parent)[1]   # else the output folder itself says who gets in
+    def _saved_group(self):
+        """The group that a person gave the output folder to, which can read the saved workspace too; -1: nobody but the
+        caller does."""
+        return closed_folder.chosen_group(self.run_dir.parent)
 
     def _close_workspace(self, path):
-        """Close the folder of a workspace that goes into the reports, where no closed folder is above it.
-        _open_workspace gives it its mode back."""
+        """Close the folder of a workspace that goes into the reports, also where a folder above is closed now: a person can
+        open or copy that later. _open_workspace gives it its mode back."""
         with suppress(OSError):
             info = os.lstat(path)
-            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
-                    or not self._closes_saved():
+            if not stat.S_ISDIR(info.st_mode):
+                return
+            mode, group = info.st_mode & 0o7700, self._saved_group()
+            if group == info.st_gid:
+                mode |= info.st_mode & 0o070
+            elif group >= 0:   # it was one of the others until now
+                mode |= (info.st_mode & 0o007) << 3
+            if mode == stat.S_IMODE(info.st_mode):
                 return
             self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
             if path == self.state.get("paths", {}).get("workspace"):   # see _open_home
                 self.state["home_closed"] = info.st_mode & 0o700
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
+            if group not in (-1, info.st_gid):
+                try:
+                    os.chown(path, -1, group)
+                except OSError:
+                    mode &= ~0o070   # not a group of the caller: closed_folder.group_warning
             try:
-                os.chmod(path, info.st_mode & 0o7700)
+                os.chmod(path, mode)
             except OSError:
                 if path.startswith(str(self.run_dir)):
                     self.log(f"[{self.run_id}] {path} belongs to another user, so ajx cannot close it to other users of this machine. "
@@ -3080,10 +3093,11 @@ class Run(held_sign_in.Holder):
         get hold of the saved workspace before _archived_open opens it: who holds a closed folder can read it as soon as
         it is open."""
         if not self.environment_profile and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0] \
-                and self._closes_saved() and self._checks_owed():
+                and self._saved_group() < 0 and self._checks_owed():
             with suppress(OSError):
                 self._close_run_dir()
-                self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
+                if closed_folder.admits(self.run_dir.parent)[1]:   # else they cannot now either
+                    self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
 
     def _close_run_dir(self):
         """Close the run folder to other users; _close_archived gives it its mode back."""
@@ -3102,16 +3116,16 @@ class Run(held_sign_in.Holder):
         """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed
         run: no command runs in it, but a container of another user can still hold it, and one that a script or the worker
         started is in no text that ajx reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
-        names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
-        folder already."""
+        names a container program or the run folder was closed all along (_hold_run_dir), or nobody else gets to the
+        reports: else another user can hold the folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
         if saved in ("", (self.state.get("paths") or {}).get("workspace")):   # it is still where it was: see _close_home, or an ajx was killed while it moved it
             self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-            if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
+            if other or "run_dir_mode" in self.state or not closed_folder.admits(self.run_dir.parent)[1] or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
                 with suppress(OSError):
-                    if not other:
+                    if not other and self._saved_group() < 0:
                         self._close_run_dir()
                     self._open_workspace(saved)
         owed = True
@@ -4247,7 +4261,8 @@ class Run(held_sign_in.Holder):
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
             if key == "workspace" and not copied:   # before it is there: from now on it lies in the open folder of the reports
                 self._hold_run_dir()
-                self._close_workspace(src)
+                if self._saved_group() < 0:   # else a copy would lose what the group may do
+                    self._close_workspace(src)
             if not copied and holds(target, src):
                 copied = True
                 self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}; kept it")
@@ -4267,11 +4282,11 @@ class Run(held_sign_in.Holder):
                                  f"or has otherwise; kept it as {aside}")
                 try:
                     try:
-                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
+                        copied = _move_tree(src, target, closed=key == "workspace" and self._saved_group() < 0)
                     except OSError:  # perhaps a file the worker itself closed to everybody
                         if not _unlock_tree(src):
                             raise
-                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
+                        copied = _move_tree(src, target, closed=key == "workspace" and self._saved_group() < 0)
                 except OSError as exc:  # shutil.Error is an OSError
                     if key == "workspace":
                         self._open_workspace(src)
@@ -4281,7 +4296,7 @@ class Run(held_sign_in.Holder):
                     if left or differs or unpruned:
                         message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned, older_tried)
                     raise RuntimeError(message) from exc
-            if key == "workspace":   # a copy of one that belongs to another user now, who alone could close it
+            if key == "workspace":   # for a group, or a copy of one that belongs to another user now, who alone could close it
                 self._close_workspace(target)
             if moved.get(key) != target:
                 moved[key] = target

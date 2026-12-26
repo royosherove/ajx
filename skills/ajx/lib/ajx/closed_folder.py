@@ -47,7 +47,7 @@ def mode_in(root, other_user):
     get through."""
     if other_user:
         return 0o711, -1   # its random names cannot be listed
-    if (group := _chosen_group(root)) >= 0:
+    if (group := chosen_group(root)) >= 0:
         return 0o750, group
     try:
         mode = os.stat(root).st_mode
@@ -58,7 +58,7 @@ def mode_in(root, other_user):
     return 0o700, -1
 
 
-def _chosen_group(root):
+def chosen_group(root):
     """The group that a person let into root, or into a folder above it, and nobody else; -1: every user gets there, or
     only the caller."""
     if admits(root)[1]:
@@ -221,11 +221,21 @@ def deeper(spec):
             "path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it")
 
 
+def group_warning(spec):
+    """The person gave the output folder to a group that they are not in, and only a member can give it a saved workspace."""
+    output = spec["trial"].get("output_dir")
+    group = chosen_group(output) if output and os.geteuid() else -1
+    if group in (-1, os.getegid(), *os.getgroups()):
+        return ""
+    return (f"the output folder ({output}) is open to the group with the number {group}, and you are not in it, so ajx cannot give it the saved "
+            "workspaces: that group can read the reports, but not the files of the worker. Join the group first when it needs them")
+
+
 def warning(spec, cell, profile):
     """A workspace that other users of the machine can read."""
     program, where = other_user(spec, cell, profile)
     if not program or not admits(spec["trial"]["workspace_root"])[0]:
-        return ""
+        return "" if profile else group_warning(spec)
     return (f"{program} in {where} works as another user, who must get into the workspace, so ajx does not close it to the other users "
             "of this machine: they can read a file in it that is open to all, as most files are. To close it, set trial.workspace_root "
             "to a folder that only you and that user can enter")

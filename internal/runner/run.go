@@ -3060,7 +3060,9 @@ func (r *Run) stageArchive() error {
 			copied = holds(target, src)
 			if key == "workspace" { // before it is there: from now on it lies in the open folder of the reports
 				r.holdRunDir()
-				r.closeWorkspace(src)
+				if r.savedGroup() < 0 { // else a copy would lose what the group may do
+					r.closeWorkspace(src)
+				}
 			}
 			if !copied && lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
@@ -3085,8 +3087,8 @@ func (r *Run) stageArchive() error {
 			var err error
 			if copied {
 				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
-			} else if copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()); errors.Is(err, os.ErrPermission) && unlockTree(src) {
-				copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()) // a file the worker itself closed to everybody
+			} else if copied, err = moveTree(src, target, key == "workspace" && r.savedGroup() < 0); errors.Is(err, os.ErrPermission) && unlockTree(src) {
+				copied, err = moveTree(src, target, key == "workspace" && r.savedGroup() < 0) // a file the worker itself closed to everybody
 			}
 			if err != nil {
 				if key == "workspace" {
@@ -3102,7 +3104,7 @@ func (r *Run) stageArchive() error {
 				return runtimeErr("%s", message)
 			}
 		}
-		if key == "workspace" { // a copy of one that belongs to another user now, who alone could close it
+		if key == "workspace" { // for a group, or a copy of one that belongs to another user now, who alone could close it
 			r.closeWorkspace(target)
 		}
 		if util.S(moved[key]) != target {

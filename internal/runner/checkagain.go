@@ -95,16 +95,25 @@ func (r *Run) dropWorkspaceParent() {
 	}
 }
 
-func (r *Run) closesSaved() bool {
-	_, more := util.Admits(filepath.Dir(r.RunDir)) // else the output folder itself says who gets in
-	return more
-}
+// savedGroup is the group that a person gave the output folder to, which can read the saved
+// workspace too; -1: nobody but the caller does.
+func (r *Run) savedGroup() int { return util.ChosenGroup(filepath.Dir(r.RunDir)) }
 
-// closeWorkspace closes the folder of a workspace that goes into the reports,
-// where no closed folder is above it. openWorkspace gives it its mode back.
+// closeWorkspace closes the folder of a workspace that goes into the reports, also where a
+// folder above is closed now: a person can open or copy that later. openWorkspace gives it
+// its mode back.
 func (r *Run) closeWorkspace(path string) {
 	var st syscall.Stat_t // the setgid bit is part of the mode
-	if syscall.Lstat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Mode&0o077 == 0 || !r.closesSaved() {
+	if syscall.Lstat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return
+	}
+	mode, group := uint32(st.Mode)&0o7700, r.savedGroup()
+	if group == int(st.Gid) {
+		mode |= uint32(st.Mode) & 0o070
+	} else if group >= 0 { // it was one of the others until now
+		mode |= uint32(st.Mode) & 0o007 << 3
+	}
+	if mode == uint32(st.Mode)&0o7777 {
 		return
 	}
 	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
@@ -112,7 +121,10 @@ func (r *Run) closeWorkspace(path string) {
 		r.State["home_closed"] = int64(st.Mode & 0o700)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if syscall.Chmod(path, uint32(st.Mode)&0o7700) != nil && strings.HasPrefix(path, r.RunDir) {
+	if group >= 0 && group != int(st.Gid) && os.Lchown(path, -1, group) != nil {
+		mode &^= 0o070 // not a group of the caller: spec.GroupWarning
+	}
+	if syscall.Chmod(path, mode) != nil && strings.HasPrefix(path, r.RunDir) {
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
 			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
 	}
@@ -164,7 +176,10 @@ func (r *Run) checksOwed() bool { return util.Contains(r.stillNeeded(), "verify"
 // they are made. So nobody else can get hold of the saved workspace before openArchived
 // opens it: who holds a closed folder can read it as soon as it is open.
 func (r *Run) holdRunDir() {
-	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.closesSaved() && r.checksOwed() && r.closeRunDir() == nil {
+	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.savedGroup() < 0 && r.checksOwed() && r.closeRunDir() == nil {
+		if _, more := util.Admits(filepath.Dir(r.RunDir)); !more {
+			return // they cannot now either
+		}
 		r.Log(fmt.Sprintf("[%s] other users of this machine cannot open %s until the checks of this attempt are made", r.RunID, r.RunDir))
 	}
 }
@@ -190,7 +205,7 @@ func (r *Run) closeRunDir() error {
 // still hold it, and one that a script or the worker started is in no text that ajx reads. The run folder is
 // closed meanwhile, but not for a user that the trial plainly works as. closeArchived ends it.
 // Only when a command names a container program or the run folder was closed all along
-// (holdRunDir): else another user can hold the folder already.
+// (holdRunDir), or nobody else gets to the reports: else another user can hold the folder already.
 func (r *Run) openArchived() {
 	saved := util.S(r.archived()["workspace"])
 	if saved == "" || saved == util.S(r.paths()["workspace"]) { // it is still where it was: see closeHome, or an ajx was killed while it moved it
@@ -201,12 +216,13 @@ func (r *Run) openArchived() {
 		return
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other == "" && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+	_, more := util.Admits(filepath.Dir(r.RunDir))
+	if other == "" && more && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
 		return asksContainer.MatchString(util.S(cmd["run"]))
 	}) {
 		return
 	}
-	if other == "" && r.closeRunDir() != nil {
+	if other == "" && r.savedGroup() < 0 && r.closeRunDir() != nil {
 		return
 	}
 	r.openWorkspace(saved)

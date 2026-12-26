@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -294,5 +295,99 @@ func TestParityFilesBesideTheWorkspace(t *testing.T) {
 	}
 	if said["go"] == "" || said["go"] != said["py"] {
 		t.Errorf("validate says %q", said)
+	}
+}
+
+// TestParitySavedWorkspaceIsClosedUnderAClosedFolder: a person can open, move or copy the
+// reports later. A group that they gave the output folder to still gets in, and nobody else.
+func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
+	groups, _ := os.Getgroups()
+	groups = slices.DeleteFunc(groups, func(gid int) bool { return gid == os.Getegid() })
+	for _, which := range []string{"py", "go"} {
+		for _, how := range []string{"reports closed", "closed above", "other disk", "group", "group other disk", "ci"} {
+			t.Run(which+" "+how, func(t *testing.T) {
+				dir := printedTrial(t, "touch x", "true", "true", "")
+				open := openPlace(t, dir)
+				if err := os.Chmod(dir+"fixture", 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if how == "ci" && which == "py" {
+					t.Skip("only the native CLI has it")
+				}
+				if strings.HasSuffix(how, "other disk") {
+					other := otherDisk(t, dir)
+					if other == "" {
+						t.Skip("no second file system")
+					}
+					data, _ := os.ReadFile(dir + "trial.toml")
+					put(t, dir+"trial.toml", strings.Replace(string(data), open+"ws", other, 1))
+				}
+				closed, mode, want := open+"own", fs.FileMode(0o700), fs.FileMode(0o700)
+				if how == "closed above" {
+					closed = open
+				}
+				if err := os.MkdirAll(closed, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasPrefix(how, "group") {
+					if len(groups) == 0 {
+						t.Skip("the caller is in one group only")
+					}
+					if err := os.Chown(closed, -1, groups[0]); err != nil {
+						t.Skip(err)
+					}
+					mode, want = 0o750, 0o750
+				}
+				if err := os.Chmod(closed, mode); err != nil {
+					t.Fatal(err)
+				}
+				saved, args := open+"own/runs/a-r1/workspace", []string{"run", "trial.toml", "--no-synthesis"}
+				if how == "ci" {
+					saved, args = open+"own/out/runs/a-r1/workspace", []string{"ci", "trial.toml", "--output", open + "own/out"}
+				}
+				r := runCLI(t, which, dir, args...)
+				if got := modeOf(t, saved); got != want {
+					t.Errorf("saved with %o\n%s%s", got, r.stdout, r.stderr)
+				}
+				if st, _ := os.Stat(saved); want == 0o750 && int(st.Sys().(*syscall.Stat_t).Gid) != groups[0] {
+					t.Error("not of the group")
+				}
+				if strings.Contains(r.stdout+r.stderr, "other users of this machine") || strings.Contains(r.stdout+r.stderr, "you are not in it") {
+					t.Errorf("a line for nothing:\n%s%s", r.stdout, r.stderr)
+				}
+			})
+		}
+	}
+}
+
+// TestParityOwedCommandUnderClosedReports: nobody else gets to the reports, so a container of
+// another user that no command names finds the saved workspace open while owed commands run,
+// as it did when ajx never closed it there. Before and after it is closed.
+func TestParityOwedCommandUnderClosedReports(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		dir := printedTrial(t, "touch x", "true", "cat HERE/where 2>/dev/null | xargs -r ls -ld | cut -c1-10 >> HERE/seen; test -e HERE/second", "")
+		open := openPlace(t, dir)
+		if err := os.Chmod(dir+"fixture", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(open+"own", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+		saved := open + "own/runs/a-r1/workspace"
+		if modeOf(t, saved) != 0o700 {
+			t.Errorf("%v: saved with %o", order, modeOf(t, saved))
+		}
+		put(t, dir+"where", saved+" "+filepath.Dir(saved)+"\n")
+		put(t, dir+"second", "")
+		args := []string{"run", "trial.toml", "--no-synthesis", "--stages", "teardown,render"}
+		if r := runCLI(t, order[1], dir, args...); !putBack(t, r.stderr) {
+			t.Fatalf("%+v", r)
+		}
+		runDir := modeOf(t, filepath.Dir(saved))
+		r := runCLI(t, order[1], dir, args...)
+		if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwx------\ndrwxr-xr-x\n" || modeOf(t, saved) != 0o700 || modeOf(t, filepath.Dir(saved)) != runDir {
+			t.Errorf("%v: saw %q, now %o\n%s%s", order, seen, modeOf(t, saved), r.stdout, r.stderr)
+		}
 	}
 }
