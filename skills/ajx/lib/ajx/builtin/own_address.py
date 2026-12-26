@@ -254,7 +254,11 @@ class Call:
         from .generic import Declarative
         self.cell, self.auth, self.env, self.direct = cell, auth, {k: str(v) for k, v in env.items()}, direct
         runner = {} if _is_reporter(cell) else _table(cell.get("runner") or spec.get("runner"))
-        self.withheld = withheld(auth, spec, cell, env, state, runner)   # the caller's own that would count before the sign-in
+        given, handing = env, runner
+        if isinstance(harness, Declarative):   # it hands over what its table has
+            given = {**env, **_env(harness.conf.get("env")), **(_env(harness.conf.get("clean_env")) if cell.get("config") != "user" else {})}
+            handing = {**runner, "args": _strings(runner.get("args")) + _strings(harness.conf.get("execute"))}
+        self.withheld = withheld(auth, spec, cell, given, state, handing)   # the caller's own that would count before the sign-in
         drop = (*drop, *self.withheld)
         self.drop, self.boxed = NO_CALLERS_KEY if boxed else drop, boxed
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
@@ -364,7 +368,7 @@ class Call:
         kept = payers.kept(self.auth, self.withheld)
         if self.boxed or not kept or payers.PAYER_OF.get(self.auth.plugin_name) != "login":
             return ""
-        return (f"auth {self.auth.profile} names the login that the agent itself saved, and {payers.not_used(kept)}. To use it, "
+        return (f"auth {self.auth.profile}{payers.LOGIN_ALONE}{payers.not_used(kept)}. To use it, "
                 f"{payers.pay_with(self.auth, kept[0])}")
 
     def payer_changes(self):
@@ -374,10 +378,7 @@ class Call:
         names = payers.kept(self.auth, self.withheld)
         if self.boxed or not names:
             return ""
-        name, runs = names[0], os.path.join(_table(self.spec.get("trial")).get("output_dir") or os.devnull, "runs")
-        who, cure = f"the sign-in that auth {self.auth.profile} names", f"go on with that one, start a new output folder and {payers.pay_with(self.auth, name)}"
-        if isinstance(self.auth, CodexChatGPT) and not self.env.get("CODEX_API_KEY") and not self.env.get("CODEX_ACCESS_TOKEN"):
-            who, cure = f"the ChatGPT account in {self.auth.sign_in_source().parent}", f"go on with the key, start a new output folder and {pay_with(name)}"
+        runs = os.path.join(_table(self.spec.get("trial")).get("output_dir") or os.devnull, "runs")
         for run in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
             if not self.reporter and not re.fullmatch(re.escape(f"{self.cell['id']}-r") + "[0-9]+", run):
                 continue
@@ -388,7 +389,11 @@ class Call:
                 state = json.loads(text)
                 paid = (state["extract"]["harness"] == self.cell["harness"] if self.reporter else
                         state["stages"]["execute"]["status"] in ("done", "error", "interrupted", "running"))
-                if paid and name in read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ()):
+                had = read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ())
+                if paid and (name := next((name for name in names if name in had), "")):
+                    who, cure = f"the sign-in that auth {self.auth.profile} names", f"go on with that one, start a new output folder and {payers.pay_with(self.auth, names[0] if name.endswith('_BASE_URL') else name)}"   # of a gateway that signs in: what says so stands first
+                    if isinstance(self.auth, CodexChatGPT) and not self.env.get("CODEX_API_KEY") and not self.env.get("CODEX_ACCESS_TOKEN"):
+                        who, cure = f"the ChatGPT account in {self.auth.sign_in_source().parent}", f"go on with the key, start a new output folder and {pay_with(name)}"
                     return f"{payers.PAYER_CHANGES}{who} pays. Earlier calls of this trial ({run}) got {name} from your shell. To {cure}"
         return ""
 

@@ -114,21 +114,33 @@ func ReporterKeyProblem(sp M, stages []string) (why, note string) {
 	return "", note
 }
 
-// keyWarning is the one line about addresses that may or may not be for a key.
-func keyWarning(sp M, plan []PlanItem) []string {
-	_, first := ReporterKeyProblem(sp, nil)
-	for _, it := range plan {
-		if first == "" {
-			_, first = keyProblem(sp, it.Cell)
+// keyWarning is the one line about addresses that may or may not be for a key,
+// and one for each sign-in whose payer changes, or that no key of the shell helps.
+func keyWarning(sp M, plan []PlanItem) (out []string) {
+	first, seen := "", map[string]bool{}
+	add := func(note string) {
+		if about, _, _ := strings.Cut(note, " Earlier calls"); strings.HasPrefix(note, builtin.PayerChanges) || strings.Contains(note, builtin.LoginAlone) {
+			if !seen[about] {
+				out = append(out, note)
+			}
+			seen[about] = true
+		} else if first == "" {
+			first = note
 		}
+	}
+	_, note := ReporterKeyProblem(sp, nil)
+	add(note)
+	for _, it := range plan {
+		_, note = keyProblem(sp, it.Cell)
+		add(note)
 		if c, _, ok := callOf(sp, it.Cell, false); ok && first == "" {
 			_, first = c.KeyOfAnother(addressUses(sp, it.Cell["id"]), "another cell")
 		}
 	}
-	if first == "" {
-		return nil
+	if first != "" {
+		out = append(out, first)
 	}
-	return []string{first}
+	return out
 }
 
 // SettingProblems names what a cell asks for and ajx would drop, so the worker

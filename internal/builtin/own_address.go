@@ -86,7 +86,15 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	if !reporter {
 		runner = util.MapOr(util.Or(cell["runner"], sp["runner"]))
 	}
-	c.withheld = plugin.Withheld(c.Auth, sp, cell, c.Env, c.State, plugin.RunnerWords(runner))
+	env, handing := c.Env, plugin.RunnerWords(runner)
+	if d, ok := h.(*Declarative); ok { // it hands over what its table has
+		env = util.MergeEnv(env, util.StrMap(d.Conf["env"]))
+		if cell["config"] != "user" {
+			env = util.MergeEnv(env, util.StrMap(d.Conf["clean_env"]))
+		}
+		handing = append(handing, util.Strings(d.Conf["execute"])...)
+	}
+	c.withheld = plugin.Withheld(c.Auth, sp, cell, env, c.State, handing)
 	c.Drop = slices.Concat(c.Drop, c.withheld)
 	c.h, c.places, c.taken = h, map[string]string{}, c.Drop
 	if c.Boxed {
@@ -235,6 +243,9 @@ func (c Call) KeyElsewhere() (why, note string) {
 	return why, util.OrStr(util.OrStr(c.payerChanges(), note), c.onlyLogin())
 }
 
+// LoginAlone stands in what onlyLogin says.
+const LoginAlone = " names the login that the agent itself saved, and "
+
 // onlyLogin: the trial names the login that the agent saved. ajx cannot tell
 // whether there is one, and until now a key of the shell paid.
 func (c Call) onlyLogin() string {
@@ -242,7 +253,7 @@ func (c Call) onlyLogin() string {
 	if c.Boxed || len(kept) == 0 || plugin.PayerOf[c.Auth.Name()] != "login" {
 		return ""
 	}
-	return "auth " + c.Auth.Base().Profile + " names the login that the agent itself saved, and " + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
+	return "auth " + c.Auth.Base().Profile + LoginAlone + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
 }
 
 func (c Call) keyElsewhere() (why, note string) {

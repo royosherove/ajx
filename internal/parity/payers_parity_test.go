@@ -25,11 +25,13 @@ func TestParityTheNamedCredentialPays(t *testing.T) {
 		says                           []string // of doctor
 	}{
 		{name: "a Bedrock profile and a Bedrock key", harness: "claude-code", use: "a", auth: bed, shell: []string{"AWS_BEARER_TOKEN_BEDROCK"}, kept: []string{"AWS_BEARER_TOKEN_BEDROCK"},
-			gets: []string{"AWS_PROFILE"}, says: []string{"(model credentials): account of --profile sandbox. AWS_BEARER_TOKEN_BEDROCK in your shell is not used\n"}},
+			gets: []string{"AWS_PROFILE"}, says: []string{"(model credentials): account of --profile sandbox in sandbox. AWS_BEARER_TOKEN_BEDROCK in your shell is not used\n"}},
 		{name: "a Bedrock profile and a key that unset takes away", harness: "claude-code", use: "a", auth: bed + "unset = [\"AWS_BEARER_TOKEN_BEDROCK\"]\n", shell: []string{"AWS_BEARER_TOKEN_BEDROCK"},
-			gets: []string{"AWS_PROFILE"}, says: []string{"(model credentials): account of --profile sandbox\n"}},
+			gets: []string{"AWS_PROFILE"}, says: []string{"(model credentials): account of --profile sandbox in sandbox\n"}},
 		{name: "Bedrock without an account of its own", harness: "claude-code", use: "a", auth: strings.Replace(bed, "AWS_PROFILE = \"sandbox\", ", "", 1), shell: []string{"AWS_BEARER_TOKEN_BEDROCK"},
 			gets: []string{"AWS_BEARER_TOKEN_BEDROCK"}, says: []string{"AWS_BEARER_TOKEN_BEDROCK is set, and goes before the account that identity_cmd asks for\n"}},
+		{name: "keys of its own and a profile", harness: "claude-code", use: "a", auth: "[auth.a]\ntype = \"claude-bedrock\"\nenv = { AWS_REGION = \"us-east-1\", AWS_ACCESS_KEY_ID = \"${MY_KEY}\", AWS_SECRET_ACCESS_KEY = \"x\" }\nidentity_cmd = [\"aws\", \"sts\", \"get-caller-identity\", \"now\"]\n",
+			shell: []string{"MY_KEY", "AWS_PROFILE"}, kept: []string{"AWS_PROFILE"}, gets: []string{"AWS_ACCESS_KEY_ID"}, says: []string{"(model credentials): account of now. AWS_PROFILE in your shell is not used\n"}},
 		{name: "a key of its own and a gateway's token", harness: "claude-code", use: "a", auth: own, shell: []string{"MY_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}, kept: []string{"ANTHROPIC_AUTH_TOKEN"},
 			gets: []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"}, says: []string{"ANTHROPIC_API_KEY is set. ANTHROPIC_AUTH_TOKEN in your shell is not used\n", "goes to another address by ANTHROPIC_BASE_URL in your shell, which is there for another key"}},
 		{name: "the same in an environment", harness: "claude-code", use: "a", auth: own + local, cell: "environment = \"here\"\n", shell: []string{"MY_KEY", "ANTHROPIC_AUTH_TOKEN"}, kept: []string{"ANTHROPIC_AUTH_TOKEN"},
@@ -68,7 +70,7 @@ func TestParityTheNamedCredentialPays(t *testing.T) {
 					}
 				}
 				auth := strings.NewReplacer("@BIN@", at("bin"), "@REC@", at("rec")).Replace(c.auth)
-				files := map[string]string{"task-prompt.md": "Make made.txt\n", "bin/aws": "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nshift 2\necho \"account of $*\"\n",
+				files := map[string]string{"task-prompt.md": "Make made.txt\n", "bin/aws": "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nshift 2\necho \"account of $*${AWS_PROFILE:+ in $AWS_PROFILE}\"\n",
 					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n[reporter]\n"}
 				if reporter == "" {
 					files["trial.toml"] += "harness = \"claude-code\"\n"
@@ -111,7 +113,7 @@ func TestParityTheNamedCredentialPays(t *testing.T) {
 						t.Errorf("doctor: exit %d, want %d\n%s", code, c.doctor, out)
 					}
 					for _, says := range c.says {
-						if !strings.Contains(out, says) {
+						if n := strings.Count(out, says); n == 0 || n == 1 && strings.HasPrefix(says, "(model") && reporter == "claude-code" { // the reporter's line too
 							t.Errorf("doctor does not say %q\n%s", says, out)
 						}
 					}

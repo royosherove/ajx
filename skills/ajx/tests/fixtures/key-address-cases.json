@@ -2689,5 +2689,85 @@
   },
   "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nenv={CODEX_HOME=\"~/.codex-set\"}\n",
   "says": []
+ },
+ {
+  "name": "payer-of-two-logins-changes",
+  "want": "note",
+  "shell": {
+   "CURSOR_API_KEY": "made-up-1",
+   "GH_TOKEN": "made-up-2"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"CURSOR_API_KEY\", \"GH_TOKEN\"]}",
+   "trial/out/runs/d-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/d-r1/environment.json": "{\"caller_env_names\": [\"CURSOR_API_KEY\", \"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"cursor-agent\"\nauth=\"cursor-login\"\n[[cells]]\nid=\"d\"\nharness=\"copilot-cli\"\nauth=\"github-login\"\n",
+  "says": [
+   "from here on the sign-in that auth cursor-login names pays. Earlier calls of this trial (c-r1) got CURSOR_API_KEY from your shell. To go on with that one, start a new output folder and write CURSOR_API_KEY = \"${CURSOR_API_KEY}\" in the env of [auth.cursor-login] (type = \"cursor-login\")",
+   "from here on the sign-in that auth github-login names pays. Earlier calls of this trial (d-r1) got GH_TOKEN from your shell. To go on with that one, start a new output folder and write GH_TOKEN = \"${GH_TOKEN}\" in the env of [auth.github-login] (type = \"github-login\")"
+  ]
+ },
+ {
+  "name": "payer-two-logins-new",
+  "want": "note",
+  "shell": {
+   "CURSOR_API_KEY": "made-up-1",
+   "GH_TOKEN": "made-up-2"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"cursor-agent\"\nauth=\"cursor-login\"\n[[cells]]\nid=\"d\"\nharness=\"copilot-cli\"\nauth=\"github-login\"\n",
+  "says": [
+   "auth cursor-login names the login that the agent itself saved, and CURSOR_API_KEY in your shell is not used. To use it, write CURSOR_API_KEY = \"${CURSOR_API_KEY}\" in the env of [auth.cursor-login] (type = \"cursor-login\")",
+   "auth github-login names the login that the agent itself saved, and GH_TOKEN in your shell is not used. To use it, write GH_TOKEN = \"${GH_TOKEN}\" in the env of [auth.github-login] (type = \"github-login\")"
+  ]
+ },
+ {
+  "name": "payer-was-a-gateway-that-signs-in",
+  "want": "note",
+  "shell": {
+   "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
+   "ANTHROPIC_BEDROCK_BASE_URL": "https://gw.example"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"ANTHROPIC_BEDROCK_BASE_URL\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"c\"\nharness=\"claude-code\"\nauth=\"a\"\n[auth.a]\ntype=\"claude-bedrock\"\nenv={AWS_PROFILE=\"sandbox\",AWS_REGION=\"x\"}\n",
+  "says": [
+   "from here on the sign-in that auth a names pays. Earlier calls of this trial (c-r1) got ANTHROPIC_BEDROCK_BASE_URL from your shell. To go on with that one, start a new output folder and write CLAUDE_CODE_SKIP_BEDROCK_AUTH = \"${CLAUDE_CODE_SKIP_BEDROCK_AUTH}\" in the env of [auth.a] (type = \"claude-bedrock\")"
+  ]
+ },
+ {
+  "name": "payer-stays-when-the-command-hands-the-token-over",
+  "want": "go",
+  "shell": {
+   "GH_TOKEN": "made-up-2"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"own\"\nauth=\"github-login\"\n[adapters.own]\nexecute=[\"copilot\",\"-p\",\"{prompt}\"]\nenv={GH_TOKEN=\"${GH_TOKEN}\"}\n",
+  "says": []
+ },
+ {
+  "name": "payer-line-beside-an-address-line",
+  "want": "note",
+  "shell": {
+   "GH_TOKEN": "made-up-2",
+   "ANTHROPIC_API_KEY": "made-up-3",
+   "ANTHROPIC_BASE_URL": "https://gw.example"
+  },
+  "files": {
+   "trial/out/runs/d-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/d-r1/environment.json": "{\"caller_env_names\": [\"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\nauth=\"a\"\n[[cells]]\nid=\"d\"\nharness=\"copilot-cli\"\nauth=\"github-login\"\n[auth.a]\ntype=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"made-up-own\"}\n",
+  "says": [
+   "from here on the sign-in that auth github-login names pays. Earlier calls of this trial (d-r1) got GH_TOKEN from your shell. To go on with that one, start a new output folder and write GH_TOKEN = \"${GH_TOKEN}\" in the env of [auth.github-login] (type = \"github-login\")",
+   "the key of auth a (ANTHROPIC_API_KEY) goes to another address by ANTHROPIC_BASE_URL in your shell, which is there for another key. Leave it as it is when you mean that; else take the address away"
+  ]
  }
 ]

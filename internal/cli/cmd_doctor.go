@@ -1047,7 +1047,6 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
 		reporterProblems = reporterAuth.Problems(nil)
-		env, _ := savedSignInEnv(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), reporterAuth.Unset()))
 		h, err := spec.HarnessFor(sp, util.S(rep["harness"]))
 		if err != nil {
 			return false, err
@@ -1056,11 +1055,13 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		bare := util.Copy(sp)
 		delete(bare, "env")
 		at := envcheck.PlaceholderCtx(bare, util.M{"config": "clean"}, reporterAuth, nil, filepath.Join(tmp, "reporter"))
+		withheld := plugin.WithheldFrom(at, at.Env)
+		env, _ := savedSignInEnv(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), append(withheld, reporterAuth.Unset()...)))
 		if err := os.MkdirAll(filepath.Join(tmp, "reporter"), 0o700); err != nil {
 			return false, err
 		}
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: h, Auth: reporterAuth, Clean: true, Env: envcheck.Effective(envcheck.WorkerView(bare, h, reporterAuth, at)),
-			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run, Kept: plugin.Kept(reporterAuth, plugin.WithheldFrom(at, at.Env))}, identityEnv: env, identity: probeAuth}
+			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run, Kept: plugin.Kept(reporterAuth, withheld)}, identityEnv: env, identity: probeAuth}
 		if known := ask.SignInQuery; len(reporterProblems) > 0 && onlySavedSignInMissing(reporterAuth) {
 			if known.Run = nil; builtin.SignInOf(known).State == builtin.SignInGiven {
 				reporterProblems = nil // a key: it needs no saved sign-in

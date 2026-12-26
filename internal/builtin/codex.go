@@ -404,12 +404,6 @@ func (c Call) payerChanges() string {
 	if c.Boxed || len(kept) == 0 {
 		return ""
 	}
-	name, who, cure := kept[0], "the sign-in that auth "+c.Auth.Base().Profile+" names", ""
-	if a, ok := c.Auth.(*CodexChatGPT); ok && isSet(c.Env, codexKey, codexToken) == "" {
-		who, cure = "the ChatGPT account in "+filepath.Dir(a.SignInSource()), "go on with the key, start a new output folder and "+payWith(name)
-	} else {
-		cure = "go on with that one, start a new output folder and " + plugin.PayWith(c.Auth, name)
-	}
 	runs, _ := os.ReadDir(filepath.Join(c.output, "runs"))
 	for _, run := range runs {
 		number, mine := strings.CutPrefix(run.Name(), util.Str(c.Cell["id"])+"-r")
@@ -426,7 +420,17 @@ func (c Call) payerChanges() string {
 		if isReporter(c.Cell) {
 			paid = util.Get(util.MapOr(v), "extract", "harness") == util.S(c.Cell["harness"])
 		}
-		if paid && util.Contains(util.Strings(util.ReadMap(filepath.Join(folder, "environment.json"))["caller_env_names"]), name) {
+		had := util.Strings(util.ReadMap(filepath.Join(folder, "environment.json"))["caller_env_names"])
+		if at := slices.IndexFunc(kept, func(name string) bool { return util.Contains(had, name) }); paid && at >= 0 {
+			name, who := kept[at], "the sign-in that auth "+c.Auth.Base().Profile+" names"
+			way := name
+			if strings.HasSuffix(name, "_BASE_URL") { // of a gateway that signs in: what says so stands first
+				way = kept[0]
+			}
+			cure := "go on with that one, start a new output folder and " + plugin.PayWith(c.Auth, way)
+			if a, ok := c.Auth.(*CodexChatGPT); ok && isSet(c.Env, codexKey, codexToken) == "" {
+				who, cure = "the ChatGPT account in "+filepath.Dir(a.SignInSource()), "go on with the key, start a new output folder and "+payWith(name)
+			}
 			return PayerChanges + who + " pays. Earlier calls of this trial (" + run.Name() + ") got " + name + " from your shell. To " + cure
 		}
 	}

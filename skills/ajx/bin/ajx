@@ -844,16 +844,17 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     host_only = all(specmod.environment_for(spec, cell) for cell in spec["cells"])
     first, _ = _sign_in_first(spec, reporter_auth.profile, host_only)
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
-        reporter_env, says_where = sign_in.saved_env(reporter_auth, child_env(specmod.auth_env(reporter_auth), reporter_auth.unset()))
-        if not says_where and envcheck.stages_sign_in(reporter_auth):
-            first = COPIES_FIRST
         reporter = specmod.harness_for(spec, rep["harness"])
         # As a report call: a clean cell on this machine, without the trial's [env].
         bare = {**spec, "env": {}}
         at = envcheck.placeholder_ctx(bare, {"config": "clean"}, reporter_auth, None, tmp / "reporter")
+        held = withheld_from({**at, "auth": reporter_auth}, at["env"])
+        reporter_env, says_where = sign_in.saved_env(reporter_auth, child_env(specmod.auth_env(reporter_auth), (*held, *reporter_auth.unset())))
+        if not says_where and envcheck.stages_sign_in(reporter_auth):
+            first = COPIES_FIRST
         (tmp / "reporter").mkdir(mode=0o700, parents=True, exist_ok=True)
         query = sign_in.Query(reporter, reporter_auth, True, envcheck.worker_view(bare, reporter, reporter_auth, at)["effective"],
-                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, withheld_from({**at, "auth": reporter_auth}, at["env"])))
+                              [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, held))
         if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
                 query._replace(run=None))[0] == sign_in.GIVEN:
             reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in

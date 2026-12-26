@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs
+from .payers import LOGIN_ALONE, PAYER_CHANGES
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -856,13 +857,18 @@ def reporter_key_problem(spec, stages=None):
 
 
 def _key_warning(spec, plan):
-    """The one line about addresses that may or may not be for a key."""
-    first = reporter_key_problem(spec)[1]
-    for cell, _ in plan:
-        first = first or _key_problem(spec, cell)[1]
-        if not first and (call := _call_of(spec, cell)):
+    """The one line about addresses that may or may not be for a key, and one for each sign-in whose payer changes, or that no key
+    of the shell helps."""
+    out, first = {}, ""
+    for cell in (None, *(cell for cell, _ in plan)):
+        note = _key_problem(spec, cell)[1] if cell else reporter_key_problem(spec)[1]
+        if note.startswith(PAYER_CHANGES) or LOGIN_ALONE in note:
+            out.setdefault(note.partition(" Earlier calls")[0], note)
+        else:
+            first = first or note
+        if cell and not first and (call := _call_of(spec, cell)):
             first = call.key_of_another(_address_uses(spec, cell["id"]), "another cell")[1]
-    return [first] if first else []
+    return [*out.values(), *([first] if first else [])]
 
 
 def setting_problems(spec, cell):

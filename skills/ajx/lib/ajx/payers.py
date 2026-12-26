@@ -29,6 +29,7 @@ PAYER_OF = {"anthropic-api": "ANTHROPIC_AUTH_TOKEN",
             "claude-foundry": "CLAUDE_CODE_USE_FOUNDRY", "gemini-api": "GEMINI_API_KEY", "gemini-vertex": "GOOGLE_GENAI_USE_VERTEXAI",
             "kiro-login": "login", "cursor-login": "login", "github-login": "login"}
 PAYER_CHANGES = "from here on "   # begins what Call.payer_changes says
+LOGIN_ALONE = " names the login that the agent itself saved, and "   # stands in what Call._only_login says
 
 
 _PROGRAMS = {"claude": "claude-code", "codex": "codex", "copilot": "copilot-cli", "cursor-agent": "cursor-agent", "gemini": "gemini-cli", "kiro-cli": "kiro-cli"}
