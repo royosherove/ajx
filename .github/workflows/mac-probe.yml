@@ -14,16 +14,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: The whole Go suite
+      - name: The Python files that the cut probe did not reach, and those of the join
         env:
-          GOFLAGS: -mod=vendor
-        run: go test -timeout 40m -count=1 ./...
-      - name: The whole Python suite
-        env:
-          AJX_TEST_LIMIT_SECONDS: '2700'
-        if: ${{ !cancelled() }}
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+          AJX_TEST_LIMIT_SECONDS: '3600'
+        run: |
+          status=0
+          for file in skills/ajx/tests/test_*.py; do
+            name=$(basename "$file")
+            case "$name" in test_console.py|test_first_place.py|test_cut_docker.py) ;; *) [[ "$name" < "test_left_worker.py" ]] && continue ;; esac
+            echo "== $name"; python -I -m unittest discover -s skills/ajx/tests -p "$name" || status=1
+          done
+          exit $status
