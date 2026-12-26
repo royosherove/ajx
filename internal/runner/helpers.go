@@ -354,7 +354,8 @@ func removeOwnTree(path string) error {
 // same kind of thing (file, folder, link), so that putting src in old's place
 // drops nothing: a file must also hold the same bytes and a link old's target.
 // With same, src is known to be a copy of old, and a file's size and modification
-// second stand for its bytes. What cannot be read is not covered.
+// second stand for its bytes. Without it, what only looking at a folder changes does not count (see look).
+// What cannot be read is not covered.
 func treeCovers(src, old string, same bool) bool {
 	st, err := os.Lstat(old)
 	if err != nil {
@@ -383,7 +384,8 @@ func treeCovers(src, old string, same bool) bool {
 		return false
 	}
 	for _, e := range entries {
-		if !treeCovers(filepath.Join(src, e.Name()), filepath.Join(old, e.Name()), same) {
+		looked := e.Name() == ".DS_Store" || e.Name() == "index" && filepath.Base(old) == ".git"
+		if (same || !looked) && !treeCovers(filepath.Join(src, e.Name()), filepath.Join(old, e.Name()), same) {
 			return false
 		}
 	}

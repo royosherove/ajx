@@ -205,6 +205,7 @@ func TestParityFilesOfThePersonAfterAKillInThePreflightAreKept(t *testing.T) {
 				put(t, dir+"fixture/.gitignore", "*.env\n.env\ndist/\n")
 				put(t, dir+"fixture/.env", "KEY=1\n")
 				put(t, dir+"fixture/dist/b", "b\n")
+				put(t, dir+"fixture/.git/index", "1")
 				cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 				appears(t, dir+"ready")
 				for pidIn(dir+"ready") == 0 {
@@ -224,6 +225,7 @@ func TestParityFilesOfThePersonAfterAKillInThePreflightAreKept(t *testing.T) {
 					}
 					kept = at
 				}
+				put(t, at+"/.git/index", "2") // as git status does
 				if mended {
 					put(t, at+"/.env", "KEY=mine\n")
 					put(t, at+"/local.env", "KEY=mine\n")

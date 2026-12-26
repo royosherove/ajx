@@ -1574,7 +1574,8 @@ def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
     link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
     link old's target. With same, src is known to be a copy of old, and a file's size and modification
-    second stand for its bytes. What cannot be read is not covered."""
+    second stand for its bytes. Without it, what only looking at a folder changes does not count (see leftout.look).
+    What cannot be read is not covered."""
     try:
         was = os.lstat(old)
         if same and not os.path.lexists(src) and _holds_nothing(old):
@@ -1592,7 +1593,8 @@ def _tree_covers(src, old, same=False):
         names = os.listdir(old)
     except OSError:
         return False
-    return all(_tree_covers(os.path.join(src, name), os.path.join(old, name), same) for name in names)
+    looked = () if same else (".DS_Store", "index") if os.path.basename(old) == ".git" else (".DS_Store",)
+    return all(name in looked or _tree_covers(os.path.join(src, name), os.path.join(old, name), same) for name in names)
 
 
 def _same_bytes(a, b):
