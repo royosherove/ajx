@@ -1500,14 +1500,23 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 	}
 	out := append(prefix, "exec", "--interactive", "--user", util.S(handle["worker_user"]),
 		"--workdir", handlePath(handle, "workspace"))
-	names := util.SortedKeys(fullEnv)
-	assignments := make([]string, len(names))
-	for i, key := range names {
+	for _, key := range util.SortedKeys(fullEnv) {
 		out = append(out, "--env", key)
-		// env -i prevents image ENV/defaults from leaking. Expansion happens inside the
-		// container, with quoted names generated only from validated identifiers.
-		assignments[i] = `"` + key + "=${" + key + `}"`
 	}
+	// Docker hands the values to the shell as its environment, and they stay there: `env -i KEY=value` would put
+	// them on a command line. What the container, Docker or the shell added is taken out by name instead.
+	script := "umask 077; exec /usr/bin/env"
+	added := slices.Clone(shellNames)
+	for _, entry := range util.Strings(util.Get(data, "Config", "Env")) {
+		key, _, _ := strings.Cut(entry, "=")
+		added = append(added, key)
+	}
+	for _, key := range util.Uniq(added) {
+		if _, wanted := fullEnv[key]; !wanted && envNameRE.MatchString(key) {
+			script += " -u " + key
+		}
+	}
+	script += ` -- "$@"`
 	if r.started.enough != nil {
 		r.started.enough()
 	}
@@ -1518,7 +1527,6 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 	if !r.faked {
 		go learnID(look, slices.Clone(prefix), r.started)
 	}
-	script := "umask 077; exec /usr/bin/env -i " + strings.Join(assignments, " ") + ` "$@"`
 	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, r.started.mark)
 	return append(out, args...), nil
 }

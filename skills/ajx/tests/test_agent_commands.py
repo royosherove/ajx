@@ -265,6 +265,43 @@ harness = "{reporter}"
             shutil.rmtree(trial.parent / "out")
             shutil.copytree(self.root / "kept", trial.parent / "out")
 
+    def test_a_saved_key_and_an_own_agents_key_go_only_with_their_address(self):
+        own, gateway = self.root / "own", "https://gateway.example/v1"
+        (own / ".codex").mkdir(parents=True)
+        (own / ".codex" / "auth.json").write_text('{"auth_mode": "apikey", "OPENAI_API_KEY": "made-up"}')
+        config, env = own / ".codex" / "config.toml", {"HOME": str(own), "ANTHROPIC_API_KEY": "made-up"}
+        saved = '[[cells]]\nid = "c"\nharness = "codex"\n'
+        cure = f'''with type = "codex-chatgpt", env = {{ OPENAI_BASE_URL = "{gateway}" }} and args = ["-c", 'openai_base_url="{gateway}"']'''
+        lines = cure.removeprefix("with ").replace(", env =", "\nenv =").replace(" and args =", "\nargs =")
+        trial = self.trial(saved, reporter="codex")
+        code, said = self.ajx("run", trial, "--no-synthesis", **env)
+        self.assertEqual((code, len(self.calls())), (0, 3), said)   # a plain key
+        config.write_text(f'openai_base_url = "{gateway}"\n')
+        code, said = self.ajx("run", trial, "--no-synthesis", **env)
+        self.assertEqual((code, self.calls()), (0, []), said)   # a finished trial starts no call, so nothing is refused
+        shutil.rmtree(trial.parent / "out")
+        for command in ("validate", "run"):
+            code, said = self.ajx(command, trial, **env)
+            self.assertEqual((code, self.calls()), (2, []), said)
+            self.assertIn(cure.replace(gateway, "..."), said)
+        other = '[[cells]]\nid = "c"\nharness = "own"\n[adapters.own]\nexecute = ["other", "{prompt}"]\nenv = { ANTHROPIC_BASE_URL = "' + gateway + '" }\n'
+        inherit = f'[auth.report]\ntype = "inherit"\nenv = {{ ANTHROPIC_BASE_URL = "{gateway}" }}\n'
+        for cells, agent, typed in ((saved, "codex", f"[auth.codex-chatgpt]\n{lines}\n[auth.report]\n{lines}\n"), (other, "claude-code", inherit)):
+            trial = self.trial(cells, reporter=agent)
+            code, said = self.ajx("run", trial, **env)
+            self.assertEqual((code, self.calls()), (2, []), said)
+            trial = self.trial(cells + typed, reporter=f'{agent}"\nauth = "report')
+            code, said = self.ajx("run", trial, "--no-synthesis", **env)
+            calls = self.calls()
+            self.assertEqual(code, 0, said)
+            for call in calls if agent == "codex" else calls[1:]:
+                self.assertTrue(f'openai_base_url="{gateway}"' in call["argv"] if agent == "codex" else "ANTHROPIC_BASE_URL" in call["env"], call)
+            self.assertEqual((self.ajx("run", trial, "--no-synthesis", **env)[0], self.calls()), (0, []))
+            shutil.rmtree(trial.parent / "out")
+        trial = self.trial(saved + 'auth = "g"\n[auth.g]\ntype = "codex-chatgpt"\nenv = { OPENAI_BASE_URL = "' + gateway + '" }\n', reporter="claude-code")
+        code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown,normalize,narrate", **env)   # ajx hands it along
+        self.assertEqual([call["argv"].count(f'openai_base_url="{gateway}"') for call in self.calls()], [1, 1], said)
+
     def test_the_reporter_does_not_get_the_key_of_a_worker_with_another_address(self):
         cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nauth = "anthropic-api"\n'
         for more, key, stopped in (('[env]\nANTHROPIC_BASE_URL = "https://gateway.example"\n', "made-up", True),

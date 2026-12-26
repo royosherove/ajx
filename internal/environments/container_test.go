@@ -3,7 +3,9 @@ package environments
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -214,8 +216,9 @@ func TestExecContainsEnvNamesNotValuesOrImageDefaults(t *testing.T) {
 	if !util.Contains(envs, "DECLARED_TOKEN") || util.Contains(envs, "DISCARD") || util.Contains(envs, "IMAGE_SECRET") {
 		t.Fatal(envs)
 	}
+	// The shell puts no value into the arguments of env, which any user of the machine can read.
 	script := argv[len(argv)-4]
-	if !strings.Contains(script, "/usr/bin/env -i") || !strings.Contains(script, `"DECLARED_TOKEN=${DECLARED_TOKEN}"`) {
+	if strings.Count(script, "$") != 1 || !strings.HasSuffix(script, ` -- "$@"`) || strings.Contains(script, "DECLARED_TOKEN") {
 		t.Fatal(script)
 	}
 	if argv[0] != "/synthetic/docker" || option(argv, "--host") != "unix:///var/run/docker.sock" ||
@@ -224,6 +227,20 @@ func TestExecContainsEnvNamesNotValuesOrImageDefaults(t *testing.T) {
 	}
 	if option(argv, "--config") != handle["docker_config_dir"] {
 		t.Fatal(argv)
+	}
+	// What Docker gives the shell: the container's own variables, Docker's, and the values.
+	env["ODD"], env["EMPTY"] = "a\nB=c'\"$(id)`id`\\ =\xff\n", ""
+	argv, err = r.Wrap([]string{"/usr/bin/env"}, ctx, env)
+	noErr(t, err)
+	cmd := exec.Command("/bin/sh", argv[len(argv)-4:]...)
+	cmd.Env = append(util.EnvList(env), "IMAGE_SECRET=", "BASH_ENV=", "HOSTNAME=box")
+	out, err := cmd.Output()
+	noErr(t, err)
+	got, want := strings.Split(string(out), "\n"), strings.Split(strings.Join(util.EnvList(env), "\n")+"\n", "\n")
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the command sees %q, not %q", got, want)
 	}
 }
 
