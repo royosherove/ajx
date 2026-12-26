@@ -1539,7 +1539,7 @@ class RunAgainTest(ServerCase):
 
     def test_after_a_stop_no_attempt_starts_that_the_page_did_not_name(self):
         for prepare, setup, made, want in (("running", False, False, True), ("running", True, True, True), ("running", True, False, False),
-                                           ("done", True, False, False), ("done", False, False, True)):
+                                           ("done", True, False, True), ("done", False, False, True)):
             state = {"setup_started": setup, "stages": {"prepare": {"status": prepare}}, **({"preflight_made": True} if made else {})}
             write_json(self.out() / "runs" / "demo-r1" / "state.json", state)
             with mock.patch.object(console.abandoned, "look", return_value=None):   # an ajx is at work on it

@@ -674,8 +674,9 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	// Would a start after a stop, asked for now, run its worker? Not once [[setup]] began. After a [[preflight]] it does,
 	// also when that one's own cleanup comes first (runner.preflightOwes).
+	// One that is prepared already is not touched by the stop while it waits.
 	afterStop := toStart
-	if abandoned == nil && !util.Truthy(execMark["status"]) && (prepared == "running" || prepared == "done") {
+	if abandoned == nil && prepared == "running" {
 		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
 	}
 	return M{

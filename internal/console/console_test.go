@@ -1500,7 +1500,7 @@ func TestAfterAStopNoAttemptStartsThatThePageDidNotName(t *testing.T) {
 		`{"setup_started":false,"stages":{"prepare":{"status":"running","at":"2020-01-01T00:00:01Z"}}}`:                      true,
 		`{"setup_started":true,"preflight_made":true,"stages":{"prepare":{"status":"running","at":"2020-01-01T00:00:01Z"}}}`: true,
 		`{"setup_started":true,"stages":{"prepare":{"status":"running","at":"2020-01-01T00:00:01Z"}}}`:                       false,
-		`{"setup_started":true,"stages":{"prepare":{"status":"done"}}}`:                                                      false,
+		`{"setup_started":true,"stages":{"prepare":{"status":"done"}}}`:                                                      true,
 		`{"setup_started":false,"stages":{"prepare":{"status":"done"}}}`:                                                     true,
 		`{"setup_started":false,"stages":{"prepare":{"status":"done"},"execute":{"status":"running"}}}`:                      false,
 	} {

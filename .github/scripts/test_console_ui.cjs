@@ -422,6 +422,11 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   preflight.runs[0].after_stop = true;   // no [[setup]] began: a start prepares it again
   assert.match(ui.stopWords(preflight).ask, /No worker yet: a-r1\. A stop now keeps it so, and Resume on the Plan tab starts it later/);
   assert.doesNotMatch(ui.stopWords(preflight).ask, /never starts/);
+  const only = running({ "a-r3": "execute" }, ["a-r2"]);
+  only.process.runs = ["a-r3"];
+  assert.match(ui.stopWords(only).ask, /No worker yet: a-r2\./, "left before this run: Resume starts it too");
+  only.runs[0].current = only.runs[0].stages[0].name = "narrate";
+  assert.equal(ui.stopWords(only).label, "Stop reporting", "it is not this run's");
   const recovery = running({ "a-r1": "teardown" }, ["a-r2"], ["rm made"]);
   recovery.process.job = "stages";
   assert.match(ui.stopWords(recovery).ask, /^Stop this command\?[^]*a-r1: task cleanup is running/);

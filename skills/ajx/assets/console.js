@@ -3510,7 +3510,7 @@
   // checks or a cleanup that a stop cuts short, attempts that wait their turn, or only the report.
   function stopWords(s) {
     const now = s.runs.filter((r) => liveStage(s, r)), at = (stage) => now.filter((r) => r.current === stage).map((r) => r.id);
-    const whole = s.process.job === "run", waiting = whole ? afterStop(s).filter((id) => !s.process.runs || s.process.runs.includes(id)) : [];
+    const whole = s.process.job === "run", waiting = whole ? afterStop(s) : [];
     const setup = whole ? now.filter((r) => r.current === "prepare" && !r.after_stop).map((r) => r.id) : [], checks = at("verify");
     // A trial file that cannot be read does not say whether there are cleanup commands: assume there are.
     const cleaning = !s.plan_model || ((s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
@@ -3521,11 +3521,23 @@
     ].filter(Boolean);
     const ask = (...lines) => [...lines, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
-    if (!waiting.length && !cut.length && !at("execute").length) {
+    if (!waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
       return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
     }
     return { label: "Stop", cleaning, cut, ask: ask("Stop the run?", `AJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the attempt"}, runs cleanup and keeps the evidence captured so far. ` +
       (waiting.length ? `No worker yet: ${someIds(waiting)}. A stop now keeps it so, and Resume on the Plan tab starts ${waiting.length === 1 ? "it" : "them"} later.` : setup.length === now.length ? "" : "Finish the report later from the Plan tab.")) };
+  }
+
+  // A worker can have started since the last look: look once more before the question, but wait no longer than two seconds.
+  async function askStop() {
+    if (ui.askingStop) return;
+    ui.askingStop = true;
+    try {
+      await Promise.race([refresh(true), new Promise((done) => setTimeout(done, 2000))]);
+      if (confirm(stopWords(ui.snap).ask)) actStop("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits.");
+    } finally {
+      ui.askingStop = false;
+    }
   }
 
   function processCard(s) {
@@ -3555,7 +3567,7 @@
               p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" && !pausedStop ? true : null,
-                            onclick: () => { if (pausedStop || confirm(stop.ask)) actStop("/api/stop", pausedStop ? { keep_restart: true } : {}, "Stop requested. Cleanup runs before AJX exits."); } },
+                            onclick: () => (pausedStop ? actStop("/api/stop", { keep_restart: true }, "Stop requested. Cleanup runs before AJX exits.") : askStop()) },
                 pausedStop ? (p.restarting ? "Go on stopping, then restart" : "Go on stopping") : p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : gone.some((r) => !r.worker_may_run) ? h("button", { class: "danger", "data-key": "stop-left",
               onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) actStop("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),

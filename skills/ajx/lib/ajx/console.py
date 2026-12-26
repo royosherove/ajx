@@ -1436,8 +1436,9 @@ def _run_view(spec, out, rid, planned, feed_limit):
     left = abandoned.look(d, st)
     # Would a start after a stop, asked for now, run its worker? Not once [[setup]] began. After a [[preflight]] it does,
     # also when that one's own cleanup comes first (runner._preflight_owes).
+    # One that is prepared already is not touched by the stop while it waits.
     after_stop = to_start
-    if left is None and not exec_mark.get("status") and prepared in ("running", "done"):
+    if left is None and prepared == "running":
         after_stop = not owned_env and (not st.get("setup_started") or st.get("preflight_made") is True)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)

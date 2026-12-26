@@ -123,3 +123,28 @@ func TestParityRestartStartsTheAgentsThePageNamed(t *testing.T) {
 		}
 	}
 }
+
+// TestParityAPreparedAttemptIsNamedInTheRestart: `--stages prepare` made it ready, with its [[setup]]. A stop of a run of
+// another attempt does not touch it, so "Restart here" starts it, and says so before.
+func TestParityAPreparedAttemptIsNamedInTheRestart(t *testing.T) {
+	for _, impl := range []string{"py", "go"} {
+		base, trial, _ := verdictFolder(t, "true", "test -d .", "slow", 60)
+		text, _ := os.ReadFile(trial)
+		if err := os.WriteFile(trial, []byte(strings.Replace(string(text), "[trial]\n", "[trial]\nrepetitions = 2\n", 1)+"\n[[setup]]\nrun = \"true\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if made := runCLI(t, impl, base, "run", trial, "--runs", "a-r1", "--stages", "prepare"); made.code != 0 {
+			t.Fatalf("%s: %s", impl, made.stderr)
+		}
+		for _, reader := range []string{"py", "go"} {
+			view := runCLI(t, reader, base, "console", "state", trial)
+			var state util.M
+			if err := json.Unmarshal([]byte(view.stdout), &state); err != nil {
+				t.Fatalf("%s: %v %s", reader, err, view.stderr)
+			}
+			if r := util.Maps(state["runs"])[0]; r["to_start"] != true || r["after_stop"] != true {
+				t.Errorf("made by %s, read by %s: to_start %v, after_stop %v", impl, reader, r["to_start"], r["after_stop"])
+			}
+		}
+	}
+}
