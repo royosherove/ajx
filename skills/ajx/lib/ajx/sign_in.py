@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import NamedTuple
 
 from .base import _ENV_REF, Auth, probe_failure
+from .payers import pay_with
 
 UNKNOWN = "unknown"  # not a built-in agent: AJX knows no way to ask it
 NONE = "none"        # the simulated agent: there is no sign-in
@@ -82,6 +83,7 @@ class Query(NamedTuple):
     binary: str
     folder: object   # the one it works in: its settings files count
     run: object      # run(folder, env, *argv) starts one free command there; None when the agent works elsewhere
+    kept: tuple = ()  # the caller's own that the sign-in keeps from it (payers.kept)
 
     def ask(self, *argv):
         return self.run(self.folder, self.env, *argv)
@@ -89,6 +91,33 @@ class Query(NamedTuple):
     def passes(self, *words):
         """An argument of its command line holds one of words."""
         return any(word in str(arg) for arg in [*self.auth.extra_args(), *self.args] for word in words)
+
+
+def not_used(query, out=False):
+    """What doctor adds about the credentials of the shell that the sign-in of the trial keeps from this agent. _codex says its own."""
+    from .builtin.codex import CodexChatGPT
+    if not query.kept or isinstance(query.auth, CodexChatGPT):
+        return ""
+    return (f". {', '.join(query.kept)} in your shell is not used"
+            + (f": to use it, {pay_with(query.auth, query.kept[0])}" if out else ""))
+
+
+def pays_first(query):
+    """A credential that Claude Code takes before the AWS account that an identity_cmd of the trial asks for; "" for none."""
+    argv = query.auth.conf.get("identity_cmd")
+    if (query.harness.name != "claude-code" or not query.env.get("CLAUDE_CODE_USE_BEDROCK") or not isinstance(argv, list) or not argv
+            or os.path.basename(str(argv[0])) != "aws"):
+        return ""
+    return next(filter(query.env.get, ("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK")), "")
+
+
+def as_claude(harness, env):
+    """env for a question to aws about Claude Code on Bedrock: its SDK takes AWS_PROFILE before the keys beside it, aws itself the
+    other way round."""
+    if harness.name != "claude-code" or not env.get("CLAUDE_CODE_USE_BEDROCK") or not env.get("AWS_PROFILE"):
+        return env
+    return {name: value for name, value in env.items()
+            if name not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE")}
 
 
 def sign_in_of(query):
@@ -113,7 +142,12 @@ def _sign_in_of(query):
     if name == "codex":
         return _codex(query)
     if name == "kiro-cli":
-        return _given(env, "KIRO_API_KEY") or _status(query, "kiro-cli", "whoami")
+        given = _given(env, "KIRO_API_KEY")   # a saved login goes before it
+        if given and query.run is not None:
+            state, text = _status(query._replace(env={key: value for key, value in env.items() if key != "KIRO_API_KEY"}), "kiro-cli", "whoami")
+            if state == GIVEN:
+                return GIVEN, f"{text}. Kiro CLI takes this saved login before KIRO_API_KEY"
+        return given or _status(query, "kiro-cli", "whoami")
     if name == "cursor-agent":
         return _given(env, "CURSOR_API_KEY") or _status(query, query.binary, "status")
     if name == "gemini-cli":
@@ -186,7 +220,7 @@ def asked_aws(query, failed):
 def _claude(query):
     env, here = query.env, query.run is not None
     if env.get("CLAUDE_CODE_USE_BEDROCK"):
-        if found := _given(env, "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH"):
+        if found := _given(env, "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK"):
             return found
         if here and shutil.which("aws", path=env.get("PATH", "")):
             probe = query.ask("aws", "sts", "get-caller-identity", "--output", "text")
@@ -206,9 +240,9 @@ def _claude(query):
     if env.get("CLAUDE_CODE_USE_VERTEX"):
         return _google(query)
     if env.get("CLAUDE_CODE_USE_FOUNDRY"):
-        return _given(env, "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AZURE_CLIENT_SECRET") or (
+        return _given(env, "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY", "AZURE_CLIENT_SECRET") or (
             OPEN, "Claude Code signs in to Microsoft Foundry with the Azure sign-in, which AJX does not ask")
-    if found := _given(env, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+    if found := _given(env, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         return found
     if not here:
         return OPEN, ""
@@ -257,7 +291,7 @@ def _date(value):
 
 
 def _codex(query):
-    from .builtin.codex import login_at, pay_with, withheld_key
+    from .builtin.codex import login_at, pay_with as pay_with_codex, withheld_key
     auth, env = query.auth, query.env
     if auth.name == "codex-provider" or query.passes("model_provider", "profile", "--oss") or "-p" in query.args:
         return _given(env, *_credential_refs(auth)) or (OPEN, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask")
@@ -299,14 +333,14 @@ def _codex(query):
     elif state == GIVEN and openai and not query.clean:
         return OPEN, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"
     if saved and (name := withheld_key(env, auth.unset())):   # it paid until now
-        text += f". {name} in your shell is not used" + (f": to {pay_with(name)}" if state == OUT else "")
+        text += f". {name} in your shell is not used" + (f": to {pay_with_codex(name)}" if state == OUT else "")
     return state, text
 
 
 def _google(query):
     """Vertex AI: a key, or Application Default Credentials."""
     env = query.env
-    if found := _given(env, "GOOGLE_API_KEY"):
+    if query.harness.name == "gemini-cli" and (found := _given(env, "GOOGLE_API_KEY")):
         return found
     if file := env.get("GOOGLE_APPLICATION_CREDENTIALS"):
         if query.run is None:  # the name gets there; whether the file does, only that place can say
@@ -322,7 +356,7 @@ def _gemini(query):
     env, here = query.env, query.run is not None
     if env.get("GOOGLE_GENAI_USE_VERTEXAI"):
         return _google(query)
-    if found := _given(env, "GEMINI_API_KEY"):
+    if env.get("GOOGLE_GENAI_USE_GCA") != "true" and (found := _given(env, "GEMINI_API_KEY")):
         return found
     # Every Gemini CLI sign-in leaves this folder; these variables, and a .env file, sign in without it.
     home = env.get("GEMINI_CLI_HOME") or env.get("HOME")

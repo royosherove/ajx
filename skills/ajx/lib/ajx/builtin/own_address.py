@@ -2,6 +2,7 @@
 cell) would send a key to the provider's own address when only those settings name another one. No value of a settings
 file is told."""
 
+import contextlib
 import json
 import os
 import re
@@ -9,8 +10,9 @@ import stat
 import tomllib
 from pathlib import Path
 
+from .. import payers
 from ..base import withheld, withheld_from
-from ..util import env_name_matches, own_codex_home
+from ..util import env_name_matches, own_codex_home, read_json
 
 _ANTHROPIC_ITSELF = re.compile(r"(?i:https://api\.anthropic\.com)(:443)?(/.*)?")
 _CHOOSES_PROFILE = re.compile(r"(--profile(=|\Z)|-p|(-c=?|--config=)?\s*profile\s*=)")
@@ -353,11 +355,33 @@ class Call:
         if (isinstance(self.auth, CodexChatGPT) and not self.boxed and not self.mends and (self.codex or self._starts("codex"))
                 and (why := self.auth.no_account(self))):
             return why, ""
-        first = ""
-        if isinstance(self.auth, CodexChatGPT) and not self.boxed and (self.codex or self._starts("codex")):
-            first = self.auth.payer_changes(self.spec, self)
         why, note = self._key_elsewhere()
-        return why, "" if why else first or note
+        return why, "" if why else self.payer_changes() or note
+
+    def payer_changes(self):
+        """An older ajx handed a credential of the caller's, which this call does not get, to calls like it in the trial's output
+        folder. What this ajx made says kept_from_agent."""
+        from .codex import CodexChatGPT, pay_with
+        names = payers.kept(self.auth, self.withheld)
+        if self.boxed or not names:
+            return ""
+        name, runs = names[0], os.path.join(_table(self.spec.get("trial")).get("output_dir") or os.devnull, "runs")
+        who, cure = f"the sign-in that auth {self.auth.profile} names", f"go on with that one, start a new output folder and {payers.pay_with(self.auth, name)}"
+        if isinstance(self.auth, CodexChatGPT) and not self.env.get("CODEX_API_KEY") and not self.env.get("CODEX_ACCESS_TOKEN"):
+            who, cure = f"the ChatGPT account in {self.auth.sign_in_source().parent}", f"go on with the key, start a new output folder and {pay_with(name)}"
+        for run in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
+            if not self.reporter and not re.fullmatch(re.escape(f"{self.cell['id']}-r") + "[0-9]+", run):
+                continue
+            text = _own_settings(os.path.join(runs, run, "state.json"))[0]
+            if not text or '"kept_from_agent"' in text:
+                continue
+            with contextlib.suppress(OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):   # a damaged one says nothing
+                state = json.loads(text)
+                paid = (state["extract"]["harness"] == self.cell["harness"] if self.reporter else
+                        state["stages"]["execute"]["status"] in ("done", "error", "interrupted", "running"))
+                if paid and name in read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ()):
+                    return f"{payers.PAYER_CHANGES}{who} pays. Earlier calls of this trial ({run}) got {name} from your shell. To {cure}"
+        return ""
 
     def _key_elsewhere(self):
         why, note = self._codex_elsewhere() if self.codex else self._claude_elsewhere() if self.claude else ("", "")

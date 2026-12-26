@@ -698,6 +698,7 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]
+    auth.named = bool(override or cell.get("auth"))
     from .builtin.codex import Codex, OpenAIApi
     if isinstance(auth, OpenAIApi):
         auth.codex = isinstance(harness, Codex)

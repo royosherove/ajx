@@ -394,15 +394,21 @@ func (a *CodexChatGPT) noAccount(c Call) string {
 }
 
 // PayerChanges begins what payerChanges says.
-const PayerChanges = "from here on the ChatGPT account in "
+const PayerChanges = "from here on "
 
-// payerChanges: an older ajx handed a key of the caller's, which this call does
-// not get, to calls like it in the trial's output folder. What this ajx made
-// says kept_from_agent.
-func (a *CodexChatGPT) payerChanges(c Call) string {
-	name := withheldKey(c.Env, a.Unset())
-	if name == "" || c.Boxed || !util.Contains(c.withheld, name) {
+// payerChanges: an older ajx handed a credential of the caller's, which this
+// call does not get, to calls like it in the trial's output folder. What this
+// ajx made says kept_from_agent.
+func (c Call) payerChanges() string {
+	kept := plugin.Kept(c.Auth, c.withheld)
+	if c.Boxed || len(kept) == 0 {
 		return ""
+	}
+	name, who, cure := kept[0], "the sign-in that auth "+c.Auth.Base().Profile+" names", ""
+	if a, ok := c.Auth.(*CodexChatGPT); ok && isSet(c.Env, codexKey, codexToken) == "" {
+		who, cure = "the ChatGPT account in "+filepath.Dir(a.SignInSource()), "go on with the key, start a new output folder and "+payWith(name)
+	} else {
+		cure = "go on with that one, start a new output folder and " + plugin.PayWith(c.Auth, name)
 	}
 	runs, _ := os.ReadDir(filepath.Join(c.output, "runs"))
 	for _, run := range runs {
@@ -418,11 +424,10 @@ func (a *CodexChatGPT) payerChanges(c Call) string {
 		v, _ := newScope().decode([]byte(text))
 		paid := util.Contains([]string{"done", "error", "interrupted", "running"}, util.S(util.Get(util.MapOr(v), "stages", "execute", "status")))
 		if isReporter(c.Cell) {
-			paid = util.Get(util.MapOr(v), "extract", "harness") == "codex"
+			paid = util.Get(util.MapOr(v), "extract", "harness") == util.S(c.Cell["harness"])
 		}
 		if paid && util.Contains(util.Strings(util.ReadMap(filepath.Join(folder, "environment.json"))["caller_env_names"]), name) {
-			return PayerChanges + filepath.Dir(a.SignInSource()) + " pays. Earlier calls of this trial (" + run.Name() + ") got " + name +
-				" from your shell. To go on with the key, start a new output folder and " + payWith(name)
+			return PayerChanges + who + " pays. Earlier calls of this trial (" + run.Name() + ") got " + name + " from your shell. To " + cure
 		}
 	}
 	return ""

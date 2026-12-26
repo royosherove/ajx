@@ -226,15 +226,13 @@ func (c Call) starts(program string) bool {
 // this very key to another one. note is a line for what ajx cannot tell for
 // sure. No value of a setting is told.
 func (c Call) KeyElsewhere() (why, note string) {
-	first := ""
 	if a, ok := c.Auth.(*CodexChatGPT); ok && !c.Boxed && (c.codex || c.starts("codex")) {
 		if why := a.noAccount(c); why != "" && !c.mends {
 			return why, ""
 		}
-		first = a.payerChanges(c)
 	}
 	why, note = c.keyElsewhere()
-	return why, util.OrStr(first, note)
+	return why, util.OrStr(c.payerChanges(), note)
 }
 
 func (c Call) keyElsewhere() (why, note string) {

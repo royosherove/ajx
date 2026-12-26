@@ -343,6 +343,33 @@ isolates_config = true
 required_env = ["KIRO_API_KEY"]
 ```
 
+### The sign-in that the trial names pays
+
+Each agent takes its credentials in an order of its own, and a variable of your shell can stand before the one that your trial names. AJX
+keeps such a variable from every call of that agent: the worker, its own account and the report calls, with an environment profile or
+without. Setup, checks and cleanup still get it, and `ajx doctor` says that it is not used.
+
+| The trial names | AJX keeps from the agent, when only your shell has it |
+|---|---|
+| `AWS_PROFILE` (`claude-bedrock`) | `AWS_BEARER_TOKEN_BEDROCK`; `CLAUDE_CODE_SKIP_BEDROCK_AUTH` with its `ANTHROPIC_BEDROCK_BASE_URL` |
+| `AWS_ACCESS_KEY_ID` | the same, and `AWS_PROFILE` |
+| `ANTHROPIC_API_KEY` | `ANTHROPIC_AUTH_TOKEN`, and what chooses another provider (`CLAUDE_CODE_USE_*`) |
+| `CLAUDE_CODE_OAUTH_TOKEN`, or the type `claude-subscription` | these two and `ANTHROPIC_API_KEY`, `ANTHROPIC_PROFILE`, `ANTHROPIC_FEDERATION_RULE_ID` |
+| `ANTHROPIC_FOUNDRY_API_KEY`; `AZURE_CLIENT_ID` | `ANTHROPIC_FOUNDRY_AUTH_TOKEN`; that and `ANTHROPIC_FOUNDRY_API_KEY` |
+| `CODEX_ACCESS_TOKEN` | `CODEX_API_KEY` (for an account see below) |
+| `GEMINI_API_KEY`; `GOOGLE_APPLICATION_CREDENTIALS` (`gemini-vertex`) | `GOOGLE_GENAI_USE_GCA`; that and `GOOGLE_API_KEY` |
+| `auth` with `kiro-login`, `cursor-login` or `github-login` | `KIRO_API_KEY`; `CURSOR_API_KEY`; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` |
+
+- **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or
+  the reporter. In `[env]` and in the `env` of a cell a credential can be for the task: there only the key that the type itself needs counts.
+- **Who names none** goes on with what the shell has: no `auth` at all, or `claude-bedrock` without an account.
+- **What the trial gives** stays, wherever it stands. To pay with the variable of your shell, name it:
+  `env = { AWS_BEARER_TOKEN_BEDROCK = "${AWS_BEARER_TOKEN_BEDROCK}" }`.
+- **With `github-login`** the `gh` commands of the worker do not get `GH_TOKEN` from your shell. When the task needs it, write it in `[env]`; Copilot then pays with it too.
+- **Kiro CLI** takes a saved login before `KIRO_API_KEY`, also before one that the trial names. `ajx doctor` then says that the login pays;
+  `kiro-cli logout` ends it.
+- When earlier calls of a trial got the variable, `run` and `report` say in one line that the payer changes.
+
 ### The Codex sign-in
 
 With `codex-chatgpt`, AJX uses one Codex account for the worker, the reporter and `ajx doctor`, which
