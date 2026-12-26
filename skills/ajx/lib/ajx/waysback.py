@@ -392,26 +392,49 @@ class _WaysBack:
                 "If you need such a file as it is, commit it, or stop the process before you start ajx")))
 
     def stored(self, path, rel, data):
-        """An SQLite database that holds the person's folder. In MLflow's store that is where the files of each run lie: a run that
-        goes on in the copy overwrites them there. data has the values of a row one after the other, with nothing between them."""
+        """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
+        person's: a run that goes on in the copy overwrites them there."""
         from .real_things import _settled  # it imports this module
-        if QUIET_STORES.search(rel) or _settled(self.setup, rel):
+        # `cd sub && rm mlflow.db` removes another one.
+        if QUIET_STORES.search(rel) or _settled("".join(f"{line}\n" for line in self.setup.split("\n") if not re.search(r"\b(?:cd|pushd)\b", line, re.A)), rel):
             return
         if os.path.isfile(f"{path}-wal"):
             data += os.fsencode(small_text(f"{path}-wal"))
+        if b"artifact_location" in data and b"artifact_uri" in data:
+            if place := self.artifacts(data):
+                self.found.append(StartingFile(rel, (
+                    f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {place} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
+                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = "
+                    f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
+                    "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
+            return
         for folder in dict.fromkeys((self.fixture, self.typed)):
             holds = b"|".join(re.escape(os.fsencode(name)) for name in (folder, folder.replace(" ", "%20")))
-            if folder == "/" or not re.search(b"(?:" + holds + rb")[^\w.-]", data):
-                continue
-            if b"artifact_location" not in data or b"artifact_uri" not in data:
+            if folder != "/" and re.search(b"(?:" + holds + rb")[^\w.-]", data):
                 self.naming.append((rel, folder))
                 return
-            self.found.append(StartingFile(rel, (
-                f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {folder} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
-                "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = "
-                f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
-                "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
-            return
+
+    def artifacts(self, data):
+        """The folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
+        the experiment, that place and the word active or deleted one after the other, with nothing between them."""
+        asked = set()
+        for m in re.finditer(b"active|deleted", data):
+            row = re.split(rb"[\x00-\x1f]", data[max(0, m.start() - 2000):m.start()])[-1]
+            if row in asked or b"/" not in row:
+                continue
+            asked.add(row)
+            if b"file://" in row:
+                row = urllib.parse.unquote_to_bytes(row.rpartition(b"file://")[2])
+            elif b":/" in row:   # s3://, mlflow-artifacts:/
+                continue
+            for i in (i for i, byte in enumerate(row) if byte == ord("/")):   # the name can hold a slash too
+                place = os.fsdecode(row[i:])
+                there, root = "\0" not in place and os.path.isdir(place), re.sub(r"/[0-9]+\Z", "", place)
+                if root and root != place:   # its folder is made with its first run
+                    place, there = root, there or os.path.isdir(root)
+                if len(place) > 1 and (there or _inside(os.path.normpath(place), self.fixture)):
+                    return place
+        return ""
 
     def database(self, path, rel):
         """A copy of the files that a database writes to is no good one."""

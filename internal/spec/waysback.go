@@ -744,31 +744,76 @@ func bigDatabase(path string) string {
 	return sqlite + string(rest)
 }
 
-// stored: an SQLite database that holds the person's folder. In MLflow's store that is where the files of each run lie: a run that
-// goes on in the copy overwrites them there. text has the values of a row one after the other, with nothing between them.
+// stored: an SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
+// person's: a run that goes on in the copy overwrites them there.
 func (b *waysBack) stored(rel, text string) {
-	if quietStores.MatchString(rel) || settledIn(b.setup, rel) {
+	setup := ""
+	for _, line := range strings.Split(b.setup, "\n") {
+		if !otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
+			setup += line + "\n"
+		}
+	}
+	if quietStores.MatchString(rel) || settledIn(setup, rel) {
+		return
+	}
+	if strings.Contains(text, "artifact_location") && strings.Contains(text, "artifact_uri") {
+		if place := b.artifacts(text); place != "" {
+			named := rel
+			if strings.HasPrefix(rel, "-") { // no option
+				named = "./" + rel
+			}
+			b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
+				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = %s: MLflow then makes a new store in the workspace. "+
+				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, tomlText("rm -f "+util.ShellQuote(named)))})
+		}
 		return
 	}
 	for _, folder := range util.Uniq([]string{b.fixture, filepath.Clean(b.typed)}) {
-		holds := regexp.MustCompile("(?:" + literal(folder) + "|" + literal(strings.ReplaceAll(folder, " ", "%20")) + `)[^\w.-]`)
-		if folder == "/" || !holds.MatchString(text) {
-			continue
-		}
-		if !strings.Contains(text, "artifact_location") || !strings.Contains(text, "artifact_uri") {
+		if folder != "/" && regexp.MustCompile("(?:"+literal(folder)+"|"+literal(strings.ReplaceAll(folder, " ", "%20"))+`)[^\w.-]`).MatchString(text) {
 			b.naming = append(b.naming, [2]string{rel, folder})
 			return
 		}
-		named := rel
-		if strings.HasPrefix(rel, "-") { // no option
-			named = "./" + rel
-		}
-		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
-			"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = %s: MLflow then makes a new store in the workspace. "+
-			"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, folder, tomlText("rm -f "+util.ShellQuote(named)))})
-		return
 	}
 }
+
+// artifacts is the folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
+// the experiment, that place and the word active or deleted one after the other, with nothing between them.
+func (b *waysBack) artifacts(text string) string {
+	asked := map[string]bool{}
+	for _, at := range lifecycle.FindAllStringIndex(text, -1) {
+		row := text[max(0, at[0]-2000):at[0]]
+		row = row[strings.LastIndexFunc(row, func(r rune) bool { return r < ' ' })+1:]
+		if asked[row] || !strings.Contains(row, "/") {
+			continue
+		}
+		asked[row] = true
+		if i := strings.LastIndex(row, "file://"); i >= 0 {
+			if row, _ = url.PathUnescape(row[i+len("file://"):]); row == "" {
+				continue
+			}
+		} else if strings.Contains(row, ":/") { // s3://, mlflow-artifacts:/
+			continue
+		}
+		for i := range len(row) { // the name can hold a slash too
+			if row[i] != '/' {
+				continue
+			}
+			place, there := row[i:], isDir(row[i:])
+			if root := experiment.ReplaceAllString(place, ""); root != "" && root != place { // its folder is made with its first run
+				place, there = root, there || isDir(root)
+			}
+			if len(place) > 1 && (there || inside(filepath.Clean(place), b.fixture)) {
+				return place
+			}
+		}
+	}
+	return ""
+}
+
+var (
+	lifecycle  = regexp.MustCompile(`active|deleted`)
+	experiment = regexp.MustCompile(`/[0-9]+$`)
+)
 
 // database: a copy of the files that a database writes to is no good one.
 func (b *waysBack) database(path, rel string) {
