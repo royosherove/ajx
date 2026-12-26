@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -101,7 +102,7 @@ class WaysBackTests(unittest.TestCase):
                     self.assertEqual(back, "")
                 self.doCleanups()
 
-    def test_a_file_that_the_copy_changes_or_leaves_out_is_named(self):
+    def test_a_note_of_a_server_that_runs_is_named(self):
         """It can be the person's own: a fixture that was taken from a server that runs."""
         (self.root / "proj").mkdir()
         server = subprocess.Popen(["sleep", "60"], cwd=self.root / "proj")
@@ -112,19 +113,32 @@ class WaysBackTests(unittest.TestCase):
             self.write(f"proj/{name}", text)
         start = "starting files: the number of a process of yours that runs now is in "
         self.assertEqual([f.text for f in waysback.starting_files(spec)], [
-            f"{start}tests/status.json and run/state ({server.pid} in the first). The copy starts without tests/status.json, and has 999999999 instead in run/state, so that a stop in a workspace "
-            "does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx",
-            f"{start}run/api and run/web ({server.pid} in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: a"
-            'dd a [[setup]] with run = "rm -f run/api run/web", or stop them before you start ajx'])
-        spec["setup"] = [{"run": "rm -f run/api run/web"}]
+            f"{start}tests/status.json ({server.pid}). The copy starts without that, so that a stop in a workspace does not end yours. "
+            "If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx",
+            f"{start}run/api, run/state and run/web ({server.pid} in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: "
+            'add a [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx'])
+        spec["setup"] = [{"run": "rm -f run/api run/state run/web"}]
         self.assertEqual(len(waysback.starting_files(spec)), 1)
         for name in ("run/state", "tests/status.json"):
             (self.root / "proj" / name).unlink()
         many = " ".join(map(str, range(41)))
         self.write("proj/run/mixed", f"api_pid={server.pid}\nweb {server.pid}\n{many}\n")   # nothing but the word tells
         self.write("proj/bare/HEAD", "")
+        (self.root / "proj/bare/objects").mkdir()
+        (self.root / "proj/bare/refs").mkdir()
         self.write("proj/bare/.pids", f"{server.pid}\n")
         self.assertRegex(waysback.starting_files(spec)[0].text, r"is in bare/.pids and run/mixed \(.* The copy has it too\.")
+
+    def test_a_process_group_is_known_by_its_oldest_process(self):
+        """`kill -- -$(cat .pids)`: who began it has ended, and a server that watches its files starts its child anew."""
+        (self.root / "proj").mkdir()
+        run = subprocess.run(["perl", "-e", "setpgrp(0, 0); exec @ARGV", "sh", "-c", "sleep 60 > /dev/null 2>&1 & echo $! $$"], cwd=self.root / "proj", capture_output=True, text=True, check=True)
+        first, group = map(int, run.stdout.split())
+        self.addCleanup(os.kill, first, 9)
+        time.sleep(1.1)   # start times have whole seconds
+        child = subprocess.Popen(["sleep", "60"], cwd=self.root / "proj", preexec_fn=lambda: os.setpgid(0, group))
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        self.assertEqual(owncopy.working_in(str(self.root / "proj")), {first: first, child.pid: child.pid, group: first})
 
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")

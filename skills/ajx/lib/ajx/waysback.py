@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import doctor_compose, spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, NO_PROCESS, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
+from .owncopy import ABS_LITERAL, GIT_OWN, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -145,7 +145,7 @@ class _WaysBack:
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
         self.notebook = ""   # the first Jupyter notebook
-        self.running = ([], [], [])   # the files with the number of a process of the person's that runs: left out of the copy, changed in it, as they are
+        self.running = ([], [])   # the files with the number of a process of the person's that runs: left out of the copy, and as they are
         self.working = working_in(self.fixture) if texts else None
         self.process = {}   # the number in each of those
         self.naming = []    # the files that name the person's folder, and the path they name
@@ -222,7 +222,8 @@ class _WaysBack:
 
     def build(self, folder, rel):
         """Names what a build tool made in folder, or wrote down there, when it leads back. True: look no further in it."""
-        if cargo_target(folder):
+        if "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG") or any(os.path.isfile(f"{folder}/{p}/.cargo-lock") for p in ("debug", "release")):
+            # No tag in a folder that was there before cargo.
             had = len(self.naming)
             for path, folders, files in os.walk(folder):
                 folders.sort(key=os.fsencode)
@@ -347,9 +348,9 @@ class _WaysBack:
             self.runs(0, path, rel, helper)
             self.database(path, rel)
             return   # owncopy settles it
-        _, pid, said = servers_in(path, rel, None if own else self.working)   # own: in a build of cargo the copy changes no number
+        pid = servers_in(path, rel, self.working)
         if pid and not in_git(path):   # the last commit has most numbers that are none of a process
-            self.runs(1 if said else 2, path, rel, pid)
+            self.runs(1, path, rel, pid)
         text = small_text(path)
         if not text or text.startswith(SQLITE):
             if stored := _database_head(path):
@@ -376,23 +377,22 @@ class _WaysBack:
                 return
 
     def runs(self, how, path, rel, pid):
-        if os.path.isfile(os.path.join(os.path.dirname(path), "HEAD")) or how == 1 and os.path.basename(path) == "kernel.json":
-            how = 2   # the copy leaves what lies in a bare repository as it is
-        if pid and (how < 2 or not self.removed(rel)):
+        folder = os.path.dirname(path)
+        if os.path.isfile(f"{folder}/HEAD") and os.path.isdir(f"{folder}/objects") and os.path.isdir(f"{folder}/refs"):
+            how = 1   # the copy leaves what lies in a bare repository as it is
+        if pid and (how == 0 or not self.removed(rel)):
             self.running[how].append(rel)
             self.process[rel] = pid
 
     def say_running(self):
-        """Says it once for all the files that the copy does not have as they are, for one of them can be the person's own, and once for the others."""
-        left, changed, kept = (sorted(files, key=os.fsencode) for files in self.running)
+        """Says it once for all the files that the copy starts without, for one of them can be the person's own, and once for the others."""
+        left, kept = (sorted(files, key=os.fsencode) for files in self.running)
 
         def say(files, then):
             self.found.append(StartingFile(files[0], (
                 f"starting files: the number of a process of yours that runs now is in {_some_of(files)} ({self.process[files[0]]}{' in the first' * (len(files) > 1)}). {then}")))
-        if left or changed:
-            how = (f"starts without {_some_of(left)}, and has {NO_PROCESS} instead in {_some_of(changed)}" if left and changed
-                   else f"has {NO_PROCESS} there instead" if changed else "starts without that")
-            say(left + changed, f"The copy {how}, so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
+        if left:
+            say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
         if kept:
             say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
                 f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx")
@@ -799,10 +799,6 @@ def _plain(text, file):
         return json.loads(f'"{text}"') if file.endswith(".json") else text
     except ValueError:
         return text
-
-
-def cargo_target(folder):   # no tag in a folder that was there before cargo
-    return "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG") or any(os.path.isfile(f"{folder}/{p}/.cargo-lock") for p in ("debug", "release"))
 
 
 def _some_of(files):

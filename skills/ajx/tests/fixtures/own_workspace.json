@@ -593,7 +593,7 @@
    "persons": [
     "proj"
    ],
-   "work": "A=$(cat @R@/A) B=$(cat @R@/B) C=$(cat @R@/C); kill $A $B $C $(cat @R@/D); for f in bare/main/.pids run/deps run/sentence run/pidlist run/tracked .pids run/env app.pid; do grep -q 999999999 $f && ! grep -q -e $A -e $B $f || { echo $f; exit 1; }; done; test $(wc -l < .pids) = 2 && grep -qx PORT=3000 run/env && grep -q $B servers.json && test -z \"$(git status --short kept)\" && ! grep 999999999 .venv/lib/max.py target/gen.rs other data dev.log numbers old kept said bare/.pids run/joined servers.json run/api run/web run/names run/list run/stop.sh run/group run/staged logs/api"
+   "work": "A=$(cat @R@/A) B=$(cat @R@/B) C=$(cat @R@/C); kill $A $B $C $(cat @R@/D); for f in .pids run/env app.pid run/deps run/sentence run/pidlist run/tracked run/staged said bare/.pids bare/main/.pids run/joined servers.json run/api run/web run/names run/list run/stop.sh logs/api .venv/lib/max.py target/gen.rs data dev.log numbers old kept; do cmp $f @R@/proj/$f && grep -q -e $A -e $B $f || { echo $f; exit 1; }; done; grep -qx $(cat @R@/G) run/group && grep -qx $C other && test -z \"$(git status --short kept)\""
   },
   {
    "name": "what Bazel and Mill made",

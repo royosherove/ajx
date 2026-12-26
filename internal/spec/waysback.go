@@ -220,7 +220,7 @@ type waysBack struct {
 	called         map[string][]string // see projectNames
 	notebook       string              // the first Jupyter notebook
 	fromHome       []string            // the person's folder as seen from the home folder
-	running        [3][]string         // the files with the number of a process of the person's that runs: left out of the copy, changed in it, as they are
+	running        [2][]string         // the files with the number of a process of the person's that runs: left out of the copy, and as they are
 	working        map[int]int         // see workingIn
 	process        map[string]int      // the number in each of those
 	naming         [][2]string         // the files that name the person's folder, and the path they name
@@ -389,14 +389,10 @@ func smallText(path string) string {
 	return string(data)
 }
 
-func cargoTarget(dir string) bool {
-	return strings.Contains(smallText(filepath.Join(dir, "CACHEDIR.TAG")), "created by cargo") || // no tag in a folder that was there before cargo
-		isFile(filepath.Join(dir, "debug", ".cargo-lock")) || isFile(filepath.Join(dir, "release", ".cargo-lock"))
-}
-
 // build names what a build tool made in dir, or wrote down there, when it leads back. True: look no further in it.
 func (b *waysBack) build(dir, rel string) bool {
-	if cargoTarget(dir) {
+	if strings.Contains(smallText(filepath.Join(dir, "CACHEDIR.TAG")), "created by cargo") || // no tag in a folder that was there before cargo
+		isFile(filepath.Join(dir, "debug", ".cargo-lock")) || isFile(filepath.Join(dir, "release", ".cargo-lock")) {
 		b.cargo(dir, rel)
 		return true
 	}
@@ -580,8 +576,6 @@ func (b *waysBack) usedInFlags(dir, status, at, made string) string {
 }
 
 func (b *waysBack) cargo(dir, rel string) {
-	defer func(working map[int]int) { b.working = working }(b.working)
-	b.working = nil // the copy changes no number there
 	had := len(b.naming)
 	_ = filepath.WalkDir(dir+"/", func(path string, d os.DirEntry, err error) error { // it may be a link
 		if err == nil && d.Type().IsRegular() && strings.Contains(path[len(dir):], "/out/") && !strings.HasSuffix(path, ".d") { // the source that a build script wrote
@@ -651,8 +645,8 @@ func (b *waysBack) names(path, rel, own string) {
 		b.runs(0, path, rel, helper)
 		b.database(path, rel)
 		return
-	} else if _, pid, said := serversIn(path, rel, b.working); pid > 0 && !inGit(path) { // the last commit has most numbers that are none of a process
-		b.runs(map[bool]int{true: 1, false: 2}[said], path, rel, pid)
+	} else if pid := serversIn(path, rel, b.working); pid > 0 && !inGit(path) { // the last commit has most numbers that are none of a process
+		b.runs(1, path, rel, pid)
 	}
 	text := smallText(path)
 	if text == "" {
@@ -697,21 +691,20 @@ func (b *waysBack) names(path, rel, own string) {
 }
 
 func (b *waysBack) runs(how int, path, rel string, pid int) {
-	if isFile(filepath.Join(filepath.Dir(path), "HEAD")) || how == 1 && filepath.Base(path) == "kernel.json" {
-		how = 2 // the copy leaves what lies in a bare repository as it is
+	if dir := filepath.Dir(path); isFile(filepath.Join(dir, "HEAD")) && isDir(filepath.Join(dir, "objects")) && isDir(filepath.Join(dir, "refs")) {
+		how = 1 // the copy leaves what lies in a bare repository as it is
 	}
-	if pid > 0 && (how < 2 || !b.removed(rel)) {
+	if pid > 0 && (how == 0 || !b.removed(rel)) {
 		b.running[how] = append(b.running[how], rel)
 		b.process[rel] = pid
 	}
 }
 
-// sayRunning says it once for all the files that the copy does not have as they are, for one of them can be the person's own, and once for the others.
+// sayRunning says it once for all the files that the copy starts without, for one of them can be the person's own, and once for the others.
 func (b *waysBack) sayRunning() {
-	left, changed, kept := b.running[0], b.running[1], b.running[2]
-	for _, files := range b.running {
-		slices.Sort(files)
-	}
+	left, kept := b.running[0], b.running[1]
+	slices.Sort(left)
+	slices.Sort(kept)
 	say := func(files []string, then string) {
 		in := ""
 		if len(files) > 1 {
@@ -719,14 +712,8 @@ func (b *waysBack) sayRunning() {
 		}
 		b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now is in %s (%d%s). %s", someOf(files), b.process[files[0]], in, then)})
 	}
-	if files := slices.Concat(left, changed); len(files) > 0 {
-		how := "has " + noProcess + " there instead"
-		if len(changed) == 0 {
-			how = "starts without that"
-		} else if len(left) > 0 {
-			how = "starts without " + someOf(left) + ", and has " + noProcess + " instead in " + someOf(changed)
-		}
-		say(files, "The copy "+how+", so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
+	if len(left) > 0 {
+		say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
 	}
 	if len(kept) > 0 {
 		remove := "rm -f"
