@@ -472,9 +472,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	keepWorkspace = r.keeps(stages, keepWorkspace)
 	r.keeping = keepWorkspace
-	if err := r.takeUpHome(stages); err != nil {
-		return r.State, err
-	}
+	r.takeUpHome(stages)
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}

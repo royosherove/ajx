@@ -75,32 +75,40 @@ func (r *Run) closeHome() {
 		r.State["workspace_mode"] = int64(st.Mode & 0o7777)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	_ = util.MakeClosed(home, mode, group)
+	if err := util.MakeClosed(home, mode, group); err != nil {
+		r.Log(fmt.Sprintf("[%s] ajx could not close %s (%s): who can get to the folder above it can read it", r.RunID, home, pyMessage(err)))
+	}
 }
 
-// takeUpHome opens a workspace that closeHome closed, for the stages of this run. Where a folder
-// above was opened since, it is closed (a kill left it open), and what a container of
-// another user would do there is not started: it would fail for that alone.
-func (r *Run) takeUpHome(stages []string) error {
+// takeUpHome opens a workspace that closeHome closed, for the stages of this run. Where others can
+// get to it by now it stays closed, but not for a container that the trial names: it can be
+// another user's, and its check would fail for that alone. closeHome ends it.
+func (r *Run) takeUpHome(stages []string) {
 	home := util.S(r.paths()["workspace"])
-	if _, more := util.Admits(filepath.Dir(home)); home == "" || !more || util.S(r.paths()["workspace_parent"]) != "" {
+	above := filepath.Dir(home)
+	if _, more := util.Admits(above); home == "" || !more || util.S(r.paths()["workspace_parent"]) != "" {
 		if !r.savedApart() {
 			r.openHome()
 		}
-		return nil
+		return
 	}
-	r.closeHome()
+	r.closeHome() // a kill left it open
 	if len(stages) == 0 {
 		if stages = r.stillNeeded(); !isTerminal(r.Status("execute")) {
 			stages = append(stages, "execute")
 		}
 	}
-	if r.State["workspace_mode"] == nil || r.savedApart() || !isDir(home) || !(r.Runner.Name() == "docker" && util.Contains(stages, "execute") ||
-		r.namesContainer() && (util.Contains(stages, "execute") || util.Contains(stages, "verify") || util.Contains(stages, "teardown"))) {
-		return nil
+	if r.State["workspace_mode"] == nil || r.savedApart() || !isDir(home) || !slices.ContainsFunc(stages, func(s string) bool { return s == "execute" || s == "verify" || s == "teardown" }) {
+		return
 	}
-	return spec.Errorf("%s: nothing was started. Others can get to %s now, so ajx keeps the workspace in it closed, and a container of another user could not "+
-		"read it there: a check could fail for that alone. Close that folder again (`chmod o-rwx,g-rwx %s`), then run the same command", r.RunID, filepath.Dir(home), util.ShellQuote(filepath.Dir(home)))
+	if r.namesContainer() || r.Runner.Name() == "docker" {
+		r.openWorkspace(home)
+		r.Log(fmt.Sprintf("[%s] WARNING other users of this machine can read %s until this command ends: a container of the trial can need it open, and %s is "+
+			"open to them now. To keep them out: `chmod o-rwx,g-rwx %s`", r.RunID, home, above, util.ShellQuote(above)))
+		return
+	}
+	r.Log(fmt.Sprintf("[%s] %s stays closed, as other users can get to %s now. What works there as another user, such as a container that a script starts, is refused. "+
+		"To have it as before: `chmod o-rwx,g-rwx %s`, then run the same command", r.RunID, home, above, util.ShellQuote(above)))
 }
 
 // namesContainer: a check or a cleanup command names a container program.

@@ -49,10 +49,10 @@ it too, and `../x` is nowhere but there, also for a `[[setup]]`.
 A workspace that lies directly in a closed folder is open itself while the attempt
 runs: do not open that folder then. When the command ends and the workspace stays
 there, AJX closes it, so a container of another user that still has it mounted is
-refused from then on. (After a `kill -9` the next `ajx run` closes it.) A later run
-opens it again. When others can get to it by then, it stays closed, and AJX starts no
-check, cleanup or worker that names a container program: it says which folder to
-close first.
+refused from then on. After a `kill -9` it stays open until the next `ajx run`. A later
+run opens it again. When others can get to it by then, it stays closed, and the run
+says so; only for a trial that names a container program AJX opens it until that
+command ends, and warns.
 
 It stays open, or open to some, in these cases:
 
@@ -69,7 +69,8 @@ It stays open, or open to some, in these cases:
   (`chmod g+s`), but not the saved workspaces in the output folder.
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
-- An attempt that an older AJX made.
+- An attempt that an older AJX made: a workspace of it that stays under
+  `workspace_root` is open until the next `ajx run` ends.
 - A saved workspace while checks that a stop (Ctrl-C) cut are made in it: a container
   of another user can need its modes. AJX closes the folder of that run before the
   workspace goes into it, and until the checks are made, so nobody else reads

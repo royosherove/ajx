@@ -2889,12 +2889,15 @@ class Run(held_sign_in.Holder):
             self.state.setdefault("workspace_mode", now_open)
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
-            closed_folder.make(home, mode, group)
+            try:
+                closed_folder.make(home, mode, group)
+            except OSError as exc:
+                self.log(f"[{self.run_id}] ajx could not close {home} ({exc.strerror or exc}): who can get to the folder above it can read it")
 
     def _take_up_home(self, stages):
-        """Open a workspace that _close_home closed, for the stages of this run. Where a folder above was opened since, it is
-        closed (a kill left it open), and what a container of another user would do there is not started: it would fail for
-        that alone."""
+        """Open a workspace that _close_home closed, for the stages of this run. Where others can get to it by now it stays
+        closed, but not for a container that the trial names: it can be another user's, and its check would fail for that
+        alone. _close_home ends it."""
         paths = self.state.get("paths") or {}
         home = paths.get("workspace") or ""
         above, apart = os.path.dirname(home), first_place.saved_apart(self)
@@ -2902,13 +2905,17 @@ class Run(held_sign_in.Holder):
             if not apart:
                 self._open_home()
             return
-        self._close_home()
+        self._close_home()   # a kill left it open
         stages = stages or [*self._still_needed(), *(() if self.status("execute") in TERMINAL else ("execute",))]
-        if "workspace_mode" in self.state and not apart and os.path.isdir(home) and (
-                self.runner.name == "docker" and "execute" in stages or self._names_container() and {"execute", "verify", "teardown"} & set(stages)):
-            raise specmod.SpecError(
-                f"{self.run_id}: nothing was started. Others can get to {above} now, so ajx keeps the workspace in it closed, and a container of another user could not "
-                f"read it there: a check could fail for that alone. Close that folder again (`chmod o-rwx,g-rwx {shlex.quote(above)}`), then run the same command")
+        if "workspace_mode" not in self.state or apart or not os.path.isdir(home) or not {"execute", "verify", "teardown"} & set(stages):
+            return
+        if self._names_container() or self.runner.name == "docker":
+            self._open_workspace(home)
+            self.log(f"[{self.run_id}] WARNING other users of this machine can read {home} until this command ends: a container of the trial can need it "
+                     f"open, and {above} is open to them now. To keep them out: `chmod o-rwx,g-rwx {shlex.quote(above)}`")
+            return
+        self.log(f"[{self.run_id}] {home} stays closed, as other users can get to {above} now. What works there as another user, such as a container "
+                 f"that a script starts, is refused. To have it as before: `chmod o-rwx,g-rwx {shlex.quote(above)}`, then run the same command")
 
     def _names_container(self):
         """A check or a cleanup command names a container program."""
