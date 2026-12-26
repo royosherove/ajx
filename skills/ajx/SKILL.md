@@ -146,7 +146,12 @@ A workspace stands alone. A file in which a server that runs keeps its process i
 left out, so that a stop in a workspace never ends the user's. Left out too is the record of any other helper that runs for the
 project (`.dmypy.json`, eslint_d, shadow-cljs, a Next or Nuxt dev server): a small file, not tracked by git, with the number of a process of the user's (and a port or address, or a file name that says so) that began at
 most five minutes before the file was written and still runs, and the port files that it wrote beside it. The `helpers_left_out` list in the attempt's
-`state.json` names them. A git worktree or submodule in the fixture becomes a
+`state.json` names them. A person's own note of running servers
+(`.pids` with a line for each, `run/api` with a bare number, `api_PID=123`, `{"api": 123}`) stays in the copy, and a stop script that reads it there ends the user's servers: `validate`, `doctor` and `run` name it before
+anything starts, with a `[[setup]]` that removes it from the copy. They look at files of up to 4 KB with the number of a process that works in the fixture's folder: the file must call one a pid, hold nothing but such
+numbers, or have at most 40 and this one above 65535 or from the first five minutes of that process. They name the records that the copy lacks too (after three files only how many more; not port files, nor what lies in caches).
+Not seen: notes that are so in the last commit, or in `*.log` files, caches, `node_modules` or a `.venv`, a number joined to letters, to `-` or by a dot (`api_123`), numbers with zero bytes between them, a server that works
+in a folder outside the fixture, and what a tool keeps in the home folder (pm2) or finds by its port. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
 changes the user's. Worktrees of a copied clone that are outside the fixture are
@@ -211,7 +216,9 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 `[[teardown]]` starts either: a place to install in that lies there, a source outside the fixture,
 `build.ninja`, a preset. A build or a cargo target behind a link that leads out of the fixture
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
-(one warning for all of them; logs, caches and reports are left out), the same path from the home folder
+or in the first 8 MB of an SQLite database
+(one warning for all of them; logs, caches, reports and `.coverage` are left out), the store of MLflow (`mlflow.db` keeps the full path of `mlruns/`: a run that goes on in a workspace overwrites the
+user's files there, `mlflow gc` deletes them; a warning of its own, with a `[[setup]]` that makes a new store), the same path from the home folder
 (`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
 program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that

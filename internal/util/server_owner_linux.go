@@ -116,6 +116,17 @@ func processFolder(pid int) string {
 	return folder
 }
 
+// ProcessesIn are the processes that work in folder, a resolved path, or below it.
+func ProcessesIn(folder string) (pids []int) {
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		if pid, err := strconv.Atoi(e.Name()); err == nil && strings.HasPrefix(processFolder(pid)+"/", folder+"/") {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 func markedProcesses(mark string) (pids []int) {
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {

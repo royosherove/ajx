@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -623,6 +624,63 @@ def helper_of(path):
     if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)) or not named and (len(words) < 3 or not any(map(HELPER_PORT.fullmatch, words))):
         return 0   # a number alone can be anything
     return next((int(word) for word in words if re.fullmatch("[0-9]{3,18}", word) and int(word) > 100 and _began_with(int(word), path)), 0)   # in a container each small number is a process
+
+
+# A start script of the person's own notes its servers in a form of its own: .pids with a line for each, run/api with a bare number,
+# api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
+# such a number from any other. shortcut: the copy keeps such a note as it is, for small numbers are those of processes by chance too; starting_files names it.
+_SAID_PID = re.compile(r"(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PID[sS]?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}(?:[0-9]+[^\w\n]{1,5})*\Z", re.A)   # before the number
+_NAMES_PIDS = re.compile(r"(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\Z", re.A | re.I)
+
+
+def working_in(folder):
+    """The numbers of the processes that work in folder, the project, and of their groups (`kill -- -123`), each with one such process.
+    shortcut: a server that works outside the project, or that left it (a daemon in "/"), is not seen."""
+    from .worker_owner import process_start
+    pids, groups = [pid for pid in _processes_in(folder) if pid > 1 and pid != os.getpid()], {}
+    for pid in pids:
+        with suppress(OSError):
+            group = os.getpgid(pid)
+            if group > 1 and group != os.getpgrp() and not same_process({"pid": group}):   # who began it has ended
+                groups[group] = min(groups.get(group, pid), pid, key=lambda one: process_start(one)[1])   # a server starts its children anew
+    return groups | {pid: pid for pid in pids}
+
+
+def _processes_in(folder):
+    if sys.platform == "darwin":
+        import ctypes
+        from . import worker_owner
+        info = ctypes.create_string_buffer(2352)   # struct proc_vnodepathinfo, pvi_cdir
+        for pid in worker_owner._all_pids() or ():
+            if worker_owner._calls().proc_pidinfo(pid, 9, 0, info, 2352) == 2352 and _inside(os.fsdecode(info.raw[152:1176].split(b"\0")[0]), folder):
+                yield pid
+        return
+    with suppress(OSError):
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            with suppress(OSError):
+                if _inside(os.readlink(f"/proc/{name}/cwd"), folder):
+                    yield int(name)
+
+
+def servers_in(path, rel, working):
+    """The first number of a process that works in the project in the small file rel at path, 0 for none. The file must call one a pid,
+    hold nothing but such numbers, or few with one that is too large for a port or whose process had just begun."""
+    from .waysback import PAST_FILES  # it imports this module
+    if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or PAST_FILES.search(rel) or "/node_modules/" in f"/{rel}":
+        return 0
+    text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
+    numbers = list(re.finditer("[0-9]+", text))
+    first, sure, every = 0, False, True
+    for m in numbers:
+        if re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"\.?\w|-", text[m.end():m.end() + 2], re.A):
+            continue
+        pid, said = int(m[0][:19]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[text.rfind("\n", 0, m.start()) + 1:m.start()]))
+        if pid not in working or m[0][0] == "0" or pid <= 100 and not said or not same_process({"pid": working[pid], "at": at}):
+            every = False   # in a container each small number is a process
+            continue
+        first = first or pid
+        sure = sure or said or len(numbers) <= 40 and (pid > 65535 or _began_with(working[pid], path))
+    return first if (sure or every) and "\0" not in text else 0
 
 
 def _began_with(pid, path):

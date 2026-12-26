@@ -2,12 +2,16 @@ package spec
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -283,5 +287,69 @@ func TestAnArchivedWorkspaceDoesNotLeadToWhereItWas(t *testing.T) {
 	}
 	if found := StartingFiles(sp); len(found) != 1 {
 		t.Errorf("found %+v", found)
+	}
+}
+
+// It can be the person's own: a fixture that was taken from a server that runs.
+func TestANoteOfAServerThatRunsIsNamed(t *testing.T) {
+	root := Resolve(t.TempDir())
+	if err := errors.Join(os.MkdirAll(root+"/proj/tests", 0o755), os.Mkdir(root+"/proj/run", 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	server := exec.Command("sleep", "60")
+	server.Dir = root + "/proj"
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
+	pid := strconv.Itoa(server.Process.Pid)
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	for name, text := range map[string]string{"run/api": pid + "\n", "run/web": pid, "run/state": "pid " + pid + "\n", "tests/status.json": `{"pid": ` + pid + `, "port": 5000}`} {
+		if err := os.WriteFile(root+"/proj/"+name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const start = "starting files: the number of a process of yours that runs now is in "
+	want := []string{start + "tests/status.json (" + pid + "). The copy starts without that, so that a stop in a workspace does not end yours. " +
+		"If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours",
+		start + "run/api, run/state and run/web (" + pid + " in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: " +
+			`add a [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx`}
+	if said := StartingFileWarnings(sp); !slices.Equal(said, want) {
+		t.Fatalf("%q", said)
+	}
+	sp["setup"] = []any{M{"run": "rm -f run/api run/state run/web"}}
+	if said := StartingFileWarnings(sp); len(said) != 1 {
+		t.Fatalf("%q", said)
+	}
+	// Nothing but the word tells in the first; a repository's own folder stays as it is.
+	many := strings.Repeat("1 ", 41)
+	err := errors.Join(os.Remove(root+"/proj/run/state"), os.Remove(root+"/proj/tests/status.json"), os.MkdirAll(root+"/proj/bare/objects", 0o755), os.Mkdir(root+"/proj/bare/refs", 0o755),
+		os.WriteFile(root+"/proj/run/mixed", []byte("api_pid="+pid+"\nweb "+pid+"\n"+many+"\n"), 0o644),
+		os.WriteFile(root+"/proj/bare/HEAD", nil, 0o644), os.WriteFile(root+"/proj/bare/.pids", []byte(pid+"\n"), 0o644))
+	if said := StartingFileWarnings(sp); err != nil || len(said) != 1 || !strings.Contains(said[0], "is in bare/.pids and run/mixed (") || !strings.Contains(said[0], "The copy has it too.") {
+		t.Fatalf("%v %q", err, said)
+	}
+}
+
+// `kill -- -$(cat .pids)`: who began the group has ended, and a server that watches its files starts its child anew.
+func TestAProcessGroupIsKnownByItsOldestProcess(t *testing.T) {
+	dir := Resolve(t.TempDir())
+	begin := exec.Command("sh", "-c", "sleep 60 > /dev/null 2>&1 & echo $! $$")
+	begin.Dir, begin.SysProcAttr = dir, &syscall.SysProcAttr{Setpgid: true}
+	out, err := begin.Output()
+	var first, group int
+	if _, scan := fmt.Sscan(string(out), &first, &group); err != nil || scan != nil {
+		t.Fatal(err, scan)
+	}
+	defer func() { _ = syscall.Kill(first, syscall.SIGKILL) }()
+	time.Sleep(1100 * time.Millisecond) // start times have whole seconds
+	child := exec.Command("sleep", "60")
+	child.Dir, child.SysProcAttr = dir, &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	if now := workingIn(dir); !maps.Equal(now, map[int]int{first: first, child.Process.Pid: child.Process.Pid, group: first}) {
+		t.Fatal(first, group, now)
 	}
 }

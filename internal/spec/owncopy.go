@@ -2,6 +2,7 @@ package spec
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -222,10 +223,6 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := inner.walk(from, to); err != nil {
 				return err
 			}
-		} else if c.rest && !linked && listName.MatchString(e.Name()) {
-			if err := c.ownList(to); err != nil {
-				return err
-			}
 		} else if c.rest && !linked && e.Name() == ".pdm-python" {
 			if err := c.pdmPython(src, dst, to); err != nil {
 				return err
@@ -246,6 +243,10 @@ func (c ownCopy) walk(src, dst string) error {
 		} else if pid := serverOf(to, ""); c.rest && !linked && pid > 0 && !inGit(from) {
 			record, _ = os.Stat(to)
 			if err := rewrite(to, map[bool]string{true: "pid: "}[e.Name() == "puma.state"]+noProcess+"\n"); err != nil { // there still, for a [[setup]] that removes it
+				return err
+			}
+		} else if c.rest && !linked && listName.MatchString(e.Name()) {
+			if err := c.ownList(to); err != nil {
 				return err
 			}
 		}
@@ -521,6 +522,65 @@ func helperOf(path string) int {
 		}
 	}
 	return 0
+}
+
+// A start script of the person's own notes its servers in a form of its own: .pids with a line for each, run/api with a bare number,
+// api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
+// such a number from any other. shortcut: the copy keeps such a note as it is, for small numbers are those of processes by chance too; StartingFiles names it.
+var (
+	saidPid    = regexp.MustCompile(`(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PID[sS]?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}(?:[0-9]+[^\w\n]{1,5})*\z`) // before the number
+	namesPids  = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\z`)
+	number     = regexp.MustCompile(`[0-9]+`)
+	partOfWord = regexp.MustCompile(`[\w.]`)
+	goesOn     = regexp.MustCompile(`\A(?:\.?\w|-)`) // after the number
+)
+
+// workingIn has the numbers of the processes that work in folder, the project, and of their groups (`kill -- -123`), each with one such process.
+// shortcut: a server that works outside the project, or that left it (a daemon in "/"), is not seen.
+func workingIn(folder string) map[int]int {
+	working := map[int]int{}
+	pids := slices.DeleteFunc(util.ProcessesIn(folder), func(pid int) bool { return pid < 2 || pid == os.Getpid() })
+	for _, pid := range pids {
+		if group, err := syscall.Getpgid(pid); err == nil && group > 1 && group != syscall.Getpgrp() && !util.PidAlive(group) { // who began it has ended
+			_, since := util.ProcessStart(pid)
+			if _, first := util.ProcessStart(working[group]); working[group] == 0 || since.Before(first) { // a server starts its children anew
+				working[group] = pid
+			}
+		}
+	}
+	for _, pid := range pids {
+		working[pid] = pid
+	}
+	return working
+}
+
+// serversIn is the first number of a process that works in the project in the small file rel at path, 0 for none. The file must call one a pid,
+// hold nothing but such numbers, or few with one that is too large for a port or whose process had just begun.
+func serversIn(path, rel string, working map[int]int) (first int) {
+	st, err := os.Stat(path)
+	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || pastFiles.MatchString(rel) || strings.Contains("/"+rel, "/node_modules/") {
+		return 0
+	}
+	text, wrote := smallText(path), util.FormatTS(st.ModTime())
+	numbers := number.FindAllStringIndex(text, -1)
+	sure, all := false, true
+	for _, at := range numbers {
+		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || goesOn.MatchString(text[at[1]:min(len(text), at[1]+2)]) {
+			continue
+		}
+		pid, err := strconv.Atoi(text[at[0]:at[1]])
+		said := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[strings.LastIndex(text[:at[0]], "\n")+1:at[0]])
+		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !said || !util.SameProcess(working[pid], "", wrote) {
+			all = false // in a container each small number is a process
+			continue
+		}
+		first = cmp.Or(first, pid)
+		sure = sure || said || len(numbers) <= 40 && (pid > 65535 || beganWith(working[pid], st))
+	}
+	if !sure && !all || strings.Contains(text, "\x00") {
+		return 0
+	}
+	return first
 }
 
 // beganWith: the file is from the first minutes of the process pid, which still runs and which the person may end: none of the system, whose
