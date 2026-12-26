@@ -22,15 +22,15 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		{config, "project_id = \"shop\"\n[experimental.stack]\nenabled = true\n", "", ""}, {"config.toml", "project_id = \"shop\"\n", "", ""},
 		{config, "project_id = \"shop\"\n", "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml'\n", ""},
 
-		{"db.sh", start, "", "docker run in db.sh gives one name in every folder " + both}, {"db.sh", start, "", "write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} in front"},
+		{"db.sh", start, "", "docker commands in db.sh use one name in every folder " + both}, {"db.sh", start, "", "write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} (in"},
 		{"Makefile", "DB ?= shop-db\ndb:\n\t@docker rm -f $(DB)\n\t@docker run -d --name $(DB) \\\n\t  -v shop_data:/d postgres\n", "", both},
-		{"Makefile", "db:\n\t-docker rm -f shop-db\n\tdocker run --name=shop-db x\n", "", "write $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-} in front"},
+		{"Makefile", "db:\n\t-docker rm -f shop-db\n\tdocker run --name=shop-db x\n", "", "(in a Makefile $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}) in front"},
 		{"Makefile", "DB ?= shop-db\ndb:\n\tdocker rm -f $(DB)\n\tdocker run -d --name $(DB) postgres\n", "[env]\nDB = \"mine\"\n", ""},
 		{"package.json", "{\"scripts\": {\"db\": \"docker rm -f shop-db; docker run -d --name \\\"shop-db\\\" -v shop_data:/d postgres\"}}\n", "", both},
 		{"db", "NAME=\"shop-db\"\nif x; then sudo podman container run -it --name \"${NAME}\" --mount type=volume,source=shop_data,target=/d postgres; fi\npodman stop $NAME\n", "", both},
 		{"Taskfile.yml", "tasks:\n  db:\n    cmds:\n      - docker rm -f shop-db\n      - docker run --name shop-db x\n", "", "(container shop-db), so"},
 		{"db.sh", "ID=$(docker run --rm -v shop_data:/d postgres)\n", "", "(volume shop_data), so"}, {"db.sh", "DOCKER=podman\n$DOCKER run -v shop_data:/d postgres\n", "", "(volume shop_data), so"},
-		{"a/b/c/db.sh", start, "", "docker run in a/b/c/db.sh"}, {"a/b/c/d/db.sh", start, "", ""}, {"README.md", start, "", ""}, {"db.py", start, "", ""}, {".github/workflows/ci.yml", start, "", ""},
+		{"a/b/c/db.sh", start, "", "docker commands in a/b/c/db.sh"}, {"a/b/c/d/db.sh", start, "", ""}, {"README.md", start, "", ""}, {"db.py", start, "", ""}, {".github/workflows/ci.yml", start, "", ""},
 		{"db.sh", "case $1 in\n  start) docker run -d --name shop-db -v shop_data:/d pg ;;\n  stop) docker rm -f shop-db ;;\nesac\n", "", both},
 		{"justfile", "c := \"shop-db\"\ndb:\n    docker rm -f {{c}}\n    docker run --name {{ c }} -v shop_data:/d pg\n", "", both}, {"justfile", "db name:\n  docker rm -f {{name}}\n  docker run --name {{name}} pg\n", "", ""},
 		{"Taskfile.yml", "vars:\n  DB: shop-db\ntasks:\n  db:\n    cmds:\n      - docker rm -f {{.DB}}\n      - docker run --name {{.DB}} -v shop_data:/d pg\n", "", both},
@@ -38,6 +38,8 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		{"db.sh", "rm -rf shop-db; npm start shop-db; docker rm shop-db2\ndocker run --name shop-db pg\n", "", ""}, {"README", start, "", ""}, {"db.sh", "usage() { cat <<usage\n" + start + "usage\n}\n", "", ""},
 		{config, "project_id = \"store\"\n", "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"x\\\"/\" supabase/config.toml'\n", stack},
 		{config, "project_id = \"shop\"\n", "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"x\\\"/\" web/supabase/config.toml'\n", stack},
+		{"db.sh", "docker run --rm curl -v http://web:80/x\ndocker run --rm -v cargo-registry:/r -v bundle:/b x\nssh h \"cd /x && docker run -v shop_data:/d pg\"\n", "", ""},
+		{"Taskfile.yml", "tasks:\n  db: docker run -v shop_data:/d pg\n", "", "(volume shop_data), so"}, {"GNUmakefile", "DOCKER := $(shell command -v podman || command -v docker)\ndb:\n\t$(DOCKER) run -v shop_data:/d pg\n", "", "(volume shop_data), so"},
 		{"db.sh", "docker run --name shop-db postgres\n", "", ""}, // yours is there: it fails and changes nothing
 		{"db.sh", "docker rm -f shop-db\ndocker run --rm --name shop-db postgres\n", "", ""},
 		{"db.sh", "docker run --rm -v \"$PWD\":/a -v ./x:/b -v /c:/c -v ~/d:/d -v c:/e --mount type=bind,source=/f,target=/f x\n", "", ""},
@@ -55,20 +57,35 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		var said [2]string
 		for i, which := range []string{"py", "go"} {
 			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
-			said[i] = strings.Join(regexp.MustCompile(`cell a: .* (?:has|gives) one name in every folder.*`).FindAllString(r.stdout+r.stderr, -1), "\n")
+			said[i] = strings.Join(regexp.MustCompile(`cell a: .* (?:has|use) one name in every folder.*`).FindAllString(r.stdout+r.stderr, -1), "\n")
 			if r.code != 0 || (said[i] != "") != (c.told != "") || !strings.Contains(said[i], c.told) || strings.Contains(said[i], "\n") {
 				t.Errorf("%s %s %.300q: %q\n%s", which, c.file, c.text, said[i], r.stderr)
 			}
 		}
 		diff(t, c.file, said[0], said[1])
 	}
-	both2 := printedTrial(t, "true", "true", "true", "") // each file gets the form that works in it
-	put(t, both2+"fixture/db.sh", start)
-	put(t, both2+"fixture/Makefile", "db:\n\tdocker run -v shop_data:/d pg\n")
-	for _, which := range []string{"py", "go"} {
-		if r := runCLI(t, which, both2, "validate", both2+"trial.toml"); !strings.Contains(r.stdout+r.stderr, "write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} (in a Makefile $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}) in front") {
-			t.Errorf("%s: a script and a Makefile: %s", which, r.stdout+r.stderr)
+	// The files of a project work on each other's: all are named, and the cure in one of them is not enough.
+	const cured = "${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}"
+	for _, c := range []struct{ start, reset, told string }{
+		{"docker run -d --name shop-db pg\n", "docker rm -f shop-db\n", "docker commands in start.sh, stop.sh use one name in every folder (container shop-db), so"},
+		{"docker run -d --name shop-db pg\n", "docker rm -f $(docker ps -aq -f name=^shop-db$)\n", "(container shop-db), so"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker rm -f shop-db\n", "docker commands in stop.sh use one name in every folder (container or volume shop-db), so"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker volume rm shop_data\n", "(container or volume shop_data), so"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker rm -f \"" + cured + "shop-db\"; docker volume rm " + cured + "shop_data\n", ""},
+		{"docker run -d --name shop-db pg\n", "docker rm -f shop-db2 my-shop-db\n", ""},
+	} {
+		dir := printedTrial(t, "true", "true", "true", "")
+		put(t, dir+"fixture/start.sh", c.start)
+		put(t, dir+"fixture/stop.sh", c.reset)
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
+			said[i] = regexp.MustCompile(`cell a: docker commands .*`).FindString(r.stdout + r.stderr)
+			if (said[i] != "") != (c.told != "") || !strings.Contains(said[i], c.told) {
+				t.Errorf("%s %+v: %q\n%s", which, c, said[i], r.stderr)
+			}
 		}
+		diff(t, c.reset, said[0], said[1])
 	}
 	// One line, with that of a compose volume, in each command that comes before a start.
 	dir := printedTrial(t, "true", "true", "true", "")
@@ -79,9 +96,9 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		var said [2]string
 		for i, which := range []string{"py", "go"} {
 			r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
-			lines := regexp.MustCompile(`cell a: .*(?:shop_pgdata|Supabase|docker run).*`).FindAllString(r.stdout+r.stderr, -1)
+			lines := regexp.MustCompile(`cell a: .*(?:shop_pgdata|Supabase|docker commands).*`).FindAllString(r.stdout+r.stderr, -1)
 			said[i] = strings.Join(lines, "\n")
-			if len(lines) != 1 || !regexp.MustCompile(`a docker volume has .* Also, the local Supabase .* Also, docker run in db\.sh `).MatchString(said[i]) {
+			if len(lines) != 1 || !regexp.MustCompile(`a docker volume has .* Also, the local Supabase .* Also, docker commands in db\.sh `).MatchString(said[i]) {
 				t.Errorf("%s %v: %q\n%s", which, args, said[i], r.stderr)
 			}
 		}

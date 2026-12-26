@@ -3,6 +3,7 @@ package spec
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,7 +15,7 @@ import (
 // container or a volume that a script starts with `docker run`. A command of an attempt then works on the person's own one.
 // ajx changes nothing, it tells before the start. (Python: local_things.py.)
 
-const aDocker = `(?:(?:[\w./-]*/)?\b(?:docker|podman|nerdctl)|\$[({]?\w*(?i:docker|podman|container_)\w*[)}]?)["']?(?:[ \t]+container)?[ \t]+`
+const aDocker = `(?:(?:[\w./-]*/)?\b(?:docker|podman|nerdctl)|\$[({]?\w*(?i:docker|podman|container_)\w*[)}]?)["']?(?:[ \t]+(?:container|volume))?[ \t]+`
 
 var (
 	tomlTable   = regexp.MustCompile(`(?m)^[ \t]*\[`)
@@ -24,20 +25,22 @@ var (
 	ownStack    = regexp.MustCompile(`(?m)^[ \t]*\[experimental\.stack\][^\[]*?\n[ \t]*enabled[ \t]*=[ \t]*true|"stack"\s*:\s*\{[^{}]*"enabled"\s*:\s*true`)
 	stackFile   = regexp.MustCompile(`(?:^|/)supabase/config\.(?:toml|jsonc?)$`)
 
-	scriptFile = regexp.MustCompile(`(?i)^(?-i:[^.A-Z]+)$|(?:^|\.)(?:make|just)file|\.(?:(?:ba|z|k|fi)?sh|mk|mak|just)$|^\.?(?:package|composer|deno|taskfile|mise)[^/]*\.(?:jsonc?|ya?ml|toml)$`)
+	scriptFile = regexp.MustCompile(`(?i)^(?-i:[^.A-Z]+)$|(?:^|\.|gnu)(?:make|just)file|\.(?:(?:ba|z|k|fi)?sh|mk|mak|just)$|^\.?(?:package|composer|deno|taskfile|mise)[^/]*\.(?:jsonc?|ya?ml|toml)$`)
 	taskFile   = regexp.MustCompile(`(?i)^\.?taskfile`)
 	taskValue  = regexp.MustCompile(`(?m)^[ \t]+(\w+):[ \t]+([\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*$`)
 	braces     = regexp.MustCompile(`\{\{[ \t]*\.?(\w+)[ \t]*\}\}`)
 	makeFile   = regexp.MustCompile(`(?i)makefile|\.(?:mk|mak)$`)
 	hereText   = regexp.MustCompile(`[^<]<<-?[ \t]*["'\\]?[A-Za-z_]\w*[^\n]*\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|$)`)
 	dockerRun  = regexp.MustCompile(aDocker + `run[ \t]+`)
-	notRun     = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:echo|printf|print|cat|log\w*|info|warn\w*|err\w*|die|say|fail|usage|help|grep|ssh)\b[^;|&]*$`)
-	leadsIn    = regexp.MustCompile(`^[\s@+-]*(?:(?:sudo(?:\s+-u\s+\S+)?|exec|eval|dotenv|npx|then|do|else|if|elif|while|until|!|time|nohup|command|env|run|retry|timeout|cmds?:|run:|\w+=\S*|-\S+|\d+\w?)\s+)*$`)
+	notRun     = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:echo|printf|print|cat|log\w*|info|warn\w*|err\w*|die|say|fail|usage|help|grep|ssh)\b[^;|&]*$|\bssh[ \t][^"']*["'][^"']*$`)
+	leadsIn    = regexp.MustCompile(`^[\s@+-]*(?:(?:sudo(?:\s+-u\s+\S+)?|exec|eval|dotenv|npx|then|do|else|if|elif|while|until|!|time|nohup|command|env|run|retry|timeout|[\w-]+:|\w+=\S*|-\S+|\d+\w?)\s+)*$`)
 	oneName    = regexp.MustCompile(`^\w[\w.-]*$`)
 	theCommand = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*`)
-	itsOwn     = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:\S*)|$)|--mount[= \t]+\S*?(?:source|src)=(\w[\w.-]+)`)
-	doneTo     = regexp.MustCompile(aDocker + `(?:rm|remove|stop|kill|start|restart|exec|cp|rename)[ \t][^\n;|&]*`)
-	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|\.cargo|\.gradle|go/pkg|/nix`)
+	itsOwn     = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|$)|--mount[= \t]+\S*?(?:source|src)=(\w[\w.-]+)`)
+	saysDocker = regexp.MustCompile(`(?i)docker|podman|nerdctl|container_`)
+	hasCure    = regexp.MustCompile(`AJX_RUN_TOKEN(?:-\}|\}?-)(\w[\w.-]+)`)
+	doneTo     = regexp.MustCompile(aDocker + `(?:rm|remove|ps|stop|kill|start|restart|exec|cp|rename)[ \t][^\n;|&]*`)
+	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
 )
 
 // supabaseID is the project_id at the top of a Supabase config, or "": none, so the folder's name is it, or a stack that each folder has of its own.
@@ -57,11 +60,14 @@ func supabaseID(text string) string {
 	return ""
 }
 
-// runsIn is what a script starts with `docker run` under a name of its own: "container x" or "volume x". Not a container that is gone at its
-// end (--rm) or that no other docker command of the script works on, for there the name is taken and nothing happens; not a cache.
-func runsIn(name, text string, chosen []string) (out []string) {
-	if !strings.Contains(text, "run") {
-		return nil
+// runsIn is what a script starts with `docker run` under a name of its own ("container x", "volume x"), also one that has the cure there
+// ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm), not a cache.
+func runsIn(name, text string, chosen []string) (out []string, done string) {
+	if !saysDocker.MatchString(text) {
+		return nil, ""
+	}
+	for _, m := range hasCure.FindAllStringSubmatch(text, -1) {
+		out = append(out, "container or volume "+m[1])
 	}
 	if taskFile.MatchString(name) {
 		text = taskValue.ReplaceAllString(text, "$1=$2")
@@ -77,8 +83,7 @@ func runsIn(name, text string, chosen []string) (out []string) {
 			return "$" // ajx or the trial sets it: no name of the script's own
 		}
 		return ""
-	}, nil)
-	done := strings.Join(doneTo.FindAllString(text, -1), "\n")
+	}, map[string]string{"DOCKER": "docker", "PODMAN": "podman"}) // whatever finds the program
 	for _, at := range dockerRun.FindAllStringIndex(text, -1) {
 		before := text[max(0, at[0]-1000):at[0]]
 		before = before[strings.LastIndex(before, "\n")+1:]
@@ -89,12 +94,12 @@ func runsIn(name, text string, chosen []string) (out []string) {
 		for _, m := range itsOwn.FindAllStringSubmatch(command, -1) { // two letters or more: one is a disk of Windows
 			if volume := util.OrStr(m[4], m[2]); m[1] == "" && (m[4] != "" || m[3] != "") && !aCache.MatchString(m[0]) {
 				out = append(out, "volume "+volume)
-			} else if m[1] != "" && m[3] == "" && !strings.Contains(command, "--rm") && regexp.MustCompile(`(?m)[\s"']`+regexp.QuoteMeta(m[2])+`(?:[\s"':]|$)`).MatchString(done) {
+			} else if m[1] != "" && m[3] == "" && !strings.Contains(command, "--rm") {
 				out = append(out, "container "+m[2])
 			}
 		}
 	}
-	return util.Uniq(out)
+	return util.Uniq(out), strings.Join(doneTo.FindAllString(text, -1), "\n")
 }
 
 // canHoldLocal reports whether localThings looks into this starting file.
@@ -108,8 +113,9 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 	for _, cmd := range util.Maps(sp["setup"]) {
 		setup += util.S(cmd["run"]) + "\n"
 	}
+	id := ""
 	var stacks, things, scripts, says []string
-	id, some := "", map[bool]bool{} // in a Makefile, or not
+	starts, dones := map[string][]string{}, map[string]string{}
 	for _, one := range texts {
 		path, text := one[0], one[1]
 		if stackFile.MatchString(path) {
@@ -118,9 +124,24 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 			if own != "" && !settled {
 				stacks, id = append(stacks, path), cmp.Or(id, own)
 			}
-		} else if runs := runsIn(path[strings.LastIndex(path, "/")+1:], text, chosen); len(runs) > 0 {
-			things, scripts = append(things, runs...), append(scripts, path)
-			some[makeFile.MatchString(path)] = true
+		} else {
+			starts[path], dones[path] = runsIn(path[strings.LastIndex(path, "/")+1:], text, chosen)
+		}
+	}
+	for _, thing := range util.Uniq(slices.Concat(slices.Collect(maps.Values(starts))...)) {
+		used := regexp.MustCompile(`(?m)[\s"'=^/]` + regexp.QuoteMeta(thing[strings.LastIndex(thing, " ")+1:]) + `(?:[\s"':$)]|$)`)
+		var uses, makes []string
+		for path := range dones {
+			if used.MatchString(dones[path]) {
+				uses = append(uses, path)
+			}
+			if slices.Contains(starts[path], thing) && !strings.HasPrefix(thing, "container or") {
+				makes = append(makes, path)
+			}
+		}
+		// A container that no docker command works on: the name is taken, and nothing happens. A volume is written into by its start.
+		if len(uses) > 0 || strings.HasPrefix(thing, "volume ") {
+			things, scripts = append(things, thing), slices.Concat(scripts, uses, makes)
 		}
 	}
 	if len(stacks) > 0 {
@@ -132,16 +153,10 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 			"with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data",
 			strings.Join(stacks[:min(3, len(stacks))], ", "), id, stacks[0]))
 	}
-	if things = util.Uniq(things); len(things) > 0 {
-		write := "${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}"
-		if len(some) == 2 {
-			write += " (in a Makefile " + strings.ReplaceAll(write, "$", "$$") + ")"
-		} else if some[true] {
-			write = strings.ReplaceAll(write, "$", "$$")
-		}
-		says = append(says, fmt.Sprintf("docker run in %s gives one name in every folder (%s), so an attempt that runs that stops, replaces or changes your own. "+
-			"Give each attempt another one, and keep yours: write %s in front of the name wherever it stands there, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there",
-			strings.Join(scripts[:min(3, len(scripts))], ", "), strings.Join(things[:min(4, len(things))], ", "), write))
+	if scripts = util.Uniq(scripts); len(things) > 0 {
+		says = append(says, fmt.Sprintf("docker commands in %s use one name in every folder (%s), so an attempt that runs them stops, replaces or changes your own. "+
+			"Give each attempt another one, and keep yours: write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} (in a Makefile $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there",
+			strings.Join(scripts[:min(6, len(scripts))], ", "), strings.Join(things[:min(4, len(things))], ", ")))
 	}
 	return strings.Join(says, ". Also, ")
 }
