@@ -62,6 +62,7 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	keptNamed       bool   // keeps has said where the workspace of an earlier run stays
 	compared        bool   // with the note of the last command: see compareWorkspace
 	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
@@ -880,7 +881,7 @@ func (r *Run) stagePrepare() error {
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}
-	if gone := util.S(r.paths()["workspace"]); isDir(gone) && !r.copied && !r.savedApart() && !r.keeping && !r.asAtStart(gone, "") { // else keeps names it
+	if gone := util.S(r.paths()["workspace"]); isDir(gone) && !r.copied && !r.savedApart() && !r.keptNamed && !r.asAtStart(gone, "") { // else keeps names it
 		r.Log(fmt.Sprintf("[%s] this attempt is prepared again, in a new folder. The one of the try before stays at %s: it is not the same as your "+
 			"starting files. It can hold secrets; keep what you need of it, then delete it", r.RunID, gone))
 	}
@@ -3198,7 +3199,11 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
-		if half := filepath.Join(cache, copyBegun); isDir(half) && !r.asAtStart(half, "") {
+		half := filepath.Join(cache, copyBegun)
+		if !isDir(half) && r.Status("prepare") == "interrupted" {
+			half = filepath.Join(cache, "workspace") // as an older ajx named it
+		}
+		if isDir(half) && !r.asAtStart(half, "") {
 			r.Log(fmt.Sprintf("[%s] ajx was killed while it copied your starting files. What it had copied stays at %s: it is not the same as "+
 				"your files. It can hold secrets; keep what you need of it, then delete it", r.RunID, half))
 		} else {

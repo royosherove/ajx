@@ -768,7 +768,7 @@ func (r *Run) noteWorkspace() {
 
 // asAtStart: all that is in the folder at is also in the starting files, under name.
 func (r *Run) asAtStart(at, name string) bool {
-	if in, err := os.ReadDir(at); err == nil && len(in) == 0 {
+	if in, err := os.ReadDir(at); err == nil && len(in) == 0 || filepath.Base(at) == ".DS_Store" {
 		return true
 	}
 	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))

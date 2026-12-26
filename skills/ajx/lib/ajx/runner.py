@@ -1575,14 +1575,14 @@ def _tree_covers(src, old, same=False):
     link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
     link old's target. With same, src is known to be a copy of old, and a file's size and modification
     second stand for its bytes. Without it, what only looking at a folder changes does not count (see leftout.look).
-    What cannot be read is not covered."""
+    What cannot be read is not covered, nor what is one and the same file in both places: it would be gone."""
     try:
         was = os.lstat(old)
         if same and not os.path.lexists(src) and _holds_nothing(old):
             return True
         now_ = os.lstat(src)
         kind = stat.S_IFMT(was.st_mode)
-        if stat.S_IFMT(now_.st_mode) != kind:  # a link to a file or folder holds nothing itself
+        if stat.S_IFMT(now_.st_mode) != kind or not same and os.path.samestat(now_, was):  # a link to a file or folder holds nothing itself
             return False
         if not stat.S_ISDIR(kind):
             if stat.S_ISLNK(kind):
@@ -1778,6 +1778,7 @@ class Run(held_sign_in.Holder):
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _told_open = False     # that others can read the workspace now: see _open_home
     _compared = False      # with the note of the last command: see _compare_workspace
+    _kept_named = False    # _keeps has said where the workspace of an earlier run stays
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_took = 0        # seconds of compose_left.containers
     docker_silent = False  # docker gave no answer about a check
@@ -2300,7 +2301,7 @@ class Run(held_sign_in.Holder):
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
         if gone and os.path.isdir(gone) and (self.state.get("archived") or {}).get("workspace") in (None, gone) \
-                and not self.copied and not self._keeping and not self._as_at_start(gone):   # else _keeps names it
+                and not self.copied and not self._kept_named and not self._as_at_start(gone):   # else _keeps names it
             self.log(f"[{self.run_id}] this attempt is prepared again, in a new folder. The one of the try before stays at {gone}: it is not "
                      "the same as your starting files. It can hold secrets; keep what you need of it, then delete it")
         self.state["paths"] = paths
@@ -4200,6 +4201,8 @@ class Run(held_sign_in.Holder):
 
     def _as_at_start(self, at, name=""):
         """All that is in the folder `at` is also in the starting files, under `name`."""
+        if os.path.basename(at) == ".DS_Store":
+            return True
         with suppress(OSError):
             if not os.listdir(at):
                 return True
@@ -4454,6 +4457,8 @@ class Run(held_sign_in.Holder):
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
             half = os.path.join(paths["cache_dir"], _COPY_BEGUN)
+            if not os.path.isdir(half) and self.status("prepare") == "interrupted":
+                half = os.path.join(paths["cache_dir"], "workspace")   # as an older ajx named it
             if os.path.isdir(half) and not self._as_at_start(half):
                 self.log(f"[{self.run_id}] ajx was killed while it copied your starting files. What it had copied stays at {half}: it is not the "
                          "same as your files. It can hold secrets; keep what you need of it, then delete it")
@@ -4928,6 +4933,7 @@ class Run(held_sign_in.Holder):
                 way = "The attempt is prepared again, in a new folder"
             elif held:
                 way = f"First do what {held} says"
+            self._kept_named = True
             self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
         return True
 
