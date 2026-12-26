@@ -127,7 +127,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 		}
 	}
 	if texts {
-		b.working = workingIn(b.fixture)
+		b.working, b.process = workingIn(b.fixture), map[string]int{}
 	}
 	b.look(b.root)
 	b.sayNames()
@@ -222,7 +222,7 @@ type waysBack struct {
 	fromHome       []string            // the person's folder as seen from the home folder
 	running        [2][]string         // the files with the number of a process of the person's that runs: left out of the copy, changed in it
 	working        map[int]int         // see workingIn
-	process        int                 // the first of those
+	process        map[string]int      // the number in each of those
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
@@ -389,10 +389,14 @@ func smallText(path string) string {
 	return string(data)
 }
 
+func cargoTarget(dir string) bool {
+	return strings.Contains(smallText(filepath.Join(dir, "CACHEDIR.TAG")), "created by cargo") || // no tag in a folder that was there before cargo
+		isFile(filepath.Join(dir, "debug", ".cargo-lock")) || isFile(filepath.Join(dir, "release", ".cargo-lock"))
+}
+
 // build names what a build tool made in dir, or wrote down there, when it leads back. True: look no further in it.
 func (b *waysBack) build(dir, rel string) bool {
-	if strings.Contains(smallText(filepath.Join(dir, "CACHEDIR.TAG")), "created by cargo") || // no tag in a folder that was there before cargo
-		isFile(filepath.Join(dir, "debug", ".cargo-lock")) || isFile(filepath.Join(dir, "release", ".cargo-lock")) {
+	if cargoTarget(dir) {
 		b.cargo(dir, rel)
 		return true
 	}
@@ -645,7 +649,7 @@ func (b *waysBack) names(path, rel, own string) {
 		b.runs(0, rel, helper)
 		b.database(path, rel)
 		return
-	} else if _, pid := serversIn(path, rel, b.working); pid > 0 && !inGit(path) {
+	} else if _, pid := serversIn(path, path, rel, b.working); pid > 0 {
 		b.runs(1, rel, pid)
 	}
 	text := smallText(path)
@@ -692,7 +696,8 @@ func (b *waysBack) names(path, rel, own string) {
 
 func (b *waysBack) runs(how int, rel string, pid int) {
 	if pid > 0 {
-		b.running[how], b.process = append(b.running[how], rel), cmp.Or(b.process, pid)
+		b.running[how] = append(b.running[how], rel)
+		b.process[rel] = pid
 	}
 }
 
@@ -705,14 +710,18 @@ func (b *waysBack) sayRunning() {
 	if len(files) == 0 {
 		return
 	}
+	in := ""
+	if len(files) > 1 {
+		in = " in the first"
+	}
 	how := "has " + noProcess + " there instead"
 	if len(changed) == 0 {
 		how = "starts without that"
 	} else if len(left) > 0 {
 		how = "starts without " + someOf(left) + ", and has " + noProcess + " instead in " + someOf(changed)
 	}
-	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now (%d) is in %s. The copy %s, so that a stop in a workspace does not end yours. "+
-		"If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx", b.process, someOf(files), how)})
+	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now is in %s (%d%s). The copy %s, so that a stop in a workspace does not end yours. "+
+		"If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx", someOf(files), b.process[files[0]], in, how)})
 }
 
 // someOf names the first files.
@@ -811,7 +820,7 @@ func (b *waysBack) artifacts(text string) string {
 }
 
 var (
-	lifecycle  = regexp.MustCompile(`active|deleted`)
+	lifecycle  = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`) // and the end of the row, or of its value: a path can have the word too
 	experiment = regexp.MustCompile(`/[0-9]+$`)
 )
 

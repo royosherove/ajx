@@ -309,10 +309,10 @@ func TestAFileThatTheCopyChangesOrLeavesOutIsNamed(t *testing.T) {
 		}
 		said = append(said, StartingFileWarnings(sp)...)
 	}
-	start := "starting files: the number of a process of yours that runs now (" + pid + ") is in "
+	start := "starting files: the number of a process of yours that runs now is in "
 	const end = ", so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx"
-	want := []string{start + "run/api. The copy has 999999999 there instead" + end,
-		start + "tests/status.json and run/api. The copy starts without tests/status.json, and has 999999999 instead in run/api" + end}
+	want := []string{start + "run/api (" + pid + "). The copy has 999999999 there instead" + end,
+		start + "tests/status.json and run/api (" + pid + " in the first). The copy starts without tests/status.json, and has 999999999 instead in run/api" + end}
 	if !slices.Equal(said, want) {
 		t.Fatalf("%q", said)
 	}

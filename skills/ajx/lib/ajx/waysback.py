@@ -147,7 +147,7 @@ class _WaysBack:
         self.notebook = ""   # the first Jupyter notebook
         self.running = ([], [])   # the files with the number of a process of the person's that runs: left out of the copy, changed in it
         self.working = working_in(self.fixture) if texts else None
-        self.process = 0    # the first of those
+        self.process = {}   # the number in each of those
         self.naming = []    # the files that name the person's folder, and the path they name
         homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
@@ -222,8 +222,7 @@ class _WaysBack:
 
     def build(self, folder, rel):
         """Names what a build tool made in folder, or wrote down there, when it leads back. True: look no further in it."""
-        if "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG") or any(os.path.isfile(f"{folder}/{p}/.cargo-lock") for p in ("debug", "release")):
-            # No tag in a folder that was there before cargo.
+        if cargo_target(folder):
             had = len(self.naming)
             for path, folders, files in os.walk(folder):
                 folders.sort(key=os.fsencode)
@@ -348,8 +347,7 @@ class _WaysBack:
             self.runs(0, rel, helper)
             self.database(path, rel)
             return   # owncopy settles it
-        pid = servers_in(path, rel, self.working)[1]
-        if pid and not in_git(path):
+        if pid := servers_in(path, path, rel, self.working)[1]:
             self.runs(1, rel, pid)
         text = small_text(path)
         if not text or text.startswith(SQLITE):
@@ -379,7 +377,7 @@ class _WaysBack:
     def runs(self, how, rel, pid):
         if pid:
             self.running[how].append(rel)
-            self.process = self.process or pid
+            self.process[rel] = pid
 
     def say_running(self):
         """Says it once for all the files that the copy does not have as they are: one of them can be the person's own."""
@@ -388,7 +386,7 @@ class _WaysBack:
             how = (f"starts without {_some_of(left)}, and has {NO_PROCESS} instead in {_some_of(changed)}" if left and changed
                    else f"has {NO_PROCESS} there instead" if changed else "starts without that")
             self.found.append(StartingFile((left + changed)[0], (
-                f"starting files: the number of a process of yours that runs now ({self.process}) is in {_some_of(left + changed)}. The copy {how}, so that a stop in a workspace does not end yours. "
+                f"starting files: the number of a process of yours that runs now is in {_some_of(left + changed)} ({self.process[(left + changed)[0]]}{' in the first' * (len(left + changed) > 1)}). The copy {how}, so that a stop in a workspace does not end yours. "
                 "If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")))
 
     def stored(self, path, rel, data):
@@ -416,9 +414,9 @@ class _WaysBack:
 
     def artifacts(self, data):
         """The folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
-        the experiment, that place and the word active or deleted one after the other, with nothing between them."""
+        the experiment, that place and the word active or deleted one after the other, with nothing between them. After it comes the end of the row, or of its value: a path can have the word too."""
         asked = set()
-        for m in re.finditer(b"active|deleted", data):
+        for m in re.finditer(rb"(?s:(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\Z))", data):
             row = re.split(rb"[\x00-\x1f]", data[max(0, m.start() - 2000):m.start()])[-1]
             if row in asked or b"/" not in row:
                 continue
@@ -790,6 +788,10 @@ def _plain(text, file):
         return json.loads(f'"{text}"') if file.endswith(".json") else text
     except ValueError:
         return text
+
+
+def cargo_target(folder):   # no tag in a folder that was there before cargo
+    return "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG") or any(os.path.isfile(f"{folder}/{p}/.cargo-lock") for p in ("debug", "release"))
 
 
 def _some_of(files):

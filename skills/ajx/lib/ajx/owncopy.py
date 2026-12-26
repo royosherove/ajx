@@ -61,8 +61,9 @@ class _OwnCopy:
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
         links: relink puts them back."""
+        from .waysback import cargo_target  # it imports this module
         # The third: a folder outside the fixture that a link leads to, and its copy.
-        todo = [(self.fixture, self.workspace, None)]
+        todo, silent = [(self.fixture, self.workspace, None)], []   # silent: the folders in which starting_files names no number of a process
         while todo:
             src, dst, self.linked = todo.pop()
             if self.rest and is_venv(dst):
@@ -71,7 +72,11 @@ class _OwnCopy:
                 except (OSError, shutil.Error) as exc:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
-            if os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs"):
+            repository = os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs")
+            if repository or is_venv(dst) or cargo_target(dst):
+                silent.append(dst)
+            working = None if any(_inside(dst, folder) for folder in silent) else self.working
+            if repository:
                 if not self.rest:
                     continue
                 with _unsafe(src):  # a .git folder, a bare repository
@@ -115,7 +120,7 @@ class _OwnCopy:
                 elif plain and server_of(entry.path) and not in_git(source):
                     record = os.path.getmtime(entry.path)
                     _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
-                elif plain and (settled := servers_in(entry.path, entry.path[len(self.workspace) + 1:], self.working))[1] and not in_git(source):
+                elif plain and (settled := servers_in(entry.path, source, entry.path[len(self.workspace) + 1:], working))[1]:
                     _rewrite(entry.path, settled[0])
             for entry in entries if record is not None and dst != self.workspace else ():
                 if PORT_NAME.search(entry.name) and os.path.isfile(entry.path) and not os.path.islink(entry.path) and abs(os.path.getmtime(entry.path) - record) < 60 \
@@ -632,9 +637,8 @@ def helper_of(path):
 # A start script of the person's own notes its servers in a form of its own: .pids with a line for each, run/api with a bare number,
 # api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
 # such a number from any other.
-_SAID_PID = re.compile(r"(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?)[^\w\n]{1,5}\Z", re.A)   # before the number
-_NAMES_PIDS = re.compile(r"(?:\A|[^a-z])pids?(?:[^a-z]|\Z)", re.A | re.I)
-_NO_RECORD = re.compile(r"(?:\A|/)node_modules/|\.(?:log|out)(?:\.\d+)?\Z", re.A | re.I)   # a log says the number too, and no stop reads it there
+_SAID_PID = re.compile(r"(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}\Z", re.A)   # before the number
+_NAMES_PIDS = re.compile(r"(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\Z", re.A | re.I)
 
 
 def working_in(folder):
@@ -665,22 +669,30 @@ def _processes_in(folder):
                     yield int(name)
 
 
-def servers_in(path, rel, working):
-    """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, and the
-    first of them, 0 for none. A file with many numbers that calls none a pid is data, which has such a number by chance."""
-    if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or _NO_RECORD.search(rel):
+def servers_in(path, source, rel, working):
+    """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, and the first
+    of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, or hold nothing but such
+    numbers, or be from the first minutes of one and hold few numbers. source: the file that it is a copy of: one that is so in the last
+    commit stays, and one that git tracks when it calls none a pid. What starting_files does not look at stays as it is: nobody would hear of it."""
+    from .waysback import PAST_FILES  # it imports this module
+    if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or PAST_FILES.search(rel) or "/node_modules/" in f"/{rel}":
         return "", 0
     text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
     numbers = list(re.finditer("[0-9]+", text))
-    settled, done, first, sure = "", 0, 0, len(numbers) <= 40
+    settled, done, first, called, sure, every = "", 0, 0, False, False, True
     for m in numbers:
-        pid = int(m[0][:19])
-        if pid not in working or m[0][0] == "0" or re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"[\w.-]", text[m.end():m.end() + 1], re.A):
+        if re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"[\w.-]", text[m.end():m.end() + 1], re.A):
             continue
-        said = bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 20):m.start()]))
-        if (pid > 100 or said) and same_process({"pid": working[pid], "at": at}):   # in a container each small number is a process
-            settled, done, first, sure = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or working[pid], sure or said
-    return (settled + text[done:], first) if first and sure and "\0" not in text else ("", 0)
+        pid, said = int(m[0][:19]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 20):m.start()]))
+        if pid not in working or m[0][0] == "0" or pid <= 100 and not said or not same_process({"pid": working[pid], "at": at}):
+            every = False
+            continue
+        settled, done, first = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or pid
+        called = called or said
+        sure = sure or len(numbers) <= 40 and _began_with(working[pid], path)
+    if not first or not (called or sure or every) or "\0" in text or in_git(source) or not called and tracked(source):
+        return "", 0
+    return settled + text[done:], first
 
 
 def _began_with(pid, path):

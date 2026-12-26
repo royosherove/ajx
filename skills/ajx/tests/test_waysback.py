@@ -114,8 +114,8 @@ class WaysBackTests(unittest.TestCase):
             said += [f.text for f in waysback.starting_files(spec)]
         end = "so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx"
         self.assertEqual(said, [
-            f"starting files: the number of a process of yours that runs now ({server.pid}) is in run/api. The copy has 999999999 there instead, {end}",
-            f"starting files: the number of a process of yours that runs now ({server.pid}) is in tests/status.json and run/api. The copy starts without tests/status.json, and has 999999999 instead in run/api, {end}"])
+            f"starting files: the number of a process of yours that runs now is in run/api ({server.pid}). The copy has 999999999 there instead, {end}",
+            f"starting files: the number of a process of yours that runs now is in tests/status.json and run/api ({server.pid} in the first). The copy starts without tests/status.json, and has 999999999 instead in run/api, {end}"])
 
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")

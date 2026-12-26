@@ -142,7 +142,7 @@ type ownCopy struct {
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
 	links, rest        bool   // what to settle: links; repositories and Python environments
 	leaveOut           func(path string) bool
-	working            map[int]int // see workingIn
+	working            map[int]int // see workingIn; none where StartingFiles names no number of a process
 	made               *madeInCopy
 }
 
@@ -178,6 +178,7 @@ func (c ownCopy) walk(src, dst string) error {
 		if err := c.ownHooks(src, dst, filepath.Dir(dst)); err != nil {
 			return unsafe(src, err)
 		}
+		c.working = nil
 		// Below it: the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
 		parts, err := os.ReadDir(dst)
 		if err != nil {
@@ -196,6 +197,9 @@ func (c ownCopy) walk(src, dst string) error {
 	entries, err := os.ReadDir(dst)
 	if err != nil {
 		return err
+	}
+	if isVenv(dst) || cargoTarget(dst) {
+		c.working = nil
 	}
 	var record os.FileInfo // of a process of the person's, in this folder
 	for _, e := range entries {
@@ -253,7 +257,7 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := rewrite(to, map[bool]string{true: "pid: "}[e.Name() == "puma.state"]+noProcess+"\n"); err != nil { // there still, for a [[setup]] that removes it
 				return err
 			}
-		} else if text, pid := serversIn(to, to[len(c.workspace)+1:], c.working); c.rest && !linked && pid > 0 && !inGit(from) {
+		} else if text, pid := serversIn(to, from, to[len(c.workspace)+1:], c.working); c.rest && !linked && pid > 0 {
 			if err := rewrite(to, text); err != nil {
 				return err
 			}
@@ -536,9 +540,8 @@ func helperOf(path string) int {
 // api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
 // such a number from any other.
 var (
-	saidPid    = regexp.MustCompile(`(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?)[^\w\n]{1,5}\z`) // before the number
-	namesPids  = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:[^a-z]|\z)`)
-	noRecord   = regexp.MustCompile(`(?i)(?:\A|/)node_modules/|\.(?:log|out)(?:\.\d+)?\z`) // a log says the number too, and no stop reads it there
+	saidPid    = regexp.MustCompile(`(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}\z`) // before the number
+	namesPids  = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\z`)
 	number     = regexp.MustCompile(`[0-9]+`)
 	partOfWord = regexp.MustCompile(`[\w.]`)
 )
@@ -559,28 +562,33 @@ func workingIn(folder string) map[int]int {
 	return working
 }
 
-// serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project,
-// and the first of them, 0 for none. A file with many numbers that calls none a pid is data, which has such a number by chance.
-func serversIn(path, rel string, working map[int]int) (string, int) {
+// serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project, and the first
+// of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, or hold nothing but such numbers,
+// or be from the first minutes of one and hold few numbers. from: the file that it is a copy of: one that is so in the last commit stays,
+// and one that git tracks when it calls none a pid. What StartingFiles does not look at stays as it is: nobody would hear of it.
+func serversIn(path, from, rel string, working map[int]int) (string, int) {
 	st, err := os.Stat(path)
-	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || noRecord.MatchString(rel) {
+	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || pastFiles.MatchString(rel) || strings.Contains("/"+rel, "/node_modules/") {
 		return "", 0
 	}
 	text, wrote := smallText(path), util.FormatTS(st.ModTime())
 	numbers := number.FindAllStringIndex(text, -1)
-	settled, done, first, sure := "", 0, 0, len(numbers) <= 40
+	settled, done, first, called, sure, all := "", 0, 0, false, false, true
 	for _, at := range numbers {
-		pid, err := strconv.Atoi(text[at[0]:at[1]])
-		if err != nil || working[pid] == 0 || text[at[0]] == '0' || partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || partOfWord.MatchString(text[at[1]:min(len(text), at[1]+1)]) || strings.HasPrefix(text[at[1]:], "-") {
+		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || partOfWord.MatchString(text[at[1]:min(len(text), at[1]+1)]) || strings.HasPrefix(text[at[1]:], "-") {
 			continue
 		}
+		pid, err := strconv.Atoi(text[at[0]:at[1]])
 		said := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-20):at[0]])
-		if pid <= 100 && !said || !util.SameProcess(working[pid], "", wrote) {
-			continue // in a container each small number is a process
+		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !said || !util.SameProcess(working[pid], "", wrote) {
+			all = false
+			continue
 		}
-		settled, done, first, sure = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, working[pid]), sure || said
+		settled, done, first = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, pid)
+		called = called || said
+		sure = sure || len(numbers) <= 40 && beganWith(working[pid], st)
 	}
-	if first == 0 || !sure || strings.Contains(text, "\x00") {
+	if first == 0 || !called && !sure && !all || strings.Contains(text, "\x00") || inGit(from) || !called && tracked(from) {
 		return "", 0
 	}
 	return settled + text[done:], first
