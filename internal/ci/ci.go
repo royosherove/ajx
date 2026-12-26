@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/render"
@@ -481,6 +482,11 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: doctor ready")
 	}
 
+	for _, line := range spec.CellWarnings(sp, plan) { // doctor does not know --output
+		if strings.HasPrefix(line, builtin.PayerChanges) {
+			s.o.Say("ci: WARNING " + line)
+		}
+	}
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1

@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
+from ajx.builtin.codex import PAYER_CHANGES  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -1986,7 +1987,13 @@ def _report(args):
             if (d / "run.json").exists():
                 with render.naming_run(d):
                     render.run_report(d, changed)
-    render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=log,
+
+    def calls(message):
+        if message.startswith("synthesis: one reporter model call") and (note := specmod.reporter_key_problem(spec)[1]).startswith(PAYER_CHANGES):
+            log(f"WARNING {note}")
+        log(message)
+
+    render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=calls,
                          changed_since=changed)
     if changed:
         log(_changed_line(changed))

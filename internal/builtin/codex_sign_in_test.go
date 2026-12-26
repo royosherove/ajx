@@ -96,3 +96,26 @@ func TestCodexRenewedSignInDoesNotLendItsNumber(t *testing.T) {
 		}
 	}
 }
+
+// TestWhoPaysStaysForAnAttempt: whether a sign-in was copied when the attempt
+// began decides, not what lies in the person's folder later.
+func TestWhoPaysStaysForAnAttempt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "own"))
+	auth := &CodexChatGPT{plugin.NewAuthBase(M{})}
+	for _, signedIn := range []bool{false, true} {
+		if signedIn {
+			_ = os.MkdirAll(filepath.Join(home, "own"), 0o700)
+			_ = os.WriteFile(filepath.Join(home, "own", "auth.json"), []byte(`{"tokens":{"id_token":"x"}}`), 0o600)
+		}
+		for _, c := range []struct {
+			state M
+			want  bool
+		}{{M{}, signedIn}, {M{"sign_in_copied": false}, false}, {M{"sign_in_copied": true}, true}} {
+			if got := len(auth.Withhold(M{}, M{}, c.state)) > 0; got != c.want {
+				t.Errorf("signed in now %v, %v: withheld %v, want %v", signedIn, c.state, got, c.want)
+			}
+		}
+	}
+}
