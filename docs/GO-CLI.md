@@ -1001,7 +1001,8 @@ settings' key (below), so another commit is still another version. Without that 
 ajx cannot tell.
 
 `ajx ci --allow-reuse` answers "passed", so it refuses (exit 2) where `run` and `doctor` only say the line: a hidden part that ajx cannot
-compare, and a folder that holds an attempt of an older ajx (1.2.3 and before) when the version is not the recorded one today, or ajx cannot tell (the command
+compare, a `product_version_cmd` that gave the version here when the attempts were made and gives none now,
+and a folder that holds an attempt of an older ajx (1.2.3 and before) when the version is not the recorded one today, or ajx cannot tell (the command
 fails or is gone, the cell runs in a container, the image has no recorded id). Take a new `--output`. The same version in such a folder goes on. When `ci`
 refuses because of the version or the image, `ci-result.json`, `junit.xml` and `ci-summary.md` are written with that reason, in place of
 those that an earlier evaluation left there. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in

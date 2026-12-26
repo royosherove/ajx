@@ -56,7 +56,8 @@ func RefuseToday(ctx context.Context, sp M, log func(string)) error {
 }
 
 // RefuseUnsure is RefuseToday for a caller that answers "passed": a version with
-// a hidden part that cannot be compared is an error too, and so is each version
+// a hidden part that cannot be compared is an error too, a command that gives no
+// version any more, and each version
 // or image that ajx cannot tell to be today's in a folder that holds an attempt
 // of an older ajx. judged are the ids of the attempts the answer is about.
 func RefuseUnsure(ctx context.Context, sp M, judged []string, log func(string)) error {
@@ -138,7 +139,9 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 			if strings.Contains(today, util.Redacted) && !strings.Contains(then, util.Redacted) {
 				then = util.Redacted
 			}
-			unfit[id] = old && (today != was.Before || strings.HasPrefix(today, noVersion))
+			gives := !strings.HasPrefix(today, noVersion)
+			// A command that gave the version here then and gives none now: a product that the setup installs never gave one here.
+			unfit[id] = old && (today != was.Before || !gives) || !gives && was.Outside == was.Before
 			switch {
 			case today == "":
 				doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", id)

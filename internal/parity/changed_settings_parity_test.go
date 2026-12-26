@@ -171,6 +171,33 @@ func TestParityAnotherBuildInAFolderOfAnOlderAjx(t *testing.T) {
 		if err := json.Unmarshal(data, &v); err != nil || v["product_version_outside"] != "tool 1.0" {
 			t.Fatalf("%s: %v %s", first, err, data)
 		}
+		without := original[:strings.Index(original, command)] + original[strings.Index(original, command)+len(command):]
+		today := func(what, words string, code int) { // attempts of this ajx: the result files name each doubt
+			t.Helper()
+			ci := runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--skip-doctor", "--no-synthesis")
+			if ci.code != code {
+				t.Errorf("%s, %s: ci exit %d\n%s", first, what, ci.code, ci.stdout)
+			}
+			for _, name := range []string{"ci-result.json", "junit.xml", "ci-summary.md"} {
+				held, _ := os.ReadFile(filepath.Join(out, name))
+				if text := strings.ReplaceAll(string(held), "\\", ""); !strings.Contains(text, words) || words == "" && strings.Contains(text, "cannot tell") {
+					t.Errorf("%s, %s: %s:\n%s", first, what, name, held)
+				}
+			}
+		}
+		today("the same build", "", 0)
+		put(t, trial, without)
+		today("no command", "product_version_cmd is gone from trial.toml", 0)
+		put(t, trial, original)
+		os.Remove(version)
+		today("no version", "gives no version here", 2)
+		put(t, version, "tool 1.0\n")
+		v["product_version_outside"] = "unavailable (exit 1)"
+		inside, _ := json.Marshal(v)
+		put(t, record, string(inside))
+		os.Remove(version)
+		today("a product that the setup installs", "gives no version here", 0)
+		put(t, version, "tool 1.0\n")
 		delete(v, "product_version_outside")
 		data, _ = json.Marshal(v)
 		put(t, record, string(data))
@@ -198,7 +225,7 @@ func TestParityAnotherBuildInAFolderOfAnOlderAjx(t *testing.T) {
 		asked("the same build", "")
 		put(t, version, "tool 2.0\n")
 		asked("another build", "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now")
-		put(t, trial, original[:strings.Index(original, command)]+original[strings.Index(original, command)+len(command):])
+		put(t, trial, without)
 		asked("no command", "product_version_cmd is gone from trial.toml")
 		put(t, trial, original)
 		os.Remove(version)
