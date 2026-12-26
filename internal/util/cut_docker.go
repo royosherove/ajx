@@ -132,8 +132,8 @@ var givesHold = regexp.MustCompile(`^(?:--(name|label|env|volume)(?:=(.*))?|-[di
 // that it left has the name, labels and variables that the command gave, and no other one has more of the rest.
 func (a AskedOfDocker) Fits(c DockerBox) (how int) {
 	name := strings.TrimPrefix(c.Name, "/")
-	if a.Verb == "start" {
-		if slices.ContainsFunc(a.Words, func(w string) bool { return w == name || len(w) > 2 && strings.HasPrefix(c.ID, w) }) {
+	if a.Verb != "run" && a.Verb != "create" { // `logs`, `wait` and the like only look: one that was there before the whole command is not its own
+		if (a.Verb == "start" || !a.Since.IsZero() && !c.Created.Before(a.Since)) && slices.ContainsFunc(a.Words, func(w string) bool { return w == name || len(w) > 2 && strings.HasPrefix(c.ID, w) }) {
 			return 1
 		}
 		return 0
@@ -175,7 +175,7 @@ func (a AskedOfDocker) Owns(c DockerBox, marks ...string) bool {
 	}
 	options, ran := a.options(c)
 	named := slices.ContainsFunc(options, func(w string) bool { return w == "--name" || strings.HasPrefix(w, "--name=") }) // Fits: it is this one
-	return a.Verb != "start" && ran && named && !a.Since.IsZero() && !c.Created.Before(a.Since)
+	return (a.Verb == "run" || a.Verb == "create") && ran && named && !a.Since.IsZero() && !c.Created.Before(a.Since)
 }
 
 func processWords(pids []int) (words []string) {
@@ -238,10 +238,11 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 			}
 		}
 		s := Stray{Of: of, Name: "a container of a `" + client + "` command" + away + " that was cut at " + at + cannotTell + ": look with `" + tool + " ps` at the docker that the command used)"}
-		if here && of == "" && slices.Contains([]string{"run", "create", "start"}, found[5]) { // the others only look at a container that is there
+		if here && of == "" && found[5] != "exec" {
+			makes := found[5] == "run" || found[5] == "create"
 			asked := AskedOfDocker{Verb: found[5], Words: strings.Fields(strings.ReplaceAll(found[6], "\x00", " "))}
 			its := pids
-			if runtime.GOOS == "linux" && len(all) == len(pids) { // else ps gives them in its own order: the oldest one counts
+			if makes && runtime.GOOS == "linux" && len(all) == len(pids) { // else ps gives them in its own order: the oldest one counts
 				its = pids[n : n+1]
 			}
 			for _, pid := range its {

@@ -87,8 +87,8 @@ def fits(client, box):
     """How well this container fits what the client was asked, 0: not at all. The client alone knows its number. The one that it
     left has the name, labels and variables that the command gave, and no other one has more of the rest."""
     verb, words, since = client
-    if verb == "start":
-        return int(any(word == box["name"] or len(word) > 2 and box["id"].startswith(word) for word in words))
+    if verb not in ("run", "create"):   # `logs`, `wait` and the like only look: one that was there before the whole command is not its own
+        return int((verb == "start" or 0 < since <= box["created"]) and any(word == box["name"] or len(word) > 2 and box["id"].startswith(word) for word in words))
     options, how = _options(words, box), 1
     if options is None or box["created"] < since - 10:   # the clocks are read apart
         return 0
@@ -112,7 +112,7 @@ def owns(client, box, *marks):
     if any(mark and mark in text for text in [*box["holds"], *box["cmd"]] for mark in marks):
         return True
     named = any(word == "--name" or word.startswith("--name=") for word in _options(words, box) or ())   # fits: it is this one
-    return bool(verb != "start" and named and since and box["created"] >= since)
+    return bool(verb in ("run", "create") and named and since and box["created"] >= since)
 
 
 _last, _lock = [0], threading.Lock()
@@ -160,8 +160,8 @@ def named(pids, ended=False):
         if compose and here:
             of = "compose:"   # no container has such a name
         text = f"a container of a `{client}` command{away} that was cut at {at}{_CANNOT_TELL}: look with `{tool} ps` at the docker that the command used)"
-        if here and not compose and found[5] in ("run", "create", "start"):   # the others only look at a container that is there
-            its = pids[n:n + 1] if sys.platform.startswith("linux") else pids   # else ps gives them in its own order: the oldest one counts
+        if here and not compose and found[5] != "exec":
+            its = pids[n:n + 1] if found[5] in ("run", "create") and sys.platform.startswith("linux") else pids   # else ps gives them in its own order: the oldest one counts
             began = [when for pid in its if (when := worker_owner.process_start(pid)[1])]
             asked.setdefault(text, []).append((found[5], found[6].replace("\0", " ").split(), min(began, default=0)))
         if found[5] == "exec":

@@ -162,6 +162,7 @@ func TestTheContainerOfACutDockerRunIsFound(t *testing.T) {
 		{"start -a 0123", "web", "a", "t=1", 1, 1},
 		{"start -a other", "web", "a", "t=1", 1, 0},
 		{"start -a box", "web", "a", "", -60, 1}, {"start -a 0123456789ab", "web", "a", "", -60, 1}, {"start -a other", "web", "a", "", 1, 0},
+		{"logs -f box", "web", "a", "", 1, 1}, {"logs -f box", "web", "a", "", -5, 0}, {"wait 0123456789ab", "web", "a", "", -60, 0},
 	} {
 		words := strings.Fields(c.asked)
 		key, value, _ := strings.Cut(c.labels, "=")

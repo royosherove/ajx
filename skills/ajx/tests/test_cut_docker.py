@@ -83,7 +83,8 @@ class CutDockerTest(unittest.TestCase):
                 ("run web a --name other", "web", ["a"], {"t": "1"}, "08:00:01", 0),
                 ("start -a 0123", "web", ["a"], {"t": "1"}, "08:00:01", 1),
                 ("start -a other", "web", ["a"], {"t": "1"}, "08:00:01", 0),
-                ("start -a box", "web", ["a"], {}, "07:59:00", 1), ("start -a 0123456789ab", "web", ["a"], {}, "07:59:00", 1), ("start -a other", "web", ["a"], {}, "08:00:01", 0)):
+                ("start -a box", "web", ["a"], {}, "07:59:00", 1), ("start -a 0123456789ab", "web", ["a"], {}, "07:59:00", 1), ("start -a other", "web", ["a"], {}, "08:00:01", 0),
+                ("logs -f box", "web", ["a"], {}, "08:00:01", 1), ("logs -f box", "web", ["a"], {}, "07:59:55", 0), ("wait 0123456789ab", "web", ["a"], {}, "07:59:00", 0)):
             verb, *words = asked.split()
             box = {"id": "0123456789abcdef", "name": "/box", "image": image, "created": f"2026-12-26T{created}Z", "cmd": cmd, "env": ["K=v"], "binds": ["/a:/w"], "labels": labels}
             self.assertEqual(cut_docker.fits((verb, words, began), cut_docker.box_of(json.dumps(box))), want, asked)
