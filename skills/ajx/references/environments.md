@@ -184,6 +184,13 @@ while a trial runs.
 | a required tool (`tools`) | run first, as `prepare` does; a missing one is `NOT READY` | `NOT CHECKED`: `prepare` runs it before the worker starts |
 | `[[preflight]]`, `location = "environment"` | run the same way | `NOT CHECKED`: `prepare` runs it before the worker starts |
 | `[[preflight]]`, `location = "host"` | run on this machine | run on this machine |
+| `[[preflight]]` that uses `$AJX_RUN_TOKEN`, with or without a profile | `NOT CHECKED`: the run runs it before each worker | the same |
+
+What a preflight makes under `$AJX_RUN_TOKEN` is removed by the `[[teardown]]` of its attempt. `doctor` has no attempt and
+runs no `[[teardown]]`, so it leaves such a preflight to the run, also when it only looks. AJX sees the token in the text of the
+preflight and of a script or makefile that it names, not deeper: a script behind that one is run by `doctor`, with the
+token `doctor`, and what it makes stays. To have a check asked by `doctor`, put it in a `[[preflight]]` of its own without the token.
+With several cells, a run comes to the preflight of a later cell after the workers of earlier ones were paid for.
 
 A `NOT CHECKED` line makes the verdict `NOT FULLY CHECKED` (exit code 4), not
 `READY`. The run asks no sign-in inside a container either. To stop before a

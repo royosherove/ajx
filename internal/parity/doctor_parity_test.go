@@ -299,6 +299,8 @@ func doctorCases() []doctorCase {
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 3), "},
 		{check: "profile", way: "preflight fails", cells: profileCells, task: preflight, bins: with("pf-check", standInSilent),
 			want: "NOT READY", code: 1, says: "preflight account: FAILED (exit 3)\n"},
+		{check: "profile", way: "a preflight uses the run token", cells: profileCells, task: "[[preflight]]\nname = \"tag\"\nrun = \"exit 3 # $AJX_RUN_TOKEN\"\n", bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: preflight tag. It uses $AJX_RUN_TOKEN, itself or in a file that it runs"},
 		{check: "profile", way: "preflight fails before the agent configuration is there", cells: strings.Replace(profileCells, "[[cells]]",
 			"[agent_configurations.plain]\nskills = { mode = \"none\" }\nplugins = { mode = \"none\" }\nhooks = { mode = \"none\" }\n\n[[cells]]\nagent_configuration = \"plain\"", 1),
 			task: preflight, bins: with("pf-check", standInSilent), want: "NOT FULLY CHECKED", code: 4,

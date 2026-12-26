@@ -260,6 +260,10 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	if util.OlderSetupBegan(state, sp, r.RunDir) {
 		state["setup_started"], state["setup_by_older"] = true, true
 		util.DropOlderTeardown(state, r.RunDir)
+	} else if olderPreflightOwes(state, sp, r.RunDir) {
+		delete(state, "teardown") // of an earlier prepare, or one that did not end well
+		delete(stages, "teardown")
+		state["setup_started"], state["preflight_made"] = true, true
 	}
 	r.settlePlace()
 	if util.Truthy(sp["_cleanup_only"]) && util.Truthy(state["paths"]) {

@@ -450,3 +450,47 @@ func TestAFailedPreflightIsCleanedUpUnderItsOwnToken(t *testing.T) {
 		})
 	}
 }
+
+// v1.2.3 forgot the token under which a failed [[preflight]] had made something when it prepared the attempt again.
+// It is on record until then, so that cleanup comes first.
+func TestWhatAFailedPreflightOfAnOlderAjxMadeIsCleanedUpFirst(t *testing.T) {
+	const makes, looks = "mkdir made-$AJX_RUN_TOKEN", "test -f ready"
+	at := func(second int) string { return fmt.Sprintf("2026-12-01T10:00:%02d.000Z", second) }
+	for name, c := range map[string]struct {
+		prepare, ran, now string // its status, the command on record, the command in the trial file
+		cleaned           int    // when a [[teardown]] ended well; 0: never
+		owed              bool
+	}{
+		"it failed":                          {"error", makes, makes, 0, true},
+		"another command by now":             {"error", makes, looks, 0, true},
+		"cut":                                {"interrupted", "", makes, 0, true},
+		"killed":                             {"running", "", makes, 0, true},
+		"cleaned up before that prepare":     {"error", makes, makes, 1, true},
+		"cleaned up since":                   {"error", makes, makes, 9, false},
+		"it only looks":                      {"error", looks, looks, 0, false},
+		"it failed before any [[preflight]]": {"error", "", makes, 0, false},
+		"prepared":                           {"done", makes, makes, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp := loadSpec(t, writeTrial(t, resolvePath(t.TempDir()), "[[preflight]]\nrun = '"+c.now+"'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n", ""))
+			state := M{"run_token": "0ldt0ken", "owned_paths": []any{}, "paths": M{}, "stages": M{"prepare": M{"status": c.prepare, "at": at(5)}}}
+			if c.cleaned > 0 {
+				state["teardown"] = M{"status": "ok"}
+				state["stages"].(M)["teardown"] = M{"status": "done", "at": at(c.cleaned)}
+			}
+			cell := util.Maps(sp["cells"])[0]
+			dir := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", util.S(cell["id"])+"-r1")
+			err := errors.Join(os.MkdirAll(dir, 0o700), util.WriteJSON(filepath.Join(dir, "state.json"), state))
+			if c.ran != "" {
+				err = errors.Join(err, util.WriteJSON(filepath.Join(dir, "preflight.json"), []any{M{"cmd": c.ran, "passed": false}}))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			waits := WhyNotStarted(sp, cell, 1)
+			if owed := waits != nil && strings.Contains(waits.Text(), "does not start yet") && strings.Contains(waits.Text(), "under the token 0ldt0ken"); owed != c.owed {
+				t.Fatalf("owed %v: %+v", owed, waits)
+			}
+		})
+	}
+}

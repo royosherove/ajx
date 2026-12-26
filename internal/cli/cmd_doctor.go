@@ -653,7 +653,10 @@ const (
 		"add a [[preflight]] that asks it, and no worker starts when it fails"
 	whyContainerRuns = "It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, " +
 		"and starts no worker when it fails"
-	whyLater = "`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; " +
+	whyTokenRuns = "It uses $AJX_RUN_TOKEN, itself or in a file that it runs, so it can make something that only the cleanup of an attempt " +
+		"removes. `ajx run` runs it in each attempt, right before the worker, and starts no worker when it fails"
+	whyTokenLate = ". There are several cells: the preflight of a later one runs only when its turn comes, after the workers of earlier ones were paid for"
+	whyLater     = "`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; " +
 		"the worker starts either way"
 	whyElsewhere = "Only the place where the worker runs can answer (this machine, if the runner stays on it). The run does not ask it either: " +
 		"ask it there by hand"
@@ -1617,22 +1620,24 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		}
 		from := util.Now()
-		here := preflight
-		after, lates := "", map[int]string{} // host preflights that a run starts after one in the container
-		if g.ctx != nil {
-			if g.container {
-				here = nil
-				for _, cmd := range preflight {
-					if inside(cmd) {
-						r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], whyContainerRuns)
-						after = "an earlier preflight runs inside the container first"
-					} else {
-						if after != "" {
-							lates[len(here)] = after
-						}
-						here = append(here, cmd)
-					}
+		here := []util.M{}
+		after, lates := "", map[int]string{} // preflights that a run starts after one that doctor leaves to it
+		for _, cmd := range preflight {
+			if g.ctx != nil && g.container && inside(cmd) {
+				r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], whyContainerRuns)
+				after = "an earlier preflight runs inside the container first"
+			} else if spec.UsesRunToken(sp, util.Str(cmd["run"]), ws) { // doctor has no attempt whose cleanup would remove what it makes
+				why := whyTokenRuns
+				if len(util.List(sp["cells"])) > 1 {
+					why += whyTokenLate
 				}
+				r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], why)
+				after = util.OrStr(after, "an earlier preflight, which uses $AJX_RUN_TOKEN, runs first")
+			} else {
+				if after != "" {
+					lates[len(here)] = after
+				}
+				here = append(here, cmd)
 			}
 		}
 		run := func(ctx context.Context) func(util.M) util.M {
@@ -1668,14 +1673,14 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			passed := util.Truthy(rec["passed"])
 			before := lates[i]
 			if util.S(rec["location"]) != "host" {
-				before = g.before
+				before = util.OrStr(g.before, before)
 			}
 			if !passed && before != "" {
 				r.uncheck(scope, "preflight", "preflight "+util.Str(rec["name"]), rec["name"],
 					failedHere(envcheck.PreflightFailure(rec), "", before)+". `ajx run` runs it after that, and starts no worker when it fails")
 				continue
 			}
-			if passed && g.elsewhere && util.S(preflight[i]["location"]) != "host" {
+			if passed && g.elsewhere && util.S(here[i]["location"]) != "host" {
 				r.uncheck(scope, "preflight", "preflight "+util.Str(rec["name"])+" where the worker runs", rec["name"], whyPreflightHere)
 				gdoc["preflight"] = append(util.List(gdoc["preflight"]), util.M{"name": rec["name"], "passed": true, "failure": nil})
 				continue

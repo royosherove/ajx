@@ -103,6 +103,31 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                     (self.tmp / "stuck").unlink(missing_ok=True)
                     self.block.unlink(missing_ok=True)
 
+    def test_what_a_failed_preflight_of_an_older_ajx_made_is_cleaned_up_first(self):
+        """v1.2.3 forgot its token when it prepared the attempt again. It is on record until then."""
+        makes, looks = "mkdir made-$AJX_RUN_TOKEN", "test -f ready"
+        self.make()
+        text = self.trial.read_text()
+        start, end = text.index("[[preflight]]"), text.index("[[verify]]")
+        run_dir = self.out / "runs" / "a-r1"
+        run_dir.mkdir(parents=True)
+        for name, (prepare, ran, now, cleaned, owed) in {   # cleaned: when a [[teardown]] ended well
+                "it failed": ("error", makes, makes, 0, True), "another command by now": ("error", makes, looks, 0, True),
+                "cut": ("interrupted", "", makes, 0, True),
+                "cleaned up before that prepare": ("error", makes, makes, 1, True), "cleaned up since": ("error", makes, makes, 9, False),
+                "it only looks": ("error", looks, looks, 0, False), "it failed before any [[preflight]]": ("error", "", makes, 0, False),
+                "prepared": ("done", makes, makes, 0, False)}.items():
+            with self.subTest(name):
+                self.trial.write_text(text[:start] + f"[[preflight]]\nrun = '{now}'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n" + text[end:])
+                state = {"run_token": "0ldt0ken", "owned_paths": [], "paths": {}, "stages": {"prepare": {"status": prepare, "at": "2026-12-01T10:00:05.000Z"}}}
+                if cleaned:
+                    state["teardown"] = {"status": "ok"}
+                    state["stages"]["teardown"] = {"status": "done", "at": f"2026-12-01T10:00:0{cleaned}.000Z"}
+                (run_dir / "state.json").write_text(json.dumps(state))
+                (run_dir / "preflight.json").write_text(json.dumps([{"cmd": ran, "passed": False}] if ran else []))
+                said = self.cli("status", self.trial).stdout
+                self.assertEqual("a-r1: its worker does not start yet" in said and "under the token 0ldt0ken" in said, owed, said)
+
     def cli(self, *args, fail=""):
         return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180,
                               env={**self.env, "AJX_FAKE_FAIL": fail})

@@ -84,6 +84,32 @@ CLEANED_UP_FIRST = "this attempt was cleaned up before its worker started, so no
 PREFLIGHT_OPEN = "an earlier run stopped after a [[preflight]] that uses $AJX_RUN_TOKEN had begun, and what that made is cleaned up first"
 
 
+def _older_preflight_owes(state, spec, run_dir):
+    """v1.2.3 prepared an attempt again after a failed or cut [[preflight]] and forgot the token under which that had made
+    something. Until the next prepare the token is still on record, so its cleanup is owed (see Run._preflight_owes)."""
+    marks = inputfiles._dict(state.get("stages"))
+    prepare = inputfiles._dict(marks.get("prepare"))
+    status = prepare.get("status")
+    if older.key_known(state, "setup_started") or status in (None, "", "done") or not state.get("run_token") \
+            or not spec["teardown"] or status == "interrupted" and spec["setup"]:   # see Run._cleanup_counts
+        return False
+    if inputfiles._dict(state.get("teardown")).get("status") == "ok":
+        try:
+            if seconds_between(prepare.get("at"), inputfiles._dict(marks.get("teardown")).get("at")) >= 0:
+                return False
+        except (TypeError, ValueError, AttributeError):
+            pass
+    commands = [cmd["run"] for cmd in spec["preflight"]]
+    if status == "error":   # what ran is on record, also when the trial file has another command by now
+        try:
+            commands = [str(inputfiles._dict(cmd).get("cmd") or "") for cmd in read_json(Path(run_dir) / "preflight.json", []) or []]
+        except (OSError, ValueError, RecursionError, TypeError):
+            commands = []
+    elif state.get("owned_paths") is None:
+        return False
+    return any(waysback.uses_run_token(spec, cmd, Path(run_dir) / "workspace") for cmd in commands)
+
+
 def _preflight_gone(state):
     """What a [[preflight]] made is cleaned up, and no [[setup]] ran (see Run._preflight_owes). An older ajx keeps the mark
     and runs [[setup]]."""
@@ -1747,6 +1773,10 @@ class Run(held_sign_in.Holder):
         if older.setup_began(self.state, spec, self.run_dir):
             self.state["setup_started"] = self.state["setup_by_older"] = True
             older.drop_teardown(self.state, self.run_dir)
+        elif _older_preflight_owes(self.state, spec, self.run_dir):
+            self.state.pop("teardown", None)   # of an earlier prepare, or one that did not end well
+            self.state["stages"].pop("teardown", None)
+            self.state["setup_started"] = self.state["preflight_made"] = True
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
