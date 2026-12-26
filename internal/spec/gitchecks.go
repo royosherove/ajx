@@ -43,8 +43,10 @@ var (
 	settles       = regexp.MustCompile(`\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b`)
 	bareInit      = regexp.MustCompile(`\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+[^\s-]\S*|-\S+|\.)|\s*[\d&]*>+\s*[^\s;&|<>]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s`)
 	bringsIgnored = regexp.MustCompile(`\.gitignore|info/exclude`)
-	compareCall   = regexp.MustCompile(`\bgit\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*(?:status|diff|diff-index|diff-files)\b([^|;&)\n]*)`)
-	plainPath     = regexp.MustCompile(`^[\w./@ +-]+$`) // fits between the quotes of a printed line
+	compareCall   = regexp.MustCompile(`\bgit\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*(?:status|diff|diff-index|diff-files|ls-files\s+(?:-\S+\s+)*(?:-[a-z]*[mo]|--modified|--others))\b((?:\([a-z,]+\)|[^|;&()\n` + "`" + `])*)`)
+	redirect      = regexp.MustCompile(`\d*[<>]+\s*\S*`)
+	pathMagic     = regexp.MustCompile(`(?s)^:(?:([!^/]+)|\(([a-z,]+)\))(.*)`) // of a path that git gets
+	plainPath     = regexp.MustCompile(`^[\w./@ +-]+$`)                        // fits between the quotes of a printed line
 	plainPart     = regexp.MustCompile(`^[\w.*?@+\[\]-]+$`)
 	inBrackets    = regexp.MustCompile(`[.+*?\[]`)
 )
@@ -129,15 +131,27 @@ func whereRun(sp M) string {
 // counts is the first check in whose answer git counts a change of the file at path that the worker did not make, or nil.
 func counts(sp M, path string) M {
 	for _, check := range AsksWhatChanged(sp) {
-		for _, asked := range compareCall.FindAllStringSubmatch(util.S(check["run"]), -1) {
-			whole, named := false, false
-			for _, word := range strings.Fields(unquoted.Replace(asked[1])) {
-				if _, err := os.Lstat(filepath.Join(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/"), word)); word != "." && err == nil {
-					named = true
-					whole = whole || strings.HasPrefix(path+"/", strings.TrimRight(strings.TrimPrefix(word, "./"), "/")+"/")
+		run, folder := unquoted.Replace(strings.ReplaceAll(util.S(check["run"]), "\\\n", "")), ""
+		if m := goesTo.FindStringSubmatch(run); m != nil {
+			folder = m[1]
+		}
+		for _, asked := range compareCall.FindAllStringSubmatch(run, -1) {
+			left, named, whole := false, false, false
+			for _, word := range strings.Fields(redirect.ReplaceAllString(asked[1], " ")) {
+				kind, name := "", word
+				if m := pathMagic.FindStringSubmatch(word); m != nil {
+					kind, name = m[1]+m[2], m[3]
+				}
+				fromTop := strings.Contains(kind, "/") || strings.Contains(kind, "top")
+				name = filepath.Clean(filepath.Join(map[bool]string{false: folder}[fromTop], name))
+				covers := name == "." || path == name || strings.HasPrefix(path, name+"/") || strings.HasSuffix(name, "*") && strings.HasPrefix(path, strings.TrimRight(name, "*"))
+				if strings.ContainsAny(kind, "!^") || strings.Contains(kind, "exclude") {
+					left = left || covers
+				} else if _, err := os.Lstat(filepath.Join(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/"), name)); err == nil {
+					named, whole = true, whole || covers
 				}
 			}
-			if !strings.Contains(asked[1], path) && (whole || !named) {
+			if !left && (whole || !named) {
 				return check
 			}
 		}
@@ -146,7 +160,7 @@ func counts(sp M, path string) M {
 }
 
 func leaveOut(path string) string {
-	return "Leave that file out of each such check: `git diff --exit-code -- . ':!" + path + "*'`, `git status --porcelain -- . ':!" + path + "*'`. " +
+	return "Leave that file out of each such check: `git diff --exit-code -- . ':!/" + path + "*'`, `git status --porcelain -- . ':!/" + path + "*'`. " +
 		"They then do not see what the worker changes in it: test that by the text of the file"
 }
 
@@ -255,9 +269,9 @@ func GitCheckWarnings(sp M) (out []string) {
 		setup += util.S(c["run"]) + "\n"
 	}
 	above, own := repositoryAbove(sp)
-	if at := changedID.FindStringSubmatchIndex(setup); at != nil && (own || gitMade.MatchString(setup[:at[0]])) && !settles.MatchString(setup[at[0]:]) {
+	for _, at := range changedID.FindAllStringSubmatchIndex(setup, -1) {
 		path := setup[at[2]:at[3]]
-		if check := counts(sp, path); check != nil {
+		if check := counts(sp, path); check != nil && (own || gitMade.MatchString(setup[:at[0]])) && !settles.MatchString(setup[at[0]:]) {
 			out = append(out, "the check "+Repr(util.Str(check["name"]))+" asks git what changed, and git counts what a [[setup]] changes in "+path+" as work: right work can fail, and no work can pass. "+leaveOut(path))
 		}
 	}

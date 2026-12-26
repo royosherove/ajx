@@ -35,7 +35,9 @@ _BRINGS_IGNORED = re.compile(r"\.gitignore|info/exclude")
 _PLAIN_PATH = re.compile(r"[\w./@ +-]+", re.A)   # fits between the quotes of a printed line
 _PLAIN_NAME = re.compile(r"[\w.*?@+\[\]-]+", re.A)
 _COMMIT = "git -c core.hooksPath=/dev/null -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start"
-_COMPARE = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*(?:status|diff|diff-index|diff-files)\b([^|;&)\n]*)", re.A)
+_COMPARE = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*(?:status|diff|diff-index|diff-files|ls-files\s+(?:-\S+\s+)*(?:-[a-z]*[mo]|--modified|--others))\b((?:\([a-z,]+\)|[^|;&()\n`])*)", re.A)
+_REDIRECT = re.compile(r"\d*[<>]+\s*\S*", re.A)
+_MAGIC = re.compile(r":(?:([!^/]+)|\(([a-z,]+)\))(.*)", re.S)   # of a path that git gets
 _LONG_CHECK = 10000   # a longer command is not looked at for what decides it
 # Where git's answer is only shown, or may be none.
 _ONLY_SHOWN = re.compile(r"""(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|\Z)""", re.A)
@@ -82,16 +84,26 @@ def where_run(spec):
 def counts(spec, path):
     """The first check in whose answer git counts a change of the file at path that the worker did not make, or None."""
     for check in _asks_change(spec):
-        for asked in _COMPARE.findall(check["run"]):
-            words = re.sub("[\"']", "", asked).split()
-            others = [word for word in words if word != "." and os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/", word))]
-            if path not in asked and (not others or any((path + "/").startswith(word.removeprefix("./").rstrip("/") + "/") for word in others)):
+        run = re.sub("\\\\\n|[\"']", "", check["run"])
+        folder = found[1] if (found := _GOES_TO.search(run)) else ""
+        for asked in _COMPARE.findall(run):
+            left = named = whole = False
+            for word in _REDIRECT.sub(" ", asked).split():
+                magic = _MAGIC.match(word)
+                kind, name = ((magic[1] or "") + (magic[2] or ""), magic[3]) if magic else ("", word)
+                name = os.path.normpath(os.path.join("" if "/" in kind or "top" in kind else folder, name))
+                covers = name == "." or path == name or path.startswith(name + "/") or name.endswith("*") and path.startswith(name.rstrip("*"))
+                if "!" in kind or "^" in kind or "exclude" in kind:
+                    left = left or covers
+                elif os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/", name)):
+                    named, whole = True, whole or covers
+            if not left and (whole or not named):
                 return check
     return None
 
 
 def leave_out(path):
-    return (f"Leave that file out of each such check: `git diff --exit-code -- . ':!{path}*'`, `git status --porcelain -- . ':!{path}*'`. "
+    return (f"Leave that file out of each such check: `git diff --exit-code -- . ':!/{path}*'`, `git status --porcelain -- . ':!/{path}*'`. "
             "They then do not see what the worker changes in it: test that by the text of the file")
 
 
@@ -169,9 +181,9 @@ def warnings(spec):
     if not fixture or not checks:
         return []
     out = []
-    changed = _CHANGED_ID.search(setup)
-    if changed and (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()) and (check := counts(spec, changed[1])):
-        out.append(f"the check {check['name']!r} asks git what changed, and git counts what a [[setup]] changes in {changed[1]} as work: right work can fail, and no work can pass. {leave_out(changed[1])}")
+    for changed in _CHANGED_ID.finditer(setup):
+        if (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()) and (check := counts(spec, changed[1])):
+            out.append(f"the check {check['name']!r} asks git what changed, and git counts what a [[setup]] changes in {changed[1]} as work: right work can fail, and no work can pass. {leave_out(changed[1])}")
     if above and _BARE_INIT.search(setup) and not _BRINGS_IGNORED.search(setup) and (files := _ignored_above(spec, above)):
         command, know = _make_one(spec, above)
         out.append(f"the check {checks[0]['name']!r} asks git about the files, and the [[setup]] that makes a repository does not know {', '.join(path for path, _ in files)}: what the tests leave and what you have built count as work, "
