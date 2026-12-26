@@ -145,6 +145,10 @@ details[open] > summary { margin-bottom: 8px }
 .toast.bad { background: var(--red) }
 .lock { font-size: 13px; color: var(--amber); margin-top: 6px }
 .offline-banner { background: var(--red-soft); color: var(--red); border-bottom: 1px solid #e2a3aa; padding: 8px 24px; font-size: 13.5px; font-weight: 600 }
+.left-cleanup { margin: 12px 24px 0; overflow-wrap: anywhere }
+.left-cleanup p { margin: 6px 0 }
+@media (max-width: 760px) { .left-cleanup { margin: 12px 16px 0 } }
+.left-command code { flex: 1 1 260px; user-select: all }
 body.offline main button, body.inflight main button.primary { pointer-events: none; opacity: .5 }
 .who.runner { color: var(--amber) }
 .chipbtn { border-radius: 99px; padding: 3px 11px; font-size: 12.5px; background: transparent; color: #e4ecf8; border: 1px solid #4a6690 }

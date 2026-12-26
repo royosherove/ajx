@@ -206,9 +206,31 @@
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
 
+  // A restart or a fresh folder left an attempt whose cleanup is not confirmed. No tab looks at that folder any more, so
+  // every tab says it, until the cleanup is confirmed.
+  function renderLeftCleanups() {
+    const box = $("#left-cleanups"), folders = (ui.snap && ui.snap.left_cleanups) || [], sig = JSON.stringify(folders);
+    if (!box || box.dataset.sig === sig) return;  // the same as before: a selection in it stays
+    box.dataset.sig = sig;
+    const command = (text) => h("div", { class: "row left-command" }, h("code", { text }),
+      h("button", { type: "button", onclick: () => copyText(text, "Copied. Paste it into a terminal.") }, "Copy"));
+    box.hidden = !folders.length;
+    box.replaceChildren(...folders.map((f) => h("div", { class: "errbox left-cleanup" },
+      h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
+      h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
+      h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map((a) => [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
+        a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? command(line.trim()) : h("p", { text: line }))) : null,
+        a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When that is gone, and nothing that it used is left, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), command(a.command)] : null])))));
+  }
+
+  async function copyText(text, done) {
+    try { await navigator.clipboard.writeText(text); toast(done); } catch (e) { toast("Copy failed; select the text and copy it.", true); }
+  }
+
   function render(force) {
     if (ui.stopped) return renderStopped();
     renderHeader();
+    renderLeftCleanups();
     document.body.classList.toggle("offline", Boolean(ui.offline));
     const banner = $("#offline");
     if (banner) {
@@ -1011,8 +1033,9 @@
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
     const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
                       "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
-    const freshAsks = ["Run again in a new, empty output folder?", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
-                       "Use this after changing the task or settings. The current folder and its attempts stay where they are."].join("\n\n");
+    const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
+    const freshAsks = ["Run again in a new, empty output folder?", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
+                       "Use this after changing the task or settings. The current folder and its attempts stay where they are."].filter(Boolean).join("\n\n");
     return h("div", { class: "againbox" },
       h("h3", { text: "Run again" }),
       h("p", { class: "small", style: "margin:0 0 8px", "data-key": "again-says" }, s.output.run_again
@@ -4231,7 +4254,7 @@
           if (res && ui.composer === sent) { ui.composer = ""; renderTab("activity", true); }
         } }, "Send to my agent"),
         h("button", { onclick: async () => {
-          try { await navigator.clipboard.writeText(ui.composer); toast("Copied. Paste it into your chat."); } catch (e) { toast("Copy failed; select the text and copy it.", true); }
+          await copyText(ui.composer, "Copied. Paste it into your chat.");
         } }, "Copy for chat")),
       h("p", { class: "note", text: "Messages go to your agent only. They never reach the worker." }));
     const entries = [...s.journal.entries].reverse();

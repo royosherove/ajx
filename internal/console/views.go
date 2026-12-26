@@ -1738,6 +1738,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		"pending_start": pendingStart(entries, ready),
 		"start_dropped": startDropped(entries),
 		"start_waits":   startWaits(trial, entries),
+		"left_cleanups": foldersLeft(trial, out, entries),
 		"locks":         M{"prompt": lockReason, "settings": settingsLock, "kind": lockKind},
 		"plan_model":    planModel,
 		"plan_options":  planOptions,

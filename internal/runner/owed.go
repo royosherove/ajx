@@ -216,6 +216,49 @@ func CleanupAgain(state M, runDir string) string {
 	return render.CleanupWay(state, "ajx run <trial> --runs "+runID+" --stages "+cleanupStages(state))
 }
 
+const teardownFirst = ". Its own teardown commands did not end well: repeat them first"
+
+// LeftCleanup says why the cleanup of an attempt that nobody works on is not confirmed, and
+// names the command that goes on with it: none when these words have it, or when they name a
+// step that comes first. "" for a cleanup that is confirmed.
+func LeftCleanup(state M, runDir string) (why, again string) {
+	runID, ended := filepath.Base(runDir), util.S(util.Get(state, "stages", "teardown", "status"))
+	if CopiedAttempt(runDir, state) != "" { // that is the first folder's
+		return "", ""
+	}
+	status := util.S(util.Get(state, "teardown", "status"))
+	if _, problem := render.TeardownProblems[status]; problem && (ended == "done" || ended == "interrupted") {
+		why = render.TeardownProblem(status, state)
+		if way := CleanupAgain(state, runDir); way != "" && !render.TeardownGone(state) {
+			hand := render.ByHand(state)
+			again = "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + hand
+			if render.ClientCut(state) && (hand == "" || len(util.List(util.Get(state, "teardown", "failed"))) > 0) { // more than one step
+				why += ". " + way
+			}
+		}
+	} else if problem && ended == "running" && AbandonedAttempt(runDir, state) == nil {
+		return "its cleanup is running now, says the lock " + filepath.Join(filepath.Dir(filepath.Dir(runDir)), ".lock"), ""
+	} else if why = cleanupLeft(runDir, state); why != "" && util.OlderWorker(state, runDir) == "" {
+		again = "ajx run <trial> --runs " + runID + " --stages " + StopStages
+		if render.ClientCut(state) {
+			why += teardownFirst
+		}
+	}
+	if box := render.LeftContainer(state, runID); box != "" {
+		if why != "" {
+			why += ". Its "
+		}
+		why += box
+		if !render.ClientCut(state) { // else those words have no command
+			again = ""
+		}
+	}
+	if note := HeldNote(runDir); note != "" && why != "" {
+		return why + ". First do what " + note + " says", ""
+	}
+	return why, again
+}
+
 // noteWorkerLeft records what the worker left running for the checks, so that a
 // later ajx can tell whether it still does.
 func (r *Run) noteWorkerLeft() {

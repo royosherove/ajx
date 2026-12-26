@@ -201,6 +201,13 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 	if left := util.S(output["left_call"]); left != "" {
 		head += " " + left
 	}
+	for _, f := range util.Maps(snap["left_cleanups"]) {
+		var ids []string
+		for _, a := range util.Maps(f["attempts"]) {
+			ids = append(ids, util.S(a["id"]))
+		}
+		head += " Cleanup not confirmed in the earlier output folder " + util.S(f["dir"]) + ": " + AttemptList(ids) + "."
+	}
 	if d := util.Map(snap["start_dropped"]); d != nil {
 		head += " A start was dropped: " + util.S(d["reason"]) + "."
 	}
@@ -225,9 +232,10 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call", "index",
 			"pending_reports", "unstarted", "to_start", "start_calls", "run_again"),
-		"runs":    runs,
-		"console": console,
-		"do_not":  doNot,
+		"left_cleanups": snap["left_cleanups"],
+		"runs":          runs,
+		"console":       console,
+		"do_not":        doNot,
 	}, nil
 }
 

@@ -183,6 +183,9 @@ test("Run again names each agent it starts, and those it leaves", () => {
   assert.match(here, /This starts 1 agent \(a-r4\)\. Model calls: 1 worker run, then up to 3 for the report, and 1 that compares the attempts\./);
   assert.match(here, /Not started by this: a-r2, a-r3, left from before\. Resume starts them\./);
   assert.match(press(s, "Run again in a fresh folder"), /This starts 3 agents \(a-r1, a-r2, a-r3\)\. Model calls: 3 worker runs, then up to 9 for the reports, and 1/);
+  assert.doesNotMatch(press(s, "Run again in a fresh folder"), /not confirmed/);
+  s.runs[0].teardown = "failed";
+  assert.match(press(s, "Run again in a fresh folder"), /The cleanup of a-r1 is not confirmed, and this does not do it/);
   s.output.run_again.same_folder = ["a-r4", "b-r4"];
   assert.match(press(s, "Run again here"), /This starts 2 agents \(a-r4, b-r4\), one new attempt for each worker\./);
   const resume = ui.startState({ ...s, output: { ...s.output, resumable: true } });
