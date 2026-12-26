@@ -35,6 +35,7 @@ _FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-
 _ARGUMENT = re.compile(r"\s\$\{?[@*1-9]", re.A)
 _NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
 _USES_STACK = re.compile(r"\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop\b[^;&|\n]*--no-backup)", re.A)
+_RENAMES_STACK = re.compile("project_id")
 _STOPS_STACK = re.compile(r"""\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|\Z)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*""", re.A)
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 
@@ -99,15 +100,22 @@ def settled(setup, path, own):
     return bool(re.search(rf"""(?:^|[\s"']|\./){re.escape(path)}""", setup, re.A | re.M)) and "project_id" in setup and (own in setup or ".*" in setup)
 
 
+def setup_before(spec, uses, cure):
+    """The text of the [[setup]] commands that count as a cure: all, or those above the first one that uses the person's own
+    thing while no cure stands above it or in it."""
+    setup = ""
+    for cmd in spec["setup"]:
+        run = f"{cmd.get('run') or ''}\n"
+        if uses.search(run) and not cure.search(setup + run):
+            break
+        setup += run
+    return setup
+
+
 def warning(spec, env, texts):
     """The line about them, or "". env: what the trial sets; texts: the starting files that can hold one, path and text."""
     chosen, says = {*env, "COMPOSE_PROJECT_NAME", "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}, []
-    setup, commands = "", "\n".join(cmd.get("run") or "" for stage in ("preflight", "setup", "verify", "teardown") for cmd in spec[stage])
-    for cmd in spec["setup"]:
-        run = cmd.get("run") or ""
-        if _USES_STACK.search(run) and "project_id" not in run and "project_id" not in setup:
-            break   # what gives the attempt a stack of its own comes too late for this one
-        setup += f"{run}\n"
+    setup, commands = setup_before(spec, _USES_STACK, _RENAMES_STACK), "\n".join(cmd.get("run") or "" for stage in ("preflight", "setup", "verify", "teardown") for cmd in spec[stage])
     stacks, things, scripts, runs = {}, [], set(), {}
     for path, text in texts:
         if _STACK.search(path):

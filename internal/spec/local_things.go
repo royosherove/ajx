@@ -25,30 +25,31 @@ var (
 	ownStack    = regexp.MustCompile(`(?m)^[ \t]*\[experimental\.stack\][^\[]*?\n[ \t]*enabled[ \t]*=[ \t]*true|"stack"\s*:\s*\{[^{}]*"enabled"\s*:\s*true`)
 	stackFile   = regexp.MustCompile(`(?:^|/)supabase/config\.(?:toml|jsonc?)$`)
 
-	scriptFile = regexp.MustCompile(`(?i)^(?-i:[^.A-Z]+)$|(?:^|\.|gnu)(?:make|just)file|\.(?:(?:ba|z|k|fi)?sh|mk|mak|just)$|^\.?(?:package|composer|deno|taskfile|mise)[^/]*\.(?:jsonc?|ya?ml|toml)$`)
-	taskValue  = regexp.MustCompile(`(?m)^[ \t]+(\w+):[ \t]+([\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*$`)
-	braces     = regexp.MustCompile(`\{\{[ \t]*\.?(\w+)[ \t]*\}\}`)
-	makeFile   = regexp.MustCompile(`(?i)makefile|\.(?:mk|mak)$`)
-	hereText   = regexp.MustCompile(`([^<])<<-?[ \t]*["'\\]?[A-Za-z_]\w*["']?([^\n]*)\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|$)`)
-	dockerRun  = regexp.MustCompile(aDocker + `run[ \t]+`)
-	notRun     = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:echo|printf|print|cat|log\w*|info|warn\w*|err\w*|die|say|fail|usage|help|grep|ssh)\b[^;|&]*$|\bssh[ \t][^"']*["'][^"']*$`)
-	leadsIn    = regexp.MustCompile(`^[\s@+-]*(?:(?:sudo(?:\s+-u\s+\S+)?|exec|eval|dotenv|npx|then|do|else|if|elif|while|until|!|time|nohup|command|env|run|retry|timeout|[\w-]+:|\w+=\S*|-\S+|\d+\w?)\s+)*$`)
-	oneName    = regexp.MustCompile(`^\w[\w.-]*$`)
-	theCommand = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*`)
-	itsOwn     = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|$)|--mount[= \t]+\S*?(?:source|src)=["']?(\w[\w.-]+)`)
-	saysDocker = regexp.MustCompile(`(?i)docker|podman|nerdctl|container_`)
-	hasCure    = regexp.MustCompile(`\$AJX-\}?["']?(\w[\w.-]+)`)
-	aVolume    = regexp.MustCompile(`(?:\B-[dit]*v|--volume)[= \t]+["']?(?:\$\{[^{}]*\}|\$AJX-)?["']?\w[\w.-]+["']?:/?[^/\s]`)
-	doneTo     = regexp.MustCompile(aDocker + `(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*)["']?:|(?:ps|ls)[ \t][^\n;|&]*?name=["'\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))`)
-	eachOf     = regexp.MustCompile(`\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;\n()` + "`" + `]+?)[ \t]*(;|\n)`)
-	aList      = regexp.MustCompile(`(?m)^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()`)
-	aFunction  = regexp.MustCompile(`(?m)^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$`)
-	argument   = regexp.MustCompile(`\s\$\{?[@*1-9]`)
-	oneLine    = strings.NewReplacer(`"`, "", "'", "", "\n", " ")
-	noCure     = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
-	usesStack  = regexp.MustCompile(`\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop\b[^;&|\n]*--no-backup)`)
-	stopsStack = regexp.MustCompile(`\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|$)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*`)
-	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
+	scriptFile   = regexp.MustCompile(`(?i)^(?-i:[^.A-Z]+)$|(?:^|\.|gnu)(?:make|just)file|\.(?:(?:ba|z|k|fi)?sh|mk|mak|just)$|^\.?(?:package|composer|deno|taskfile|mise)[^/]*\.(?:jsonc?|ya?ml|toml)$`)
+	taskValue    = regexp.MustCompile(`(?m)^[ \t]+(\w+):[ \t]+([\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*$`)
+	braces       = regexp.MustCompile(`\{\{[ \t]*\.?(\w+)[ \t]*\}\}`)
+	makeFile     = regexp.MustCompile(`(?i)makefile|\.(?:mk|mak)$`)
+	hereText     = regexp.MustCompile(`([^<])<<-?[ \t]*["'\\]?[A-Za-z_]\w*["']?([^\n]*)\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|$)`)
+	dockerRun    = regexp.MustCompile(aDocker + `run[ \t]+`)
+	notRun       = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:echo|printf|print|cat|log\w*|info|warn\w*|err\w*|die|say|fail|usage|help|grep|ssh)\b[^;|&]*$|\bssh[ \t][^"']*["'][^"']*$`)
+	leadsIn      = regexp.MustCompile(`^[\s@+-]*(?:(?:sudo(?:\s+-u\s+\S+)?|exec|eval|dotenv|npx|then|do|else|if|elif|while|until|!|time|nohup|command|env|run|retry|timeout|[\w-]+:|\w+=\S*|-\S+|\d+\w?)\s+)*$`)
+	oneName      = regexp.MustCompile(`^\w[\w.-]*$`)
+	theCommand   = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*`)
+	itsOwn       = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|$)|--mount[= \t]+\S*?(?:source|src)=["']?(\w[\w.-]+)`)
+	saysDocker   = regexp.MustCompile(`(?i)docker|podman|nerdctl|container_`)
+	hasCure      = regexp.MustCompile(`\$AJX-\}?["']?(\w[\w.-]+)`)
+	aVolume      = regexp.MustCompile(`(?:\B-[dit]*v|--volume)[= \t]+["']?(?:\$\{[^{}]*\}|\$AJX-)?["']?\w[\w.-]+["']?:/?[^/\s]`)
+	doneTo       = regexp.MustCompile(aDocker + `(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*)["']?:|(?:ps|ls)[ \t][^\n;|&]*?name=["'\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))`)
+	eachOf       = regexp.MustCompile(`\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;\n()` + "`" + `]+?)[ \t]*(;|\n)`)
+	aList        = regexp.MustCompile(`(?m)^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()`)
+	aFunction    = regexp.MustCompile(`(?m)^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$`)
+	argument     = regexp.MustCompile(`\s\$\{?[@*1-9]`)
+	oneLine      = strings.NewReplacer(`"`, "", "'", "", "\n", " ")
+	noCure       = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
+	usesStack    = regexp.MustCompile(`\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop\b[^;&|\n]*--no-backup)`)
+	renamesStack = regexp.MustCompile(`project_id`)
+	stopsStack   = regexp.MustCompile(`\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|$)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*`)
+	aCache       = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
 )
 
 // supabaseID is the project_id at the top of a Supabase config, or "": none, so the folder's name is it, or a stack that each folder has of its own.
@@ -150,16 +151,22 @@ func stackSettled(setup, path, own string) bool {
 	return regexp.MustCompile(`(?m)(?:^|[\s"']|\./)`+regexp.QuoteMeta(path)).MatchString(setup) && strings.Contains(setup, "project_id") && (strings.Contains(setup, own) || strings.Contains(setup, ".*"))
 }
 
+// setupBefore is the text of the [[setup]] commands that count as a cure: all, or those above the first one that uses the
+// person's own thing while no cure stands above it or in it.
+func setupBefore(sp M, uses, cure *regexp.Regexp) (setup string) {
+	for _, cmd := range util.Maps(sp["setup"]) {
+		run := util.S(cmd["run"]) + "\n"
+		if uses.MatchString(run) && !cure.MatchString(setup+run) {
+			break
+		}
+		setup += run
+	}
+	return setup
+}
+
 // localThings is the line about them, or "". env: what the trial sets; texts: the starting files that can hold one, path and text.
 func localThings(sp M, env map[string]string, texts [][2]string) string {
-	chosen, setup, commands := append(util.SortedKeys(env), ComposeName, "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"), "", ""
-	for _, cmd := range util.Maps(sp["setup"]) {
-		run := util.S(cmd["run"])
-		if usesStack.MatchString(run) && !strings.Contains(run, "project_id") && !strings.Contains(setup, "project_id") {
-			break // what gives the attempt a stack of its own comes too late for this one
-		}
-		setup += run + "\n"
-	}
+	chosen, setup, commands := append(util.SortedKeys(env), ComposeName, "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"), setupBefore(sp, usesStack, renamesStack), ""
 	for _, key := range []string{"preflight", "setup", "verify", "teardown"} {
 		for _, cmd := range util.Maps(sp[key]) {
 			commands += util.S(cmd["run"]) + "\n"
