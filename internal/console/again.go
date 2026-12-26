@@ -482,7 +482,7 @@ func newFolder(trial string, sp M, text string, entries []M) (againEdit, error) 
 	if text, err = SetValue(text, "trial", "output_dir", value, 0); err != nil {
 		return againEdit{}, err
 	}
-	fields := M{"output_dir": value}
+	fields := M{"output_dir": value, "from": leftFolder(trial, current)}
 	if reps := plannedReps(sp, entries); reps != repetitions(sp) {
 		if text, err = SetValue(text, "trial", "repetitions", int64(reps), 0); err != nil {
 			return againEdit{}, err
