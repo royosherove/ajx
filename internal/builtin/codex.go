@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -316,6 +318,63 @@ func (a *CodexChatGPT) SignInSource() string {
 // Prepare copies: before that the agent's folder holds none.
 func (a *CodexChatGPT) SavedSignInEnv() map[string]string {
 	return map[string]string{"CODEX_HOME": filepath.Dir(a.SignInSource())}
+}
+
+// provider is where the options and the settings that this cell's Codex reads
+// send its calls, "" for OpenAI, and the variables that hold a key for it.
+func (a *CodexChatGPT) provider(cell M) (setting string, names []string) {
+	var conf M
+	home := ""
+	if util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]) {
+		home = filepath.Dir(a.SignInSource())
+		text, _ := ownSettings(filepath.Join(home, "config.toml"))
+		_, _ = toml.Decode(util.TOMLText(text), &conf)
+	}
+	setting, names, _, _ = codexSendsElsewhere(codexArgs(conf, slices.Concat(a.ExtraArgs(), util.Strings(cell["args"])), home))
+	return setting, names
+}
+
+// Withhold are the caller's own key and token when there is a ChatGPT account
+// that has to pay: Codex would take them before it. Who names no account and
+// has none saved goes on with the key.
+func (a *CodexChatGPT) Withhold(cell M) []string {
+	if _, err := os.Stat(a.SignInSource()); err != nil && util.S(a.Conf["codex_home"]) == "" {
+		return nil
+	}
+	_, names := a.provider(cell)
+	return slices.DeleteFunc([]string{codexKey, codexToken}, func(name string) bool { return util.Contains(names, name) })
+}
+
+// noAccount is why the call of a named account may not start: nobody signed in
+// there, and until now a key of the caller's paid in its place.
+func (a *CodexChatGPT) noAccount(c Call) string {
+	name := withheldKey(c.Env)
+	if _, err := os.Stat(a.SignInSource()); err == nil || name == "" || util.Dropped(name, a.Unset()) {
+		return ""
+	}
+	if setting, _ := a.provider(c.Cell); setting != "" || !util.Contains(a.Withhold(c.Cell), name) ||
+		slices.ContainsFunc(slices.Concat(c.args, util.Strings(c.Cell["args"])), choosesProvider.MatchString) {
+		return ""
+	}
+	home := filepath.Dir(a.SignInSource())
+	return "the trial names the Codex account in " + home + ", but no sign-in is saved there, and " + name + " in your shell is not that account. Sign in with `mkdir -p \"" +
+		home + "\" && CODEX_HOME=\"" + home + "\" codex login`, or " + payWith(name)
+}
+
+// withheldKey is the caller's key or token that this agent does not get, "" when
+// there is none or the trial gives one of its own.
+func withheldKey(env map[string]string) string {
+	if isSet(env, codexKey, codexToken) != "" {
+		return ""
+	}
+	return isSet(util.Environ(), codexKey, codexToken)
+}
+
+func payWith(name string) string {
+	if name == codexToken {
+		return `use the token: auth = "inherit"`
+	}
+	return `use the key: auth = "key", and [auth.key] with type = "openai-api" and env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`
 }
 
 func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {

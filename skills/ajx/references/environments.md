@@ -362,6 +362,15 @@ codex_home = "~/.codex-work"
 Name the profile on the cell and under `[reporter]` (`auth = "work"`): each of them that does not name it uses
 the account of steps 2 to 4.
 
+A `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in your shell would go before that account, so AJX keeps both from the agent (setup, checks and
+cleanup still get them), and `ajx doctor` says that it is not used. The account pays for each call, unless:
+
+- the trial gives the key itself, in `[env]` or in the `env` of the cell or the sign-in: then the key pays;
+- the trial names no folder and yours holds no sign-in: then the key goes on to pay;
+- the trial names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
+
+To pay with the key, name it: `type = "openai-api"` with `env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`.
+
 A clean worker and every report call get a copy of `auth.json`, which AJX removes afterwards. AJX never
 changes your own file. Codex renews a sign-in while it runs, about 8 days after the last renewal, and
 a renewal uses up the sign-in it started from. When that happens in the copy, the renewed sign-in is removed with

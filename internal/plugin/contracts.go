@@ -154,6 +154,7 @@ type RunOpts struct {
 func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, error) {
 	drop := append(append([]string{}, b.StripEnv...), ctx.UnsetEnv...)
 	env := util.MergeEnv(ctx.Env, o.ExtraEnv)
+	drop = append(drop, Withheld(ctx.Auth, ctx.Cell, env)...)
 	env = util.MergeEnv(env, ForAgent(ctx.Auth, env, drop))
 	environment := ctx.EnvironmentProfile != nil
 	mr, managed := ctx.Runner.(ManagedRunner)
@@ -327,6 +328,20 @@ func ForAgent(auth Auth, env map[string]string, drop []string) map[string]string
 		return a.ForAgent(env, drop)
 	}
 	return nil
+}
+
+// Withheld are the caller's own variables that the auth type keeps from the
+// agent's own program, and from no setup, check or cleanup command: with them
+// another sign-in would count. What the trial itself sets (env) stays.
+func Withheld(auth Auth, cell M, env map[string]string) (out []string) {
+	if a, ok := auth.(interface{ Withhold(cell M) []string }); ok {
+		for _, name := range a.Withhold(cell) {
+			if _, own := env[name]; !own {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 // AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a

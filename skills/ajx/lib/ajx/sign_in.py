@@ -257,6 +257,7 @@ def _date(value):
 
 
 def _codex(query):
+    from .builtin.codex import pay_with, withheld_key
     auth, env = query.auth, query.env
     if auth.name == "codex-provider" or query.passes("model_provider", "profile", "--oss") or "-p" in query.args:
         return _given(env, *_credential_refs(auth)) or (OPEN, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask")
@@ -297,6 +298,8 @@ def _codex(query):
             return OPEN, text + "; a model provider in your Codex configuration may not need it"
     elif state == GIVEN and openai and not query.clean:
         return OPEN, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"
+    if saved and (name := withheld_key(env)):   # it paid until now
+        text += f". {name} in your shell is not used" + (f": to {pay_with(name)}" if state == OUT else "")
     return state, text
 
 

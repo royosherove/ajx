@@ -333,6 +333,7 @@ class Harness:
         env = dict(ctx["env"])
         env.update(extra_env or {})
         drop = tuple(self.strip_env) + tuple(ctx.get("unset_env") or ())
+        drop += withheld(ctx.get("auth"), ctx["cell"], env)
         env.update(for_agent(ctx.get("auth"), env, drop))
         environment = bool(ctx.get("environment_profile"))
         full_env = ctx["runner"].child_env(env, drop) if environment else child_env(env, drop)
@@ -501,6 +502,11 @@ class Auth:
         drop: the caller's variables that the launch takes away."""
         return {}
 
+    def withhold(self, cell):
+        """The caller's own variables that the agent's own program does not get, though each setup, check and cleanup command
+        does: with them another sign-in would count. What the trial itself sets stays."""
+        return ()
+
     def unrecorded(self):
         """Further values that stay out of the record of a command line."""
         return []
@@ -593,6 +599,11 @@ REDACTED = known_values.REDACTED
 def for_agent(auth, env, drop):
     give = getattr(auth, "for_agent", None)   # a plugin's own Auth may not have it
     return give(env, drop) if give else {}
+
+
+def withheld(auth, cell, env):
+    keep = getattr(auth, "withhold", None)
+    return tuple(name for name in keep(cell) if name not in env) if keep else ()
 
 
 def auth_redactor(auth):
@@ -724,4 +735,4 @@ def which(binary):
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "env_refs", "excerpt", "empty_telemetry",
            "fill", "finish_tool", "for_agent", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
-           "tool_event", "unchecked_probe", "version_of", "which"]
+           "tool_event", "unchecked_probe", "withheld", "version_of", "which"]

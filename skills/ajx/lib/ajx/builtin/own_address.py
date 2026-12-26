@@ -9,6 +9,7 @@ import stat
 import tomllib
 from pathlib import Path
 
+from ..base import withheld
 from ..util import env_name_matches, own_codex_home
 
 _ANTHROPIC_ITSELF = re.compile(r"(?i:https://api\.anthropic\.com)(:443)?(/.*)?")
@@ -242,6 +243,7 @@ class Call:
         from .codex import Codex
         from .generic import Declarative
         self.cell, self.auth, self.env, self.direct = cell, auth, {k: str(v) for k, v in env.items()}, direct
+        drop = (*drop, *withheld(auth, cell, env))
         self.drop, self.boxed = NO_CALLERS_KEY if boxed else drop, boxed
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
         self.codex, self.claude, self.reads, self.unsure = self.is_codex, self.is_claude, False, False
@@ -254,6 +256,9 @@ class Call:
             self._give(_env(cell.get("env")), f"the env of cell {cell.get('id')}")
         self._give(auth.env(), f"[auth.{auth.profile}]")
         clean = cell.get("config") != "user" or bool(cell.get("agent_configuration"))
+        # A step of the trial may sign Codex in before this call. A clean worker has its copy by then.
+        self.mends = (self.reporter or not clean) and any(
+            step.get("signs_in") is not None or "codex" in str(step.get("run")) for key in ("setup", "preflight") for step in spec.get(key) or ())
         self.execute, table = [], f"[adapters.{cell.get('harness')}]"
         if self.is_codex:
             self.reads = not clean and "--ignore-user-config" not in [*(cell.get("args") or ()), *self.args]
@@ -334,6 +339,10 @@ class Call:
         """(why this agent may not get its API key: the key goes without an address, and the person's own settings, which the
         agent does not read, send this very key to another one; a line for what ajx cannot tell for sure). No value of a
         setting is told."""
+        from .codex import CodexChatGPT
+        if (isinstance(self.auth, CodexChatGPT) and not self.boxed and not self.mends and (self.codex or self._starts("codex"))
+                and (why := self.auth.no_account(self))):
+            return why, ""
         why, note = self._codex_elsewhere() if self.codex else self._claude_elsewhere() if self.claude else ("", "")
         if (self.unsure or self.in_box) and why:
             return "", why + _LEAVE
@@ -617,7 +626,7 @@ def _claude_in_cloud(env, drop, own):
 
 def callers_drop(ctx):
     """What of the caller's own variables does not reach the agent of this call: in a box no key does."""
-    return NO_CALLERS_KEY if _boxed(ctx) else tuple(ctx.get("unset_env") or ())
+    return NO_CALLERS_KEY if _boxed(ctx) else (*(ctx.get("unset_env") or ()), *withheld(ctx.get("auth"), ctx["cell"], ctx.get("env") or {}))
 
 
 def _boxed(ctx):

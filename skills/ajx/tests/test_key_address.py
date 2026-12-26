@@ -38,6 +38,11 @@ def dumped(value):
 
 def typed(raw, said):
     """Do what the text tells: change the trial file, with the words that it prints."""
+    if "is not that account" in said:   # the way without `codex login`
+        table = re.search(r'and \[auth\.key\] with (type = "[^"]*") and (env = .*)$', said)
+        raw.setdefault("auth", {}).update({"key": tomllib.loads("\n".join(table.groups()))} if table else {})
+        (raw["reporter"] if said.startswith("reporter: ") else raw["cells"][0])["auth"] = re.search(r': auth = "(\w+)"', said)[1]
+        return
     said = said.replace('"..."', json.dumps(GATEWAY)).replace("the key itself, or a ${VARIABLE} that holds it", KEY)
     said = said.replace("openai_base_url=" + json.dumps(GATEWAY), f'openai_base_url="{GATEWAY}"')
     said = said if "takes only that key away" in said else said[said.rfind("Write the right one (that one counts too) as"):] if "Move them" not in said else said
@@ -115,7 +120,7 @@ class KeyAddressTest(unittest.TestCase):
                 home = self.placed(number, case)
                 path = home / "trial" / "trial.toml"
                 want, said = self.told(home)
-                if not said or not all(re.search(r"Write the right one \(that one counts too\) as|Move them to args|takes only that key away", text) for text in said):
+                if not said or not all(re.search(r"Write the right one \(that one counts too\) as|Move them to args|takes only that key away|is not that account", text) for text in said):
                     continue
                 tried += 1
                 for _ in range(2):   # a line can name the worker's call when the reporter's is right

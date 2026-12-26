@@ -60,6 +60,7 @@ type Call struct {
 	args    []string          // those that each of its calls gets
 	execute []string          // the command of an [adapters.*] agent
 	taken   []string          // what the sign-in takes away of the caller's own
+	mends   bool              // a step of the trial may sign Codex in before this call
 	helper  bool              // a command in the starting files gives the key
 	fixture string            // the starting files
 	places  map[string]string // where the trial names an address
@@ -77,6 +78,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		return c
 	}
 	cell, reporter := c.Cell, isReporter(c.Cell)
+	c.Drop = slices.Concat(c.Drop, plugin.Withheld(c.Auth, cell, c.Env))
 	c.h, c.places, c.taken = h, map[string]string{}, c.Drop
 	if c.Boxed {
 		c.Drop = NoCallersKey
@@ -100,6 +102,9 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 	give(c.Auth.Env(), "[auth."+c.Auth.Base().Profile+"]", false)
 	c.args = c.Auth.ExtraArgs()
 	clean := cell["config"] != "user" || util.Truthy(cell["agent_configuration"])
+	for _, step := range append(util.Maps(sp["setup"]), util.Maps(sp["preflight"])...) { // a clean worker has its copy by then
+		c.mends = c.mends || (reporter || !clean) && (step["signs_in"] != nil || strings.Contains(util.S(step["run"]), "codex"))
+	}
 	adapter, own := M{}, "[adapters."+util.S(cell["harness"])+"]"
 	switch h := h.(type) {
 	case *Codex:
@@ -213,6 +218,11 @@ func (c Call) starts(program string) bool {
 // this very key to another one. note is a line for what ajx cannot tell for
 // sure. No value of a setting is told.
 func (c Call) KeyElsewhere() (why, note string) {
+	if a, ok := c.Auth.(*CodexChatGPT); ok && !c.Boxed && !c.mends && (c.codex || c.starts("codex")) {
+		if why := a.noAccount(c); why != "" {
+			return why, ""
+		}
+	}
 	if c.codex {
 		why, note = c.codexElsewhere()
 	} else if c.claude {
@@ -918,7 +928,7 @@ func callersDrop(ctx *plugin.Ctx) []string {
 	if boxed(ctx) {
 		return NoCallersKey
 	}
-	return ctx.UnsetEnv
+	return slices.Concat(ctx.UnsetEnv, plugin.Withheld(ctx.Auth, ctx.Cell, ctx.Env))
 }
 
 // callOf is the call that ctx starts.

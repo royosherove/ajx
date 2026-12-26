@@ -18,7 +18,7 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_t
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from .own_address import call_of, callers_drop, key_stays
+from .own_address import _codex_args, _codex_setting, _own_settings, _strings, _toml, call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
                     own_codex_home)
 
@@ -182,6 +182,34 @@ class CodexChatGPT(Auth):
         agent's folder holds none."""
         return {"CODEX_HOME": str(self.sign_in_source().parent)}
 
+    def _provider(self, cell):
+        """(where the options and the settings that this cell's Codex reads send its calls, "" for OpenAI; the variables that
+        hold a key for it)"""
+        conf, home = {}, ""
+        if cell.get("config") == "user" and not cell.get("agent_configuration"):
+            home = str(self.sign_in_source().parent)
+            conf = _toml(_own_settings(os.path.join(home, "config.toml"))[0]) or {}
+        return _codex_setting(_codex_args(conf, [*self.extra_args(), *_strings(cell.get("args"))], home))[:2]
+
+    def withhold(self, cell):
+        """The caller's own key and token when there is a ChatGPT account that has to pay: Codex would take them before it.
+        Who names no account and has none saved goes on with the key."""
+        if not self.sign_in_source().exists() and not self.conf.get("codex_home"):
+            return ()
+        names = self._provider(cell)[1]
+        return tuple(name for name in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN") if name not in names)
+
+    def no_account(self, call):
+        """Why the call of a named account may not start: nobody signed in there, and until now a key of the caller's paid in
+        its place."""
+        name, home = withheld_key(call.env), self.sign_in_source().parent
+        if (not name or self.sign_in_source().exists() or type(self).prepare is not CodexChatGPT.prepare   # a plugin's own sign-in
+                or env_name_matches(name, self.unset()) or self._provider(call.cell)[0] or name not in self.withhold(call.cell)
+                or any(map(_CHOOSES_PROVIDER.match, [*call.args, *_strings(call.cell.get("args"))]))):
+            return ""
+        return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
+                f'Sign in with `mkdir -p "{home}" && CODEX_HOME="{home}" codex login`, or {pay_with(name)}')
+
     def prepare(self, ctx):
         src = self.sign_in_source()
         if src.exists() and ctx.get("config_dir"):
@@ -206,6 +234,18 @@ class CodexChatGPT(Auth):
     def problems(self):
         src = self.sign_in_source()
         return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
+
+
+def withheld_key(env):
+    """The caller's key or token that this agent does not get, "" when there is none or the trial gives one of its own."""
+    names = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
+    return "" if any(map(env.get, names)) else next(filter(os.environ.get, names), "")
+
+
+def pay_with(name):
+    if name == "CODEX_ACCESS_TOKEN":
+        return 'use the token: auth = "inherit"'
+    return 'use the key: auth = "key", and [auth.key] with type = "openai-api" and env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }'
 
 
 _OPENAI_ITSELF = re.compile(r"(?i:https://api\.openai\.com)(:443)?(/.*)?")

@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import compose_name, doctor_compose, erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
-from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe
+from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe, withheld
 from .util import child_env, env_name_matches, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
@@ -250,6 +250,7 @@ def worker_view(spec, harness, auth, ctx):
         extra, errors = {}, [f"{harness.name}.clean_env failed: {known_values.error(exc)}"]
     make_env = ctx["runner"].child_env if ctx.get("environment_profile") else child_env
     drop = tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset()))
+    drop += withheld(auth, ctx["cell"], {**ctx["env"], **extra})
     extra = {**extra, **for_agent(auth, {**ctx["env"], **extra}, drop)}
     process = make_env({**ctx["env"], **extra}, drop)
     layers = harness.settings_env(process, ctx["workspace"])
