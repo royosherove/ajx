@@ -34,6 +34,8 @@ _LIST = re.compile(r"""^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()""", re.A | re.M
 _FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$""", re.A | re.M)
 _ARGUMENT = re.compile(r"\s\$\{?[@*1-9]", re.A)
 _NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
+_USES_STACK = re.compile(r"\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:db|start|stop|migration|seed)\b", re.A)
+_STOPS_STACK = re.compile(r"""\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|\Z)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*""", re.A)
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 
 
@@ -92,18 +94,30 @@ def can_hold(path):
     return _STACK.search(path) or _SCRIPT.search(path[path.rfind("/") + 1:])
 
 
+def settled(setup, path, own):
+    """setup gives the stack of the config at path, whose project_id is own, another name."""
+    return bool(re.search(rf"""(?:^|[\s"']|\./){re.escape(path)}""", setup, re.A | re.M)) and "project_id" in setup and (own in setup or ".*" in setup)
+
+
 def warning(spec, env, texts):
     """The line about them, or "". env: what the trial sets; texts: the starting files that can hold one, path and text."""
     chosen, says = {*env, "COMPOSE_PROJECT_NAME", "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}, []
-    setup = "\n".join(cmd.get("run") or "" for cmd in spec["setup"])
+    setup, commands = "", "\n".join(cmd.get("run") or "" for stage in ("preflight", "setup", "verify", "teardown") for cmd in spec[stage])
+    for cmd in spec["setup"]:
+        run = cmd.get("run") or ""
+        if _USES_STACK.search(run) and "project_id" not in run and "project_id" not in setup:
+            break   # what gives the attempt a stack of its own comes too late for this one
+        setup += f"{run}\n"
     stacks, things, scripts, runs = {}, [], set(), {}
     for path, text in texts:
         if _STACK.search(path):
             own = supabase_id(text)
-            if own and not (re.search(rf"""(?:^|[\s"']|\./){re.escape(path)}""", setup, re.A | re.M) and "project_id" in setup and (own in setup or ".*" in setup) or own in [f"env({name})" for name in chosen]):
+            if own and not (settled(setup, path, own) or own in [f"env({name})" for name in chosen]):
                 stacks[path] = own if _PLAIN.search(own) else "<its project_id>"
             elif own and not own.startswith("env(") and (until := git_checks.holds_until(spec, path, own)):
                 says.append(until)
+            if stop := next((m[0] for m in _STOPS_STACK.finditer(commands) if m[1] or own and m[2] == own), ""):
+                says.append(f"`{stop}` in this trial stops your own local Supabase stack too, and --no-backup deletes its data. Write `supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN`")
         else:
             runs[path] = _runs(path[path.rfind("/") + 1:], text, chosen)
     for thing in sorted({thing for starts, _ in runs.values() for thing in starts}):

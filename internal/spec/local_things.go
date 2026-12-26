@@ -46,6 +46,8 @@ var (
 	argument   = regexp.MustCompile(`\s\$\{?[@*1-9]`)
 	oneLine    = strings.NewReplacer(`"`, "", "'", "", "\n", " ")
 	noCure     = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
+	usesStack  = regexp.MustCompile(`\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:db|start|stop|migration|seed)\b`)
+	stopsStack = regexp.MustCompile(`\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|$)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*`)
 	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
 )
 
@@ -143,11 +145,25 @@ func canHoldLocal(path string) bool {
 	return stackFile.MatchString(path) || scriptFile.MatchString(path[strings.LastIndex(path, "/")+1:])
 }
 
+// stackSettled: setup gives the stack of the config at path, whose project_id is own, another name.
+func stackSettled(setup, path, own string) bool {
+	return regexp.MustCompile(`(?m)(?:^|[\s"']|\./)`+regexp.QuoteMeta(path)).MatchString(setup) && strings.Contains(setup, "project_id") && (strings.Contains(setup, own) || strings.Contains(setup, ".*"))
+}
+
 // localThings is the line about them, or "". env: what the trial sets; texts: the starting files that can hold one, path and text.
 func localThings(sp M, env map[string]string, texts [][2]string) string {
-	chosen, setup := append(util.SortedKeys(env), ComposeName, "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"), ""
+	chosen, setup, commands := append(util.SortedKeys(env), ComposeName, "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"), "", ""
 	for _, cmd := range util.Maps(sp["setup"]) {
-		setup += util.S(cmd["run"]) + "\n"
+		run := util.S(cmd["run"])
+		if usesStack.MatchString(run) && !strings.Contains(run, "project_id") && !strings.Contains(setup, "project_id") {
+			break // what gives the attempt a stack of its own comes too late for this one
+		}
+		setup += run + "\n"
+	}
+	for _, key := range []string{"preflight", "setup", "verify", "teardown"} {
+		for _, cmd := range util.Maps(sp[key]) {
+			commands += util.S(cmd["run"]) + "\n"
+		}
 	}
 	id := ""
 	var stacks, things, scripts, says []string
@@ -156,11 +172,17 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 		path, text := one[0], one[1]
 		if stackFile.MatchString(path) {
 			own := supabaseID(text)
-			settled := regexp.MustCompile(`(?m)(?:^|[\s"']|\./)`+regexp.QuoteMeta(path)).MatchString(setup) && strings.Contains(setup, "project_id") && (strings.Contains(setup, own) || strings.Contains(setup, ".*")) || slices.ContainsFunc(chosen, func(name string) bool { return own == "env("+name+")" })
+			settled := stackSettled(setup, path, own) || slices.ContainsFunc(chosen, func(name string) bool { return own == "env("+name+")" })
 			if own != "" && !settled {
 				stacks, id = append(stacks, path), cmp.Or(id, own)
 			} else if until := holdsUntil(sp, path, own); own != "" && !strings.HasPrefix(own, "env(") && until != "" {
 				says = append(says, until)
+			}
+			for _, m := range stopsStack.FindAllStringSubmatch(commands, -1) {
+				if m[1] != "" || own != "" && m[2] == own {
+					says = append(says, "`"+m[0]+"` in this trial stops your own local Supabase stack too, and --no-backup deletes its data. Write `supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN`")
+					break
+				}
 			}
 		} else {
 			starts[path], dones[path] = runsIn(path[strings.LastIndex(path, "/")+1:], text, chosen)

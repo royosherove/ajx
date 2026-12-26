@@ -1947,6 +1947,31 @@ func (r *Run) nothingStarted() bool {
 		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
 }
 
+// beforeTeardown makes sure that no [[teardown]] command works on the person's own things because a [[setup]] had not run:
+// see spec.BeforeTeardown.
+func (r *Run) beforeTeardown(ctx *plugin.Ctx) func(run string) string {
+	var done []string
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
+	for _, rec := range util.Maps(saved) {
+		if exitZero(rec) {
+			done = append(done, util.S(rec["cmd"]))
+		}
+	}
+	if r.done("prepare") {
+		done = append(done, util.Strings(runsOf(util.Maps(r.Spec["setup"])))...)
+	}
+	said, hold := spec.BeforeTeardown(r.Spec, ctx.Workspace, ctx.RunToken, done)
+	for _, line := range said {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, line))
+	}
+	return func(run string) (why string) {
+		if why = hold(run); why != "" {
+			r.Log(fmt.Sprintf("[%s] `%s`: %s", r.RunID, run, why))
+		}
+		return why
+	}
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
@@ -2089,13 +2114,18 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
+		hold := r.beforeTeardown(ctx)
 		for _, cmd := range teardown {
 			var res M
 			var err error
+			why := hold(util.S(cmd["run"]))
 			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				why = "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag"
+			}
+			if why != "" {
 				at := util.Now()
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
-					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"stderr":   why,
 					"location": cmd["location"]}
 			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)

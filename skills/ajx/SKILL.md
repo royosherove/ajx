@@ -148,7 +148,7 @@ project (`.dmypy.json`, eslint_d, shadow-cljs, a Next or Nuxt dev server): a sma
 most five minutes before the file was written and still runs, and the port files that it wrote beside it. The `helpers_left_out` list in the attempt's
 `state.json` names them. A person's own note of running servers
 (`.pids` with a line for each, `run/api` with a bare number, `api_PID=123`, `{"api": 123}`) stays in the copy, and a stop script that reads it there ends the user's servers: `validate`, `doctor` and `run` name it before
-anything starts, with a `[[setup]]` that removes it from the copy. They look at files of up to 4 KB with the number of a process that works in the fixture's folder: the file must call one a pid, hold nothing but such
+anything starts, with a first `[[setup]]` that removes it from the copy (an attempt that ends before that `[[setup]]`: ajx removes it before the `[[teardown]]`). They look at files of up to 4 KB with the number of a process that works in the fixture's folder: the file must call one a pid, hold nothing but such
 numbers, or have at most 40 and this one above 65535 or from the first five minutes of that process. They name the records that the copy lacks too (after three files only how many more; not port files, nor what lies in caches).
 Not seen: notes that are so in the last commit, or in `*.log` files, caches, `node_modules` or a `.venv`, a number joined to letters, to `-` or by a dot (`api_123`), numbers with zero bytes between them, a server that works
 in a folder outside the fixture, and what a tool keeps in the home folder (pm2) or finds by its port. A git worktree or submodule in the fixture becomes a
