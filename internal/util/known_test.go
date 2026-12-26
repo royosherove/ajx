@@ -50,6 +50,43 @@ func TestHideEveryCommonForm(t *testing.T) {
 	}
 }
 
+// The cases of skills/ajx/tests/fixtures/env-said.json, which the Python test reads too.
+func TestHideALineOfAnEnvFileThatDockerRepeats(t *testing.T) {
+	forgetSecrets(t)
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/env-said.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			Name, Text, Want string
+			Cut              bool
+		}
+	}
+	if err := json.Unmarshal(data, &table); err != nil || len(table.Cases) < 20 {
+		t.Fatal(err, len(table.Cases))
+	}
+	for _, value := range []string{"", "CANARY-0001"} { // with and without a value to hide
+		NoteSecret("K", value, 1)
+		for _, c := range table.Cases {
+			hide := Hide
+			if c.Cut {
+				hide = func(text string) string { return HideTail(text, len(text)) }
+			}
+			got := hide(c.Text)
+			if got != c.Want || hide(got) != got {
+				t.Errorf("%s: %q", c.Name, got)
+			}
+		}
+	}
+	line := "docker: poorly formatted environment: no variable name on line '=" + strings.Repeat("GSECRET73", 300) + "'."
+	for keep := 1; keep <= len(line); keep++ { // the sentence begins before what is kept
+		if got := HideTail(line, keep); strings.Contains(got, "SECRET") {
+			t.Fatalf("%d: %q", keep, got)
+		}
+	}
+}
+
 func TestHideTailOfAValueCutAtTheFront(t *testing.T) {
 	forgetSecrets(t)
 	long := "CANARY"

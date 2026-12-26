@@ -1095,7 +1095,93 @@ func lineEnds(text string) (gaps []span) {
 	}
 }
 
-// Hide is text without the noted values.
+const (
+	dockerSays  = `(?:poorly formatted environment|invalid env file \([^\n]*\)|failed to parse env_file [^\n]*): $`
+	composeSays = `failed to read [^\n]*: ` // and no less: a library that reads such files, or a template engine, says the rest too
+)
+
+// envSaid is how docker and compose repeat a line of an env file that they do
+// not take, value and all: words to look for, what must stand before them in the
+// output's line, and the sentence behind them. (docker/cli opts/file.go and
+// pkg/kvfile, compose-go dotenv.)
+var envSaid = []struct {
+	first          string
+	before, behind *regexp.Regexp
+}{
+	{"variable '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*)' contains whitespaces|([^\n]*))`)}, // the second: a sign in the line ended the output's line
+	{"no variable name on line '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*)'|([^\n]*))`)},
+	{"invalid utf8 bytes at line ", regexp.MustCompile(dockerSays + `|env file [^\n]* contains $`), regexp.MustCompile(`^[0-9]{1,9}: \[([0-9 ]*)`)}, // the bytes of the line, as numbers
+	{"unterminated quoted value ", regexp.MustCompile(composeSays + `line [0-9]+: $`), regexp.MustCompile(`^([^\n]*)`)},
+	{"in variable name ", regexp.MustCompile(composeSays + `line [0-9]+: unexpected character "[^\n]{1,12}" $`), regexp.MustCompile(`^"((?:[^"\\\n]|\\[^\n])*)`)},
+	{`Invalid template: "`, regexp.MustCompile(composeSays + `$`), regexp.MustCompile(`^((?:[^"\\\n]|\\[^\n])*)`)},
+}
+
+// envSaidEnd is the end of one, at the start of an output.
+var envSaidEnd = regexp.MustCompile(`^(?:(?:[^\n]*?variable ')?([^\n]*)' contains whitespaces|(?:(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]|(?:[^\n]*?line ')?([^\n]*)')\.?(?:\r?\n){1,2}(?:See|Run) 'docker )`)
+
+// said tells where text holds a line of an env file, in the words of docker or
+// compose. start: it can begin inside such a line.
+func said(text string, start bool) (found []span) {
+	group := func(m []int) (s span) { // the one that is there
+		for i := 2; i < len(m); i += 2 {
+			if m[i] >= 0 {
+				s = span{m[i], m[i+1]}
+			}
+		}
+		return s
+	}
+	for _, one := range envSaid {
+		for from := 0; ; {
+			at := strings.Index(text[from:], one.first)
+			if at < 0 {
+				break
+			}
+			at += from
+			from = at + len(one.first)
+			line := max(at-4200, 0) // as long as the path of a file can be
+			line += strings.LastIndexByte(text[line:at], '\n') + 1
+			if near := text[max(at-2, 0):at]; near != ": " && near != "s " && near != `" ` || !one.before.MatchString(text[line:at]) {
+				continue
+			}
+			if m := one.behind.FindStringSubmatchIndex(text[from:]); m != nil {
+				if s := group(m); s[1] > s[0] {
+					found = append(found, span{from + s[0], from + s[1]})
+				}
+				from += m[1]
+			}
+		}
+	}
+	if !start {
+		return found
+	}
+	end := group(envSaidEnd.FindStringSubmatchIndex(text))
+	if end[1] > end[0] && !slices.ContainsFunc(found, func(s span) bool { return s[0] <= end[1] }) {
+		found = append(found, end)
+	}
+	return found
+}
+
+func saidIn(text string, start bool) []span {
+	find := func(text string) []span { return said(text, start) }
+	var codes []span
+	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
+		codes = append(codes, span{m[0], m[1]})
+	}
+	seen := through(text, codes, find)
+	found := slices.Clone(seen)
+	for _, s := range find(text) { // as it is, too: a cut colour code takes the next letter with it
+		if !slices.ContainsFunc(seen, func(f span) bool { return s[0] < f[1] && f[0] < s[1] }) {
+			found = append(found, s)
+		}
+	}
+	return found
+}
+
+// WithoutSaid is text, which the worker printed, without the lines of env files
+// that docker or compose repeats in it.
+func WithoutSaid(text string) string { return without(text, saidIn(text, false)) }
+
+// Hide is text without the noted values and without what said finds.
 func Hide(text string) string { return hide(text, false, false, false) }
 
 // hide: start, end: the text can begin, or end, inside a value, and that part
@@ -1104,6 +1190,7 @@ func hide(text string, start, end, line bool) string {
 	if text == "" {
 		return text
 	}
+	text = WithoutSaid(text)
 	forms, short, plain := knownSecrets()
 	if len(forms) == 0 && len(short) == 0 {
 		return text
@@ -1199,7 +1286,17 @@ func cutEnd(text string, forms []string) []span {
 // only from some point on: the value that was cut there is gone too. The cut
 // comes first, so that what is hidden cannot bring back what was dropped.
 func HideTail(text string, keep int) string {
-	return hide(Tail(text, keep), len(text) >= keep, false, false)
+	kept := Tail(text, keep)
+	cut := len(text) - len(kept)
+	var spans []span
+	// Looked for in all that is there: a line can be longer than what is kept.
+	// From four times that much on (see newTail) more was there.
+	for _, s := range saidIn(text, len(text) >= 4*keep || cut == 0 && len(text) >= keep) {
+		if s[1] > cut {
+			spans = append(spans, span{max(s[0]-cut, 0), s[1] - cut})
+		}
+	}
+	return hide(without(kept, spans), len(text) >= keep, false, false)
 }
 
 // HideCut is Hide for a text that can end inside a value: the part of the value

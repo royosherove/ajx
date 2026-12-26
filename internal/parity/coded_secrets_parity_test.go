@@ -47,12 +47,16 @@ func TestParityCodedSecrets(t *testing.T) {
 		func(s string) string { data, _ := json.Marshal(map[string]string{"v": s}); return string(data) },
 		func(s string) string { return strings.ReplaceAll(s, "/", `\/`) },
 	}
+	// How docker and compose repeat a line of an env file, whole and in pieces, between other signs.
+	said := []string{"variable '", "' contains whitespaces", "no variable name on line '", "'", "'.\nSee 'docker run --help'.", "invalid utf8 bytes at line 7: [", "80 61 71", "]", "].\n",
+		"poorly formatted environment: ", "invalid env file (/x): ", "failed to read /x: ", "failed to read /x: line 3: ", "failed to read /x: line 3: unexpected character \"é\" ", "unterminated quoted value ", `in variable name "`, `"`, `Invalid template: "`, `invalid environment variable "`,
+		`": contains nul byte`, "\n", "\n", "\n\nRun 'docker ", "\x1b[1m", "\x1b[0m", "\x1b[", "\r", "\r\n", "\x00", "\ufffd", "\x1b]0;t\x07", "\x1b[1", "\x1b", "é", "\u2028", "A: b", " "}
 	var values, texts, got []string
 	for _, n := range []int{3, 4, 6, 10, 20, 38, 90, 300} {
 		values = append(values, word(n))
 		util.NoteSecret("PARITY_KEY", values[len(values)-1], 1)
 	}
-	for range 150 {
+	for range 450 {
 		text := word(r.Intn(40)) + ":" + values[r.Intn(len(values))] + ":" + word(r.Intn(40))
 		for range 1 + r.Intn(2) {
 			text = around[r.Intn(len(around))](codes[r.Intn(len(codes))](text))
@@ -61,6 +65,16 @@ func TestParityCodedSecrets(t *testing.T) {
 			text = text[r.Intn(len(text)):]
 		}
 		text = strings.ToValidUTF8(text, "")
+		if len(texts)%6 == 0 {
+			for range r.Intn(12) {
+				text += said[r.Intn(len(said))]
+			}
+		} else if len(texts)%6 == 1 {
+			text = ""
+			for range 1 + r.Intn(9) {
+				text += said[r.Intn(len(said))]
+			}
+		}
 		texts, got = append(texts, text), append(got, util.Hide(text), util.HideTail(text, len(text)), util.HideCut(text))
 	}
 	in, _ := json.Marshal([][]string{values, texts})

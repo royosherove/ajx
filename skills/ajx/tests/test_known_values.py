@@ -107,6 +107,21 @@ class KnownValuesTest(unittest.TestCase):
                 specmod.note_typed({}, {name: value})
                 self.assertEqual(known_values.hide(f"it is {value} now"), want or f"it is {value} now", name)
 
+    def test_a_line_of_an_env_file_that_docker_repeats_is_hidden(self):
+        cases = json.loads((Path(__file__).parent / "fixtures" / "env-said.json").read_text())["cases"]   # known_test.go reads it too
+        for case in cases:
+            for name, value in ((None, None), ("K", "CANARY-0001")):   # with and without a value to hide
+                known_values._values, known_values._ready = set(), None
+                if name:
+                    known_values.note(name, value)
+                hide = (lambda text: known_values.hide_tail(text, len(text.encode()))) if case.get("cut") else known_values.hide
+                got = hide(case["text"])
+                self.assertEqual((got, hide(got)), (case["want"], case["want"]), case["name"])
+        line = "docker: poorly formatted environment: no variable name on line '=" + "GSECRET73" * 300 + "'."
+        for keep in (*range(1, 40), 500, 2700, 2760, len(line)):   # the sentence begins before what is kept
+            self.assertNotRegex(known_values.hide_tail(line, keep), "SECRET", keep)
+            self.assertLessEqual(len(known_values.hide_tail("x" * 5000 + line, keep)), max(keep, 12))
+
     def test_a_private_key_in_json_is_hidden_line_by_line_and_wrapped_anew(self):
         body = "".join(f"M{i:03x}" for i in range(90))   # 360 characters
         lines = "\n".join(body[i:i + 64] for i in range(0, 360, 64))

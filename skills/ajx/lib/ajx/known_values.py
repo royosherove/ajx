@@ -536,10 +536,57 @@ def _line_ends(text):
     return gaps
 
 
+# How docker and compose repeat a line of an env file that they do not take, value and all: words to look for, what must stand
+# before them in the output's line, and the sentence from there on. (docker/cli opts/file.go and pkg/kvfile, compose-go dotenv.)
+_DOCKER = r"(?:poorly formatted environment|invalid env file \([^\n]*\)|failed to parse env_file [^\n]*): $"
+_COMPOSE = r"failed to read [^\n]*: "   # and no less: a library that reads such files, or a template engine, says the rest too
+_SAID = tuple((first, before, re.compile(re.escape(first) + rest)) for first, before, rest in (
+    ("variable '", re.compile(_DOCKER), r"(?:([^\n]*)' contains whitespaces|([^\n]*))"),   # the second: a sign in the line ended the output's line
+    ("no variable name on line '", re.compile(_DOCKER), r"(?:([^\n]*)'|([^\n]*))"),
+    ("invalid utf8 bytes at line ", re.compile(_DOCKER + r"|env file [^\n]* contains $"), r"[0-9]{1,9}: \[([0-9 ]*)"),   # the bytes of the line, as numbers
+    ("unterminated quoted value ", re.compile(_COMPOSE + "line [0-9]+: $"), r"([^\n]*)"),
+    ("in variable name ", re.compile(_COMPOSE + r'line [0-9]+: unexpected character "[^\n]{1,12}" $'), r'"((?:[^"\\\n]|\\[^\n])*)'),
+    ('Invalid template: "', re.compile(_COMPOSE + "$"), r'((?:[^"\\\n]|\\[^\n])*)')))
+# The end of one, at the start of an output.
+_SAID_END = re.compile(r"(?:[^\n]*?variable ')?([^\n]*)' contains whitespaces|(?:(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]|(?:[^\n]*?line ')?([^\n]*)')\.?(?:\r?\n){1,2}(?:See|Run) 'docker ")
+
+
+def _said(text, start=False):
+    """Where `text` holds a line of an env file, in the words of docker or compose. `start`: it can begin inside such a line."""
+    found = []
+    for first, before, sentence in _SAID:
+        at = text.find(first)
+        while at >= 0:
+            line = text.rfind("\n", max(at - 4200, 0), at) + 1 or max(at - 4200, 0)   # as long as the path of a file can be
+            end = at + len(first)
+            if text[max(at - 2, 0):at] in (": ", "s ", '" ') and before.search(text[line:at]) and (m := sentence.match(text, at)):
+                end = m.end()
+                if m[m.lastindex or 0]:
+                    found.append(m.span(m.lastindex))
+            at = text.find(first, end)
+    if start and (m := _SAID_END.match(text)) and m[m.lastindex] and all(a > m.end(m.lastindex) for a, _ in found):
+        found.append(m.span(m.lastindex))
+    return found
+
+
+def _said_in(text, start=False):
+    colours = [m.span() for m in _COLOUR.finditer(text)] if "\x1b" in text else []
+    found = _through(text, colours, lambda text: _said(text, start))   # as it is, too: a cut colour code takes the next letter with it
+    return found + [(a, b) for a, b in _said(text, start) if all(b <= c or d <= a for c, d in found)]
+
+
+def without_said(text):
+    """`text`, which the worker printed, without the lines of env files that docker or compose repeats in it."""
+    return _without(text, _said_in(text))
+
+
 def hide(text, start=False, end=False, line=False):
-    """`text` without the noted values. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
+    """`text` without the noted values and without what _said finds. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
     line of a value that has several."""
-    if not isinstance(text, str) or not text or not _values:
+    if not isinstance(text, str) or not text:
+        return text
+    text = without_said(text)
+    if not _values:
         return text
     found, short, lines, probes, plain_short, keys, plain = _compiled()
     found = [*found, *lines] if line else found
@@ -582,7 +629,11 @@ def _cut_end(text, found):
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
-    return hide(text[-keep:], start=len(text.encode("utf-8", "replace")) >= keep)
+    cut = max(len(text) - keep, 0)
+    size = len(text.encode("utf-8", "replace"))
+    # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
+    said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text, start=size >= 4 * keep or not cut and size >= keep) if b > cut]
+    return hide(_without(text[cut:], said), start=size >= keep)
 
 
 def hide_cut(text):

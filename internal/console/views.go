@@ -307,7 +307,7 @@ func executionUncached(sp M, d string, st M) M {
 		if data, err := os.ReadFile(filepath.Join(d, "execute.stderr.txt")); err == nil {
 			for _, line := range splitLines(strings.ToValidUTF8(string(data), "�")) {
 				if strings.TrimSpace(line) != "" {
-					candidates = append(candidates, strings.TrimSpace(line))
+					candidates = append(candidates, util.WithoutSaid(strings.TrimSpace(line)))
 					break
 				}
 			}
