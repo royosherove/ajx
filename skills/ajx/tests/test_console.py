@@ -1416,6 +1416,55 @@ class SettingsAndErrorsTest(DemoCase):
         approved = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "approved"][-1]
         self.assertEqual(approved["accepted_warnings"], ["an aws command without --profile acts in the model's account"])
 
+    def test_nothing_starts_past_an_unseen_line_about_the_persons_own_things(self):
+        line = "cell demo: a docker volume has a name of its own in compose.yaml, so an attempt that starts it works on your own data"
+        said, runs = [], lambda: len([e for e in console.read_entries(self.trial)[0] if e["kind"] == "job_started"])
+
+        def ends(proc, _):
+            self.assertEqual(proc.wait(120), 0)
+
+        def go(mode, via, accept):
+            if mode:
+                return console.run_again(self.trial, actor="user", via=via, mode=mode, plan=self.plan(), accept_warnings=accept, on_launch=ends)
+            return console.start(self.trial, actor="user", via=via, plan=self.plan(), accept_warnings=accept, on_launch=ends)
+
+        def refused(what, mode, via, accept, text):
+            before, had = self.trial.read_text(), runs()
+            with self.subTest(what), self.assertRaisesRegex(console.ConsoleError, re.escape(text)) as caught:
+                go(mode, via, accept)
+            self.assertEqual((self.trial.read_text(), runs()), (before, had), what)
+            self.assertEqual(str(caught.exception).endswith("with --accept-warnings"), via == "chat", what)
+
+        def runs_once(what, mode, via, accept):
+            had = runs()
+            go(mode, via, accept)
+            self.assertEqual(runs(), had + 1, what)
+
+        fresh = lambda: (console.state_dir(self.trial) / "readiness.json").unlink()  # noqa: E731
+        with mock.patch.object(console, "_run_cli", lambda *a, **k: {"exit_code": 0, "output": "\n".join(f"WARNING {w}" for w in said)}):
+            said[:] = ["a port is used twice", line]
+            refused("a yes before the line was seen", None, "chat", True, "works on your own data")
+            ready = console.readiness(self.trial, self.plan())
+            self.assertEqual((ready["needs_ack"], ready["warnings"][0]), (True, line))
+            refused("the first press", None, "console", False, "The check also said: a port is used twice")
+            runs_once("the person said yes", None, "chat", True)
+            self.assertFalse(console.readiness(self.trial, self.plan())["needs_ack"])
+            for mode in ("same-folder", "same-folder", "fresh-folder"):   # each changes the plan by itself
+                runs_once("accepted before", mode, "console", False)
+            self.trial.write_text(self.trial.read_text().replace("[trial]\n", "[trial]\n# changed\n", 1))
+            refused("the plan changed", "fresh-folder", "console", False, "works on your own data")
+            runs_once("the plan changed, accepted", "fresh-folder", "console", True)
+            said[:] = [line + ". Also, docker"]
+            for mode in console.AGAIN_MODES:
+                fresh()
+                refused("a line that is new", mode, "chat", True, "Also, docker")
+            runs_once("the new line was seen", "same-folder", "chat", True)
+            said[:] = ["a port is used twice"]
+            runs_once("a warning that is only to know", "same-folder", "console", False)
+            said[:] = [*map(str, range(12)), line]
+            result = console.check(self.trial)
+            self.assertEqual((len(result["warnings"]), result["warnings"][0], result["needs_ack"]), (12, line, True))
+
     def test_icons_and_meanings_come_with_the_snapshot(self):
         vocab = console.snapshot(self.trial)["vocabulary"]
         self.assertEqual(vocab["labels"]["Misdirection"][0], "\U0001f534")

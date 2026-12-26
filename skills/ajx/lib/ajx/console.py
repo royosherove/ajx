@@ -930,7 +930,35 @@ def readiness(trial, current_plan=None):
     if r.get("status") == "checking" and not same_process(r) and not same_process(_step(r)):
         r["status"], current_plan = "unknown", None   # it never said anything about this plan
     r["current"] = bool(current_plan) and r.get("plan") == current_plan
-    return r
+    return _with_own(trial, r) if r["current"] else r
+
+
+# Words of the warnings that an attempt can change the person's own data, or things outside the workspace. No attempt
+# starts here past one that nobody accepted. The Go console has the same.
+_OWN_THINGS = re.compile(
+    r"reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|"
+    r"reaches your own stack|docker compose takes that file and the folders that it names|can change (?:it|that|them)\b|may change it there|"
+    r"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|"
+    r"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment", re.A)
+
+
+def _own_lines(ready):
+    """The warnings of a check that say so."""
+    warnings, notes = ([w for w in found if isinstance(w, str)] if isinstance(found := ready.get(key), list) else []
+                       for key in ("warnings", "notes"))
+    return [w for w in warnings if _OWN_THINGS.search(w) and w not in notes]
+
+
+def _with_own(trial, ready):
+    """The check as it counts now: own_things are those of its own lines that nobody accepted for its plan yet."""
+    own = _own_lines(ready)
+    if not own:
+        return ready
+    for e in read_entries(trial)[0]:
+        if e.get("kind") == "approved" and e.get("plan") == ready.get("plan"):
+            accepted = e.get("accepted_warnings")
+            own = [w for w in own if not isinstance(accepted, list) or w not in accepted]
+    return {**ready, "own_things": own, "needs_ack": bool(ready.get("needs_ack") or own)}
 
 
 _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:", re.IGNORECASE)
@@ -1003,9 +1031,12 @@ def _check(trial, actor, plan, env, stop):
     said = list(dict.fromkeys(line for line in lines if line.startswith(("WARNING ", "NOTE "))))  # validate and doctor say some both
     warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
     accept = bool(warnings)
-    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))  # those first: a start hangs on them
+    open_ = [w for w in warnings if w.startswith("NOT CHECKED ")]  # these come first: a start hangs on them
+    own = [w for w in _own_lines({"warnings": warnings}) if w not in open_]  # then these: none is left out
+    first = open_[:12] + own
+    warnings = first + [w for w in warnings if w not in open_ and w not in own][:max(12 - len(first), 0)]
     notes = [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept
-    warnings = warnings[:12] + notes
+    warnings += notes
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith(("WARNING ", "NOTE "))][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     left = next((line.partition(" Not checked: ")[2] for line in lines if line.startswith("READY: ")), "")
@@ -1015,7 +1046,7 @@ def _check(trial, actor, plan, env, stop):
               "unchecked": unchecked, "note": note}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
-    return result
+    return _with_own(trial, result)
 
 
 # --------------------------------------------------------------------------- run views
@@ -2274,24 +2305,41 @@ def preflight_chat_start(trial, plan):
         raise
 
 
-def _may_start(ready, accept_warnings):
-    """Refuse a start after a setup check that failed, or whose warnings nobody accepted."""
+def _known_own(ready):
+    """The lines about the person's own things that a yes to the last check of this plan covers."""
+    return _own_lines(ready) if ready.get("current") else []
+
+
+def _may_start(ready, accept_warnings, known, via):
+    """Refuse a start after a setup check that failed, or whose warnings nobody accepted. `known`: see _known_own, before
+    this check ran. A line that is new since then was not seen, so accept_warnings is no yes to it."""
     if ready.get("status") != "ready":
         raise ConsoleError("not ready; the readiness check lists what to fix")
-    if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
-        raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
-                            "this task starts: " if ready.get("unchecked") else
-                            "the readiness check passed with warnings that need your acceptance before this task "
-                            "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
+    own = [w for w in ready.get("own_things") or [] if not (accept_warnings and w in known)]
+    if not own and not (ready.get("needs_ack") and ready.get("warnings") and not accept_warnings):
+        return
+    shown = [_clip(w, 200) for w in ready["warnings"] if w not in own][:3]
+    how = (". To accept: show this to the user, and when they accept it in their own words, give the same command again "
+           "with --accept-warnings" if via == "chat" else "")
+    if own:
+        if shown:   # the yes is for these too
+            shown[0] = f"The check also said: {shown[0]}"
+        raise ConsoleError("an attempt can change things of yours outside its workspace, and none starts before you accept "
+                           f"that: {' | '.join(own + shown)}{how}")
+    raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
+                        "this task starts: " if ready.get("unchecked") else
+                        "the readiness check passed with warnings that need your acceptance before this task "
+                        "acts in an account: ") + " | ".join(shown) + how)
 
 
 def _approve_and_launch(trial, current, ready, actor, via, quote, accept_warnings, again, runs=None):
     """Record the approval of exactly this plan and launch it: every attempt that is left, or only `runs`."""
     entries, _ = read_entries(trial)
-    if _approval(entries, current)["state"] != "valid":
+    # accepted now, or before: the next start of this plan does not ask again
+    accepted = list(ready.get("warnings") or []) if accept_warnings else _own_lines(ready) or None
+    if _approval(entries, current)["state"] != "valid" or accept_warnings and ready.get("own_things"):
         record(trial, actor, "approved", plan=current, via=via, quote=_clip(quote, 500) if quote else None,
-               again=again, accepted_warnings=[_clip(w, 300) for w in ready.get("warnings") or []]
-               if accept_warnings else None)
+               again=again, accepted_warnings=accepted)   # in full: a line that differs later is a new one
     return launch(trial, "run", ["run", str(trial), "--expect-plan", current,
                                  *(["--runs", ",".join(runs)] if runs else [])], actor,
                   plan=current[:12], via=via, runs=runs or None)
@@ -2307,9 +2355,10 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
     try:
         _, current = preflight_start(trial, plan)
         ready = readiness(trial, current)
+        known = _known_own(ready)
         if not (ready["current"] and ready.get("status") == "ready"):
             ready = check(trial, actor, stop=stop)
-        _may_start(ready, accept_warnings)
+        _may_start(ready, accept_warnings, known, via)
         with gate or contextlib.nullcontext():
             if plan_sha(trial, load(trial)[0]) != current:
                 raise Conflict("the plan changed during the readiness check; review it and start again")
@@ -2399,8 +2448,9 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
             named = [rid for rid in named if rid not in untold]
             runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold]
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
+    known = _known_own(readiness(trial, current))
     ready = _check_again(trial, actor, current, text, stop)
-    _may_start(ready, accept_warnings)
+    _may_start(ready, accept_warnings, known, via)
     changed = Conflict("the plan changed while the new attempt was being set up; nothing was started. "
                        "Look at the plan, then run again.")
     with gate or contextlib.nullcontext():
@@ -2418,7 +2468,8 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
             with contextlib.suppress(ConsoleError):   # the file goes back, unless somebody changed it in between
                 _write_trial(trial, before, saved, actor, "again_undone")
             raise
-        _write_private(_readiness_path(trial), {**ready, "plan": info["sha"]})
+        # as it was written: ready says what was accepted too
+        _write_private(_readiness_path(trial), {**read_json(_readiness_path(trial), {}), "plan": info["sha"]})
         if kind == "fresh_output":
             _release_abandoned(out)
     return proc, entry

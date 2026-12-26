@@ -514,7 +514,46 @@ func readiness(trial, currentPlan string) M {
 		r["status"], currentPlan = "unknown", "" // it never said anything about this plan
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
+	if r["current"] == true {
+		return withOwn(trial, r)
+	}
 	return r
+}
+
+// ownThings are words of the warnings that an attempt can change the person's own data, or things
+// outside the workspace. No attempt starts here past one that nobody accepted. The Python console has the same.
+var ownThings = regexp.MustCompile("reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|" +
+	"reaches your own stack|docker compose takes that file and the folders that it names|can change (?:it|that|them)\\b|may change it there|" +
+	"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|" +
+	"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment")
+
+// ownLines are the warnings of a check that say so.
+func ownLines(ready M) (own []string) {
+	for _, w := range util.Strings(ready["warnings"]) {
+		if ownThings.MatchString(w) && !slices.Contains(util.List(ready["notes"]), any(w)) {
+			own = append(own, w)
+		}
+	}
+	return own
+}
+
+// withOwn is the check as it counts now: own_things are those of its own lines that nobody accepted for its plan yet.
+func withOwn(trial string, ready M) M {
+	own := ownLines(ready)
+	if len(own) == 0 {
+		return ready
+	}
+	entries, _ := readEntries(trial, 0)
+	for _, e := range entries {
+		if e["kind"] == "approved" && e["plan"] == ready["plan"] {
+			accepted := util.Strings(e["accepted_warnings"])
+			own = slices.DeleteFunc(own, func(w string) bool { return slices.Contains(accepted, w) })
+		}
+	}
+	ready = util.Copy(ready)
+	ready["own_things"] = util.List(own)
+	ready["needs_ack"] = util.Truthy(ready["needs_ack"]) || len(own) > 0
+	return ready
 }
 
 var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:`)
@@ -631,10 +670,11 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			problems = append(problems, line)
 		}
 	}
-	if warnings = append(open, warnings...); len(warnings) > 12 {
-		warnings = warnings[:12]
-	}
-	accept := len(warnings) > 0
+	accept := len(open)+len(warnings) > 0
+	own := util.List(ownLines(M{"warnings": warnings})) // then these: none is left out
+	warnings = slices.DeleteFunc(warnings, func(w any) bool { return slices.Contains(own, w) })
+	open = append(open[:min(len(open), 12)], own...)
+	warnings = append(open, warnings[:min(len(warnings), max(12-len(open), 0))]...)
 	warnings = append(warnings, notes...)
 	account := sp != nil && (util.Truthy(util.Get(sp, "task", "identity_cmd")) || util.Truthy(sp["preflight"]))
 	status := "not_ready"
@@ -652,7 +692,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		entry["unchecked"] = true
 	}
 	record(trial, actor, "checked", entry)
-	return result, nil
+	return withOwn(trial, result), nil
 }
 
 // splitLines is Python str.splitlines() for \n, \r\n and \r.
