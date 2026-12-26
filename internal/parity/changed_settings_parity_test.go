@@ -165,7 +165,15 @@ func TestParityAnotherBuildBehindAHiddenVersion(t *testing.T) {
 		put(t, record, string(data))
 		build(two)
 		text, _ := os.ReadFile(trial)
-		for _, edit := range []string{"product_version_cmd = \"cat ", "# "} {
+		for i, edit := range []string{"product_version_cmd = \"cat ", "# ", "product_version_cmd = \"cat "} {
+			want := 2
+			if i == 2 { // the worker changed the version to one with the id
+				want = 0
+				v["product_version_before"] = "tool"
+				data, _ = json.Marshal(v)
+				put(t, record, string(data))
+				put(t, version, "tool\n")
+			}
 			put(t, trial, strings.Replace(string(text), "product_version_cmd = \"cat ", edit, 1))
 			py, gov := runCLI(t, "py", base, "run", trial, "--no-synthesis"), runCLI(t, "go", base, "run", trial, "--no-synthesis")
 			same(t, first+", an older record", py, gov, dirs)
@@ -180,7 +188,7 @@ func TestParityAnotherBuildBehindAHiddenVersion(t *testing.T) {
 				held, _ := os.ReadFile(filepath.Join(out, file))
 				said += string(held)
 			}
-			if ci.code != 2 || strings.Contains(said, one) || !strings.Contains(said, "cannot tell") {
+			if ci.code != want || strings.Contains(said, one) || !strings.Contains(said, "cannot tell") {
 				t.Errorf("%s, an older record: ci exit %d\n%s", first, ci.code, said)
 			}
 		}

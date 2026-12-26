@@ -89,9 +89,11 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 		return nil
 	}
 	old := olderIn(sp)
+	// A version recorded in an old folder can hold a value of a sign-in that is another one today: nothing here knows it then.
+	raw := old && len(util.MapOr(sp["auth"])) > 0
 	if cmd == "" {
 		versions := spec.InputList(firstVersions(recorded))
-		if rawIn(sp, old) {
+		if raw {
 			versions = util.Redacted
 		}
 		gone := util.Hide("ajx cannot tell whether the product is still the version of the recorded attempts (" + versions +
@@ -139,9 +141,9 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 			if today != "" && same {
 				today = was.Before
 			}
-			then := util.Hide(was.Before) // an older ajx recorded what is hidden now
-			if (strings.Contains(today, util.Redacted) || rawIn(sp, old)) && !strings.Contains(then, util.Redacted) {
-				then = util.Redacted
+			then, after := util.Hide(was.Before), util.Hide(was.After) // an older ajx recorded what is hidden now
+			if raw || strings.Contains(today, util.Redacted) && !strings.Contains(then, util.Redacted) {
+				then, after = util.Redacted, util.Redacted
 			}
 			gives := !strings.HasPrefix(today, noVersion)
 			// A command that gave the version here then and gives none now: a product that the setup installs never gave one here.
@@ -160,7 +162,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string), judged []string)
 				doubt("the command prints something else outside an attempt (it may read what the setup makes)", id)
 			case today == was.Before && (was.After == "" || was.After == was.Before):
 			case today == was.Before:
-				doubt("it was "+PyRepr(util.Hide(was.After))+" after the worker, and is "+PyRepr(then)+" again", id)
+				doubt("it was "+PyRepr(after)+" after the worker, and is "+PyRepr(then)+" again", id)
 			case was.Outside == "":
 				doubt("it was "+PyRepr(then)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
 			case folder.versions[today] || slices.ContainsFunc(slices.Collect(maps.Keys(folder.versions)), func(v string) bool { same, _ := sameVersion(sp, v, asked[1]); return same }):
@@ -202,13 +204,6 @@ func olderIn(sp M) bool {
 		_, asked := record["product_version_outside"]
 		return len(record) > 0 && !asked
 	})
-}
-
-// rawIn: a version recorded in an old folder can hold a value that the trial
-// names and that is another one today, so that nothing here knows it.
-func rawIn(sp M, old bool) bool {
-	auth := util.Compact(sp["auth"])
-	return old && (strings.Contains(auth, `"required_env"`) || strings.Contains(auth, "${"))
 }
 
 // unfitFor names the unfit attempts among judged, with each reason; "" for none.

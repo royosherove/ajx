@@ -587,10 +587,9 @@ def version_line(spec):
 
 
 def _raw_versions(spec):
-    """A version recorded by ajx 1.2.3 or before can hold a value that the trial names and that is another one today, so
-    that nothing here knows it."""
-    auth = json.dumps(spec.get("auth"), default=str)
-    for _, run, _ in inputfiles._attempts(spec["trial"]["output_dir"]) if '"required_env"' in auth or "${" in auth else ():
+    """A version recorded by ajx 1.2.3 or before can hold a value of a sign-in that is another one today: nothing
+    here knows it then."""
+    for _, run, _ in inputfiles._attempts(spec["trial"]["output_dir"]) if spec.get("auth") else ():
         try:
             record = inputfiles._dict(read_json(run / "environment.json", {}))
         except (OSError, ValueError):
@@ -633,9 +632,9 @@ def refuse_version(spec, log):
             today, line = ask(cell)
             same = today is None or same_version(spec, before, line)
             today = before if today and same else today
-            then = known_values.hide(before)   # an older ajx recorded what is hidden now
-            if (raw or known_values.REDACTED in (today or "")) and known_values.REDACTED not in then:
-                then = known_values.REDACTED
+            then, gone = known_values.hide(before), known_values.hide(after or "")   # an older ajx recorded what is hidden now
+            if raw or known_values.REDACTED in (today or "") and known_values.REDACTED not in then:
+                then = gone = known_values.REDACTED
             if today is None:
                 doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)
             elif before.startswith(NO_VERSION):
@@ -649,7 +648,7 @@ def refuse_version(spec, log):
             elif today == before and after in (before, None):
                 continue
             elif today == before:
-                doubt(f"it was {known_values.hide(after)!r} after the worker, and is {then!r} again", rid)
+                doubt(f"it was {gone!r} after the worker, and is {then!r} again", rid)
             elif outside is None:
                 doubt(f"it was {then!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
             elif today in folder["versions"] or any(same_version(spec, v, line) for v in folder["versions"]):
