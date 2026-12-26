@@ -328,14 +328,50 @@ def _record_inputs(c, spec, log):
     c.save(spec)
 
 
-def product_version(run):
-    """The version that product_version_cmd prints; run runs it."""
+def product_version(spec, run, create=False):
+    """(the version that product_version_cmd prints, for a record; its line with nothing hidden, for same_version alone). run runs the
+    command and hides nothing. When a part of the line is a value that ajx hides, a commit say, a mark tells two versions apart: made with
+    the settings' key, so that nobody can test guesses against it. `create`: make that key."""
     try:
         res = run()
     except (RuntimeError, ValueError) as exc:
-        return f"unavailable ({type(exc).__name__})"
-    text = (res["stdout"] or res["stderr"]).strip()
-    return re.split(r"[\r\n]", text)[0][:160] if res["exit_code"] == 0 and text else f"unavailable (exit {res['exit_code']})"
+        return f"unavailable ({type(exc).__name__})", ""
+    line = lambda text: re.split(r"[\r\n]", text.strip())[0]  # noqa: E731
+    text = res["stdout"] or res["stderr"]
+    shown = line(known_values.hide_tail(text, 8000))
+    end = shown.rfind(known_values.REDACTED, 0, 159 + len(known_values.REDACTED)) + len(known_values.REDACTED)
+    shown = shown[:max(160, end)]   # no mark for a hidden part is cut
+    if res["exit_code"] != 0 or not shown:
+        return f"unavailable (exit {res['exit_code']})", ""
+    if known_values.REDACTED in shown:
+        shown += f" [hidden part {'-'.join(_version_mark(spec, line(text), create)) or 'unknown'}]"
+    return shown, line(text)
+
+
+def _version_mark(spec, line, create=False):
+    """What stands for a version's line, and for the key; () without a key."""
+    key = inputfiles.settings_key(Path(spec["path"]).resolve(), create)
+    return (inputfiles.keyed_digest(key, f"version\0{line}")[:12], inputfiles.keyed_digest(key, "key")[:4]) if key else ()
+
+
+def same_version(spec, recorded, line):
+    """Is `recorded` the version whose line product_version_cmd prints today? None: a part of it is hidden, and it has no mark that can
+    be compared here (an older ajx, another checkout)."""
+    if known_values.REDACTED not in recorded:
+        return recorded == line[:160]
+    m = _HIDDEN_PART.search(recorded)
+    mark = _version_mark(spec, line)
+    if m and mark and m[2] == mark[1]:
+        return m[1] == mark[0]
+    seen = recorded[:m.start()] if m else recorded
+    first, *parts = seen.split(known_values.REDACTED)
+    at = len(first)
+    if not line.startswith(first) or len(seen) < 160 and (not line.endswith(parts[-1]) or at + sum(map(len, parts)) > len(line)):
+        return False
+    for part in parts if len(seen) >= 160 else parts[:-1]:
+        if (at := line.find(part, at) + len(part)) < len(part):
+            return False
+    return None if len(seen) >= 160 or at <= len(line) - len(parts[-1]) else False
 
 
 def cleanup_only(stages):
@@ -522,23 +558,24 @@ def met(spec):
 def version_outside(spec, cell):
     """What product_version_cmd prints for a cell outside an attempt, in a scratch copy of the starting files (the
     command may be one of them); None for a cell in a container, and when no such copy can be made (an environment
-    refuses some temp folders)."""
+    refuses some temp folders). With its line, as product_version."""
     auth, place, profile = specmod.auth_for(spec, cell), specmod.runner_for(spec, cell), specmod.environment_for(spec, cell)
     if profile and profile.get("backend") != "local":
-        return None
+        return None, ""
     cmd = spec["trial"]["product_version_cmd"]
     try:
         with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp:
             envcheck.scratch_workspace(spec, tmp)
             ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
             return product_version(
-                lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=place.child_env(ctx["check_env"], ctx["unset_env"]))
-                if profile else context_shell(cmd, ctx, timeout=60))
+                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=place.child_env(ctx["check_env"], ctx["unset_env"]), raw=True)
+                if profile else context_shell(cmd, ctx, timeout=60, raw=True))
     except (OSError, RuntimeError, ValueError, shutil.Error):
-        return None
+        return None, ""
 
 
 NO_VERSION = "unavailable ("
+_HIDDEN_PART = re.compile(r" \[hidden part (?:([0-9a-f]{12})-([0-9a-f]{4})|unknown)\]$")
 REUSE = "The attempts that are in this output folder already are used as they are."
 
 
@@ -578,13 +615,17 @@ def refuse_version(spec, log):
     for cell in spec["cells"]:
         for rid, was in recorded.get(cell["id"], {}).items():
             before, after, outside = was["before"], was["after"], was["outside"]
-            today = ask(cell)
+            today, line = ask(cell)
+            same = today is None or same_version(spec, before, line)
+            today = before if today and same else today
             if today is None:
                 doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)
             elif before.startswith(NO_VERSION):
                 doubt("it gave no version when they were made", rid)
             elif today.startswith(NO_VERSION):
                 doubt(f"product_version_cmd gives no version here: {today}", rid)
+            elif same is None:
+                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written)", rid)
             elif outside is not None and outside != before:
                 doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
             elif today == before and after in (before, None):
@@ -593,11 +634,11 @@ def refuse_version(spec, log):
                 doubt(f"it was {after!r} after the worker, and is {today!r} again", rid)
             elif outside is None:
                 doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
-            elif today in folder["versions"]:
+            elif today in folder["versions"] or any(same_version(spec, v, line) for v in folder["versions"]):
                 doubt(f"it was {before!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
             elif folder["cut_versions"] or after != before:
                 doubt(f"it was {before!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
-            elif ask(cell, again=True) != today:
+            elif ask(cell, again=True)[0] != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:
                 changed.append(f"{rid}: {before!r} -> {today!r}")
@@ -2403,7 +2444,7 @@ class Run(held_sign_in.Holder):
                         "telemetry": self.harness.telemetry},
             "product_version_before": (version := self._product_version(ctx)),
             # asked again as a later run will ask it: only the two answers outside an attempt can be compared
-            "product_version_outside": version_outside(self.spec, self.cell) if version and not version.startswith(NO_VERSION) else None,
+            "product_version_outside": version_outside(self.spec, self.cell)[0] if version and not version.startswith(NO_VERSION) else None,
             "auth": {**self.auth.describe(), "profile": self.auth.profile, "problems": problems,
                      "identity": checks["auth_identity"],
                      **({"provider_hint": self.auth.provider_hint(view["effective"])}
@@ -2485,7 +2526,7 @@ class Run(held_sign_in.Holder):
 
     def _product_version(self, ctx):
         cmd = self.spec["trial"].get("product_version_cmd")
-        return product_version(lambda: context_shell(cmd, ctx, timeout=60, location="environment")) if cmd else None
+        return product_version(self.spec, lambda: context_shell(cmd, ctx, timeout=60, location="environment", raw=True), create=True)[0] if cmd else None
 
     def _harness_facts(self, ctx, refresh=False):
         manifest = self.state.get("agent_configuration")

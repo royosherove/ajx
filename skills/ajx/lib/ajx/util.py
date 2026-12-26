@@ -1872,13 +1872,14 @@ def _shell_text(data, cut_short):
     return io.TextIOWrapper(io.BytesIO(data), errors="replace").read()
 
 
-def context_shell(cmd, ctx, timeout=600, location="host"):
+def context_shell(cmd, ctx, timeout=600, location="host", raw=False):
     """Run a trusted lifecycle/check command at its declared execution location.
 
     Host verification is deliberately independent of the worker's process and
     container. An environment-located check has that environment's trust limits.
     Legacy runners retain their original host-side lifecycle behavior: the trial loader refuses
     location = "environment" for the ones whose worker runs elsewhere.
+    `raw`: the values that known_values has stay in the output, for a caller that hides them itself.
     `ctx["watch_stdout"]`, `ctx["left_running"]` and `ctx["stray"]` are run_shell's `watch`, `left` and `stray`.
     """
     runner = ctx.get("runner")
@@ -1886,11 +1887,12 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
     extra = dict(ctx.get("check_env") or ctx.get("env") or {})
     if managed and location == "environment":
         result = runner.shell(cmd, ctx, timeout, env=extra)
-        return {**result, "stdout": known_values.hide_tail(result["stdout"], 8000),
+        return {**result, "location": "environment"} if raw else {
+                **result, "stdout": known_values.hide_tail(result["stdout"], 8000),
                 "stderr": known_values.hide_tail(result["stderr"], 4000), "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
     if ctx.get("git"):  # check_truth.GitRules
         env = ctx["git"].env(cmd, env)
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
-                        left=ctx.get("left_running"), stray=ctx.get("stray")), "location": "host"}
+                        left=ctx.get("left_running"), stray=ctx.get("stray"), raw=raw), "location": "host"}
