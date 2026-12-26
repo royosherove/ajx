@@ -461,13 +461,19 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if err := r.valuesProblem(stages); err != nil {
 		return r.State, err
 	}
+	if r.State["workspace_left"] != nil && !lexists(util.S(r.paths()["workspace"])) { // the person removed the original: what comes there now is theirs
+		delete(r.State, "workspace_left")
+		if err := r.save(); err != nil {
+			return r.State, err
+		}
+	}
 	if err := r.useFirstPlace(stages); err != nil {
 		return r.State, err
 	}
 	keepWorkspace = r.keeps(stages, keepWorkspace)
 	r.keeping = keepWorkspace
-	if util.S(r.archived()["workspace"]) == "" {
-		r.openHome() // closed by closeHome
+	if err := r.takeUpHome(stages); err != nil {
+		return r.State, err
 	}
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err

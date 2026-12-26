@@ -59,9 +59,12 @@ func (r *Run) closeHome() {
 		return
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other != "" || r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || !r.keeping && r.Status("archive") == "" ||
+	if other != "" || r.EnvironmentProfile != nil || util.S(r.paths()["workspace_parent"]) != "" || !isTerminal(r.Status("prepare")) ||
 		!r.ownedPath(home) || util.WorkerMayRun(r.State) {
 		return
+	}
+	if _, more := util.Admits(filepath.Dir(home)); more && r.State["compose_project"] == nil && r.namesContainer() {
+		return // an older ajx made it in an open folder, where its checks need it as it is
 	}
 	mode, group := util.ClosedMode(filepath.Dir(home), false)
 	var st syscall.Stat_t
@@ -72,10 +75,39 @@ func (r *Run) closeHome() {
 		r.State["workspace_mode"] = int64(st.Mode & 0o7777)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if group >= 0 && os.Chown(home, -1, group) != nil {
-		mode = 0o700
+	_ = util.MakeClosed(home, mode, group)
+}
+
+// takeUpHome opens a workspace that closeHome closed, for the stages of this run. Where a folder
+// above was opened since, it is closed (a kill left it open), and what a container of
+// another user would do there is not started: it would fail for that alone.
+func (r *Run) takeUpHome(stages []string) error {
+	home := util.S(r.paths()["workspace"])
+	if _, more := util.Admits(filepath.Dir(home)); home == "" || !more || util.S(r.paths()["workspace_parent"]) != "" {
+		if !r.savedApart() {
+			r.openHome()
+		}
+		return nil
 	}
-	_ = syscall.Chmod(home, uint32(st.Mode)&(0o7000|uint32(mode)))
+	r.closeHome()
+	if len(stages) == 0 {
+		if stages = r.stillNeeded(); !isTerminal(r.Status("execute")) {
+			stages = append(stages, "execute")
+		}
+	}
+	if r.State["workspace_mode"] == nil || r.savedApart() || !isDir(home) || !(r.Runner.Name() == "docker" && util.Contains(stages, "execute") ||
+		r.namesContainer() && (util.Contains(stages, "execute") || util.Contains(stages, "verify") || util.Contains(stages, "teardown"))) {
+		return nil
+	}
+	return spec.Errorf("%s: nothing was started. Others can get to %s now, so ajx keeps the workspace in it closed, and a container of another user could not "+
+		"read it there: a check could fail for that alone. Close that folder again (`chmod o-rwx,g-rwx %s`), then run the same command", r.RunID, filepath.Dir(home), util.ShellQuote(filepath.Dir(home)))
+}
+
+// namesContainer: a check or a cleanup command names a container program.
+func (r *Run) namesContainer() bool {
+	return slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+		return asksContainer.MatchString(util.S(cmd["run"]))
+	})
 }
 
 // dropWorkspaceParent removes that folder once nothing is in it.
@@ -165,9 +197,7 @@ func (r *Run) openArchived() {
 		return
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other == "" && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
-		return asksContainer.MatchString(util.S(cmd["run"]))
-	}) {
+	if other == "" && r.State["run_dir_mode"] == nil && !r.namesContainer() {
 		return
 	}
 	if other == "" && r.closeRunDir() != nil {

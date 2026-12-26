@@ -2876,22 +2876,43 @@ class Run(held_sign_in.Holder):
                 del self.state["first_place_mode"]
                 self.save()
                 return
+            above = os.path.dirname(home)
             if self.environment_profile or closed_folder.other_user(self.spec, self.cell, None)[0] or paths.get("workspace_parent") \
-                    or not (self._keeping or self.status("archive")) or self._live_root("workspace") != home or util.worker_may_run(self.state):
+                    or self.status("prepare") not in TERMINAL or self._live_root("workspace") != home or util.worker_may_run(self.state):
                 return
+            if "compose_project" not in self.state and self._names_container() and closed_folder.admits(above)[1]:
+                return   # an older ajx made it in an open folder, where its checks need it as it is
             now_open = stat.S_IMODE(os.stat(home).st_mode)
-            mode, group = closed_folder.mode_in(os.path.dirname(home), False)
+            mode, group = closed_folder.mode_in(above, False)
             if not now_open & 0o077 & ~mode:
                 return
             self.state.setdefault("workspace_mode", now_open)
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
-            if group >= 0:
-                try:
-                    os.chown(home, -1, group)
-                except OSError:
-                    mode = 0o700
-            os.chmod(home, now_open & (0o7000 | mode))
+            closed_folder.make(home, mode, group)
+
+    def _take_up_home(self, stages):
+        """Open a workspace that _close_home closed, for the stages of this run. Where a folder above was opened since, it is
+        closed (a kill left it open), and what a container of another user would do there is not started: it would fail for
+        that alone."""
+        paths = self.state.get("paths") or {}
+        home = paths.get("workspace") or ""
+        above, apart = os.path.dirname(home), first_place.saved_apart(self)
+        if not home or paths.get("workspace_parent") or not closed_folder.admits(above)[1]:
+            if not apart:
+                self._open_home()
+            return
+        self._close_home()
+        stages = stages or [*self._still_needed(), *(() if self.status("execute") in TERMINAL else ("execute",))]
+        if "workspace_mode" in self.state and not apart and os.path.isdir(home) and (
+                self.runner.name == "docker" and "execute" in stages or self._names_container() and {"execute", "verify", "teardown"} & set(stages)):
+            raise specmod.SpecError(
+                f"{self.run_id}: nothing was started. Others can get to {above} now, so ajx keeps the workspace in it closed, and a container of another user could not "
+                f"read it there: a check could fail for that alone. Close that folder again (`chmod o-rwx,g-rwx {shlex.quote(above)}`), then run the same command")
+
+    def _names_container(self):
+        """A check or a cleanup command names a container program."""
+        return any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]])
 
     def _links_changed(self, workspace):
         """Say which links could not stay as they are in the copy."""
@@ -3021,7 +3042,7 @@ class Run(held_sign_in.Holder):
             self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-            if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
+            if other or "run_dir_mode" in self.state or self._names_container():
                 with suppress(OSError):
                     if not other:
                         self._close_run_dir()
@@ -4117,7 +4138,7 @@ class Run(held_sign_in.Holder):
             src = paths.get(key)
             if key == "workspace" and first_place.their_folder(self.state):
                 self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
-                         "tell, so it is yours. Delete it when you need it no more")
+                         "tell, so it is yours. Keep what you need of it, then delete it")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
                 self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
             if not src or not self._live_root(key):
@@ -4485,10 +4506,12 @@ class Run(held_sign_in.Holder):
             if unknown:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
+        if "workspace_left" in self.state and not os.path.lexists(self.state["paths"]["workspace"]):   # the person removed the original: what comes there now is theirs
+            del self.state["workspace_left"]
+            self.save()
         first_place.use(self, stages)
         self._keeping = keep_workspace = self._keeps(stages, keep_workspace)
-        if not (self.state.get("archived") or {}).get("workspace"):
-            self._open_home()   # closed by _close_home
+        self._take_up_home(stages)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:

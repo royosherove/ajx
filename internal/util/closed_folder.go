@@ -70,10 +70,11 @@ func chosenGroup(root string) int {
 		if !ok || own.Uid != 0 && int(own.Uid) != os.Geteuid() || st.Mode().Perm()&0o001 != 0 {
 			continue
 		}
-		if gid := int(own.Gid); st.Mode().Perm()&0o010 == 0 || gid == os.Getegid() && gid == os.Geteuid() {
+		if st.Mode().Perm()&0o010 == 0 {
 			return -1
-		} else if found < 0 {
-			found = gid
+		}
+		if found < 0 {
+			found = int(own.Gid)
 		}
 	}
 	return found

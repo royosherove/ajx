@@ -2964,7 +2964,7 @@ func (r *Run) stageArchive() error {
 		}
 		if key == "workspace" && TheirFolder(r.State) {
 			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. It is not the folder that ajx took into the reports, or ajx cannot tell, so it is "+
-				"yours. Delete it when you need it no more", r.RunID, src))
+				"yours. Keep what you need of it, then delete it", r.RunID, src))
 		}
 		if src == "" || !r.ownedPath(src) {
 			continue

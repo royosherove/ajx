@@ -108,3 +108,31 @@ func TestParityAFolderAboveIsOpenedLater(t *testing.T) {
 		}
 	}
 }
+
+// TestParityNoContainerCheckInAFolderThatStaysClosed: a container of another user could not read a
+// workspace that ajx keeps closed, and the worker would get the blame.
+func TestParityNoContainerCheckInAFolderThatStaysClosed(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		dir := printedTrial(t, "touch x", "docker --version > HERE/seen; test -e x", "", "")
+		open := openPlace(t, dir)
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "[[teardown]]\nrun = ''''''\n", "", 1))
+		put(t, open+"ws/mine.txt", "")
+		if err := os.Chmod(open+"ws", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare,execute")
+		home := util.S(util.Get(readJSON(open+"own/runs/a-r1/state.json"), "paths", "workspace"))
+		if err := os.Chmod(open+"ws", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		verify := []string{"run", "trial.toml", "--no-synthesis", "--stages", "verify"}
+		if r := runCLI(t, order[1], dir, verify...); r.code != 2 || !strings.Contains(r.stderr, "`chmod o-rwx,g-rwx "+open+"ws`") || here(dir+"seen") || modeOf(t, home)&0o077 != 0 {
+			t.Fatalf("%v: %+v", order, r)
+		}
+		typed(t, "go", dir, "chmod o-rwx,g-rwx "+open+"ws")
+		runCLI(t, order[1], dir, verify...)
+		if got := readJSON(open + "own/runs/a-r1/verify.json")["outcome"]; got != "succeeded" {
+			t.Errorf("%v: %v", order, got)
+		}
+	}
+}

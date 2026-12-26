@@ -70,7 +70,7 @@ def _chosen_group(root):
         except OSError:
             info = None
         if info and info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o001:
-            if not info.st_mode & 0o010 or info.st_gid == os.getegid() == os.geteuid():
+            if not info.st_mode & 0o010:
                 return -1
             if found < 0:
                 found = info.st_gid
