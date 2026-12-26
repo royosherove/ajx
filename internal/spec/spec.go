@@ -1530,7 +1530,10 @@ func sortedCopy(items []string) []string {
 // env, and those in a check's url.
 func noteTyped(spec M, env map[string]string) {
 	for k, v := range env {
-		if util.TypedSecret(k) { // typed into the trial file: "true" or "none" is none
+		if util.TypedValueIsSecret(k, v) { // typed into the trial file: "true" or "none" is none
+			if util.MayShow(k) {
+				k = ""
+			}
 			util.NoteSecret(k, v, 6)
 		}
 	}
