@@ -55,7 +55,8 @@ type AskedOfDocker struct {
 // askedOfDocker keeps that by Stray.Name, in this process only: the words can hold a password.
 var askedOfDocker = struct {
 	sync.Mutex
-	of map[string][]AskedOfDocker
+	of   map[string][]AskedOfDocker
+	last time.Time // see cutAt
 }{of: map[string][]AskedOfDocker{}}
 
 // CutAsked is what the clients of a Stray were asked; nil when another process cut them, or docker cannot be asked.
@@ -102,40 +103,63 @@ type DockerBox struct {
 	Labels          map[string]string
 }
 
+// options gives what stood before the image, and whether this image ran with these words; quotes and line ends can be lost.
+func (a AskedOfDocker) options(c DockerBox) ([]string, bool) {
+	ran := strings.Join(strings.Fields(strings.Join(c.Cmd, " ")), " ")
+	for i, w := range a.Words {
+		if rest := strings.Join(a.Words[i+1:], " "); w == c.Image && (rest == "" || rest == ran) {
+			return a.Words[:i], true
+		}
+	}
+	return nil, false
+}
+
+// holds is what a container shows of the options of its command.
+func (c DockerBox) holds() []string {
+	all := slices.Concat(c.Env, c.Binds, []string{strings.TrimPrefix(c.Name, "/")})
+	for k, v := range c.Labels {
+		all = append(all, k+"="+v)
+	}
+	for i, hold := range all {
+		all[i] = strings.Join(strings.Fields(hold), " ")
+	}
+	return all
+}
+
+var givesHold = regexp.MustCompile(`^(?:--(name|label|env|volume)(?:=(.*))?|-[dit]*([lev])=?(.*))$`)
+
 // Fits tells how well this container fits what the client was asked, 0: not at all. The client alone knows its number. The one
-// that it left has all that another one can have of its words, so no other fits better.
+// that it left has the name, labels and variables that the command gave, and no other one has more of the rest.
 func (a AskedOfDocker) Fits(c DockerBox) (how int) {
 	name := strings.TrimPrefix(c.Name, "/")
-	if a.Verb != "run" && a.Verb != "create" {
-		if slices.ContainsFunc(a.Words, func(w string) bool { return w == name || len(w) > 11 && strings.HasPrefix(c.ID, w) }) {
+	if a.Verb == "start" {
+		if slices.ContainsFunc(a.Words, func(w string) bool { return w == name || len(w) > 2 && strings.HasPrefix(c.ID, w) }) {
 			return 1
 		}
 		return 0
 	}
-	if c.Created.Before(a.Since.Add(-10 * time.Second)) { // the clocks are read apart
+	options, ran := a.options(c)
+	if !ran || c.Created.Before(a.Since.Add(-10*time.Second)) { // the clocks are read apart
 		return 0
-	}
-	ran := strings.Join(strings.Fields(strings.Join(c.Cmd, " ")), " ")
-	fits := false
-	for i, w := range a.Words {
-		rest := strings.Join(a.Words[i+1:], " ")
-		fits = fits || w == c.Image && (rest == "" || rest == ran)
-	}
-	if !fits {
-		return 0
-	}
-	own := slices.Concat(c.Env, c.Binds, []string{"--name=" + name})
-	for k, v := range c.Labels {
-		own = append(own, k+"="+v)
 	}
 	how = 1
-	for i, w := range a.Words {
-		if i > 0 && a.Words[i-1] == "--name" {
-			w = "--name=" + w
+	for i, w := range options {
+		found := givesHold.FindStringSubmatch(w)
+		if found == nil {
+			continue
 		}
-		_, value, _ := strings.Cut(w, "=") // --label=a=b
-		if slices.Contains(own, w) || strings.HasPrefix(w, "--") && slices.Contains(own, value) {
+		value, kind := found[2]+found[4], found[1]+found[3]
+		if value == "" && i+1 < len(options) {
+			value = options[i+1]
+		}
+		key, _, sets := strings.Cut(value, "=")
+		again := slices.ContainsFunc(options[min(i+2, len(options)):], func(later string) bool { return strings.Contains(later, key+"=") }) // the last one counts
+		if slices.ContainsFunc(c.holds(), func(hold string) bool {
+			return hold == value || hold == value+"=" || strings.HasPrefix(hold, value+" ")
+		}) {
 			how++
+		} else if kind == "name" || !again && (kind[0] == 'l' || kind[0] == 'e' && sets) { // `-e K` takes what is set, a volume can have another form
+			return 0
 		}
 	}
 	return how
@@ -144,19 +168,14 @@ func (a AskedOfDocker) Fits(c DockerBox) (how int) {
 // Owns: no other container can be this one. It holds a mark of the attempt (its run token, its workspace), or it was made since
 // the client began, with the name that the client gave.
 func (a AskedOfDocker) Owns(c DockerBox, marks ...string) bool {
-	name := strings.TrimPrefix(c.Name, "/")
-	holds := slices.Concat(c.Env, c.Binds, c.Cmd, []string{name})
-	for k, v := range c.Labels {
-		holds = append(holds, k+"="+v)
-	}
-	if slices.ContainsFunc(holds, func(text string) bool {
+	if slices.ContainsFunc(append(c.holds(), c.Cmd...), func(text string) bool {
 		return slices.ContainsFunc(marks, func(mark string) bool { return mark != "" && strings.Contains(text, mark) })
 	}) {
 		return true
 	}
-	at := slices.Index(a.Words, "--name")
-	named := slices.Contains(a.Words, "--name="+name) || at >= 0 && at+1 < len(a.Words) && a.Words[at+1] == name
-	return (a.Verb == "run" || a.Verb == "create") && named && !a.Since.IsZero() && !c.Created.Before(a.Since)
+	options, ran := a.options(c)
+	named := slices.ContainsFunc(options, func(w string) bool { return w == "--name" || strings.HasPrefix(w, "--name=") }) // Fits: it is this one
+	return a.Verb != "start" && ran && named && !a.Since.IsZero() && !c.Created.Before(a.Since)
 }
 
 func processWords(pids []int) (words []string) {
@@ -185,12 +204,24 @@ func processWords(pids []int) (words []string) {
 	return words
 }
 
+// cutAt is now, but never the same twice: two attempts that are cut at once must not have one text.
+func cutAt() string {
+	askedOfDocker.Lock()
+	defer askedOfDocker.Unlock()
+	at := time.Now().Truncate(time.Millisecond)
+	if !at.After(askedOfDocker.last) {
+		at = askedOfDocker.last.Add(time.Millisecond)
+	}
+	askedOfDocker.last = at
+	return FormatTS(at)
+}
+
 // cutDocker says what may still run once these processes of a command have ended: one Stray for each
 // thing to look for. It repeats nothing of their words but the container of an exec: an address can hold a
 // password. ended: the command itself had ended, and this is what it left in the background.
 func cutDocker(pids []int, ended bool) (cut []Stray) {
-	at := Now()
-	for _, words := range wordsOf(pids) {
+	at, all := cutAt(), wordsOf(pids)
+	for n, words := range all {
 		found := dockerClient.FindStringSubmatch(words)
 		if found == nil || leavesNothing.MatchString(found[5]) || ended && onlyLooks.MatchString(found[5]) {
 			continue
@@ -207,9 +238,13 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 			}
 		}
 		s := Stray{Of: of, Name: "a container of a `" + client + "` command" + away + " that was cut at " + at + cannotTell + ": look with `" + tool + " ps` at the docker that the command used)"}
-		if here && of == "" && found[5] != "exec" {
+		if here && of == "" && slices.Contains([]string{"run", "create", "start"}, found[5]) { // the others only look at a container that is there
 			asked := AskedOfDocker{Verb: found[5], Words: strings.Fields(strings.ReplaceAll(found[6], "\x00", " "))}
-			for _, pid := range pids {
+			its := pids
+			if runtime.GOOS == "linux" && len(all) == len(pids) { // else ps gives them in its own order: the oldest one counts
+				its = pids[n : n+1]
+			}
+			for _, pid := range its {
 				if _, began := ProcessStart(pid); !began.IsZero() && (asked.Since.IsZero() || began.Before(asked.Since)) {
 					asked.Since = began
 				}

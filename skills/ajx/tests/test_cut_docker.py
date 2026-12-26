@@ -1,6 +1,7 @@
 """A stop or a time limit ends docker's client only: ajx says that its container may still run. The native CLI's
 cut_docker_test.go and stray_test.go hold the same cases."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -71,24 +72,37 @@ class CutDockerTest(unittest.TestCase):
                 ("run --rm web python -c x y", "web", ["python", "-c", "x y"], {}, "08:00:01", 1), ("run --rm web", "web", ["serve"], None, "08:00:01.123456789", 1),
                 ("run --rm web a", "web", ["b"], {}, "08:00:01", 0), ("run --rm web a", "db", ["a"], {}, "08:00:01", 0), ("run --rm web a", "web", ["a"], {}, "07:59:00", 0),
                 ("run --label=t=1 -e K=v -v /a:/w --name box web a", "web", ["a"], {"t": "1"}, "08:00:01", 5),
-                ("run --label=t=1 -e K=v -v /a:/w --name other web a", "web", ["a"], {"t": "2"}, "08:00:01", 3),
+                ("run -lt=1 -itv /a:/w --name=box web a", "web", ["a"], {"t": "1"}, "08:00:01", 4),
+                ("run --label t=2 web a", "web", ["a"], {"t": "1"}, "08:00:01", 0),
+                ("run -e K=w web a", "web", ["a"], {"t": "1"}, "08:00:01", 0),
+                ("run --name other web a", "web", ["a"], {"t": "1"}, "08:00:01", 0),
+                ("run -e K web a", "web", ["a"], {"t": "1"}, "08:00:01", 1),
+                ("run --env-file=x --label-file=y web a", "web", ["a"], {"t": "1"}, "08:00:01", 1),
+                ("run -e K=w -e K=v web a", "web", ["a"], {"t": "1"}, "08:00:01", 2),
+                ("run -v ./a:/w web a", "web", ["a"], {"t": "1"}, "08:00:01", 1),
+                ("run web a --name other", "web", ["a"], {"t": "1"}, "08:00:01", 0),
+                ("start -a 0123", "web", ["a"], {"t": "1"}, "08:00:01", 1),
+                ("start -a other", "web", ["a"], {"t": "1"}, "08:00:01", 0),
                 ("start -a box", "web", ["a"], {}, "07:59:00", 1), ("start -a 0123456789ab", "web", ["a"], {}, "07:59:00", 1), ("start -a other", "web", ["a"], {}, "08:00:01", 0)):
             verb, *words = asked.split()
             box = {"id": "0123456789abcdef", "name": "/box", "image": image, "created": f"2026-12-26T{created}Z", "cmd": cmd, "env": ["K=v"], "binds": ["/a:/w"], "labels": labels}
-            self.assertEqual(cut_docker.fits((verb, words, began), box), want, asked)
+            self.assertEqual(cut_docker.fits((verb, words, began), cut_docker.box_of(json.dumps(box))), want, asked)
+        for odd in ("rubbish", "7", "[]", "null", '{"id": 1}', json.dumps({**box, "created": "soon"}), json.dumps({**box, "labels": 3})):
+            self.assertIsNone(cut_docker.box_of(odd), odd)
         with mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0run\0web\0"]):
             [one] = cut_docker.named([])
+            self.assertNotEqual(cut_docker.named([])[0]["name"], one["name"])   # two attempts cut at once
         for ids in (["0123456789abcdef"], ["0123456789abcdef", "fedcba9876543210"], []):   # not sure: no line that ends one
             unsure = cut_docker.shown(one["name"], ids, False)
             self.assertNotIn("rm -f", unsure)
             self.assertIn("cannot tell", unsure)
             self.assertTrue(cut_docker.same(unsure, one["name"]))
         for asked, created, mark, own in (("run web a", "08:00:01", "", False), ("run web a", "08:00:01", "tok", True), ("run web a", "07:59:55", "/a", True), ("run --name box web a", "08:00:01", "", True),
-                                          ("run --name=box web a", "08:00:01", "", True), ("run --name box web a", "07:59:55", "", False), ("run --name other web a", "08:00:01", "", False),
+                                          ("run --name=box web a", "08:00:01", "", True), ("run --name box web a", "07:59:55", "", False),
                                           ("start -a box", "08:00:01", "", False), ("run web a", "08:00:01", "other", False)):
             verb, *words = asked.split()
-            box = {"name": "/box", "created": f"2026-12-26T{created}Z", "cmd": None, "env": None, "binds": ["/a:/w"], "labels": {"t": "tok"}}
-            self.assertEqual(cut_docker.owns((verb, words, began), box, "", mark), own, asked)
+            box = {"id": "0", "image": "web", "name": "/box", "created": f"2026-12-26T{created}Z", "cmd": ["a"], "env": None, "binds": ["/a:/w"], "labels": {"t": "tok"}}
+            self.assertEqual(cut_docker.owns((verb, words, began), cut_docker.box_of(json.dumps(box)), "", mark), own, asked)
         shown = cut_docker.shown(one["name"], ["0123456789abcdef"], True)
         self.assertIn("`docker rm -f 0123456789ab`", shown)
         self.assertTrue(cut_docker.same(shown, one["name"]))

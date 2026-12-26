@@ -149,7 +149,18 @@ func TestTheContainerOfACutDockerRunIsFound(t *testing.T) {
 	}{
 		{"run --rm web python -c x y", "web", "python|-c|x y", "", 1, 1}, {"run --rm web", "web", "serve", "", 1, 1},
 		{"run --rm web a", "web", "b", "", 1, 0}, {"run --rm web a", "db", "a", "", 1, 0}, {"run --rm web a", "web", "a", "", -60, 0},
-		{"run --label=t=1 -e K=v -v /a:/w --name box web a", "web", "a", "t=1", 1, 5}, {"run --label=t=1 -e K=v -v /a:/w --name other web a", "web", "a", "t=2", 1, 3},
+		{"run --label=t=1 -e K=v -v /a:/w --name box web a", "web", "a", "t=1", 1, 5},
+		{"run -lt=1 -itv /a:/w --name=box web a", "web", "a", "t=1", 1, 4},
+		{"run --label t=2 web a", "web", "a", "t=1", 1, 0},
+		{"run -e K=w web a", "web", "a", "t=1", 1, 0},
+		{"run --name other web a", "web", "a", "t=1", 1, 0},
+		{"run -e K web a", "web", "a", "t=1", 1, 1},
+		{"run --env-file=x --label-file=y web a", "web", "a", "t=1", 1, 1},
+		{"run -e K=w -e K=v web a", "web", "a", "t=1", 1, 2},
+		{"run -v ./a:/w web a", "web", "a", "t=1", 1, 1},
+		{"run web a --name other", "web", "a", "t=1", 1, 0},
+		{"start -a 0123", "web", "a", "t=1", 1, 1},
+		{"start -a other", "web", "a", "t=1", 1, 0},
 		{"start -a box", "web", "a", "", -60, 1}, {"start -a 0123456789ab", "web", "a", "", -60, 1}, {"start -a other", "web", "a", "", 1, 0},
 	} {
 		words := strings.Fields(c.asked)
@@ -176,12 +187,15 @@ func TestTheContainerOfACutDockerRunIsFound(t *testing.T) {
 		mark  string
 		own   bool
 	}{{"run web a", 1, "", false}, {"run web a", 1, "tok", true}, {"run web a", -5, "/a", true}, {"run --name box web a", 1, "", true}, {"run --name=box web a", 1, "", true},
-		{"run --name box web a", -5, "", false}, {"run --name other web a", 1, "", false}, {"start -a box", 1, "", false}, {"run web a", 1, "other", false}} {
+		{"run --name box web a", -5, "", false}, {"start -a box", 1, "", false}, {"run web a", 1, "other", false}} {
 		words := strings.Fields(c.asked)
-		box := DockerBox{Name: "/box", Created: began.Add(c.after * time.Second), Binds: []string{"/a:/w"}, Labels: map[string]string{"t": "tok"}}
+		box := DockerBox{Name: "/box", Created: began.Add(c.after * time.Second), Binds: []string{"/a:/w"}, Labels: map[string]string{"t": "tok"}, Image: "web", Cmd: []string{"a"}}
 		if (AskedOfDocker{words[0], words[1:], began}).Owns(box, "", c.mark) != c.own {
 			t.Errorf("own: %+v", c)
 		}
+	}
+	if again := cutDockerName(t); again == name { // two attempts cut at once
+		t.Error(again)
 	}
 	if asked := CutAsked(name); len(asked) == 0 || asked[len(asked)-1].Verb != "run" {
 		t.Errorf("asked %v", asked)

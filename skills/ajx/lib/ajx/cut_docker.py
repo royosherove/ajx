@@ -5,10 +5,13 @@ which container it was: other people's start in the same seconds. So whatever th
 still run and where to look, and ends none.
 shortcut: a client that ended before the stop is not seen, nor a program that speaks to docker without a client.
 (Go: internal/util/cut_docker.go.)"""
+import json
 import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 
 from . import worker_owner
@@ -58,31 +61,68 @@ BOX = ('{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"im
        '"env":{{json .Config.Env}},"labels":{{json .Config.Labels}},"binds":{{json .HostConfig.Binds}}}')   # `docker inspect` gives each container so
 
 
+def box_of(line):
+    """One line of BOX, or None when docker says something else."""
+    try:
+        raw = json.loads(line)
+        env, binds, labels = raw["env"] or [], raw["binds"] or [], raw["labels"] or {}
+        name = raw["name"].removeprefix("/")
+        return {"id": raw["id"] + "", "name": name, "image": raw["image"] + "", "cmd": [*map(str, raw["cmd"] or [])],
+                "created": datetime.fromisoformat(raw["created"].replace("Z", "+00:00")).timestamp(),
+                "holds": [" ".join(str(one).split()) for one in (*env, *binds, name, *(f"{k}={v}" for k, v in labels.items()))]}   # what it shows of the options of its command
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
+def _options(words, box):
+    """What stood before the image, None when this image did not run with these words; quotes and line ends can be lost."""
+    ran = " ".join(" ".join(box["cmd"]).split())
+    return next((words[:i] for i, word in enumerate(words) if word == box["image"] and " ".join(words[i + 1:]) in ("", ran)), None)
+
+
+_GIVES_HOLD = re.compile(r"--(name|label|env|volume)(?:=(.*))?|-[dit]*([lev])=?(.*)")
+
+
 def fits(client, box):
     """How well this container fits what the client was asked, 0: not at all. The client alone knows its number. The one that it
-    left has all that another one can have of its words, so no other fits better."""
-    (verb, words, since), name = client, box["name"].removeprefix("/")
-    if verb not in ("run", "create"):
-        return int(any(word == name or len(word) > 11 and box["id"].startswith(word) for word in words))
-    if datetime.fromisoformat(box["created"].replace("Z", "+00:00")).timestamp() < since - 10:   # the clocks are read apart
+    left has the name, labels and variables that the command gave, and no other one has more of the rest."""
+    verb, words, since = client
+    if verb == "start":
+        return int(any(word == box["name"] or len(word) > 2 and box["id"].startswith(word) for word in words))
+    options, how = _options(words, box), 1
+    if options is None or box["created"] < since - 10:   # the clocks are read apart
         return 0
-    ran = " ".join(" ".join(box["cmd"] or ()).split())
-    if not any(word == box["image"] and " ".join(words[i:]) in ("", ran) for i, word in enumerate(words, 1)):
-        return 0
-    own = {*(box["env"] or ()), *(box["binds"] or ()), f"--name={name}", *(f"{k}={v}" for k, v in (box["labels"] or {}).items())}
-    words = [f"--name={word}" if before == "--name" else word for before, word in zip(["", *words], words)]
-    return 1 + sum(word in own or word.startswith("--") and word.partition("=")[2] in own for word in words)   # --label=a=b
+    for i, (word, after) in enumerate(zip(options, [*options[1:], ""])):
+        if not (found := _GIVES_HOLD.fullmatch(word)):
+            continue
+        value, kind = found[2] or found[4] or after, found[1] or found[3]
+        key, sets, _ = value.partition("=")
+        again = any(key + "=" in later for later in options[i + 2:])   # the last one counts
+        if any(hold in (value, value + "=") or hold.startswith(value + " ") for hold in box["holds"]):
+            how += 1
+        elif kind == "name" or not again and (kind[0] == "l" or kind[0] == "e" and sets):   # `-e K` takes what is set, a volume can have another form
+            return 0
+    return how
 
 
 def owns(client, box, *marks):
     """No other container can be this one. It holds a mark of the attempt (its run token, its workspace), or it was made since
     the client began, with the name that the client gave."""
-    (verb, words, since), name = client, box["name"].removeprefix("/")
-    holds = [*(box["env"] or ()), *(box["binds"] or ()), *(box["cmd"] or ()), name, *(f"{k}={v}" for k, v in (box["labels"] or {}).items())]
-    if any(mark and mark in text for text in holds for mark in marks):
+    verb, words, since = client
+    if any(mark and mark in text for text in [*box["holds"], *box["cmd"]] for mark in marks):
         return True
-    named = f"--name={name}" in words or "--name" in words and words[words.index("--name") + 1:][:1] == [name]
-    return bool(verb in ("run", "create") and named and since and datetime.fromisoformat(box["created"].replace("Z", "+00:00")).timestamp() >= since)
+    named = any(word == "--name" or word.startswith("--name=") for word in _options(words, box) or ())   # fits: it is this one
+    return bool(verb != "start" and named and since and box["created"] >= since)
+
+
+_last, _lock = [0], threading.Lock()
+
+
+def _cut_at():
+    """Now, but never the same twice: two attempts that are cut at once must not have one text."""
+    with _lock:
+        _last[0] = at = max(int(time.time() * 1000), _last[0] + 1)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at // 1000)) + f".{at % 1000:03d}Z"
 
 
 def _words(pids):
@@ -92,7 +132,7 @@ def _words(pids):
                 with open(f"/proc/{pid}/cmdline", "rb") as fh:
                     yield os.fsdecode(fh.read())
             except OSError:
-                pass   # it ended meanwhile
+                yield ""   # it ended meanwhile
     elif pids:
         try:
             out = subprocess.run(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(map(str, pids))], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -107,8 +147,8 @@ def named(pids, ended=False):
     for. It repeats nothing of their words but the container of an exec: an address can hold a password. `ended`: the command
     itself had ended, and this is what it left in the background. `of`: "compose:", "exec CONTAINER", "exec compose:": what docker
     can be asked about (compose_left.containers). Else "exec " or ""."""
-    cut, at, pids = [], worker_owner._stamp(), list(pids)
-    for words in _words(pids):
+    cut, at, pids = [], _cut_at(), list(pids)
+    for n, words in enumerate(_words(pids)):
         found = _CLIENT.match(words)
         if not found or _LEAVES_NOTHING.fullmatch(found[5]) or ended and _ONLY_LOOKS.fullmatch(found[5]):
             continue
@@ -120,8 +160,9 @@ def named(pids, ended=False):
         if compose and here:
             of = "compose:"   # no container has such a name
         text = f"a container of a `{client}` command{away} that was cut at {at}{_CANNOT_TELL}: look with `{tool} ps` at the docker that the command used)"
-        if here and not compose and found[5] != "exec":
-            began = [when for pid in pids if (when := worker_owner.process_start(pid)[1])]
+        if here and not compose and found[5] in ("run", "create", "start"):   # the others only look at a container that is there
+            its = pids[n:n + 1] if sys.platform.startswith("linux") else pids   # else ps gives them in its own order: the oldest one counts
+            began = [when for pid in its if (when := worker_owner.process_start(pid)[1])]
             asked.setdefault(text, []).append((found[5], found[6].replace("\0", " ").split(), min(began, default=0)))
         if found[5] == "exec":
             where = f"a container (`{tool} ps` shows which there are)"

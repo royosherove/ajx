@@ -2635,7 +2635,7 @@ class Run(held_sign_in.Holder):
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
         kept, lines, self._forgets = [], "", []   # lines: not asked yet
-        for stray in self.state.pop("still_running", ()):
+        for stray in self.state.get("still_running") or ():   # it stays there while docker is asked: a stop can come
             runs = stray["pid"] and stray_runs(stray)
             if not stray["pid"]:
                 of = stray.get("of") or ""
@@ -2661,8 +2661,9 @@ class Run(held_sign_in.Holder):
                 kept.append(stray)
             elif not stray["pid"]:
                 self._forgets.append(stray)
-        if kept:
-            self.state["still_running"] = kept
+        self.state["still_running"] = kept
+        if not kept:
+            del self.state["still_running"]
         return [stray["name"] for stray in kept]
 
     def _look_beside(self):

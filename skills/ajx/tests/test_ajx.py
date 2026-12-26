@@ -654,6 +654,15 @@ harness = "fake"
                         run.docker_silent, run.docker_took, run._told = False, 0, known
                         self.assertEqual(len(run._strays()), tells, name)
 
+    def test_a_stop_while_docker_is_asked_forgets_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = self._setup_trial(Path(tmp), "true", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.state["still_running"] = [{"pid": 0, "id": "", "of": "", "name": "it", "seen": "1f2e"}]
+            with mock.patch.object(runner.compose_left, "containers", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                run._strays()
+            self.assertEqual(len(run.state["still_running"]), 1)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "ps gives no exact words, so no container is named")
     def test_a_worker_behind_docker_exec_is_told_until_its_container_was_ended(self):
         with tempfile.TemporaryDirectory() as tmp:

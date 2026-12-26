@@ -3,13 +3,11 @@
 docker compose names its project after the folder it works in. A cleanup that is owed can miss what the attempt made (an older
 ajx ran it in the saved folder), and compose says then that all is well. ajx changes no command for it: it asks docker what is
 left. (Go: internal/runner/composeleft.go.)"""
-import json
 import os
 import re
 import shutil
 import subprocess
 import time
-from contextlib import suppress
 
 from . import compose_name, cut_docker, first_place, util
 from .spec import _inside
@@ -164,12 +162,10 @@ def run_left(run, lines, name, seen):
         return " ".join(one for one in ids if one in seen.split()), False
     ctx = run.ctx()
     env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
-    began, boxes, found, sure = time.monotonic(), [], [], False
+    began, found, sure = time.monotonic(), [], False
     told, _ = ask(docker_in(env), env, "inspect", "--type", "container", "--format", cut_docker.BOX, *ids, most=most)
     run.docker_took += time.monotonic() - began
-    for line in told:   # one can go meanwhile: then docker tells the others and fails
-        with suppress(ValueError):
-            boxes.append(json.loads(line))
+    boxes = [box for line in told if (box := cut_docker.box_of(line))]   # one can go meanwhile: then docker tells the others and fails
     for client in clients:
         how = [cut_docker.fits(client, box) for box in boxes]
         best = [box for box, one in zip(boxes, how) if one and one == max(how) and box["id"] not in found]
