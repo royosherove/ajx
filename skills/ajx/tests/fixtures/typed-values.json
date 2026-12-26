@@ -21,6 +21,8 @@
   ["NPM_CONFIG__AUTH", "{A}"],
   ["SSHPASS", "hunter22"],
   ["MYSQL_PW", "sunshine"],
+  ["APP_KEYS", "Harbor4829"],
+  ["SETTINGS", "{\"password\": 481516234}"],
   ["DB_CREDS", "correct"],
   ["DB_PSWD", "Winter2024"],
   ["ORACLE_DSN", "scott/tiger@//db:1521/XE"]
@@ -29,6 +31,8 @@
   ["NODE_ENV", "production"],
   ["REDIS_AUTH", "disabled"],
   ["CACHE_KEYS", "products"],
+  ["ORDER_KEYS", "created_at DESC"],
+  ["ACCEPT_COOKIES", "necessary-only"],
   ["SORT_KEYS", "created_at,customer_id"],
   ["LLM", "{\"max_tokens\": 1024, \"temperature\": 0.2, \"password\": null, \"user\": \"app\"}"],
   ["PINNED_IMAGE", "node:20-slim@sha256:7a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abcdef1234567890abcde"],

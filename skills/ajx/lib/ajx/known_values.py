@@ -57,8 +57,8 @@ def typed_value_is_secret(name, value):
     if _TYPED_NAME.search(up) and typed_secret(name):
         return True
     # REDIS_AUTH=disabled and SORT_KEYS=created_at are none.
-    listed = re.search("KEYS_?[0-9]*$", up) and not re.search("(API|ACCESS|PRIVATE|AUTH|SERVICE|SIGNING|ENCRYPTION|MASTER|LICENSE|SSH|DEPLOY)_?KEYS", up)
-    if re.search("(AUTH|JWT|COOKIES|KEYS_?[0-9]*)$", up) and len(value) < 12 and _WORD.fullmatch(value) or listed and _names(value):
+    listed = re.search("(KEYS|COOKIES)_?[0-9]*$", up) and re.fullmatch(r"""[A-Za-z_.,:*+ '"\[\]-]+""", value) and not re.search("(API|ACCESS|PRIVATE|AUTH|SERVICE|SIGNING|ENCRYPTION|MASTER|LICENSE|SSH|DEPLOY)_?KEYS", up)
+    if re.search("(AUTH|JWT|COOKIES|KEYS_?[0-9]*)$", up) and len(value) < 12 and _WORD.fullmatch(value) or listed:
         pass
     elif typed_secret(name) or re.search("REDIS.*AUTH$", up) or _SIGN_IN_NAME.search(up) and "://" not in value and (":" in value or not _names(value)):
         return True
@@ -67,7 +67,7 @@ def typed_value_is_secret(name, value):
     for text in (value.strip(), _decoded(value, 16)):
         if _ORACLE.search(text) or any(not _NO_SIGN_IN.search(m[1]) for pattern in _SIGNED_IN for m in pattern.finditer(text)):
             return True
-        text = re.sub(r"\":\s*(-?[0-9][0-9.eE+-]*|true|false|null)(?=\s*[,}\]])", "\":\"\"", text, flags=re.A)   # {"max_tokens": 100}
+        text = re.sub(r"\":\s*(-?[0-9][0-9.eE+-]{0,6}|true|false|null)(?=\s*[,}\]])", "\":\"\"", text, flags=re.A)   # {"max_tokens": 100}
         if "@sha256:" not in text and (m := _USER_FIRST.search(text)) and m[1] not in ("npm", "mailto", "jdbc") and (m[3] == "(" or "/" not in m[2] and (m[3] or not _names(m[2]))):
             return True
         # Behind a space it is no "user:password": "app:web;tier:db" is none. And "-parallel=4" is not mysql's -p.

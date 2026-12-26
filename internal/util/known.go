@@ -78,9 +78,10 @@ var (
 	perhapsOn   = regexp.MustCompile(`(AUTH|JWT|COOKIES|KEYS_?[0-9]*)$`)
 	oracle      = regexp.MustCompile(`(?:^|[\s\v])(?:jdbc:oracle:[a-z]+:[^/@\s\v]*/([^\s\v]+)@|[^/:@\s\v]+/([^\s\v]+)@//)`) // scott/x@//db:1521/XE
 	offsetCut   = regexp.MustCompile(`^(?:[0-9a-f]{0,8}: | )`)
-	keyList     = regexp.MustCompile(`KEYS_?[0-9]*$`)
+	keyList     = regexp.MustCompile(`(KEYS|COOKIES)_?[0-9]*$`)
+	listOfNames = regexp.MustCompile(`^[A-Za-z_.,:*+ '"\[\]-]+$`)
 	secretKeys  = regexp.MustCompile(`(API|ACCESS|PRIVATE|AUTH|SERVICE|SIGNING|ENCRYPTION|MASTER|LICENSE|SSH|DEPLOY)_?KEYS`)
-	jsonPlain   = regexp.MustCompile(`":[\s\v]*(?:-?[0-9][0-9.eE+-]*|true|false|null)([\s\v]*[,}\]])`)
+	jsonPlain   = regexp.MustCompile(`":[\s\v]*(?:-?[0-9][0-9.eE+-]{0,6}|true|false|null)([\s\v]*[,}\]])`)
 	redisAuth   = regexp.MustCompile(`REDIS.*AUTH$`)
 	integrity   = regexp.MustCompile(`sha[0-9]{3}-`)
 	oneCapital  = regexp.MustCompile(`[A-Z]`)
@@ -110,8 +111,8 @@ func TypedValueIsSecret(name, value string) bool {
 		return true
 	}
 	// REDIS_AUTH=disabled and SORT_KEYS=created_at are none.
-	listed := keyList.MatchString(up) && !secretKeys.MatchString(up)
-	if perhapsOn.MatchString(up) && RuneLen(value) < 12 && plainWord.MatchString(value) || listed && nameLike.MatchString(value) {
+	listed := keyList.MatchString(up) && listOfNames.MatchString(value) && !secretKeys.MatchString(up)
+	if perhapsOn.MatchString(up) && RuneLen(value) < 12 && plainWord.MatchString(value) || listed {
 	} else if TypedSecret(name) || redisAuth.MatchString(up) ||
 		signInName.MatchString(up) && !strings.Contains(value, "://") && (strings.Contains(value, ":") || !nameLike.MatchString(value)) {
 		return true
