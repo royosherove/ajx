@@ -3,6 +3,8 @@ package spec
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -295,7 +297,77 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 		out = append(out, fmt.Sprintf("%s start the same command%s: a difference between their results is chance, not a setting",
 			namedCells(ids), why))
 	}
-	return append(out, keyWarning(sp, plan)...)
+	return append(append(out, textWarnings(sp, plan)...), keyWarning(sp, plan)...)
+}
+
+var (
+	envText = regexp.MustCompile(`\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z]\w*|_\w+))`)
+	// A shell reads these again and fills them in then; of CODEX_HOME ajx does it.
+	filledLater = regexp.MustCompile(`^(?:BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR)|VISUAL|\w*PAGER|CODEX_HOME)$`)
+	// ajx or the agent sets, drops or moves these: a line that is left out does not leave the shell's value there.
+	notAsInShell = regexp.MustCompile(`^(?:GIT_|CLAUDE|(?:BASH_)?ENV$|` + strings.Join(CacheVars, "|") + ")")
+	otherInside  = []string{"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"}
+)
+
+// textWarnings names values under [env] with a variable that a person expects
+// to be filled in, as under [auth]: the worker gets the text.
+func textWarnings(sp M, plan []PlanItem) (out []string) {
+	known := util.Environ()
+	for _, name := range plugin.EnvRefs(util.Compact(sp["auth"])) {
+		known[name] = ""
+	}
+	var said groups
+	seen := map[string]bool{}
+	for _, it := range plan {
+		cell, id := it.Cell, util.Str(it.Cell["id"])
+		auth, err := AuthFor(sp, cell, "")
+		if seen[id] || err != nil {
+			continue
+		}
+		seen[id] = true
+		values, own, filled := util.StrMap(sp["env"]), util.MapOr(cell["env"]), auth.Env()
+		for k, v := range own {
+			values[k] = PyStr(v)
+		}
+		for _, name := range util.SortedKeys(values) {
+			value := values[name]
+			whole := value == "$"+name || value == "${"+name+"}"
+			var texts, braced []string
+			others := false
+			for _, m := range envText.FindAllStringSubmatchIndex(value, -1) {
+				ref := strings.Trim(value[m[0]:m[1]], "${}")
+				if _, ok := known[ref]; ok && (m[0] == 0 || value[m[0]-1] != '\\' && value[m[0]-1] != '$') {
+					texts, braced = append(texts, value[m[0]:m[1]]), append(braced, "${"+ref+"}")
+					others = others || slices.Contains(otherInside, ref)
+				}
+			}
+			if _, over := filled[name]; len(texts) == 0 || over || filledLater.MatchString(name) && !whole {
+				continue
+			}
+			place := fmt.Sprintf(`a table of its own such as [auth.mine], with type = "%s", and auth = "mine" in the cell`, auth.Name())
+			if util.MapOr(sp["auth"])[auth.Base().Profile] != nil {
+				place = "[auth." + auth.Base().Profile + "]"
+			}
+			cure := fmt.Sprintf("Set %s in the env of %s: there ajx fills in %s", name, place, strings.Join(util.Uniq(braced), ", "))
+			_, inShell := os.LookupEnv(name)
+			_, forAll := util.MapOr(sp["env"])[name]
+			_, mine := own[name]
+			r, err := RunnerFor(sp, cell) // of the environment profile, if any
+			if err == nil && others && (EnvironmentFor(sp, cell) != nil || r.Name() == "docker") {
+				cure = "Write the value itself: the place where the agent runs has another one than your shell"
+			} else if err == nil && whole && EnvironmentFor(sp, cell) == nil && r.Name() == "local" && inShell && !(mine && forAll) &&
+				!notAsInShell.MatchString(name) && !util.Dropped(name, auth.Unset()) &&
+				!slices.Contains(plugin.Withheld(auth, sp, cell, nil, nil, nil), name) {
+				cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell"
+			}
+			said.add(fmt.Sprintf("%s in %s is taken as written, so the agent and the checks get the text %s, not the value. %s",
+				name, map[bool]string{true: "its env", false: "[env]"}[mine], strings.Join(util.Uniq(texts), ", "), cure), id)
+		}
+	}
+	for _, text := range said.order {
+		out = append(out, namedCells(said.cells[text])+": "+text)
+	}
+	return out
 }
 
 // AccountWarnings names cells whose args reach the worker and not the call that

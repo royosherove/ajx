@@ -155,6 +155,66 @@ func TestParityAnotherBuildBehindAHiddenVersion(t *testing.T) {
 	}
 }
 
+// TestParityAnotherBuildInAFolderOfAnOlderAjx: v1.2.3 did not ask for the version
+// outside an attempt, so nobody can tell. `ajx ci` gives no "passed" then, and
+// its result files say why; the same version goes on.
+func TestParityAnotherBuildInAFolderOfAnOlderAjx(t *testing.T) {
+	version := filepath.Join(t.TempDir(), "version")
+	for _, first := range []string{"py", "go"} {
+		put(t, version, "tool 1.0\n")
+		command := "product_version_cmd = \"cat " + version + "\"\n"
+		base, trial, original, dirs := rerunFolder(t, first, "[trial]\n", "[trial]\n"+command)
+		out := filepath.Join(filepath.Dir(trial), "out")
+		record := filepath.Join(out, "runs", "demo-r1", "environment.json")
+		data, _ := os.ReadFile(record)
+		var v map[string]any
+		if err := json.Unmarshal(data, &v); err != nil || v["product_version_outside"] != "tool 1.0" {
+			t.Fatalf("%s: %v %s", first, err, data)
+		}
+		delete(v, "product_version_outside")
+		data, _ = json.Marshal(v)
+		put(t, record, string(data))
+		asked := func(what, words string) {
+			t.Helper()
+			py, gov := runCLI(t, "py", base, "run", trial, "--no-synthesis"), runCLI(t, "go", base, "run", trial, "--no-synthesis")
+			same(t, first+", "+what, py, gov, dirs)
+			if gov.code != 0 || !strings.Contains(gov.stdout, words) {
+				t.Errorf("%s, %s: exit %d\n%s", first, what, gov.code, gov.stdout+gov.stderr)
+			}
+			want, code := "passed", 0
+			if words != "" {
+				want, code = "inconclusive", 2
+			}
+			ci := runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--skip-doctor", "--no-synthesis")
+			if ci.code != code || !strings.Contains(ci.stdout, "decision "+want) {
+				t.Errorf("%s, %s: ci exit %d\n%s", first, what, ci.code, ci.stdout)
+			}
+			for _, name := range []string{"ci-result.json", "junit.xml", "ci-summary.md"} {
+				if held, _ := os.ReadFile(filepath.Join(out, name)); words != "" && !strings.Contains(string(held), "ajx cannot tell whether the product is still the version of") {
+					t.Errorf("%s, %s: %s does not say why:\n%s", first, what, name, held)
+				}
+			}
+		}
+		asked("the same build", "")
+		put(t, version, "tool 2.0\n")
+		asked("another build", "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now")
+		put(t, trial, original[:strings.Index(original, command)]+original[strings.Index(original, command)+len(command):])
+		asked("no command", "product_version_cmd is gone from trial.toml")
+		put(t, trial, original)
+		os.Remove(version)
+		asked("no version", "gives no version here: unavailable (exit 1)")
+		put(t, version, "tool 1.0\n")
+		other := "\n[[cells]]\nid = \"new\"\nharness = \"console-demo\"\nmodel = \"m1\"\n"
+		put(t, trial, original+other)
+		put(t, version, "tool 2.0\n")
+		if ci := runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--skip-doctor", "--no-synthesis", "--cells", "new"); ci.code != 0 {
+			t.Errorf("%s: a new cell is refused for an old attempt of another one: exit %d\n%s", first, ci.code, ci.stdout)
+		}
+		put(t, version, "tool 1.0\n")
+		asked("an attempt of this ajx met another build", "attempts in this folder met both")
+	}
+}
+
 // TestParityACellThatComesBackAndASharedFolder: runs that came between do not
 // change what an attempt was made with, and one output folder does not answer
 // for two trials.

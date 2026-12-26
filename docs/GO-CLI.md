@@ -570,7 +570,8 @@ It performs these steps, in order:
 1. Loads the acceptance policy, then runs the same checks as `ajx validate`.
 2. Refuses an output folder that already holds attempts, unless `--allow-reuse`
    (resuming never repeats a finished task, so a reused folder does not test a
-   new product revision). It also refuses, with or without `--allow-reuse`, when
+   new product revision; when ajx sees that the product is another one now, or
+   cannot tell, it [refuses that too](#what-ajx-ci-does-not-cover)). It also refuses, with or without `--allow-reuse`, when
    a file it would replace was not written by AJX: another tool's `junit.xml` or
    `index.html` in a shared `reports/` folder, or a link. The message names each
    file; nothing is started and no file changes. Other files in the folder stay
@@ -991,20 +992,26 @@ in a scratch copy of the starting files, and refuse the folder when the product 
 the recorded attempts had. When they cannot tell, they say so in one line and go on: the command fails or is gone,
 it prints something new each time, it prints something else in an attempt than outside one (it reads what a
 `[[setup]]` makes), the trial itself changes it (attempts of the folder met more than one version), an attempt was cut or failed
-before it was asked again, the cell runs in a container, or an older ajx made the attempts. If your command prints more than the
+before it was asked again, the cell runs in a container, or an older ajx made the attempts. When it goes on to judge the attempts, `ajx ci` puts that line into its
+result files too, as the warning `inputs_unsure`. If your command prints more than the
 version (a date), take it out of the trial file and run again. The version is
 the first line, up to 160 characters: a build id behind that is not compared. When a part of the version is a value that AJX hides (a commit that
 `required_env` hands on too), the record reads `tool 1.0 (<redacted>) [hidden part 1a2b3c...]`: a digest made with the
-settings' key (below), so another commit is still another version. Without that key (another checkout, or `.ajx-console` cannot be written) or in a folder of an older
-ajx, ajx cannot tell. `run` and `doctor` say so in one line; `ci --allow-reuse` refuses the folder, because it would answer "passed"
-for a build that nobody tried. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in
-a place as private as the variables themselves, or take a new `--output`. `status` and `results` do not run it; they
+settings' key (below), so another commit is still another version. Without that key (another checkout, or `.ajx-console` cannot be written)
+ajx cannot tell.
+
+`ajx ci --allow-reuse` answers "passed", so it refuses (exit 2) where `run` and `doctor` only say the line: a hidden part that ajx cannot
+compare, and a folder that holds an attempt of an older ajx (1.2.3 and before) when the version is not the recorded one today, or ajx cannot tell (the command
+fails or is gone, the cell runs in a container, the image has no recorded id). Take a new `--output`. The same version in such a folder goes on. When `ci`
+refuses because of the version or the image, `ci-result.json`, `junit.xml` and `ci-summary.md` are written with that reason, in place of
+those that an earlier evaluation left there. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in
+a place as private as the variables themselves, or take a new `--output`. `status` and `results` do not run `product_version_cmd`; they
 print the recorded version.
 
 The same three compare the image of `[runner] type = "docker"`: each attempt keeps the id of the image its worker ran in
 (`runner.image.json` in its run folder), and a tag that leads to another image today is refused. When docker cannot be
 asked, the attempts have no recorded id, or attempts of the folder ran in both images (the trial builds them), or an attempt was cut
-or failed after its setup began, ajx says so in one line and goes on. The cleanup of an attempt that was cut is not refused:
+or failed after its setup began, ajx says so in one line and goes on (`ci --allow-reuse`: as above). The cleanup of an attempt that was cut is not refused:
 the refusal and `status` name the command, `--stages teardown,release,archive`. An image behind a `wrapper`
 prefix (`docker exec`) is not seen.
 

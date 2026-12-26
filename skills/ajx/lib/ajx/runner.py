@@ -595,7 +595,7 @@ def refuse_version(spec, log):
         return
     if not cmd:
         versions = sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
-        log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({inputfiles.listing(versions)}): "
+        log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({known_values.hide(inputfiles.listing(versions))}): "
             f"product_version_cmd is gone from {Path(spec['path']).name}. {REUSE}")
         return
     known, unsure, changed = {}, {}, []   # known: environment -> version, so that equal cells ask once
@@ -618,6 +618,9 @@ def refuse_version(spec, log):
             today, line = ask(cell)
             same = today is None or same_version(spec, before, line)
             today = before if today and same else today
+            then = known_values.hide(before)   # an older ajx recorded what is hidden now
+            if known_values.REDACTED in (today or "") and known_values.REDACTED not in then:
+                then = known_values.REDACTED
             if today is None:
                 doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)
             elif before.startswith(NO_VERSION):
@@ -625,19 +628,19 @@ def refuse_version(spec, log):
             elif today.startswith(NO_VERSION):
                 doubt(f"product_version_cmd gives no version here: {today}", rid)
             elif same is None:
-                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written)", rid)
+                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written; a job that keeps this folder has to keep that file too)", rid)
             elif outside is not None and outside != before:
                 doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
             elif today == before and after in (before, None):
                 continue
             elif today == before:
-                doubt(f"it was {after!r} after the worker, and is {today!r} again", rid)
+                doubt(f"it was {known_values.hide(after)!r} after the worker, and is {then!r} again", rid)
             elif outside is None:
-                doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
+                doubt(f"it was {then!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
             elif today in folder["versions"] or any(same_version(spec, v, line) for v in folder["versions"]):
-                doubt(f"it was {before!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
+                doubt(f"it was {then!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
             elif folder["cut_versions"] or after != before:
-                doubt(f"it was {before!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
+                doubt(f"it was {then!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
             elif ask(cell, again=True)[0] != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:
