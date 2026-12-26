@@ -90,21 +90,11 @@ func (x IO) apply(f *huh.Form) *huh.Form {
 // line-based form would take the end for Enter.
 type answers struct {
 	io.Reader
-	ended     chan struct{}
-	dropPaste *bool
-	out       io.Writer
+	ended chan struct{}
 }
 
 func (a answers) Read(p []byte) (int, error) {
-	asked := time.Now()
 	n, err := a.Reader.Read(p)
-	for said := false; *a.dropPaste && n > 0 && time.Since(asked) < pasteGap; n, err = a.Reader.Read(p) { // no person is so fast
-		if !said {
-			fmt.Fprint(a.out, "\nSeveral lines were pasted: "+onlyFirstLine+", or press Enter to go on without the rest.\n")
-		}
-		said, asked = true, time.Now()
-	}
-	*a.dropPaste = false
 	if n == 0 && err != nil {
 		close(a.ended)
 		select {} // run returns without the form
@@ -118,8 +108,10 @@ func (x IO) run(f *huh.Form) error {
 	ended := make(chan struct{})
 	lineBased := x.lineBased()
 	if lineBased {
-		x.dropPaste = x.dropPaste && x.In == nil // a terminal
-		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended, &x.dropPaste, cmp.Or[io.Writer](x.Out, os.Stdout)}
+		if x.dropPaste && x.In == nil && !dropPasted() {
+			return ErrStopped
+		}
+		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended}
 	}
 	stops := make(chan os.Signal, 4)
 	if !lineBased { // there a signal ends ajx by itself: no terminal to put back

@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -9,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"golang.org/x/sys/unix"
 )
 
 // checkField is the key of the field that takes the text of a check. A check
@@ -84,7 +86,7 @@ func (c *checkInput) filter(m tea.Msg) tea.Msg {
 				return text("") // CR LF
 			}
 			return text("\n")
-		case c.held == "" || k == "ctrl+c":
+		case k == "ctrl+c" || c.held == "" && showTabs(m.Text) == m.Text:
 			return m
 		case m.Text != "" || c.several:
 			c.several = true
@@ -94,6 +96,29 @@ func (c *checkInput) filter(m tea.Msg) tea.Msg {
 		return c.key // Enter, then a key that is no text: no paste
 	}
 	return m
+}
+
+// dropPasted throws away the lines that came before the next question was
+// shown, for the line-based form, and says so. False: the input ended.
+func dropPasted() bool {
+	line := make([]byte, 4096)
+	for said := false; ; {
+		var in unix.FdSet
+		in.Set(0)
+		wait := unix.NsecToTimeval(int64(20 * time.Millisecond))
+		if n, err := unix.Select(1, &in, nil, nil, &wait); err == unix.EINTR {
+			continue
+		} else if err != nil || n < 1 {
+			return true
+		}
+		if n, _ := os.Stdin.Read(line); n == 0 {
+			return false
+		}
+		if !said {
+			fmt.Println("\nSeveral lines were pasted: " + onlyFirstLine + ", or answer the next questions to go on without the rest.")
+		}
+		said = true
+	}
 }
 
 // inCheck says whether the person is at the field of a check.
