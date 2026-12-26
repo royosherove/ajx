@@ -1275,14 +1275,20 @@ func UsesRunToken(sp M, command, workspace string) bool {
 		return !had && filepath.IsAbs(file) && strings.Contains(smallText(file), name)
 	}
 	in := func(text string) bool { // each path in it, as seen from each folder in it
-		words, folders := pathWord.FindAllString(text, -1), []string{"/", dir, workspace}
-		for _, word := range words {
-			if filepath.IsAbs(word) && isDir(word) && !slices.Contains(folders, word) {
-				folders = append(folders, word)
+		words, folders := pathWord.FindAllString(text, -1), []string{dir, workspace}
+		for _, word := range words { // cd tools && ...
+			places := []string{word}
+			for _, folder := range folders {
+				places = append(places, filepath.Join(folder, word))
+			}
+			for _, place := range places {
+				if len(folders) < 64 && filepath.IsAbs(place) && place != "/" && isDir(place) && !slices.Contains(folders, place) {
+					folders = append(folders, place)
+				}
 			}
 		}
 		return slices.ContainsFunc(words, func(word string) bool {
-			return filepath.IsAbs(word) && names(word) || slices.ContainsFunc(folders[1:], func(folder string) bool { return names(filepath.Join(folder, word)) })
+			return names(word) || slices.ContainsFunc(folders, func(folder string) bool { return names(filepath.Join(folder, word)) })
 		})
 	}
 	if in(variableOrQuote.ReplaceAllString(command, "")) {

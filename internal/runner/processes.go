@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
@@ -198,6 +199,9 @@ func olderPreflightOwes(state, sp M, runDir string) bool {
 	if prepare == "error" { // what ran is on record, also when the trial file has another command by now
 		recorded, _ := util.ReadJSON(filepath.Join(runDir, "preflight.json"), nil)
 		began, key = util.Maps(recorded), "cmd"
+		if !strings.Contains(util.S(util.Get(state, "stages", "prepare", "error")), "preflight ") && slices.ContainsFunc(began, func(cmd M) bool { return cmd["passed"] != true }) {
+			return false // of a try before: this one came to no preflight
+		}
 	} else if state["owned_paths"] == nil {
 		return false
 	}

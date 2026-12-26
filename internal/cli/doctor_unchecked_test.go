@@ -209,7 +209,8 @@ func TestDoctorLeavesAPreflightThatUsesTheRunTokenToTheRun(t *testing.T) {
 	made, home := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	path := headlessDoctorFixture(t, `['/bin/sh','-c','echo me']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
-	for _, dir := range []string{home, filepath.Dir(path)} {
+	for _, dir := range []string{home, filepath.Join(home, "tools"), filepath.Dir(path)} {
+		_ = os.MkdirAll(dir, 0o700)
 		if err := os.WriteFile(filepath.Join(dir, "pre.sh"), []byte("mkdir \"$1/script-$AJX_RUN_TOKEN\"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +218,7 @@ func TestDoctorLeavesAPreflightThatUsesTheRunTokenToTheRun(t *testing.T) {
 	pre := func(name, run string) string { return "[[preflight]]\nname='" + name + "'\nrun='" + run + "'\n" }
 	rewrite(t, path, func(text string) string {
 		return text + pre("early", "exit 0") + pre("looks", `test -f "$AJX_TRIAL_DIR/pre.sh"`) + pre("makes", `mkdir "`+made+`/$AJX_RUN_TOKEN"`) + pre("script", `sh "$AJX_TRIAL_DIR/pre.sh" "`+made+`"`) +
-			pre("home", `sh ~/pre.sh "`+made+`"`) + pre("folder", `cd "$HOME" && sh pre.sh "`+made+`"`) + pre("program", `cd ~ && nice sh pre.sh "`+made+`"`) + pre("needs", `test -n "$(ls "`+made+`")"`) + pre("plain", "true") + "[[teardown]]\nrun='touch \"" + made + "/teardown\"'\n"
+			pre("home", `sh ~/pre.sh "`+made+`"`) + pre("folder", `cd "$HOME" && sh pre.sh "`+made+`"`) + pre("program", `cd ~ && cd tools && nice sh pre.sh "`+made+`"`) + pre("needs", `test -n "$(ls "`+made+`")"`) + pre("plain", "true") + "[[teardown]]\nrun='touch \"" + made + "/teardown\"'\n"
 	})
 	check := func(late bool) {
 		t.Helper()

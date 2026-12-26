@@ -112,14 +112,15 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
         run_dir = self.out / "runs" / "a-r1"
         run_dir.mkdir(parents=True)
         for name, (prepare, ran, now, cleaned, owed) in {   # cleaned: when a [[teardown]] ended well
-                "it failed": ("error", makes, makes, 0, True), "another command by now": ("error", makes, looks, 0, True),
+                "preflight a failed": ("error", makes, makes, 0, True), "preflight a failed, another command by now": ("error", makes, looks, 0, True),
                 "cut": ("interrupted", "", makes, 0, True),
-                "cleaned up before that prepare": ("error", makes, makes, 1, True), "cleaned up since": ("error", makes, makes, 9, False),
+                "preflight a failed, cleaned up before": ("error", makes, makes, 1, True), "preflight a failed, cleaned up since": ("error", makes, makes, 9, False),
                 "it only looks": ("error", looks, looks, 0, False), "it failed before any [[preflight]]": ("error", "", makes, 0, False),
+                "no room, after a try that failed": ("error", makes, makes, 0, False),
                 "prepared": ("done", makes, makes, 0, False)}.items():
             with self.subTest(name):
                 self.trial.write_text(text[:start] + f"[[preflight]]\nrun = '{now}'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n" + text[end:])
-                state = {"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": False, "owned_paths": [], "paths": {}, "stages": {"prepare": {"status": prepare, "at": "2026-12-01T10:00:05.000Z"}}}
+                state = {"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": False, "owned_paths": [], "paths": {}, "stages": {"prepare": {"status": prepare, "at": "2026-12-01T10:00:05.000Z", "error": f"RuntimeError: {name}"}}}
                 if cleaned:
                     state["teardown"] = {"status": "ok"}
                     state["stages"]["teardown"] = {"status": "done", "at": f"2026-12-01T10:00:0{cleaned}.000Z"}

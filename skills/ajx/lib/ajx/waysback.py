@@ -804,7 +804,11 @@ def uses_run_token(spec, command, workspace):
 
     def within(text):   # each path in it, as seen from each folder in it
         words = re.findall(r"[\w./@%+-]+", text, re.ASCII)
-        folders = dict.fromkeys([folder, str(workspace), *(word for word in words if os.path.isabs(word) and os.path.isdir(word))])
+        folders = [folder, str(workspace)]
+        for word in words:   # cd tools && ...
+            for place in [word, *(os.path.normpath(os.path.join(above, word.lstrip("/"))) for above in folders)]:
+                if len(folders) < 64 and os.path.isabs(place) and place != "/" and place not in folders and os.path.isdir(place):
+                    folders.append(place)
         return any(names(word) or any(names(os.path.join(above, word.lstrip("/"))) for above in folders) for word in words)
     if within(re.sub(r"""["']|\$\{?\w+\}?""", "", command, flags=re.A)):
         return True

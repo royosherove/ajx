@@ -476,19 +476,20 @@ func TestWhatAFailedPreflightOfAnOlderAjxMadeIsCleanedUpFirst(t *testing.T) {
 		cleaned           int    // when a [[teardown]] ended well; 0: never
 		owed              bool
 	}{
-		"it failed":                          {"error", makes, makes, 0, true},
-		"another command by now":             {"error", makes, looks, 0, true},
-		"cut":                                {"interrupted", "", makes, 0, true},
-		"killed":                             {"running", "", makes, 0, true},
-		"cleaned up before that prepare":     {"error", makes, makes, 1, true},
-		"cleaned up since":                   {"error", makes, makes, 9, false},
-		"it only looks":                      {"error", looks, looks, 0, false},
-		"it failed before any [[preflight]]": {"error", "", makes, 0, false},
-		"prepared":                           {"done", makes, makes, 0, false},
+		"preflight a failed":                         {"error", makes, makes, 0, true},
+		"preflight a failed, another command by now": {"error", makes, looks, 0, true},
+		"cut":                                   {"interrupted", "", makes, 0, true},
+		"killed":                                {"running", "", makes, 0, true},
+		"preflight a failed, cleaned up before": {"error", makes, makes, 1, true},
+		"preflight a failed, cleaned up since":  {"error", makes, makes, 9, false},
+		"it only looks":                         {"error", looks, looks, 0, false},
+		"it failed before any [[preflight]]":    {"error", "", makes, 0, false},
+		"no room, after a try that failed":      {"error", makes, makes, 0, false},
+		"prepared":                              {"done", makes, makes, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp := loadSpec(t, writeTrial(t, resolvePath(t.TempDir()), "[[preflight]]\nrun = '"+c.now+"'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n", ""))
-			state := M{"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": false, "owned_paths": []any{}, "paths": M{}, "stages": M{"prepare": M{"status": c.prepare, "at": at(5)}}}
+			state := M{"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": false, "owned_paths": []any{}, "paths": M{}, "stages": M{"prepare": M{"status": c.prepare, "at": at(5), "error": "RuntimeError: " + name}}}
 			if c.cleaned > 0 {
 				state["teardown"] = M{"status": "ok"}
 				state["stages"].(M)["teardown"] = M{"status": "done", "at": at(c.cleaned)}
