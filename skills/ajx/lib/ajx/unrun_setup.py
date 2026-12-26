@@ -8,12 +8,22 @@ from . import local_things, spec as specmod, waysback
 from .owncopy import servers_in, small_text, working_in
 from .real_things import LIST, _has, _removed, _settled
 
-_TOUCHES_FILES = {"rm", "mv", "cp", "sed", "printf", "echo", "cat", "mkdir", "rmdir", "touch", "chmod", "ls", "test", "[", "true", ":", "cd", "set", "exit"}
-_HERE_DOCUMENT = re.compile(r"""<<[ \t]*(?:'(\w+)'|"(\w+)"|(\w+))""", re.A)
-_SED_OPTION = re.compile(r"(?:-[Enr]*i?|-i\.\w+|-e|--in-place(?:=\.\w+)?)\Z", re.A)
-# sed can start programs and write other files too, so only `s` and `d` count.
-_ONE = r"[ \t]*(?:[0-9,$]+|/(?:[^/\\\n]|\\.)*/)?[ \t]*(?:d|" + "|".join(f"s{d}" + rf"(?:[^{d}\\\n]|\\.)*{d}" * 2 + "[gpI0-9]*" for d in ("/", r"\|", "#", ",", ":", "@")) + r")[ \t]*"
-_SED_REPLACES = re.compile(rf"{_ONE}(?:[;\n]{_ONE})*\Z")
+_WORD = r"""(?:[\w./*=:,%+@~\[\]-]|\$\{?\w+\}?|'[^']*'|"(?:[^"`\\$]|\\.|\$\{?\w+\}?)*")+"""
+
+
+def _script(quote, text):
+    """Of sed, which can start programs too: only `s` and `d` count."""
+    by = "|".join(f"s{d}" + f"(?:[^{d}{text})*{d}" * 2 + "[gpI0-9]*" for d in ("/", r"\|", "#", ",", ":", "@"))
+    one = rf"[ \t]*(?:[0-9,]+|/(?:[^/{text})*/)?[ \t]*(?:d|{by})[ \t]*"
+    return f"{quote}{one}(?:;{one})*{quote}"
+
+
+_SED = (r"""sed(?:[ \t]+(?:-[Enr]*i?|-i\.\w+|''|""))*[ \t]+(?:""" + _script("'", r"\\\n']|\\.") + "|" + _script('"', r"""\\\n"`$]|\\[^\\\n]|\$\{?AJX_RUN_TOKEN\}?""")
+        + rf")(?:[ \t]+[\w./*](?:{_WORD})?)*")
+_COMMAND = (r"(?:(?:rm|mv|cp|printf|echo|cat|mkdir|rmdir|touch|chmod|ls|test|\[|true|cd|set|exit)"
+            rf"(?:[ \t]+{_WORD}|[ \t]*[0-9]?(?:>>?|<)[ \t]*{_WORD}|[ \t]*[0-9]?>&[0-9])*|{_SED})"
+            r"(?:[ \t]*<<[ \t]*(?:'EOF'|EOF)[ \t]*\n(?:(?:[^E\n$`][^\n$`]*)?\n)*EOF)?(?:[ \t]+#[^\n]*)?")   # the text has no line that begins with E
+_ONLY_FILES = re.compile(rf"^\s*(?:#[^\n]*\n\s*)*{_COMMAND}(?:[ \t]*(?:(?:&&|\|\||\|)\s*|;[ \t]*|\n\s*(?:#[^\n]*\n\s*)*){_COMMAND})*[ \t]*;?\s*\Z", re.A)
 
 
 def still_leads(spec, cell, workspace, since):
@@ -75,70 +85,7 @@ def _has_override(folder):
 def only_files(run):
     """Whether a command does nothing but read and write files, so that it can run in a cleanup too. What it does not know in
     full is a no."""
-    words, word, quote, tag, i = [], None, "", "", -1   # words: of one command
-
-    def ends():   # the word, and the command with it
-        nonlocal words, word
-        its, words, word = words + ([] if word is None else [word]), [], None
-        if not its or its[0] != "sed":
-            return not its or its[0] in _TOUCHES_FILES
-        script = next((one for one in its[1:] if not one.startswith("-") and one), "")
-        at = its.index(script) if script else len(its)
-        return all(_SED_OPTION.match(one) for one in its[1:at] if one) and bool(_SED_REPLACES.match(script)) and "-e" not in its[at + 1:]
-    while (i := i + 1) < len(run):
-        c, rest = run[i], run[i:i + 2]
-        if quote == "'":
-            quote, word = ("", word) if c == quote else (quote, word + c)
-        elif c == "`" or rest == "$(":
-            return False
-        elif c == "\\":
-            i += 1
-            if i == len(run):
-                return False
-            if run[i] != "\n":
-                word = (word or "") + ("\\" if quote and run[i] not in '$`"\\' else "") + run[i]
-        elif quote:
-            quote, word = ("", word) if c == quote else (quote, word + c)
-        elif c in "'\"":
-            if (word or "").endswith("$"):
-                return False
-            quote, word = c, word or ""
-        elif c == "#" and word is None:
-            i = run.find("\n", i) - 1 if "\n" in run[i:] else len(run)
-        elif c in "<>" and word is None and not words:   # its file would count as the command
-            return False
-        elif rest == "<<":
-            m = _HERE_DOCUMENT.match(run, i)
-            if not m or tag:
-                return False
-            tag, i = m[1] or m[2] or m[3], m.end() - 1
-        elif c in "<>":
-            if run[i + 1:i + 2] == "(":
-                return False
-            i += rest in (">&", ">>")
-            if word is not None:
-                words, word = [*words, word], None
-        elif rest in ("&&", "||"):
-            i += 1
-            if not ends():
-                return False
-        elif c == "&":
-            return False
-        elif c in ";|()\n":
-            if not ends():
-                return False
-            if c == "\n" and tag:   # what is written, no command
-                end = run.find(f"\n{tag}\n", i)
-                end = end + len(tag) + 1 if end >= 0 else len(run) if run.endswith(f"\n{tag}") and i < len(run) - len(tag) else -1
-                if end < 0 or "`" in run[i:end] or "$(" in run[i:end]:
-                    return False
-                i, tag = end, ""
-        elif c in " \t":
-            if word is not None:
-                words, word = [*words, word], None
-        else:
-            word = (word or "") + c
-    return not quote and not tag and ends()
+    return bool(_ONLY_FILES.match(run))
 
 
 def step_for(undone, token):
