@@ -6,7 +6,7 @@ permissions:
 jobs:
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 110
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,12 +18,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: The whole Go suite
-        env:
-          GOFLAGS: -mod=vendor
-        run: go test -count=1 ./...
-      - name: The whole Python suite
-        env:
-          AJX_TEST_LIMIT_SECONDS: '2700'
-        if: ${{ !cancelled() }}
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+      - name: The Python tests that the time limit cut in run 51934678153, and those of the change
+        run: |
+          set -e
+          for name in 'test_way*.py' 'test_w[or]*.py' 'test_first_place.py'; do
+            python -I -m unittest discover -s skills/ajx/tests -p "$name"
+          done
