@@ -669,6 +669,22 @@ class RefreshError(Exception):
     """The pages of a run still show another verdict than its checks."""
 
 
+class NotReportedError(Exception):
+    """The saved files of one run could not be made into a report; the message names the run."""
+
+
+@contextmanager
+def naming_run(run_dir):
+    """Say which run a failed report is about: the error itself may be no more than the name of a key."""
+    try:
+        yield
+    except SpecError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
+        raise NotReportedError(f"run {run_dir.name} could not be reported: {known_values.message(exc)} "
+                               f"(its saved files are in {run_dir})") from exc
+
+
 def run_report(run_dir, changed_since=""):
     """changed_since names files that changed after the run (inputfiles.listing)."""
     run_dir = Path(run_dir)
@@ -970,8 +986,11 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
                 refresh_outcome(d)
             except RefreshError as exc:
                 log(f"{d.name}: {exc}")
-    rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
-            if d.is_dir() and (d / "state.json").exists()] if runs_dir.exists() else []
+    rows = []
+    for d in sorted(runs_dir.iterdir(), key=_run_sort_key) if runs_dir.exists() else []:
+        if d.is_dir() and (d / "state.json").exists():
+            with naming_run(d):
+                rows.append(_cell_row(d))
     plan = read_json(out / "matrix-plan.json", {})
     by_cell = {}
     for r in rows:

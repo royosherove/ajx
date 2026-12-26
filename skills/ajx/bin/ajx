@@ -1974,13 +1974,8 @@ def _report(args):
     with render.report_lock(out, log):
         for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
             if (d / "run.json").exists():
-                try:
+                with render.naming_run(d):
                     render.run_report(d, changed)
-                except specmod.SpecError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - whatever a damaged saved file raises; one run must be named
-                    return _fail(f"ajx: error: the report of run {d.name} was not written: {known_values.message(exc)} "
-                                 f"(its saved files are in {d})")
     render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=log,
                          changed_since=changed)
     if changed:
@@ -2365,6 +2360,9 @@ def main(argv=None):
         return 3
     except runner.ProcessRecoveryError as exc:
         print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
+        return 1
+    except render.NotReportedError as exc:
+        print(f"ajx: error: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:  # a full disk, a folder that may not be written: no traceback, as in the Go CLI
         print(f"ajx: error: {exc}", file=sys.stderr)
