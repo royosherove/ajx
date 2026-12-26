@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/demo"
 	"github.com/royosherove/ajx/internal/export"
@@ -62,7 +63,15 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 	}
 	unlock()
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: ctx, ChangedSince: changed}); err != nil {
+	calls := func(m string) {
+		if strings.HasPrefix(m, "synthesis: one reporter model call") {
+			if _, note := spec.ReporterKeyProblem(sp, nil); strings.HasPrefix(note, builtin.PayerChanges) {
+				log("WARNING " + note)
+			}
+		}
+		log(m)
+	}
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: calls, Ctx: ctx, ChangedSince: changed}); err != nil {
 		return 1, err
 	}
 	index := filepath.Join(out, "index.html")

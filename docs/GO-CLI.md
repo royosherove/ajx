@@ -259,7 +259,10 @@ Task-file output includes the saved `task-prompt.md` SHA-256; native `init --jso
 returns it as `prompt_sha256`. If an existing prompt is kept, the hash describes
 that kept file. Use `--force` only when you intend to replace existing trial files.
 The interactive wizard still composes its prompt from the task and materials
-entered in the form; a supplied task file is kept verbatim instead.
+entered in the form. With `--task` it adds the materials that the task does not
+name to its end, and the review shows them. A supplied task file is kept
+verbatim instead: the review says which materials it does not name, and the
+worker does not get those.
 
 The Python alternative also accepts `--task`, `--task-file`,
 `--product-version-cmd` and `--max-budget-usd`. A requested budget is not a cap
@@ -620,6 +623,8 @@ with `0` at once:
   `docker run`, `docker compose up` or `docker exec` is a process of a command:
   its container, or the command in it, can stay at work. ajx says so, and to look
   with `docker ps`, because it cannot tell which container it was. After
+  `docker run` no repeated cleanup confirms: end the container, then repeat the
+  cleanup with `--cleaned-by-hand`. After
   `docker exec` it names the container, and a repeated cleanup confirms only
   when docker says that this container does not run any more: else end the
   command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
@@ -1326,7 +1331,8 @@ an environment profile: `--stages teardown,release,render,archive`). For the att
 `ajx ci --output DIR`, add `--output DIR`: `ajx run <trial> --output DIR --runs <attempt> ...`
 finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
-repeats the cleanup until it is `ok` and does nothing else.
+repeats the cleanup until it is `ok` and does nothing else. (After a cut `docker run`
+only `--cleaned-by-hand` confirms it.)
 
 Once the files of the attempt are in the reports, that command first has to have them back at their first place:
 `status` names the command for it (`First: ...`), and the console shows it below "Retry task cleanup" and in Activity
@@ -1338,6 +1344,10 @@ trial file since, or was changed, a retry says which one is still owed and stays
 not confirmed. Put it back and retry, or remove the resources by hand and say so:
 `ajx run <trial> --runs <attempt> --stages teardown,render --cleaned-by-hand`. That
 runs no command and records `teardown.by_hand` in `state.json`.
+
+Meanwhile the workspace stays where it is. What you mend there and the reports leave out
+(`.env`, a commit) is not deleted when the cleanup ends well: ajx moves it to
+`<workspace>-changed` and names that folder.
 
 An owed cleanup runs with the `[env]` and `[auth]` values that the attempt ran with, or
 not at all: with another value the same command could remove another resource. When one

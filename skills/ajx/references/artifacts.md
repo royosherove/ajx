@@ -72,7 +72,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run (the verdict is not about today's), or that this is not known because an older ajx made the attempt |
 | `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
-| `verify.json` | `check_notes` | What makes a check's answer say something else than it seems to: another attempt's server answered (the check then fails), it can have answered, ajx cannot tell whose server it was, a program that was there before the attempt began can have answered, git could not read the repository (the check then fails), a filter of the repository was switched off, files that belong to the container's user. Each place that shows the verdict then says "N check(s) in doubt" beside it; the verdict stands. The same words stand in the check's `note` and `detail`; how many checks have one stands beside the verdict |
+| `verify.json` | `check_notes` | What makes a check's answer say something else than it seems to: another attempt's server answered (the check then fails), it can have answered, ajx cannot tell whose server it was, a program that was there before the attempt began can have answered, a server of yours in the starting files' folder listened and a test can have asked it, git could not read the repository (the check then fails), a filter of the repository was switched off, files that belong to the container's user. Each place that shows the verdict then says "N check(s) in doubt" beside it; the verdict stands. The same words stand in the check's `note` and `detail`; how many checks have one stands beside the verdict |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
 | `verify.json` | `checks_without_program` | Checks that did not find a program they need. Their verdict stands, and may say nothing about the work; `check_notes` has the shell's words |
 | `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |
@@ -307,13 +307,23 @@ One line of the run names what was left out, and `left_out` in `state.json` hold
 the whole list. To keep everything, outside the reports, use `--keep-workspace`.
 Such a workspace, and one of which an older AJX did not note whether you asked for it, stays where it is
 in every later run of that attempt, which names it. Only an archive without a cleanup,
-`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted.
+`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted, but for what you changed (see below).
 
 - `--stages verify` is then refused for that attempt: without those files a check could
   give another answer. A teardown that is confirmed is not repeated either.
 - While a check or the teardown has not finished well, the workspace stays under
   `workspace_root`, because they may need those files. The archive stage says so
   as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.
+- What you change or add in a workspace that waits, among the files listed above (a mended
+  `.env`, a commit in `.git`), is not deleted then. AJX moves it to `<workspace>-changed`, closed
+  to others, and `status` names that folder until you delete it. An ignored folder goes there
+  whole when one file in it changed. AJX compares names, sizes and times (`workspace_seen` in
+  `state.json`), which it noted when its last command ended, so what the teardown itself
+  writes does not count, nor does what you change while a command of AJX runs. A program that still runs there between two commands does. Of a workspace that an older AJX or a killed one left,
+  all of these files are moved: AJX cannot tell.
+- When the container of an environment profile is gone before its teardown ended well, a retry
+  fails and the workspace stays. `status` prints the command for after you cleaned up by
+  hand; `--stages release,render,archive` gives the teardown up.
 - When git cannot be asked, for example because it is not installed, the whole
   workspace stays there, and a line says so.
 

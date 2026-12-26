@@ -362,6 +362,17 @@ codex_home = "~/.codex-work"
 Name the profile on the cell and under `[reporter]` (`auth = "work"`): each of them that does not name it uses
 the account of steps 2 to 4.
 
+A `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in your shell would go before that account, so AJX keeps both from the agent (setup, checks and
+cleanup still get them), and `ajx doctor` says that it is not used. The account pays for each call, unless:
+
+- the trial gives the key itself, in `[env]` or in the `env` of the cell or the sign-in: then the key pays;
+- no sign-in names a `codex_home`, and no ChatGPT sign-in is saved when the attempt begins (an API key that `codex login` saved is none): then the key goes on to pay;
+- the settings or options that this Codex reads choose another model provider or address: then all stays as you set it up;
+- the words of the runner name the key (docker's `args = ["-e", "CODEX_API_KEY"]`);
+- `codex_home` names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
+
+When earlier calls of a trial got the key and the account pays from here on, `run` and `report` say so in one line. To pay with the key, name it: `type = "openai-api"` with `env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`.
+
 A clean worker and every report call get a copy of `auth.json`, which AJX removes afterwards. AJX never
 changes your own file. Codex renews a sign-in while it runs, about 8 days after the last renewal, and
 a renewal uses up the sign-in it started from. When that happens in the copy, the renewed sign-in is removed with
@@ -579,7 +590,8 @@ Known staged credential files are still purged; restore any task credentials
 needed for the retry through the trial's declared credential inputs. A container
 keeps its original expiry deadline and is never restarted or recreated for a
 retry. A teardown that a signal cut (Ctrl-C, the console's Stop) is different: ajx
-removes the container at once, and the commands that ran in it cannot be repeated.
+removes the container at once, and the commands that ran in it cannot be repeated:
+remove what is left yourself, then repeat the cleanup with `--cleaned-by-hand`.
 If `ajx status` names a container that is not confirmed removed, run its
 `docker rm -f` command or the `ajx run` command beside it. To discard the environment while leaving task cleanup recorded as failed,
 explicitly run `--stages release,render,archive` without `teardown`. Host-located

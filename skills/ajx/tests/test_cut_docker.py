@@ -49,13 +49,19 @@ class CutDockerTest(unittest.TestCase):
                 "docker compose up|docker-compose compose up": ["compose:"],
                 "docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": ["compose:", "", "exec box", "exec b2"],
                 "docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x": ["exec box", "exec b2"],
-                "docker -H tcp://h exec box x": ["exec "], "docker compose -p other up": [""], "docker --context=a run x": [""], "podman exec box x": ["exec "],
+                "docker -H tcp://h exec box x": ["exec "], "docker compose -p other up": [""], "docker --context=a run x": [""], "docker logs -f x|docker start -a x": ["looks", ""], "docker wait x": ["looks"], "docker stop x": ["looks"], "podman exec box x": ["exec "],
                 "docker exec --new-option v box x": ["exec "], "docker compose exec db sh": ["exec compose:"]}.items():
             with mock.patch.object(cut_docker, "_EXACT", True), mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0" for line in lines.split("|")]):
                 self.assertEqual([one["of"] for one in cut_docker.named([])], want, lines)
         with mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0compose\0up\0", "docker\0compose\0-p\0x\0up\0"]):
             self.assertEqual(len({one["name"] for one in cut_docker.named([])}), 2)   # a run keeps one row for one text
         # ps on a Mac: `-e "AUTH=Bearer part"` is two words more, and the second is no container
+        with mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0run\0-e\0K=part\0x\0", "docker\0--new\0part\0run\0x\0"]):
+            for one, says in zip(cut_docker.named([]), ("`docker run`", "`docker`"), strict=True):   # the command is named, but no word that can be a value
+                self.assertIn(says, one["name"])
+                self.assertIn("cannot tell whether", one["name"])
+                self.assertIn("--cleaned-by-hand", one["name"])
+                self.assertNotIn("part", one["name"])
         with mock.patch.object(cut_docker, "_EXACT", False), mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0exec\0-e\0AUTH=Bearer\0part\0box\0x\0"]):
             [one] = cut_docker.named([])
         self.assertEqual((one["of"], "part" in one["name"]), ("exec ", False))

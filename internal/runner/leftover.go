@@ -167,7 +167,14 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	idle := unprepared && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] != "" ||
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
-	if why == preflightOpen && r.inProject() == "" {
+	if by := render.ByHand(r.State); by != "" && !render.TeardownGone(r.State) {
+		way = "Its cleanup is yours to confirm: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + by + "`. "
+		if why == preflightOpen {
+			way += "Then `ajx run <trial> --runs " + r.RunID + "` starts it"
+		} else {
+			way += r.freshAttempt()
+		}
+	} else if why == preflightOpen && r.inProject() == "" {
 		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup, or names the step that comes first; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made under the token %s, then type %s", r.RunID, util.S(r.State["run_token"]), r.byHandWay())
 	} else if !r.cleanedUp() && !idle {
 		if r.inProject() != "" && r.cleansWithCommand() {

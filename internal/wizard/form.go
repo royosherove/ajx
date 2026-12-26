@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -387,10 +388,20 @@ func Ask(o *Options, x IO) error {
 			Description("Write it as the customer would ask. Do not mention evaluation, AJX or expected problems.\nEnter: new line · Tab: continue").
 			Lines(4).Value(&o.Task).Validate(required("the task"))
 	}
+	materialsTitle, reach := "Materials the worker may use", ""
+	switch {
+	case o.TaskFile != "":
+		reach = "The worker gets only the task file. Name them there too: here AJX only records them."
+	case o.TaskVerbatim:
+		reach = "AJX adds these to the end of your task, unless it names them already."
+	}
+	if x.lineBased() && reach != "" {
+		materialsTitle += ". " + reach // the line-based form prints titles only
+	}
 	if err := run(
 		taskField,
-		huh.NewText().Title("Materials the worker may use").
-			Description("One URL or document per line (optional). Paste a list or type it here.\nEnter: new line · Tab: continue").Lines(3).Value(&materials),
+		huh.NewText().Title(materialsTitle).
+			Description(strings.TrimSpace(reach+"\nOne URL or document per line (optional). Paste a list or type it here.\nEnter: new line · Tab: continue")).Lines(3).Value(&materials),
 	); err != nil {
 		return err
 	}
@@ -553,7 +564,7 @@ func Ask(o *Options, x IO) error {
 			return err
 		}
 	}
-	o.Materials = lines(materials)
+	o.Materials, o.MaterialsAsked = lines(materials), true
 	o.Checks = otherChecks
 	if checkKind != "none" {
 		o.Checks = append([]string{checkPrefix(checkKind) + strings.TrimSpace(checkValue)}, otherChecks...)
@@ -735,6 +746,20 @@ func Summary(o Options, color bool) string {
 		}
 		checks = strings.Join(parts, "\n"+strings.Repeat(" ", 13))
 	}
+	materials := orDefault(strings.Join(o.Materials, ", "), "none listed")
+	if o.TaskVerbatim && len(o.Materials) > 0 { // what becomes of them stands first: a long list can leave the screen
+		var parts []string
+		left := o.materialsLeft()
+		if len(left) > 0 && o.TaskFile != "" {
+			parts = append(parts, "NOT given to the worker, only recorded. The task file does not name:", strings.Join(left, ", "))
+		} else if len(left) > 0 {
+			parts = append(parts, `added to the end of your task, under "`+materialsHead+`"`, strings.Join(left, ", "))
+		}
+		if named := slices.DeleteFunc(slices.Clone(o.Materials), func(m string) bool { return slices.Contains(left, m) }); len(named) > 0 {
+			parts = append(parts, "named in your task already: "+strings.Join(named, ", "))
+		}
+		materials = strings.Join(parts, "\n"+strings.Repeat(" ", 13))
+	}
 	where := "local (fresh directory; not a sandbox)"
 	if o.Environment == "container" {
 		where = "container " + o.Image
@@ -743,7 +768,7 @@ func Summary(o Options, color bool) string {
 		{"product", o.Product},
 		{"folder", orDefault(o.Dir, filepath.Join("trials", slug(o.Product)))},
 		{"task", orDefault(oneLine(o.Task, 70), "placeholder: describe it in task-prompt.md")},
-		{"materials", orDefault(strings.Join(o.Materials, ", "), "none listed")},
+		{"materials", materials},
 		{"worker", o.Harness + " model=" + orDefault(o.Model, "harness default")},
 		{"reporter", orDefault(o.Reporter, o.Harness) + " model=" + orDefault(o.ReporterModel, "harness default")},
 		{"check", checks},

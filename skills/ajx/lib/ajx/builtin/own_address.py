@@ -9,6 +9,7 @@ import stat
 import tomllib
 from pathlib import Path
 
+from ..base import withheld, withheld_from
 from ..util import env_name_matches, own_codex_home
 
 _ANTHROPIC_ITSELF = re.compile(r"(?i:https://api\.anthropic\.com)(:443)?(/.*)?")
@@ -112,12 +113,20 @@ def _saved_key(folder):
     return "" if isinstance(mode, str) and mode and mode.lower() != "apikey" else _text(data.get("OPENAI_API_KEY")), True
 
 
+_CODEX_LOGIN = re.compile(r"\bcodex\b.*\blogin\b|\bauth\.json\b", re.ASCII)
+
+
+def _codex_provider(conf):
+    """The model provider that this configuration chooses."""
+    profile = _table(_table(conf.get("profiles")).get(conf["profile"])) if isinstance(conf.get("profile"), str) else {}
+    return _text(profile.get("model_provider")) or _text(conf.get("model_provider")) or "openai"
+
+
 def _codex_setting(conf):
     """(the setting by which Codex goes to an address that is not OpenAI's, "" for none; the variables and the texts that hold a key
     for it; whether the key of Codex itself goes there)"""
     from .codex import _OPENAI_ITSELF
-    profile = _table(_table(conf.get("profiles")).get(conf["profile"])) if isinstance(conf.get("profile"), str) else {}
-    provider = _text(profile.get("model_provider")) or _text(conf.get("model_provider")) or "openai"
+    provider = _codex_provider(conf)
     setting, address, own, names, keys = "openai_base_url", conf.get("openai_base_url"), True, [], []
     if provider != "openai":
         found = _table(_table(conf.get("model_providers")).get(provider))
@@ -237,14 +246,18 @@ class Call:
     there together. boxed: the caller's own keys and settings do not get there. The env of the cell's [adapters] and [environments] table, an address in the words of its runner or its
     adapter, and for Claude Code the settings in the starting files count too."""
 
-    def __init__(self, spec, cell, harness, auth, env, drop, direct, boxed):
+    def __init__(self, spec, cell, harness, auth, env, drop, direct, boxed, state=None):
         from .claude_code import ClaudeCode
         from .codex import Codex
         from .generic import Declarative
         self.cell, self.auth, self.env, self.direct = cell, auth, {k: str(v) for k, v in env.items()}, direct
+        runner = {} if _is_reporter(cell) else _table(cell.get("runner") or spec.get("runner"))
+        self.withheld = withheld(auth, spec, cell, env, state, runner)   # the caller's own that would count before the sign-in
+        drop = (*drop, *self.withheld)
         self.drop, self.boxed = NO_CALLERS_KEY if boxed else drop, boxed
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
         self.codex, self.claude, self.reads, self.unsure = self.is_codex, self.is_claude, False, False
+        self.spec, self.state = spec, state or {}
         self.places, self.args, self.reporter, self.fixture = {}, list(auth.extra_args()), _is_reporter(cell), ""
         self.taken, self.helper = drop, False   # what the sign-in takes away; whether a command in the starting files gives the key
         if not self.reporter:
@@ -254,6 +267,9 @@ class Call:
             self._give(_env(cell.get("env")), f"the env of cell {cell.get('id')}")
         self._give(auth.env(), f"[auth.{auth.profile}]")
         clean = cell.get("config") != "user" or bool(cell.get("agent_configuration"))
+        # A step of the trial may sign Codex in before this call. A clean worker has its copy by then.
+        self.mends = (self.reporter or not clean) and any(
+            step.get("signs_in") is not None or _CODEX_LOGIN.search(str(step.get("run"))) for key in ("setup", "preflight") for step in spec.get(key) or ())
         self.execute, table = [], f"[adapters.{cell.get('harness')}]"
         if self.is_codex:
             self.reads = not clean and "--ignore-user-config" not in [*(cell.get("args") or ()), *self.args]
@@ -278,7 +294,6 @@ class Call:
         self.reads = self.reads and not boxed
         if self.reporter:
             return
-        runner = _table(cell.get("runner") or spec.get("runner"))
         words, handed = self._words_give(_strings(runner.get("prefix")) + _strings(runner.get("args")))
         for name, value in words.items():
             self._give({name: value}, self.places.get(name) or "your shell" if name in handed else "the runner", True)
@@ -334,6 +349,17 @@ class Call:
         """(why this agent may not get its API key: the key goes without an address, and the person's own settings, which the
         agent does not read, send this very key to another one; a line for what ajx cannot tell for sure). No value of a
         setting is told."""
+        from .codex import CodexChatGPT
+        if (isinstance(self.auth, CodexChatGPT) and not self.boxed and not self.mends and (self.codex or self._starts("codex"))
+                and (why := self.auth.no_account(self))):
+            return why, ""
+        first = ""
+        if isinstance(self.auth, CodexChatGPT) and not self.boxed and (self.codex or self._starts("codex")):
+            first = self.auth.payer_changes(self.spec, self)
+        why, note = self._key_elsewhere()
+        return why, "" if why else first or note
+
+    def _key_elsewhere(self):
         why, note = self._codex_elsewhere() if self.codex else self._claude_elsewhere() if self.claude else ("", "")
         if (self.unsure or self.in_box) and why:
             return "", why + _LEAVE
@@ -617,7 +643,7 @@ def _claude_in_cloud(env, drop, own):
 
 def callers_drop(ctx):
     """What of the caller's own variables does not reach the agent of this call: in a box no key does."""
-    return NO_CALLERS_KEY if _boxed(ctx) else tuple(ctx.get("unset_env") or ())
+    return NO_CALLERS_KEY if _boxed(ctx) else (*(ctx.get("unset_env") or ()), *withheld_from(ctx, ctx.get("env") or {}))
 
 
 def _boxed(ctx):
@@ -630,7 +656,7 @@ def call_of(ctx, harness):
     from ..environments import EnvironmentRunner
     from .generic import LocalRunner
     direct = type(ctx.get("runner")) in (LocalRunner, EnvironmentRunner, type(None))
-    return Call(ctx.get("spec") or {}, ctx["cell"], harness, ctx["auth"], ctx.get("env") or {}, callers_drop(ctx), direct, _boxed(ctx))
+    return Call(ctx.get("spec") or {}, ctx["cell"], harness, ctx["auth"], ctx.get("env") or {}, callers_drop(ctx), direct, _boxed(ctx), ctx.get("state"))
 
 
 def key_stays(ctx, harness):
