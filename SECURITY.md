@@ -104,7 +104,7 @@ transcripts may contain sensitive information. AJX redacts selected credential
 values and keeps nothing of the agent's home and configuration folder but the
 transcript a report is made from, but arbitrary command output and
 task files are not guaranteed to be sanitized. A password inside an address or a
-connection string that you give to AJX is hidden alone too, but not when it is an
+connection string that you give to AJX, also under `[env]` with any name, is hidden alone too, but not when it is an
 everyday word such as `postgres`, or the user's or the database's name: that would
 blank ordinary output. The full list is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#plugin-model). AJX has git leave out the output

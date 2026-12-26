@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -14,7 +16,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 import test_input_files  # noqa: E402
 import test_rerun_inputs  # noqa: E402  (its trial; importing the class would run its tests twice)
-from ajx import inputfiles, runner, spec as specmod  # noqa: E402
+from ajx import inputfiles, known_values, runner, spec as specmod  # noqa: E402
 
 
 class ChangedSettingsTest(unittest.TestCase):
@@ -130,6 +132,36 @@ class ChangedSettingsTest(unittest.TestCase):
                 except specmod.SpecError:
                     pass
             path.write_text(saved)
+
+    def test_two_versions_with_a_hidden_part_are_not_the_same(self):
+        version = self.root.parent / "version"
+        commits = "Zq7made1" + "Up9Kd8made2", "Zq7made1" + "Up9Kd8made3"
+        self.edit("[trial]", f'[trial]\nproduct_version_cmd = "cat {version}"')
+        self.edit("args = [", 'required_env = ["BUILD"]\nargs = [')
+        self.edit('id = "demo"', 'id = "demo"\nauth = "gw"')
+        with mock.patch.dict(os.environ, {"BUILD": commits[0]}), mock.patch.object(known_values, "_values", set()), mock.patch.object(known_values, "_ready", None):
+            version.write_text(f"tool 1.0 ({commits[0]})\n")
+            self.run_matrix()
+            self.assertEqual(self.said(), [])
+            env = self.out / "runs" / "demo-r1" / "environment.json"
+            before = json.loads(env.read_text())
+            self.assertRegex(before["product_version_before"], r"^tool 1\.0 \(<redacted>\) \[hidden part [0-9a-f]{4}-[0-9a-f]{12}\]$")
+            os.environ["BUILD"] = commits[1]
+            version.write_text(f"tool 1.0 ({commits[1]})\n")
+            self.refused("another version of the product")
+            for path in self.out.rglob("*.json"):
+                for commit in commits:
+                    self.assertNotIn(commit, path.read_text(), path)
+            record = lambda old: env.write_text(json.dumps({**before, **{f"product_version_{k}": old for k in ("before", "outside", "after")}}))  # noqa: E731
+            for old in ("tool 1.0 (<redacted>)", "tool 1.0 (<redacted>) [hidden part 0000-000000000000]", "tool 1.0 (<redacted>) [hidden part unknown]"):
+                record(old)
+                self.assertIn("a part of it is hidden, and ajx cannot compare it", self.said()[0])
+            for old in ("tool 0.9 (<redacted>)", f"tool 1.0 ({commits[0]})"):   # an older ajx hid another part, or nothing
+                record(old)
+                self.refused("another version of the product")
+            record(f"tool 1.0 ({commits[1]})")
+            self.assertEqual(self.said(), [])
+            env.write_text(json.dumps(before))
 
     def test_the_version_of_the_product(self):
         version, count = self.root.parent / "version", self.root.parent / "count"

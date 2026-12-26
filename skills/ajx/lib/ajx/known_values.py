@@ -39,9 +39,34 @@ _ready = None   # what _compiled answers, made when first needed
 _WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
 
 
+_TYPED_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)"
+                         r"|(KEYS?|(^|_)(PASS|PWD|PW|PATS?|JWT|CREDS?|AUTHORIZATION))_?[0-9]*$|[A-Z](PASS|PWD)$")
+
+
 def typed_secret(name):
     """Stricter than names_a_secret, for a value typed into the trial file: KEYBOARD and AUTHOR hold no secret."""
-    return re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)", name.upper()) is not None
+    up = name.upper()
+    return _TYPED_NAME.search(up) is not None and not re.search("(BY|COM)PASS$|^OLDPWD$", up)
+
+
+def typed_value_is_secret(name, value):
+    """Is a value that the trial file gives to the variable `name` a secret, or is one in it? The name says so, or the value is an
+    address with a sign-in, has a password beside a name (`Password=...;`) or a token behind `Bearer`, or looks random. A commit, a
+    digest and an identifier look so too: small letters and digits alone count only in the address of a webhook."""
+    up = name.upper()
+    if typed_secret(name) or re.search("REDIS.*AUTH$", up) or _SIGN_IN_NAME.search(up) and "://" not in value and (":" in value or not _names(value)):
+        return True
+    may_be = not _PUBLIC_NAME.search(up) and not re.search("sha[0-9]{3}-", value)
+    random = lambda t: may_be and _looks_random(t) and ("hook" in value.lower() or re.search("[A-Z]", t) is not None)  # noqa: E731
+    for text in (value.strip(), _decoded(value, 16)):
+        if any(not _NO_SIGN_IN.search(m[1]) for pattern in _SIGNED_IN for m in pattern.finditer(text)):
+            return True
+        if (m := _USER_FIRST.search(text)) and m[1] not in ("npm", "mailto", "jdbc") and (m[3] == "(" or "/" not in m[2] and (m[3] or not _names(m[2]))):
+            return True
+        # Behind a space it is no "user:password": "app:web;tier:db" is none. And "-parallel=4" is not mysql's -p.
+        if not text.startswith("arn:") and any(_secrets_in(" " + re.sub(r"(?a)(^|\s)-p[a-z-]*=\S*", " ", text), 0, 0, random)):
+            return True
+    return False
 
 
 def names_a_secret(name):
@@ -91,7 +116,7 @@ def forms(value, coded=True):
             *(urllib.parse.quote(raw, safe=safe) for safe in ("/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"))}
     for double, single in (("&quot;", "&#x27;"), ("&#34;", "&#39;"), ('"', "'")):
         out.add(html.escape(value, quote=False).replace('"', double).replace("'", single))
-    out |= {value.replace("'", "'\\''"), value.replace("'", "'\"'\"'"), re.sub(r'([$"`\\])', r"\\\1", value),
+    out |= {value.replace("'", "'\\''"), re.sub("['!]", r"'\\\g<0>'", value), value.replace("'", "'\"'\"'"), re.sub(r'([$"`\\])', r"\\\1", value),
             re.sub(r"([^A-Za-z0-9_@%+=:,./-])", r"\\\1", value), re.sub(r"""([\s!"$&'()*,;<>?\[\\\]^`{|}])""", r"\\\1", value),
             repr(value)[1:-1]}
     if coded:
@@ -120,6 +145,9 @@ _PGPASS = re.compile(r"(?m)^[^:\s]+:(?:[0-9]+|\*):[^:\s]*:[^:\s]*:(\S+)$", re.A)
 _PUBLIC_NAME = re.compile(r"(^|_)(USER|USERNAME|UID|ID|DB|DBNAME|DATABASE|CATALOG|HOST|SERVER)$")
 _WITH_WORD = re.compile(r"(?i)(?:^|[\s:=,;\"'])(--?[a-z-]*(?:pass|password|passwd|token|secret|key)|-[apu]|--user|bearer|basic|token|bot|apikey|password|passwd)[ \t]+[\"']?([^\s\"',;]+)", re.A)
 _ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#\s\"']*)(:?)", re.A)
+_SIGNED_IN = (re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,20}://[^:/?#\s\"'@]*:([^\s\"'<>]+)@", re.A), re.compile(r"^[A-Za-z][A-Za-z0-9+.-]{0,20}://[^:/?#\s\"'@]*:([^\r\n]+)@", re.A))
+_NO_SIGN_IN = re.compile(r"^([0-9]{1,5}[/?#,\s]|\s)", re.A)   # a port
+_USER_FIRST = re.compile(r"^([^:/@\s\"'{]{1,64}):(\S+)@[A-Za-z0-9.-]*(\(|:[0-9]|/|$)", re.A)   # app:x@tcp(db:3306)/shop
 _PAIR = re.compile(r"^[^:/\s\"'{]{1,64}:([^/\s]\S{3,})$", re.A)
 _ADDRESS_ENDS = (re.compile(r"[\s\"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A), re.compile(r"[\r\n]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A))
 _VALUE_ENDS = (re.compile(r"[ \t\r\n;&,\"'\\<>)}\]]"), re.compile(r"[ \t\r\n;]"), re.compile(r"[\r\n;&]"), re.compile(r"[\r\n]"))
@@ -177,7 +205,7 @@ def _looks_random(text):
     return any(len(run) >= 24 and len(re.findall("[a-z][0-9]", run)) >= 3 or len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
 
 
-def _secrets_in(value, sure, deeper=2):
+def _secrets_in(value, sure, deeper=2, random=_looks_random):
     """(the parts of a value that are a secret of their own, those that are hidden only as a word): the password of an address,
     of "user:password" or beside a name that says so, a token behind "Bearer", and what looks random. psql and redis-cli print it
     alone, or what stands before or behind a raw "/" or "@" in it, when they cannot read an address. `sure`: the name of
@@ -188,7 +216,7 @@ def _secrets_in(value, sure, deeper=2):
     ajx can tell where in an output a password stands."""
     if (place := bool(_PLACE.search(value)) and _names(value.replace("#", "/"))):
         sure = min(sure, 1)
-    parts, maybe, public = set(), {t for t in re.findall("[A-Za-z0-9_-]{12,}", re.sub("//[a-z0-9.-]+|sha256:[0-9a-f]+", " ", value)) if _looks_random(t)}, set()
+    parts, maybe, public = set(), {t for t in re.findall("[A-Za-z0-9_-]{12,}", re.sub("//[a-z0-9.-]+|sha256:[0-9a-f]+", " ", value)) if random(t)}, set()
     inner = [t for both in _QUOTED.findall(value) for t in both if "\\" in t or "://" in t]
     room = 1 << 16   # one value can have a thousand names, and one name a long key
     for text in (value, *map(_unquoted, inner), *([_unquoted(value)] if '\\"' in value else ())):
@@ -263,21 +291,24 @@ def _secrets_in(value, sure, deeper=2):
 
 def _compiled():
     """(the forms of the long values, the short values, the lines of values that have several, the _probes of the long
-    values and the short ones as they stand in decoded bytes, the _probes of private keys, whose lines can be broken anew)"""
+    values and the short ones as they stand in decoded bytes, the _probes of private keys, whose lines can be broken anew, the
+    forms of the long values that are no base64 or hex)"""
     global _ready
     with _lock:
         if _ready is None:
             inside = [_secrets_in(v, _sure.get(v, 0)) for v in _values if len(v) >= LONG]
             parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
             found = {f for v in _values if len(v) >= LONG for f in forms(v)} | {f for v in parts for f in forms(v, coded='"' in v and "\n" not in v and len(v) < 200)}
+            plain = {f for v in _values | parts | words if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
             as_bytes = lambda items: [v.encode("utf-8", "surrogateescape").decode("latin-1") for v in order(items)]  # noqa: E731
             _ready = (order(found), order({v for v in _values if len(v) < LONG} | words),
                       order({part.strip() for v in _values | parts if len(v.splitlines()) > 1 for part in v.splitlines()
                              if len(part.strip()) >= 4}),
-                      _probes(as_bytes({f for v in _values | parts | words if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)})),
+                      _probes(as_bytes(plain)),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
-                      _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}))
+                      _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}),
+                      order({f for v in {v for v in _values if len(v) >= LONG} | parts for f in forms(v, coded=False)}))
         return _ready
 
 
@@ -299,7 +330,7 @@ def _words(text, short):
         before = "=" if len(value) < 4 else _BEFORE
         for at in _places(text, value):
             end = at + len(value)
-            if (text[at - 1] in before if at else len(value) >= 4) and (re.match(r"[:.]?([ \n]|$)|:[0-9<]", text[end:end + 2]) or text[end] in _AFTER):
+            if (text[at - 1] in before or len(value) > 3 and text[max(at - 2, 0):at] == "//" if at else len(value) >= 4) and (re.match(r"[:.]?([ \n]|$)|:[0-9<]", text[end:end + 2]) or text[end] in _AFTER):
                 yield at, end
 
 
@@ -446,16 +477,52 @@ def _without(text, spans):
     return out + text[end:]
 
 
+def _through(text, gaps, find):
+    """The spans that find gives for `text` without `gaps`, as they stand in `text`."""
+    parts, places, before, gone, end = [], [], [0], 0, 0   # where each gap stood in the text without them, and how much was gone by then
+    for a, b in gaps:
+        parts.append(text[end:a])
+        places.append(a - gone)
+        before.append(gone := gone + b - a)
+        end = b
+    place = lambda at: at + before[bisect.bisect_right(places, at)]  # noqa: E731
+    return [(place(a), place(b - 1) + 1) for a, b in find("".join(parts) + text[end:])] if gaps else []
+
+
 def _hidden(text, find):
     """`text` without the spans that find(text) gives. Colour codes are looked through: a value can have one in it."""
-    if "\x1b" not in text:
-        return _without(text, find(text))
-    codes, before, gone = [], [0], 0   # where each stood in the text without them, and how much was gone by then
-    for m in _COLOUR.finditer(text):
-        codes.append(m.start() - gone)
-        before.append(gone := gone + len(m[0]))
-    place = lambda at: at + before[bisect.bisect_right(codes, at)]  # noqa: E731
-    return _without(text, [(place(a), place(b - 1) + 1) for a, b in find(_COLOUR.sub("", text))])
+    return _without(text, _through(text, [m.span() for m in _COLOUR.finditer(text)], find) if "\x1b" in text else find(text))
+
+
+_OFFSET_FIRST = re.compile("^([0-9a-f]{4,8}): ", re.M)
+_FILL = " \t\r|\u2502"
+_SOURCE = re.compile(r"[ \t][^\s:]{1,100}:[0-9]{1,6}$", re.A)
+
+
+def _offsets(text):
+    """What curl --trace-ascii puts into its data after each 64 characters: a line break and the offset."""
+    gaps, last, end = [], None, 0
+    for m in _OFFSET_FIRST.finditer(text):
+        offset = int(m[1], 16)
+        if last is not None and offset - last == 64 and text.find("\n", end) == m.start() - 1:
+            gaps.append((m.start() - 1, m.end()))
+        last, end = offset, m.end()
+    return gaps
+
+
+def _line_ends(text):
+    """The line breaks, with what stands beside them when a program fits a text into a column: spaces, the lines of a table, and
+    the file and line that Python's rich writes at the right."""
+    gaps, start, at, last = [], 0, text.find("\n"), 0
+    while at >= 0:
+        line = text[start:at].rstrip(_FILL)
+        if line[-1:].isdecimal() and (m := _SOURCE.search(line[-120:])):
+            line = line[:len(line) - len(m[0])].rstrip(_FILL)
+        after = text.find("\n", at + 1)
+        below = text[at + 1:after if after >= 0 else len(text)]
+        gaps.append((max(start + len(line), last), last := at + 1 + len(below) - len(below.lstrip(_FILL))))
+        start, at = at + 1, after
+    return gaps
 
 
 def hide(text, start=False, end=False, line=False):
@@ -463,14 +530,16 @@ def hide(text, start=False, end=False, line=False):
     line of a value that has several."""
     if not isinstance(text, str) or not text or not _values:
         return text
-    found, short, lines, probes, plain_short, keys = _compiled()
+    found, short, lines, probes, plain_short, keys, plain = _compiled()
     found = [*found, *lines] if line else found
+    whole = lambda text, found=plain: [*((at, at + len(form)) for form in found for at in _places(text, form)),  # noqa: E731
+                                       *(_cut_start(text, found) if start else ()), *(_cut_end(text, found) if end else ())]
     text = _hidden(text, lambda text: [
-        *_coded(text, probes, plain_short), *(_pieces(text, keys) if keys[0] else ()), *((at, at + len(form)) for form in found for at in _places(text, form)),
-        *(_cut_start(text, found) if start else ()), *(_cut_end(text, found) if end else ())])
+        *_coded(text, probes, plain_short), *(_pieces(text, keys) if keys[0] else ()), *whole(text, found),
+        *_through(text, _offsets(text), whole), *_through(text, _line_ends(text), whole)])
     if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
         text = _without(text, [(at, at + len(form)) for form in found for at in _places(text, form)])
-    return _hidden(text, lambda text: _words(text, short))
+    return _hidden(text, lambda text: [*_words(text, short), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
 
 
 def _cut_start(text, found):

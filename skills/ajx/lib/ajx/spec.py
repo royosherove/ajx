@@ -587,8 +587,8 @@ def _note_named(auth):
 def note_typed(spec, env):
     """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
     for name, value in env.items():
-        if known_values.typed_secret(name):   # typed into the trial file: "true" or "none" is none
-            known_values.note(name, str(value), 6)
+        if known_values.typed_value_is_secret(name, str(value)):   # typed into the trial file: "true" or "none" is none
+            known_values.note("" if known_values.may_show(name) else name, str(value), 6)
     for check in spec.get("verify") or []:
         if check.get("type") == "http":
             note_url(check.get("url"))

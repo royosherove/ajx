@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	noVersion = "unavailable ("
-	reuse     = "The attempts that are in this output folder already are used as they are."
+	noVersion     = "unavailable ("
+	notComparable = "a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, or this is another checkout)"
+	reuse         = "The attempts that are in this output folder already are used as they are."
 )
 
 // ProductVersions are the versions the product had when the recorded attempts ran.
@@ -49,9 +50,10 @@ func firstVersions(recorded map[string]map[string]spec.Versions) []string {
 
 // RefuseToday is an error when the product or the docker runner's image is
 // another one today than when the recorded attempts ran. What cannot be compared
-// is said through log.
-func RefuseToday(ctx context.Context, sp M, log func(string)) error {
-	err := refuseVersion(ctx, sp, log)
+// is said through log. sure: a version that ajx recorded with a hidden part and
+// cannot compare is an error too, for a caller that answers "passed".
+func RefuseToday(ctx context.Context, sp M, log func(string), sure bool) error {
+	err := refuseVersion(ctx, sp, log, sure)
 	if err == nil {
 		err = refuseImage(ctx, sp, log)
 	}
@@ -69,7 +71,7 @@ func RefuseToday(ctx context.Context, sp M, log func(string)) error {
 // than when the recorded attempts were made: they are no answer about today's
 // product. What cannot be compared is said through log. A command that prints
 // something new each time says nothing about the product, so it refuses nothing.
-func refuseVersion(ctx context.Context, sp M, log func(string)) error {
+func refuseVersion(ctx context.Context, sp M, log func(string), sure bool) error {
 	recorded, cmd := spec.RecordedVersions(sp), util.S(util.Get(sp, "trial", "product_version_cmd"))
 	if len(recorded) == 0 {
 		return nil
@@ -79,21 +81,21 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 			"): product_version_cmd is gone from " + filepath.Base(util.S(sp["path"])) + ". " + reuse)
 		return nil
 	}
-	known := map[string]string{} // environment -> version, so that equal cells ask once
-	ask := func(cell M, again bool) (string, error) {
+	known := map[string][2]string{} // environment -> version, so that equal cells ask once
+	ask := func(cell M, again bool) ([2]string, error) {
 		auth, err := spec.AuthFor(sp, cell, "")
 		if err != nil {
-			return "", err
+			return [2]string{}, err
 		}
 		key := util.PyJSON([]any{cell["environment"], cell["agent_configuration"], util.AnyMap(spec.WorkerEnv(sp, cell, auth)), strings.Join(auth.Unset(), "\x00")})
 		if v, ok := known[key]; ok && !again {
 			return v, nil
 		}
-		v, err := versionOutside(ctx, sp, cell)
-		known[key] = v
-		return v, err
+		shown, line, err := versionOutside(ctx, sp, cell)
+		known[key] = [2]string{shown, line}
+		return known[key], err
 	}
-	var changed, reasons []string
+	var changed, reasons, hidden []string
 	unsure := map[string][]string{}
 	doubt := func(why, id string) {
 		if unsure[why] == nil {
@@ -106,9 +108,14 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 		attempts := recorded[util.Str(cell["id"])]
 		for _, id := range slices.Sorted(maps.Keys(attempts)) {
 			was := attempts[id]
-			today, err := ask(cell, false)
+			asked, err := ask(cell, false)
 			if err != nil {
 				return err
+			}
+			today := asked[0]
+			same, comparable := sameVersion(sp, was.Before, asked[1])
+			if today != "" && same {
+				today = was.Before
 			}
 			switch {
 			case today == "":
@@ -117,6 +124,9 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 				doubt("it gave no version when they were made", id)
 			case strings.HasPrefix(today, noVersion):
 				doubt("product_version_cmd gives no version here: "+today, id)
+			case !comparable:
+				hidden = append(hidden, id)
+				doubt(notComparable, id)
 			case was.Outside != "" && was.Outside != was.Before:
 				doubt("the command prints something else outside an attempt (it may read what the setup makes)", id)
 			case today == was.Before && (was.After == "" || was.After == was.Before):
@@ -124,7 +134,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 				doubt("it was "+PyRepr(was.After)+" after the worker, and is "+PyRepr(today)+" again", id)
 			case was.Outside == "":
 				doubt("it was "+PyRepr(was.Before)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
-			case folder.versions[today]:
+			case folder.versions[today] || slices.ContainsFunc(slices.Collect(maps.Keys(folder.versions)), func(v string) bool { same, _ := sameVersion(sp, v, asked[1]); return same }):
 				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and attempts in this folder met both: the trial itself may install them", id)
 			case len(folder.cutVersions) > 0 || was.After != was.Before:
 				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
@@ -133,7 +143,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 				if err != nil {
 					return err
 				}
-				if second != today {
+				if second[0] != today {
 					doubt("product_version_cmd prints something new each time", id)
 				} else {
 					changed = append(changed, id+": "+PyRepr(was.Before)+" -> "+PyRepr(today))
@@ -145,6 +155,10 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 		return spec.Errorf("the attempts in this output folder were made with another version of the product (%s), so they are no answer "+
 			"about today's, and nothing was run or checked again; use a new output directory. If product_version_cmd prints more than the "+
 			"version, take it out of the trial file and run again: ajx then says that it cannot compare", spec.InputList(changed))
+	}
+	if sure && len(hidden) > 0 {
+		return spec.Errorf("ajx cannot tell whether the product is still the version of %s: %s, so they are no answer about today's product. "+
+			"Use a new output directory; or, when a job keeps this one, let it keep .ajx-console/settings.key, which is beside the trial file, too", spec.InputList(hidden), notComparable)
 	}
 	for _, why := range reasons {
 		log("ajx cannot tell whether the product is still the version of " + spec.InputList(unsure[why]) + ": " + why + ". " + reuse)
@@ -220,41 +234,42 @@ func (m met) record() M {
 // versionOutside is what product_version_cmd prints for a cell outside an
 // attempt, in a scratch copy of the starting files (the command may be one of
 // them); "" for a cell in a container, and when no such copy can be made (an
-// environment refuses some temp folders). The error is a stop.
-func versionOutside(ctx context.Context, sp, cell M) (string, error) {
+// environment refuses some temp folders). With its line, as printedVersion. The error is a stop.
+func versionOutside(ctx context.Context, sp, cell M) (shown, line string, err error) {
 	profile, cmd := spec.EnvironmentFor(sp, cell), util.S(util.Get(sp, "trial", "product_version_cmd"))
 	if profile != nil && profile["backend"] != "local" {
-		return "", nil
+		return "", "", nil
 	}
 	auth, err := spec.AuthFor(sp, cell, "")
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	place, err := spec.RunnerFor(sp, cell)
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	tmp, err := os.MkdirTemp("", "ajx-version-")
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	defer os.RemoveAll(tmp)
 	if _, err := envcheck.ScratchWorkspace(sp, tmp); err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	pctx := envcheck.PlaceholderCtx(sp, cell, auth, place, tmp)
 	var res M
 	if managed, ok := place.(plugin.ManagedRunner); ok && profile != nil {
 		if pctx, err = envcheck.EnvironmentCtx(sp, cell, auth, managed, tmp); err != nil {
-			return "", nil
+			return "", "", nil
 		}
-		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)})
+		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), Raw: true})
 	} else {
-		pctx.Go = ctx
+		pctx.Go, pctx.Raw = ctx, true
 		res = plugin.ContextShell(cmd, pctx, 60, "host")
 	}
 	if ctx.Err() != nil {
-		return "", util.ErrInterrupted
+		return "", "", util.ErrInterrupted
 	}
-	return printedVersion(res), nil
+	shown, line = printedVersion(sp, res, false)
+	return shown, line, nil
 }

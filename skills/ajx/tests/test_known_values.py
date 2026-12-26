@@ -98,6 +98,15 @@ class KnownValuesTest(unittest.TestCase):
             known_values.note(case.get("variable", "A_VALUE"), case["value"])
             self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
 
+    def test_a_secret_typed_under_env_is_hidden_whatever_its_name(self):
+        table = (Path(__file__).parent / "fixtures" / "typed-values.json").read_text()   # internal/spec/typed_values_test.go reads it too
+        table = json.loads(table.replace("{A}", "Zq7made1Up9").replace("{B}", "Kd8made2Up7"))
+        for kind, want in (("secret", "it is <redacted> now"), ("plain", None)):
+            for name, value in table[kind]:
+                known_values._values, known_values._ready = set(), None
+                specmod.note_typed({}, {name: value})
+                self.assertEqual(known_values.hide(f"it is {value} now"), want or f"it is {value} now", name)
+
     def test_a_private_key_in_json_is_hidden_line_by_line_and_wrapped_anew(self):
         body = "".join(f"M{i:03x}" for i in range(90))   # 360 characters
         lines = "\n".join(body[i:i + 64] for i in range(0, 360, 64))

@@ -635,7 +635,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return nil, err
 	}
 	if !checked.recovery && !o.DryRun && sp["_version_asked"] == nil {
-		if err := RefuseToday(ctx, sp, log); err != nil {
+		if err := RefuseToday(ctx, sp, log, false); err != nil {
 			return nil, err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -47,15 +48,16 @@ const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@#?", "\x00 \t\r\n\"'`,;
 
 var known struct {
 	sync.Mutex
-	values map[string]bool
-	sure   map[string]int // those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
-	ready  bool           // the lists below are made when first needed
-	forms  []string
-	short  []string
-	short4 []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
-	lines  []string           // of the values that have more than one
-	plain  map[string][]probe // of the forms of the long values that are no base64 or hex
-	keys   map[string][]probe // of private keys, whose lines can be broken anew
+	values  map[string]bool
+	sure    map[string]int // those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
+	ready   bool           // the lists below are made when first needed
+	forms   []string
+	uncoded []string // those that are no base64 or hex
+	short   []string
+	short4  []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
+	lines   []string           // of the values that have more than one
+	plain   map[string][]probe // of the forms of the long values that are no base64 or hex
+	keys    map[string][]probe // of private keys, whose lines can be broken anew
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -69,11 +71,63 @@ func NamesASecret(name string) bool {
 	return false
 }
 
-var typedSecret = regexp.MustCompile(`TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)`)
+var (
+	typedSecret = regexp.MustCompile(`TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)` +
+		`|(KEYS?|(^|_)(PASS|PWD|PW|PATS?|JWT|CREDS?|AUTHORIZATION))_?[0-9]*$|[A-Z](PASS|PWD)$`)
+	typedOther  = regexp.MustCompile(`(BY|COM)PASS$|^OLDPWD$`)
+	redisAuth   = regexp.MustCompile(`REDIS.*AUTH$`)
+	integrity   = regexp.MustCompile(`sha[0-9]{3}-`)
+	oneCapital  = regexp.MustCompile(`[A-Z]`)
+	settingP    = regexp.MustCompile(`(^|[\s\v])-p[a-z-]*=[^\s\v]*`)
+	signedIn    = []*regexp.Regexp{regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]{0,20}://[^:/?#\s\v"'@]*:([^\s\v"'<>]+)@`), regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]{0,20}://[^:/?#\s\v"'@]*:([^\r\n]+)@`)}
+	noSignIn    = regexp.MustCompile(`^([0-9]{1,5}[/?#,\s\v]|[\s\v])`)                                  // a port
+	userFirst   = regexp.MustCompile(`^([^:/@\s\v"'{]{1,64}):([^\s\v]+)@[A-Za-z0-9.-]*(\(|:[0-9]|/|$)`) // app:x@tcp(db:3306)/shop
+	offsetFirst = regexp.MustCompile(`(?m)^([0-9a-f]{4,8}): `)
+	sourceLine  = regexp.MustCompile(`[ \t][^\s\v:]{1,100}:[0-9]{1,6}$`)
+)
 
 // TypedSecret is stricter than NamesASecret, for a value typed into the trial
 // file: KEYBOARD and AUTHOR hold no secret.
-func TypedSecret(name string) bool { return typedSecret.MatchString(strings.ToUpper(name)) }
+func TypedSecret(name string) bool {
+	up := strings.ToUpper(name)
+	return typedSecret.MatchString(up) && !typedOther.MatchString(up)
+}
+
+// TypedValueIsSecret reports whether a value that the trial file gives to the
+// variable name is a secret, or holds one. The name says so, or the value is an
+// address with a sign-in, has a password beside a name (`Password=...;`) or a
+// token behind `Bearer`, or looks random. A commit, a digest and an identifier
+// look so too: small letters and digits alone count only in the address of a webhook.
+func TypedValueIsSecret(name, value string) bool {
+	up := strings.ToUpper(name)
+	if TypedSecret(name) || redisAuth.MatchString(up) ||
+		signInName.MatchString(up) && !strings.Contains(value, "://") && (strings.Contains(value, ":") || !nameLike.MatchString(value)) {
+		return true
+	}
+	mayBe, hook := !publicName.MatchString(up) && !integrity.MatchString(value), strings.Contains(strings.ToLower(value), "hook")
+	random := func(token string) bool { return mayBe && looksRandom(token) && (hook || oneCapital.MatchString(token)) }
+	for _, text := range []string{strings.TrimSpace(value), decodedText(value, 16)} {
+		for _, pattern := range signedIn {
+			for _, m := range pattern.FindAllStringSubmatch(text, -1) {
+				if !noSignIn.MatchString(m[1]) {
+					return true
+				}
+			}
+		}
+		if m := userFirst.FindStringSubmatch(text); m != nil && !Contains([]string{"npm", "mailto", "jdbc"}, m[1]) &&
+			(m[3] == "(" || !strings.Contains(m[2], "/") && (m[3] != "" || !nameLike.MatchString(m[2]))) {
+			return true
+		}
+		if strings.HasPrefix(text, "arn:") {
+			continue
+		}
+		// Behind a space it is no "user:password": "app:web;tier:db" is none. And "-parallel=4" is not mysql's -p.
+		if parts, words := secretsIn(" "+settingP.ReplaceAllString(text, " "), 0, 0, random); len(parts)+len(words) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // MayShow reports whether the value of this variable is routinely no secret.
 func MayShow(name string) bool {
@@ -196,7 +250,7 @@ func secretForms(value string, coded bool) []string {
 	if strings.Contains(value, "'") && strings.Contains(value, `"`) {
 		repr = strings.ReplaceAll(repr, "'", `\'`)
 	}
-	out = append(out, strings.ReplaceAll(value, "'", `'\''`), strings.ReplaceAll(value, "'", `'"'"'`),
+	out = append(out, strings.ReplaceAll(value, "'", `'\''`), strings.NewReplacer("'", `'\''`, "!", `'\!'`).Replace(value), strings.ReplaceAll(value, "'", `'"'"'`),
 		shellDoubled.ReplaceAllString(value, `\$0`), shellEscaped.ReplaceAllString(value, `\$0`),
 		bashEscaped.ReplaceAllString(value, `\$0`), repr)
 	encodings := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding}
@@ -324,10 +378,10 @@ func looksRandom(text string) bool {
 // too, stays readable: to hide "postgres" would blank ordinary output, and
 // one under 8 characters is not looked for in base64 and hex, which is slow.
 // Upgrade if ajx can tell where in an output a password stands.
-func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]bool) {
+func secretsIn(value string, sure int, deeper int, random func(string) bool) (anywhere, words map[string]bool) {
 	parts, maybe, public := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, token := range longToken.FindAllString(hostOrDigest.ReplaceAllString(value, " "), -1) {
-		if looksRandom(token) {
+		if random(token) {
 			maybe[token] = true
 		}
 	}
@@ -497,7 +551,7 @@ func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]b
 		delete(decoded, "")
 		for text := range decoded {
 			parts[text] = true
-			more, moreWords := secretsIn(text, 2, deeper-1)
+			more, moreWords := secretsIn(text, 2, deeper-1, looksRandom)
 			maps.Copy(anywhere, more)
 			maps.Copy(words, moreWords)
 		}
@@ -571,7 +625,7 @@ func knownSecrets() (forms, short []string, plain map[string][]probe) {
 	defer known.Unlock()
 	if !known.ready {
 		known.short4 = nil
-		long, short, plain, lines, whole := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+		long, uncoded, short, plain, lines, whole := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for v := range known.values {
 			whole[v] = true
 			if RuneLen(v) < LongSecret {
@@ -582,9 +636,11 @@ func knownSecrets() (forms, short []string, plain map[string][]probe) {
 				continue
 			}
 			mark(long, secretForms(v, true)...)
-			parts, words := secretsIn(v, known.sure[v], 2)
+			mark(uncoded, secretForms(v, false)...)
+			parts, words := secretsIn(v, known.sure[v], 2, looksRandom)
 			for part := range parts {
 				whole[part] = true
+				mark(uncoded, secretForms(part, false)...)
 				mark(long, secretForms(part, strings.Contains(part, `"`) && !strings.Contains(part, "\n") && RuneLen(part) < 200)...)
 			}
 			maps.Copy(short, words)
@@ -616,7 +672,7 @@ func knownSecrets() (forms, short []string, plain map[string][]probe) {
 				mark(plain, secretForms(part, false)...)
 			}
 		}
-		known.lines = longestFirst(lines)
+		known.lines, known.uncoded = longestFirst(lines), longestFirst(uncoded)
 		known.forms, known.plain, known.keys = longestFirst(long), probesOf(plain), probesOf(keys)
 		known.short, known.ready = longestFirst(short), true
 	}
@@ -655,7 +711,7 @@ func words(text string, short []string) (found []span) {
 		}
 		for at := range places(text, value) {
 			end := at + len(value)
-			if (at == 0 && !tiny || at > 0 && strings.IndexByte(before, text[at-1]) >= 0) &&
+			if (at == 0 && !tiny || at > 0 && strings.IndexByte(before, text[at-1]) >= 0 || !tiny && strings.HasSuffix(text[:at], "//")) &&
 				(end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0 || wordEnd.MatchString(text[end:min(len(text), end+2)])) {
 				found = append(found, span{at, end})
 			}
@@ -952,16 +1008,67 @@ func hidden(text string, find func(string) []span) string {
 	if !strings.Contains(text, "\x1b") {
 		return without(text, find(text))
 	}
-	codes, gone := []int{}, []int{0} // where each stood in the text without them, and how much was gone by then
+	var codes []span
 	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
-		codes, gone = append(codes, m[0]-gone[len(gone)-1]), append(gone, gone[len(gone)-1]+m[1]-m[0])
+		codes = append(codes, span{m[0], m[1]})
 	}
-	place := func(at int) int { return at + gone[sort.SearchInts(codes, at+1)] }
-	spans := find(ansiCodes.ReplaceAllString(text, ""))
+	return without(text, through(text, codes, find))
+}
+
+// through is what find gives for text without gaps, as it stands in text.
+func through(text string, gaps []span, find func(string) []span) []span {
+	if len(gaps) == 0 {
+		return nil
+	}
+	var rest strings.Builder
+	at, gone, end := []int{}, []int{0}, 0 // where each gap stood in the text without them, and how much was gone by then
+	for _, gap := range gaps {
+		rest.WriteString(text[end:gap[0]])
+		at, gone, end = append(at, gap[0]-gone[len(gone)-1]), append(gone, gone[len(gone)-1]+gap[1]-gap[0]), gap[1]
+	}
+	place := func(i int) int { return i + gone[sort.SearchInts(at, i+1)] }
+	spans := find(rest.String() + text[end:])
 	for i, s := range spans {
 		spans[i] = span{place(s[0]), place(s[1]-1) + 1}
 	}
-	return without(text, spans)
+	return spans
+}
+
+// offsets are what curl --trace-ascii puts into its data after each 64
+// characters: a line break and the offset.
+func offsets(text string) (gaps []span) {
+	last, end := int64(-1), 0
+	for _, m := range offsetFirst.FindAllStringSubmatchIndex(text, -1) {
+		offset, _ := strconv.ParseInt(text[m[2]:m[3]], 16, 64)
+		if last >= 0 && offset-last == 64 && strings.IndexByte(text[end:], '\n') == m[0]-1-end {
+			gaps = append(gaps, span{m[0] - 1, m[1]})
+		}
+		last, end = offset, m[1]
+	}
+	return gaps
+}
+
+// lineEnds are the line breaks, with what stands beside them when a program fits
+// a text into a column: spaces, the lines of a table, and the file and line that
+// Python's rich writes at the right.
+func lineEnds(text string) (gaps []span) {
+	const fill = " \t\r|\u2502"
+	start, last := 0, 0
+	for {
+		at := strings.IndexByte(text[start:], '\n')
+		if at < 0 {
+			return gaps
+		}
+		at += start
+		line := strings.TrimRight(text[start:at], fill)
+		if m := sourceLine.FindStringIndex(line); m != nil {
+			line = strings.TrimRight(line[:m[0]], fill)
+		}
+		below, _, _ := strings.Cut(text[at+1:], "\n")
+		next := at + 1 + len(below) - len(strings.TrimLeft(below, fill))
+		gaps = append(gaps, span{max(start+len(line), last), next})
+		start, last = at+1, next
+	}
 }
 
 // Hide is text without the noted values.
@@ -978,7 +1085,7 @@ func hide(text string, start, end, line bool) string {
 		return text
 	}
 	known.Lock()
-	lines, keys, coded4 := known.lines, known.keys, known.short4
+	lines, keys, coded4, uncoded := known.lines, known.keys, known.short4, known.uncoded
 	known.Unlock()
 	if line {
 		forms = append(slices.Clone(forms), lines...)
@@ -988,19 +1095,28 @@ func hide(text string, start, end, line bool) string {
 		if len(keys) > 0 {
 			spans = append(spans, pieces(text, keys)...)
 		}
-		spans = append(spans, formsIn(text, forms)...)
-		if start {
-			spans = append(spans, cutStart(text, forms)...)
+		whole := func(forms []string) func(string) []span {
+			return func(text string) []span {
+				spans := formsIn(text, forms)
+				if start {
+					spans = append(spans, cutStart(text, forms)...)
+				}
+				if end {
+					spans = append(spans, cutEnd(text, forms)...)
+				}
+				return spans
+			}
 		}
-		if end {
-			spans = append(spans, cutEnd(text, forms)...)
-		}
-		return spans
+		spans = append(spans, whole(forms)(text)...)
+		spans = append(spans, through(text, offsets(text), whole(uncoded))...)
+		return append(spans, through(text, lineEnds(text), whole(uncoded))...)
 	})
 	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
 		text = without(text, formsIn(text, forms))
 	}
-	return hidden(text, func(text string) []span { return words(text, short) })
+	return hidden(text, func(text string) []span {
+		return append(words(text, short), through(text, offsets(text), func(text string) []span { return words(text, short) })...)
+	})
 }
 
 // formsIn tells where one of forms stands in text.

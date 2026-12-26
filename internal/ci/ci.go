@@ -406,7 +406,7 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
 		return s.refuseOutput(err)
 	}
-	if err := runner.RefuseToday(ctx, sp, func(line string) { s.o.Say("ci: " + line) }); err != nil && !util.Interrupted(err) {
+	if err := runner.RefuseToday(ctx, sp, func(line string) { s.o.Say("ci: " + line) }, true); err != nil && !util.Interrupted(err) {
 		return s.refuseOutput(err)
 	}
 	sp["_version_asked"] = true // the run does not ask again

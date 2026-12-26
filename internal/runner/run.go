@@ -1197,7 +1197,7 @@ func (r *Run) stagePrepare() error {
 	// Asked again as a later run will ask it: only the two answers outside an attempt can be compared.
 	var outside any
 	if v := util.S(productVersion); v != "" && !strings.HasPrefix(v, noVersion) {
-		o, err := versionOutside(r.goctx, r.Spec, r.Cell)
+		o, _, err := versionOutside(r.goctx, r.Spec, r.Cell)
 		if err != nil {
 			return err
 		}
@@ -1317,20 +1317,66 @@ func (r *Run) productVersion(ctx *plugin.Ctx) (any, error) {
 	if cmd == "" {
 		return nil, nil
 	}
-	res, err := r.contextShell(cmd, ctx, 60, "environment")
+	open := *ctx
+	open.Raw = true
+	res, err := r.contextShell(cmd, &open, 60, "environment")
 	if err != nil {
 		return nil, err
 	}
-	return printedVersion(res), nil
+	shown, _ := printedVersion(r.Spec, res, true)
+	return shown, nil
 }
 
-// printedVersion is the version in the result of product_version_cmd.
-func printedVersion(res M) string {
-	text := strings.TrimSpace(util.OrStr(util.S(res["stdout"]), util.S(res["stderr"])))
-	if exitZero(res) && text != "" {
-		return firstLine(text, 160)
+// printedVersion is the version in the result of product_version_cmd, in which
+// nothing is hidden yet: for a record, and its line as it stands, for sameVersion
+// alone. When a part of the line is a value that ajx hides, a commit say, a mark
+// tells two versions apart: made with the settings' key, so that nobody can test
+// guesses against it. create: make that key.
+func printedVersion(sp, res M, create bool) (shown, line string) {
+	text := util.OrStr(util.S(res["stdout"]), util.S(res["stderr"]))
+	shown, line = firstLine(strings.TrimSpace(util.HideTail(text, 8000)), 160), firstLine(strings.TrimSpace(text), len(text))
+	if !exitZero(res) || shown == "" {
+		return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"])), ""
 	}
-	return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"]))
+	if strings.Contains(shown, util.Redacted) {
+		mark := "unknown"
+		if key, own := versionMark(sp, line, create); key != "" {
+			mark = key + "-" + own
+		}
+		shown += " [hidden part " + mark + "]"
+	}
+	return shown, line
+}
+
+// versionMark is what stands for the key, and for a version's line; "" without a key.
+func versionMark(sp M, line string, create bool) (string, string) {
+	key := spec.SettingsKey(spec.Resolve(util.S(sp["path"])), create)
+	if key == "" {
+		return "", ""
+	}
+	return spec.KeyedDigest(key, "key")[:4], spec.KeyedDigest(key, "version\x00"+line)[:12]
+}
+
+var hiddenPart = regexp.MustCompile(` \[hidden part (?:([0-9a-f]{4})-([0-9a-f]{12})|unknown)\]$`)
+
+// sameVersion tells whether recorded is the version whose line
+// product_version_cmd prints today. Not known: a part of it is hidden, and it has
+// no mark that can be compared here (an older ajx, another checkout).
+func sameVersion(sp M, recorded, line string) (same, isKnown bool) {
+	if !strings.Contains(recorded, util.Redacted) {
+		return recorded == util.Clip(line, 160), true
+	}
+	if m := hiddenPart.FindStringSubmatch(recorded); m != nil {
+		if key, own := versionMark(sp, line, false); key != "" && key == m[1] {
+			return own == m[2], true
+		}
+		recorded = strings.TrimSuffix(recorded, m[0])
+	}
+	shape := "^" + strings.ReplaceAll(regexp.QuoteMeta(recorded), regexp.QuoteMeta(util.Redacted), ".*")
+	if util.RuneLen(recorded) < 160 {
+		shape += "$"
+	}
+	return false, !regexp.MustCompile(shape).MatchString(line)
 }
 
 func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
