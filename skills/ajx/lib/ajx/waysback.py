@@ -56,8 +56,6 @@ PAST_FILES = re.compile(
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
 # A cache of Gradle outside the project that keeps the full paths of the project.
 GRADLE_PLACE = re.compile(r"^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir[ \t]*[=:][ \t]*(/.*?)[ \t\r]*$", re.M)
-GRADLE_WORKS = (" A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: "
-                "it overwrites and deletes files there. ")
 SQLITE = "SQLite format 3\0"   # what such a database begins with
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
@@ -200,8 +198,9 @@ class _WaysBack:
 
     def tracked_gradle(self, rel):
         """git rm runs in the folder that holds the cache, for that can lie in a repository of its own."""
-        self.found.append(StartingFile(rel, (
-            f"starting files: git tracks {rel}, where Gradle keeps the full paths of your project, so each workspace has it too." + GRADLE_WORKS +
+        self.found.append(StartingFile(rel, asks.first(
+            f"starting files: git tracks {rel}, where Gradle keeps the full paths of your project, so each workspace has it too."
+            " A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "
             f"Take it out of git (in your project folder: `git -C {shlex.quote(os.path.dirname(rel) or '.')} rm -r --cached -- {shlex.quote(os.path.basename(rel))}`): a copy then starts without it")))
 
     def packages(self, folder, rel):
@@ -373,8 +372,9 @@ class _WaysBack:
                 return
         m = GRADLE_PLACE.search(text) if os.path.basename(rel) == "gradle.properties" else None
         if m and os.path.isfile(f"{m[1]}/configuration-cache/configuration-cache.lock"):
-            self.found.append(StartingFile(rel, (
-                f"starting files: {rel} puts Gradle's project cache in {m[1]} by the full path, so a workspace uses yours." + GRADLE_WORKS +
+            self.found.append(StartingFile(rel, asks.first(
+                f"starting files: {rel} puts Gradle's project cache in {m[1]} by the full path, so a workspace uses yours."
+                " A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "
                 "Take org.gradle.projectcachedir out of the file, or give a path as seen from the project")))
             return
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
