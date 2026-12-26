@@ -20,7 +20,7 @@ jobs:
           cache: false
       - name: The Python tests of the changed parts
         run: |
-          for t in own_workspace git_checks fixture_copy waysback input_files; do
+          for t in asks_first own_workspace git_checks fixture_copy waysback input_files; do
             echo "== $t"; python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || bad=1
           done
           test -z "$bad"

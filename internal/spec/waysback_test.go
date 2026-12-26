@@ -177,7 +177,6 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
-// Nothing leads back once a [[setup]] command set the build folder up in the workspace, also when that is inside the project.
 // One that git tracks stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out.
 func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
 	root := Resolve(t.TempDir())
@@ -192,14 +191,14 @@ func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
 	for _, step := range []struct {
 		command string
 		says    int
-	}{{"git init -q && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r --cached -- configuration-cache", 0}, {"cd 'a b' && mv .gradle/configuration-cache ../gc && ln -s ../../gc .gradle/configuration-cache && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r --cached -- configuration-cache", 0}} {
+	}{{"git init -q && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache", 0}, {"cd 'a b' && mv .gradle/configuration-cache ../gc && ln -s ../../gc .gradle/configuration-cache && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache", 0}} {
 		cmd := exec.Command("sh", "-c", step.command)
 		cmd.Dir = root + "/proj"
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
 		found := StartingFiles(sp)
-		if len(found) != step.says || step.says == 1 && !strings.Contains(found[0].Text, "`git -C 'a b/.gradle' rm -r --cached -- configuration-cache`") {
+		if len(found) != step.says || step.says == 1 && !strings.Contains(found[0].Text, "`git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache`") {
 			t.Errorf("%s: %v", step.command, found)
 		}
 		if FixtureLeavesOut(sp)(cache) != (step.says == 0) {
@@ -208,6 +207,7 @@ func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
 	}
 }
 
+// Nothing leads back once a [[setup]] command set the build folder up in the workspace, also when that is inside the project.
 func TestABuildFolderMadeInTheWorkspaceIsItsOwn(t *testing.T) {
 	root := Resolve(t.TempDir())
 	ws := root + "/proj/.ws/1"

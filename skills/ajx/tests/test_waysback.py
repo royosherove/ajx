@@ -107,7 +107,7 @@ class WaysBackTests(unittest.TestCase):
         self.write("proj/a b/.gradle/configuration-cache/x/work.bin", "x")
         spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [], "verify": [], "cells": [],
                 "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
-        cure = "git -C 'a b/.gradle' rm -r --cached -- configuration-cache"
+        cure = "git -C 'a b/.gradle' rm -r -f --cached -- configuration-cache"
         for command, says in (("git init -q && git add -f .", True), (cure, False),
                               ("cd 'a b' && mv .gradle/configuration-cache ../gc && ln -s ../../gc .gradle/configuration-cache && git add -f .", True), (cure, False)):   # a link
             subprocess.run(["sh", "-c", command], cwd=self.root / "proj", check=True)

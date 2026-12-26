@@ -201,7 +201,7 @@ class _WaysBack:
         self.found.append(StartingFile(rel, asks.first(
             f"starting files: git tracks {rel}, where Gradle keeps the full paths of your project, so each workspace has it too."
             " A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "
-            f"Take it out of git (in your project folder: `git -C {shlex.quote(os.path.dirname(rel) or '.')} rm -r --cached -- {shlex.quote(os.path.basename(rel))}`): a copy then starts without it")))
+            f"Take it out of git and commit that (in your project folder: `git -C {shlex.quote(os.path.dirname(rel) or '.')} rm -r -f --cached -- {shlex.quote(os.path.basename(rel))}`): a copy then starts without it")))
 
     def packages(self, folder, rel):
         """Names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word: most

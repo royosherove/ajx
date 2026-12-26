@@ -295,7 +295,7 @@ func (b *waysBack) look(dir string) {
 func (b *waysBack) trackedGradle(rel string) {
 	b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: git tracks %s, where Gradle keeps the full paths of your project, so each workspace has it too."+
 		" A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "+
-		"Take it out of git (in your project folder: `git -C %s rm -r --cached -- %s`): a copy then starts without it", rel, util.ShellQuote(filepath.Dir(rel)), util.ShellQuote(filepath.Base(rel))))})
+		"Take it out of git and commit that (in your project folder: `git -C %s rm -r -f --cached -- %s`): a copy then starts without it", rel, util.ShellQuote(filepath.Dir(rel)), util.ShellQuote(filepath.Base(rel))))})
 }
 
 // packages names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word:
