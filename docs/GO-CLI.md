@@ -624,8 +624,10 @@ with `0` at once:
   `docker run`, `docker compose up` or `docker exec` is a process of a command:
   its container, or the command in it, can stay at work. ajx says so, and to look
   with `docker ps`, because it cannot tell which container it was. After
-  `docker run` no repeated cleanup confirms: end the container, then repeat the
-  cleanup with `--cleaned-by-hand`. After
+  `docker run` no repeated cleanup confirms by itself: remove the container, then
+  say so with `--cleaned-by-hand`. When the `[[teardown]]` failed as well (the
+  container still held its network or volume), was cut or never ran, ajx first
+  names the command without the flag, which runs it again. After
   `docker exec` it names the container, and a repeated cleanup confirms only
   when docker says that this container does not run any more: else end the
   command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
@@ -749,7 +751,8 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 (warning), `check_errors_hidden` (warning), `check_failure_passed_over` (warning),
 `check_program_missing` (warning), `check_note` (warning: a check is in doubt, its answer can say something else than it
 seems to, for example because a program from before the attempt can have answered it; the decision stands), `success_rate_below_target`, `insufficient_evidence`,
-`insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `still_running`,
+`insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `cleanup_by_hand` (warning: the person confirmed it, and
+the message names each `[[teardown]]` command that had not ended well and was not run again), `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
 
 A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
@@ -1171,6 +1174,9 @@ you need it no more. No later command of ajx takes, changes or removes anything 
 `archive`, a plain run. (ajx knows an original that it could not remove itself. When it cannot tell, it leaves the folder and
 says so.) A folder there that lacks files of the saved one, or has one of another size, or has fewer than the last command left, is
 not used. ajx then says why, and its command renames that folder to `<first place>.old-1` first, with all that is in it.
+In a folder there that belongs to another user of the machine, and that no container took over from you, ajx runs nothing.
+Let its owner or root remove it, or clean up yourself and say so with `--cleaned-by-hand`. When it is yours and a container took it
+over before ajx knew it, give it back to yourself: ajx names the `chown`.
 A cleanup that is confirmed is not run again from the reports, unless the trial has a command now that this attempt never ran, or a
 `[[preflight]]` ran again since.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
@@ -1340,7 +1346,7 @@ an environment profile: `--stages teardown,release,render,archive`). For the att
 finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
 repeats the cleanup until it is `ok` and does nothing else. (After a cut `docker run`
-only `--cleaned-by-hand` confirms it.)
+only `--cleaned-by-hand` confirms it, once the teardown itself has ended well.)
 
 Once the files of the attempt are in the reports, that command first has to have them back at their first place:
 `status` names the command for it (`First: ...`), and the console shows it below "Retry task cleanup" and in Activity
@@ -1351,7 +1357,8 @@ commands, as they were when it ran, have ended well. When one of them has left t
 trial file since, or was changed, a retry says which one is still owed and stays
 not confirmed. Put it back and retry, or remove the resources by hand and say so:
 `ajx run <trial> --runs <attempt> --stages teardown,render --cleaned-by-hand`. That
-runs no command and records `teardown.by_hand` in `state.json`.
+runs no command and records `teardown.by_hand` in `state.json`. A `[[teardown]]` command that had not ended well
+does not run again then: `run`, `status`, `results`, `ci` (reason `cleanup_by_hand`), the console and the reports name it (`teardown.not_run`).
 
 Meanwhile the workspace stays where it is. What you mend there and the reports leave out
 (`.env`, a commit) is not deleted when the cleanup ends well: ajx moves it to

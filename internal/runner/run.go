@@ -62,6 +62,8 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	copiedHere      bool   // this process copied the starting files: nobody else was in the copy
+	keptNamed       bool   // keeps has said where the workspace of an earlier run stays
 	compared        bool   // with the note of the last command: see compareWorkspace
 	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
@@ -806,6 +808,9 @@ func EnvironmentFixture(sp M, workspace string) error {
 	})
 }
 
+// copyBegun, in the cache folder, is the workspace of a named environment until all starting files are in it. A kill leaves it there.
+const copyBegun = ".ajx-starting-files"
+
 func (r *Run) stagePrepare() error {
 	if util.Truthy(r.Spec["_cleanup_only"]) {
 		return spec.Errorf("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -877,6 +882,10 @@ func (r *Run) stagePrepare() error {
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}
+	if gone := util.S(r.paths()["workspace"]); holdsFiles(gone) && !r.copied && !r.savedApart() && !r.keptNamed { // else keeps names it
+		r.Log(fmt.Sprintf("[%s] this attempt is prepared again, in a new folder. The one of the try before stays at %s, with all "+
+			"that you changed there. It can hold secrets; keep what you need of it, then delete it", r.RunID, gone))
+	}
 	r.State["paths"] = paths
 	r.State["cell_contract"] = util.MapOr(CellsContract(r.Spec)["cells"])[util.Str(r.Cell["id"])]
 	r.State["command_values"] = spec.CommandValues(r.Spec, r.Cell) // see valuesProblem
@@ -942,8 +951,9 @@ func (r *Run) stagePrepare() error {
 		}
 		into := workspace
 		if r.EnvironmentProfile != nil { // it is closed itself then, and never open before that
-			into = filepath.Join(util.S(paths["cache_dir"]), "workspace")
+			into = filepath.Join(util.S(paths["cache_dir"]), copyBegun)
 		}
+		r.copiedHere = true
 		if err := copyTree(fixture, into, leaveOut); err != nil {
 			return err
 		}
@@ -1926,6 +1936,49 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 	return carry, owed
 }
 
+// endedWellOnce are the commands that ended well at some run of this cleanup: a removal that is repeated can fail
+// because it had worked.
+func (r *Run) endedWellOnce() []string {
+	before := util.MapOr(r.State["teardown"])
+	if before["status"] == "ok" { // the next one is about something else
+		return nil
+	}
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	began := util.OrStr(util.S(util.Get(r.stages(), "prepare", "started_at")), util.S(util.Get(r.stages(), "prepare", "at")))
+	var well, bad []string
+	for _, rec := range util.Maps(saved) {
+		if util.S(rec["started_at"]) < began {
+			continue // of an earlier prepare: a preflight has made something since
+		}
+		if run := util.S(spec.AsToday(r.Spec, rec["cmd"])); exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"]) {
+			well = append(well, run)
+		} else {
+			bad = append(bad, run)
+		}
+	}
+	well = append(slices.DeleteFunc(well, func(run string) bool { return slices.Contains(bad, run) }), util.Strings(before["ended_well"])...)
+	slices.Sort(well)
+	return slices.Compact(well)
+}
+
+// notEndedWell are the commands of a cleanup that never ended well, or never ran.
+func (r *Run) notEndedWell(now []M, owed []string) []any {
+	if r.nothingStarted() {
+		return []any{}
+	}
+	before, well := util.MapOr(r.State["teardown"]), r.endedWellOnce()
+	open := append(util.Strings(before["not_run"]), owed...)
+	byHand := util.Strings(before["by_hand_for"])
+	for _, cmd := range now {
+		run := util.S(cmd["run"])
+		if before["status"] != "ok" && !slices.Contains(well, run) || before["status"] == "ok" && !slices.Contains(byHand, run) && !r.allRan([]M{cmd}) {
+			open = append(open, run)
+		}
+	}
+	slices.Sort(open)
+	return anyList(slices.Compact(open))
+}
+
 // ownCleanupDone: the attempt's own commands had ended well once, or the person
 // said so. What later runs of other commands do is told, but nothing is owed.
 func (r *Run) ownCleanupDone() bool {
@@ -1981,7 +2034,9 @@ func (r *Run) stageTeardown() error {
 	if r.EnvironmentProfile != nil {
 		retry = "teardown,release,render,archive"
 	}
+	again := func() string { return render.CleanupWay(r.State, "ajx run <trial> --runs "+r.RunID+" --stages "+retry) }
 	if r.cleanedByHand {
+		open := r.notEndedWell(teardown, owed)
 		if !isTerminal(r.Status("execute")) && r.done("prepare") && r.inProject() == "" { // there no worker starts any more
 			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
 		}
@@ -1991,7 +2046,12 @@ func (r *Run) stageTeardown() error {
 		if left := r.strays(); len(left) > 0 {
 			rec := util.MapOr(r.State["teardown"])
 			if status := util.S(rec["status"]); status == "" || status == "ok" || status == "skipped" {
-				rec = M{"status": "failed", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+				if len(teardown) == 0 || status == "ok" {
+					status = "failed"
+				} else {
+					status = "skipped" // its commands never ran
+				}
+				rec = M{"status": status, "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 			}
 			rec["still_running"], r.State["teardown"] = left, rec
 			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s may still run, of a command that ajx stopped, and can still make things. "+
@@ -2001,6 +2061,10 @@ func (r *Run) stageTeardown() error {
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now(), "by_hand_for": runsOf(teardown)}
 		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
+		if len(open) > 0 {
+			util.Map(r.State["teardown"])["not_run"] = open
+			r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.NotRun(util.Map(r.State["teardown"]))))
+		}
 		return r.save()
 	}
 	if r.nothingStarted() {
@@ -2018,6 +2082,7 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	if len(teardown) > 0 {
+		well := r.endedWellOnce()
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
 		// (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -2025,6 +2090,9 @@ func (r *Run) stageTeardown() error {
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 		if len(beside) > 0 {
 			util.Map(r.State["teardown"])["still_running"] = slices.Clone(beside)
+		}
+		if len(well) > 0 {
+			util.Map(r.State["teardown"])["ended_well"] = anyList(well)
 		}
 		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
@@ -2049,8 +2117,7 @@ func (r *Run) stageTeardown() error {
 				return err
 			}
 			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun %s it; "+
-				"resources the task created may still exist; finish it with "+
-				"`ajx run <trial> --runs %s --stages %s`", r.RunID, rerun, r.RunID, retry+render.ByHand(r.State)))
+				"resources the task created may still exist%s", r.RunID, rerun, render.Follows("; finish it with ", again())))
 		}
 		return err
 	}
@@ -2135,6 +2202,9 @@ func (r *Run) stageTeardown() error {
 			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s", r.RunID, left))
 		}
 	}
+	if summary["status"] != "ok" {
+		summary["ended_well"], summary["each_ended_well"] = anyList(r.endedWellOnce()), len(teardown) > 0 && len(r.notEndedWell(teardown, nil)) == 0
+	}
 	r.State["teardown"] = summary
 	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile
 		now := r.strays()
@@ -2170,9 +2240,8 @@ func (r *Run) stageTeardown() error {
 			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
 			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
 	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
-		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
-			"then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
-			r.RunID, retry+render.ByHand(r.State), render.TeardownOwed(r.State)))
+		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json%s%s", r.RunID,
+			pyStr(util.Get(r.State, "teardown", "status")), render.Follows(", then ", again()), render.TeardownOwed(r.State)))
 	}
 	if unrun != "" {
 		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown
@@ -3081,7 +3150,7 @@ func (r *Run) stageArchive() error {
 		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
 		}
-		if key == "workspace" && TheirFolder(r.State) {
+		if key == "workspace" && (TheirFolder(r.State) || holdsFiles(src) && !r.ownedPath(src)) { // or killed before it was noted as ajx's
 			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. It is not the folder that ajx took into the reports, or ajx cannot tell, so it is "+
 				"yours. Keep what you need of it, then delete it", r.RunID, src))
 		}
@@ -3191,7 +3260,16 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
-		_ = removeOwnTree(cache) // a Go module cache is read-only
+		half := filepath.Join(cache, copyBegun)
+		if !isDir(half) && r.Status("prepare") == "interrupted" {
+			half = filepath.Join(cache, "workspace") // as an older ajx named it
+		}
+		if holdsFiles(half) && !r.copiedHere {
+			r.Log(fmt.Sprintf("[%s] ajx did not finish the copy of your starting files. What it had copied stays at %s, with all "+
+				"that you changed there. It can hold secrets; keep what you need of it, then delete it", r.RunID, half))
+		} else {
+			_ = removeOwnTree(cache) // a Go module cache is read-only
+		}
 	}
 	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {

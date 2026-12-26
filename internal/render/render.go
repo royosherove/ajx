@@ -47,7 +47,7 @@ func LeftContainer(state M, runID string) string {
 		return ""
 	}
 	if cleanup["status"] == "deferred_teardown" {
-		return keptContainer(name, environment, runID, ByHand(state))
+		return keptContainer(name, environment, runID, state)
 	}
 	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
 		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
@@ -71,7 +71,7 @@ func RemoveContainer(environment M) string {
 
 // keptContainer: its [[teardown]] is not done, and only that container can run
 // it again. "" once its lifetime is over.
-func keptContainer(name string, environment M, runID, byHand string) string {
+func keptContainer(name string, environment M, runID string, state M) string {
 	expires, timed := util.Num(environment["expires_at"])
 	if util.S(environment["backend"]) != "container" || timed && float64(time.Now().Unix()) >= expires {
 		return ""
@@ -80,8 +80,12 @@ func keptContainer(name string, environment M, runID, byHand string) string {
 	if timed {
 		until = " It ends by itself at " + time.Unix(int64(expires), 0).UTC().Format("2006-01-02 15:04") + " UTC."
 	}
-	return "container " + name + " was left running on purpose: its [[teardown]] did not succeed, and only this container can run it again. " +
-		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive" + byHand + "`. To end the container " +
+	why := "its [[teardown]] did not succeed, and only this container can run it again. " +
+		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive`"
+	if ClientCut(state) { // the line about the cleanup has the way on
+		why = "its cleanup is not confirmed yet"
+	}
+	return "container " + name + " was left running on purpose: " + why + ". To end the container " +
 		"without that cleanup: `ajx run <trial> --runs " + runID + " --stages release,render,archive`." + until
 }
 
@@ -110,15 +114,51 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
-// ByHand is " --cleaned-by-hand" when a repeated cleanup cannot confirm this attempt: a docker client was
-// cut, and ajx cannot tell whether its container still runs (runner.strays). Else "".
+// ClientCut: no repeated cleanup confirms this attempt by itself, only the person does. A docker client was cut,
+// and ajx cannot tell whether its container, or the command in it, still runs (runner.strays).
+func ClientCut(state M) bool {
+	return slices.ContainsFunc(util.Maps(state["still_running"]), func(s M) bool {
+		return util.Int(s["pid"], 0) == 0 && (util.S(s["of"]) == "" || strings.HasPrefix(util.S(s["of"]), "exec"))
+	})
+}
+
+// ByHand is " --cleaned-by-hand" when only the person's word is missing after ClientCut. Not while the teardown
+// itself failed, was cut or never ran: with the flag it would not run again. (One that had ended well before can fail
+// when it is repeated: what it removes is gone.) Else "".
 func ByHand(state M) string {
-	for _, s := range util.Maps(state["still_running"]) {
-		if util.Int(s["pid"], 0) == 0 && util.S(s["of"]) == "" {
-			return " --cleaned-by-hand"
-		}
+	td := rec(state["teardown"])
+	open := td["status"] != "failed" && td["status"] != "ok"
+	open = open || util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"])
+	open = open && td["each_ended_well"] != true || util.Truthy(td["owed"]) || util.Truthy(td["left_behind"])
+	if open || !ClientCut(state) {
+		return ""
 	}
-	return ""
+	return " --cleaned-by-hand"
+}
+
+// CleanupWay is the way on for a cleanup that is not confirmed, in the order that works: command repeats it.
+func CleanupWay(state M, command string) string {
+	switch hand := "`" + command + " --cleaned-by-hand`"; {
+	case TeardownGone(state):
+		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
+	case ByHand(state) != "":
+		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
+			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand
+		}
+		return "When that is gone, and nothing that it used is left: " + hand
+	case ClientCut(state):
+		return "First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `" + command + "` runs the teardown again and names the last step. Only if it cannot end well, remove what is left " +
+			"yourself and type " + hand + ": no teardown runs then, and what you did not remove stays"
+	}
+	return "`" + command + "`"
+}
+
+// Follows puts a CleanupWay behind a sentence: the bare command after words, else a sentence of its own.
+func Follows(words, way string) string {
+	if strings.HasPrefix(way, "`") {
+		return words + way
+	}
+	return ". " + way
 }
 
 func teardownWords(status string, teardown M) string {
@@ -152,7 +192,7 @@ func TeardownOwed(state M) string {
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
 	problem := teardownWords(status, rec(state["teardown"]))
-	if ByHand(state) != "" { // also a text of an older ajx, and one beside it
+	if ClientCut(state) { // also a text of an older ajx, and one beside it
 		problem = strings.Replace(problem, "; end it, then run the teardown again", "; end it", 1)
 	}
 	if TeardownGone(state) {
@@ -795,11 +835,19 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	return run, nil
 }
 
+// notRunCount is not_run without the text of the commands, which can hold a secret: reports are shared.
+func notRunCount(teardown M) any {
+	if list := util.List(teardown["not_run"]); len(list) > 0 {
+		return int64(len(list))
+	}
+	return teardown["not_run"] // a count already, or nil
+}
+
 // TeardownRecord summarizes the task teardown for run.json.
 func TeardownRecord(state, sp M) M {
 	summary := rec(state["teardown"])
 	// A cleanup that is not confirmed stays so when its command has left the trial file.
-	if _, problem := TeardownProblems[util.S(summary["status"])]; !util.Truthy(sp["teardown"]) && !problem {
+	if _, problem := TeardownProblems[util.S(summary["status"])]; !util.Truthy(sp["teardown"]) && !problem && !util.Truthy(summary["not_run"]) {
 		return M{"status": "none defined"}
 	}
 	if !util.Truthy(state["teardown"]) {
@@ -819,6 +867,9 @@ func TeardownRecord(state, sp M) M {
 			record[k] = summary[k]
 		}
 	}
+	if n := notRunCount(summary); n != nil {
+		record["not_run"] = n
+	}
 	return record
 }
 
@@ -834,6 +885,8 @@ func CredentialLimitations(env, verify, teardown M, redo string) []string {
 		}
 		out = append(out, "cleanup: "+problem+"; resources the task created outside the workspace may still exist "+
 			"(see teardown.json; "+redo+")")
+	} else if note := envcheck.NotRun(M{"not_run": notRunCount(rec(teardown))}); note != "" {
+		out = append(out, "cleanup: "+note)
 	}
 	if text := verifyLimitation(rec(verify), nil); text != "" {
 		out = append(out, text)
@@ -1539,7 +1592,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"extraction_status":     asks["extraction_status"],
 		"review_status":         run["review_status"], "stages": stages,
 		"errors":   errs,
-		"teardown": teardown, "cleanup_not_confirmed": notConfirmed,
+		"teardown": teardown, "cleanup_not_confirmed": notConfirmed, "teardown_not_run": notRunCount(cleanup),
 		"artifacts":          ProfileArtifacts(runDir),
 		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
 		"verify_auth_errors": int64(authErrors), "verify_without_program": int64(len(checksWithoutProgram(verify, state))),

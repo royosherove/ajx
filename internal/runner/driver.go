@@ -730,6 +730,7 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 		} else if held != "" {
 			way = "First do what " + held + " says"
 		}
+		r.keptNamed = true
 		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. %s", r.RunID, at, why, way))
 	}
 	return true

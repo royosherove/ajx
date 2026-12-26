@@ -90,15 +90,15 @@ func TestTheWordsForALeftCleanupFollowItsState(t *testing.T) {
 	old, _ := d.failedCleanup()
 	path := filepath.Join(old, "runs", "demo-r1", "state.json")
 	state := readMap(path)
-	stray := []any{M{"name": "a container (ajx cannot tell whether it still runs: repeat the cleanup with --cleaned-by-hand)", "pid": int64(0)}}
+	stray := []any{M{"name": "a container (ajx cannot tell whether it still runs)", "pid": int64(0)}}
 	for name, c := range map[string]struct {
 		teardown M
 		stage    string
 		why, end string
 	}{
-		"only a cut client":                        {M{"status": "failed", "still_running": []any{"a container (ajx cannot tell whether it still runs: repeat the cleanup with --cleaned-by-hand)"}}, "done", "a command that ajx stopped may still run", "render --cleaned-by-hand"},
-		"and a failed teardown":                    {M{"status": "failed", "failed": []any{int64(0)}}, "done", "repeat them first", "teardown,render"},
-		"and a cut teardown":                       {M{"status": "unfinished"}, "interrupted", "repeat them first", "teardown,render"},
+		"only a cut client":                        {M{"status": "failed", "still_running": []any{"a container (ajx cannot tell whether it still runs)"}}, "done", "a command that ajx stopped may still run", "render --cleaned-by-hand"},
+		"and a failed teardown":                    {M{"status": "failed", "failed": []any{int64(0)}}, "done", "runs the teardown again and names the last step. Only if", "teardown,render"},
+		"and a cut teardown":                       {M{"status": "unfinished"}, "interrupted", "runs the teardown again and names the last step. Only if", "teardown,render"},
 		"a cut client, and no end of the teardown": {M{}, "error", "repeat them first", "teardown,release,archive"},
 	} {
 		state["teardown"], state["still_running"] = c.teardown, stray

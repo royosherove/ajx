@@ -161,9 +161,9 @@ func orByHand(ways, byHand string) string {
 		return ways
 	}
 	if ways != "" {
-		return ways + " Or remove yourself what the task made, and say so: " + byHand
+		return ways + " Or remove yourself what the task made, and say so (no teardown runs then): " + byHand
 	}
-	return " Remove yourself what the task made, and say so: " + byHand
+	return " Remove yourself what the task made, and say so (no teardown runs then): " + byHand
 }
 
 // putBack says why these stages (none: a plain run) must wait until the person has put the
@@ -208,6 +208,11 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	if project != "" {
 		return why + "Their first place (" + home + ") is inside " + project + ", so a command there can reach them too, and ajx runs none." +
 			orByHand(r.move()+verdict, byHand), asks, cleans
+	}
+	if r.anothers(home) {
+		return why + "The folder at their first place (" + home + ") belongs to another user of this machine, or a container gave it away, so ajx runs nothing there." +
+			orByHand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the files back. "+
+				"If the folder is yours, `sudo chown "+r.person()+" "+util.ShellQuote(home)+"` gives it back to you."+verdict, byHand), asks, cleans
 	}
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
@@ -289,7 +294,40 @@ func (r *Run) atFirstPlace() bool {
 		return known["entries"] == nil || entries(home) >= util.Int(known["entries"], 0)
 	}
 	saved := util.S(r.archived()["workspace"])
-	return !exists(saved) || lacks(home, saved) == ""
+	return !r.anothers(home) && (!exists(saved) || lacks(home, saved) == "")
+}
+
+// anothers: the folder at the first place is another user's. A closed folder of ajx around it lets
+// nobody do that. The original, and a folder where commands ran, can have been given away by a
+// container (chown): these are known by their inode.
+func (r *Run) anothers(home string) bool {
+	st, err := os.Lstat(home)
+	if err != nil || !st.IsDir() || util.S(r.paths()["workspace_parent"]) != "" {
+		return false
+	}
+	own, _ := st.Sys().(*syscall.Stat_t)
+	if own == nil || util.Contains([]string{"0", r.person(), ownerOf(r.RunDir)}, fmt.Sprint(own.Uid)) || !TheirFolder(r.State) {
+		return false
+	}
+	dev, ino := util.FileID(home)
+	known := util.Map(r.State["first_place"])
+	return known["ino"] != ino || known["dev"] != dev
+}
+
+// person is the user number of the person, also when ajx runs with sudo.
+func (r *Run) person() string {
+	if os.Geteuid() != 0 {
+		return fmt.Sprint(os.Geteuid())
+	}
+	return util.OrStr(os.Getenv("SUDO_UID"), ownerOf(r.RunDir))
+}
+
+func ownerOf(folder string) string {
+	var st syscall.Stat_t
+	if syscall.Stat(folder, &st) != nil {
+		return ""
+	}
+	return fmt.Sprint(st.Uid)
 }
 
 func entries(folder string) (n int) {
@@ -364,7 +402,6 @@ func (r *Run) useFirstPlace(stages []string) error {
 		slices.Sort(owned)
 	}
 	r.State["owned_paths"] = anyList(without(owned, home))
-	delete(r.State, "workspace_left") // also when it is the original: it is the person's now
 	if err := r.openFirstPlace(home); err != nil {
 		return err
 	}
@@ -398,6 +435,7 @@ func (r *Run) inFirstPlace() (ended func()) {
 	}
 	dev, ino := util.FileID(r.firstPlace)
 	r.State["first_place"] = M{"dev": dev, "ino": ino} // no number: it can be cut
+	delete(r.State, "workspace_left")                  // also when it is the original: it is the person's now
 	_ = r.save()
 	return func() {
 		if isDir(r.firstPlace) {

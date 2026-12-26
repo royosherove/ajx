@@ -122,7 +122,8 @@ type SignInQuery struct {
 	Env     map[string]string // the agent's own environment
 	Args    []string          // what the cell adds to its command line
 	Binary  string
-	Dir     string // the folder it works in: its settings files count
+	Dir     string   // the folder it works in: its settings files count
+	Kept    []string // the caller's own that the sign-in keeps from it (plugin.Kept)
 	// Run starts one free command there; nil when the agent works elsewhere.
 	Run func(dir string, env map[string]string, argv ...string) plugin.CommandProbe
 }
@@ -141,6 +142,38 @@ func (q SignInQuery) passes(words ...string) bool {
 	return false
 }
 
+func notUsed(kept []string) string {
+	if len(kept) == 1 {
+		return kept[0] + " in your shell is not used"
+	}
+	return strings.Join(kept, ", ") + " in your shell are not used"
+}
+
+// NotUsed is what doctor adds about the credentials of the shell that the sign-in
+// of the trial keeps from this agent. codexSignIn says its own.
+func (q SignInQuery) NotUsed(out bool) string {
+	if _, saved := q.Auth.(*CodexChatGPT); saved && isSet(q.Env, codexKey, codexToken) == "" || len(q.Kept) == 0 {
+		return ""
+	}
+	text := ". " + notUsed(q.Kept)
+	if out {
+		text += ": to use it, " + plugin.PayWith(q.Auth, q.Kept[0])
+	}
+	return text
+}
+
+var asksAWS = regexp.MustCompile(`\baws\b`)
+
+// PaysFirst is a credential that Claude Code takes before the AWS account that
+// an identity_cmd of the trial asks for; "" for none.
+func (q SignInQuery) PaysFirst() string {
+	argv := util.Strings(q.Auth.Base().Conf["identity_cmd"])
+	if plugin.AgentOf(q.Auth) != "claude-code" || q.Env["CLAUDE_CODE_USE_BEDROCK"] == "" || !asksAWS.MatchString(strings.Join(argv, " ")) {
+		return ""
+	}
+	return isSet(q.Env, "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK")
+}
+
 // SignInOf says what is known about the sign-in of an agent.
 func SignInOf(q SignInQuery) SignIn {
 	name, env := q.Harness.Name(), q.Env
@@ -156,7 +189,15 @@ func SignInOf(q SignInQuery) SignIn {
 	case "codex":
 		return codexSignIn(q)
 	case "kiro-cli":
-		if v := isSet(env, "KIRO_API_KEY"); v != "" {
+		if v := isSet(env, "KIRO_API_KEY"); v != "" { // a saved login goes before it
+			if q.Run != nil {
+				q.Env = util.MergeEnv(env)
+				delete(q.Env, "KIRO_API_KEY")
+				if in := statusSignIn(q, "kiro-cli", "whoami"); in.State == SignInGiven {
+					in.Text += ". Kiro CLI takes this saved login before " + v
+					return in
+				}
+			}
 			return given(v)
 		}
 		return statusSignIn(q, "kiro-cli", "whoami")
@@ -221,11 +262,11 @@ func claudeSignIn(q SignInQuery) SignIn {
 	env, here := q.Env, q.Run != nil
 	switch {
 	case env["CLAUDE_CODE_USE_BEDROCK"] != "":
-		if v := isSet(env, "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH"); v != "" {
+		if v := isSet(env, "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK"); v != "" {
 			return given(v)
 		}
 		if here && util.WhichIn("aws", env) != "" {
-			p := q.run("aws", "sts", "get-caller-identity", "--output", "text")
+			p := q.run(plugin.AskAWS([]string{"aws", "sts", "get-caller-identity", "--output", "text"}, env)...)
 			switch said := util.OneLine(p.Output, 200); {
 			case p.OK:
 				return SignIn{SignInShown, said}
@@ -241,17 +282,19 @@ func claudeSignIn(q SignInQuery) SignIn {
 			return given("AWS_ACCESS_KEY_ID")
 		}
 		return SignIn{SignInOpen, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"}
-	case env["CLAUDE_CODE_USE_MANTLE"] != "":
+	case isSet(env, "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS") != "":
 		return SignIn{SignInOpen, "Claude Code signs in with the AWS sign-in, which AJX does not ask here"}
+	case env["CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"] != "":
+		return SignIn{SignInOpen, "Claude Code signs in with the Google sign-in, which AJX does not ask here"}
 	case env["CLAUDE_CODE_USE_VERTEX"] != "":
 		return googleSignIn(q)
 	case env["CLAUDE_CODE_USE_FOUNDRY"] != "":
-		if v := isSet(env, "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AZURE_CLIENT_SECRET"); v != "" {
+		if v := isSet(env, "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY", "AZURE_CLIENT_SECRET"); v != "" {
 			return given(v)
 		}
 		return SignIn{SignInOpen, "Claude Code signs in to Microsoft Foundry with the Azure sign-in, which AJX does not ask"}
 	}
-	if v := isSet(env, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"); v != "" {
+	if v := isSet(env, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"); v != "" {
 		return given(v)
 	}
 	if !here {
@@ -373,7 +416,7 @@ func codexSignIn(q SignInQuery) SignIn {
 // googleSignIn is Vertex AI: a key, or Application Default Credentials.
 func googleSignIn(q SignInQuery) SignIn {
 	env := q.Env
-	if v := isSet(env, "GOOGLE_API_KEY"); v != "" {
+	if v := isSet(env, "GOOGLE_API_KEY"); v != "" && q.Harness.Name() == "gemini-cli" {
 		return given(v)
 	}
 	if file := env["GOOGLE_APPLICATION_CREDENTIALS"]; file != "" {
@@ -397,7 +440,7 @@ func geminiSignIn(q SignInQuery) SignIn {
 	if env["GOOGLE_GENAI_USE_VERTEXAI"] != "" {
 		return googleSignIn(q)
 	}
-	if v := isSet(env, "GEMINI_API_KEY"); v != "" {
+	if v := isSet(env, "GEMINI_API_KEY"); v != "" && env["GOOGLE_GENAI_USE_GCA"] != "true" {
 		return given(v)
 	}
 	// Every Gemini CLI sign-in leaves this folder; these variables, and a .env file, sign in without it.
