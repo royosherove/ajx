@@ -2769,5 +2769,47 @@
    "from here on the sign-in that auth github-login names pays. Earlier calls of this trial (d-r1) got GH_TOKEN from your shell. To go on with that one, start a new output folder and write GH_TOKEN = \"${GH_TOKEN}\" in the env of [auth.github-login] (type = \"github-login\")",
    "the key of auth a (ANTHROPIC_API_KEY) goes to another address by ANTHROPIC_BASE_URL in your shell, which is there for another key. Leave it as it is when you mean that; else take the address away"
   ]
+ },
+ {
+  "name": "payer-stays-a-named-token-beside-another",
+  "want": "go",
+  "shell": {
+   "GH_TOKEN": "made-up-1",
+   "GITHUB_TOKEN": "made-up-2"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"GITHUB_TOKEN\", \"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"copilot-cli\"\nauth=\"g\"\n[auth.g]\ntype=\"github-login\"\nenv={GH_TOKEN=\"${GH_TOKEN}\"}\n",
+  "says": []
+ },
+ {
+  "name": "payer-stays-a-token-in-env-beside-another",
+  "want": "go",
+  "shell": {
+   "GH_TOKEN": "made-up-1",
+   "GITHUB_TOKEN": "made-up-2"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"GITHUB_TOKEN\", \"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"copilot-cli\"\nauth=\"github-login\"\n[env]\nGH_TOKEN=\"${GH_TOKEN}\"\n",
+  "says": []
+ },
+ {
+  "name": "payer-stays-a-table-of-the-default-name",
+  "want": "go",
+  "shell": {
+   "GH_TOKEN": "made-up-1",
+   "GITHUB_TOKEN": "made-up-2"
+  },
+  "files": {
+   "trial/out/runs/c-r1/state.json": "{\"stages\": {\"execute\": {\"status\": \"done\"}}}",
+   "trial/out/runs/c-r1/environment.json": "{\"caller_env_names\": [\"GITHUB_TOKEN\", \"GH_TOKEN\"]}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"copilot-cli\"\n[auth.github-login]\ntype=\"github-login\"\nenv={GH_TOKEN=\"${GH_TOKEN}\"}\n",
+  "says": []
  }
 ]

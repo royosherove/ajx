@@ -61,6 +61,18 @@ def ask_aws(argv, env):
     return [*argv, "--profile", env["AWS_PROFILE"]]
 
 
+def _given_before_login(auth, env):
+    """The credentials that the trial itself gives the agent, wherever it does, beside a type that means the saved login."""
+    if PAYER_OF.get(getattr(auth, "plugin_name", "")) != "login":
+        return []
+    return [name for order in PAYERS.get(agent_of(auth), ()) for name in order if str(env.get(name) or "").strip()]
+
+
+def login_pays(auth, env):
+    """The trial names the saved login and gives no credential beside it."""
+    return PAYER_OF.get(auth.plugin_name) == "login" and not _given_before_login(auth, env)
+
+
 def outranked(auth, env):
     """The variables of the caller's shell with which the agent would use another credential than the one that the trial names in
     its sign-in: by a type that the trial chose, in its env or its required_env, or as the variable that the type needs. Who
@@ -72,6 +84,9 @@ def outranked(auth, env):
     typed = {PAYER_OF.get(kind, "")} if getattr(auth, "named", False) else set()
     named = set(conf.get("required_env") or ())
     named.update(name for name in (*own, *(getattr(auth, "required_env", None) or ())) if str(env.get(name) or "").strip())
+    if any(typed) and (given := _given_before_login(auth, env)):   # the login is not what pays
+        named.update(given)
+        typed = set()
     out = []
     for order in PAYERS.get(agent_of(auth), ()):
         for by in (typed, named):

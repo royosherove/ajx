@@ -366,7 +366,7 @@ class Call:
         """The trial names the login that the agent saved. ajx cannot tell whether there is one, and until now a key of the shell
         paid."""
         kept = payers.kept(self.auth, self.withheld)
-        if self.boxed or not kept or payers.PAYER_OF.get(self.auth.plugin_name) != "login":
+        if self.boxed or not kept or not payers.login_pays(self.auth, self.env):
             return ""
         return (f"auth {self.auth.profile}{payers.LOGIN_ALONE}{payers.not_used(kept)}. To use it, "
                 f"{payers.pay_with(self.auth, kept[0])}")
