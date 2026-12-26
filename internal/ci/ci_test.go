@@ -634,3 +634,13 @@ func TestJUnitGivesNoTimeThatNobodyMeasured(t *testing.T) {
 		t.Error(text)
 	}
 }
+
+// TestJUnitConfirmsNoCleanupWithoutAnAttempt: planned runs that never started have nothing to confirm.
+func TestJUnitConfirmsNoCleanupWithoutAnAttempt(t *testing.T) {
+	missing, passed := util.M{"cell": "a", "run_id": "a-r1", "outcome": "missing"}, util.M{"cell": "a", "run_id": "a-r2", "outcome": "passed"}
+	for want, runs := range map[bool][]any{true: {missing}, false: {missing, passed}} {
+		if text := JUnit(util.M{"trial": util.M{"id": "t"}, "runs": runs}); strings.Contains(text, "<skipped ") != want {
+			t.Errorf("skipped is not %v:\n%s", want, text)
+		}
+	}
+}
