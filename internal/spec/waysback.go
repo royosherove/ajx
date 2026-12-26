@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -89,8 +91,13 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
-	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
+	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|bootsnap|storage/framework/views)/|` +
 		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
+	// cacheName is a folder that a tool makes anew from the source.
+	cacheName = regexp.MustCompile(`^(?:\.[\w.-]*cache|_?caches?|target)$`)
+	keepsIt   = regexp.MustCompile(`(?:^|/)\.(?:gitignore|gitkeep|keep)$`) // so that git has the empty folder
+	warehouse = regexp.MustCompile(`^[^\x00-\x1f"]*?warehouse`)
+	inName    = regexp.MustCompile(`^[\w.-]`)
 	// quietStores are databases of tools that only read a path in them.
 	quietStores = regexp.MustCompile(`(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)$`)
 	// madeFiles are what CMake and configure write among the source when they build there.
@@ -113,7 +120,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, sp: sp, caches: map[string]string{}, room: 256 << 20}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -123,6 +130,14 @@ func startingFiles(sp M, texts bool) []StartingFile {
 				for _, name := range []string{"~", "$HOME", "${HOME}", "$(HOME)", `~"`, `$HOME"`, `${HOME}"`, `$(HOME)"`} { // "$HOME"/work/app
 					b.fromHome = append(b.fromHome, name+person[len(home):])
 				}
+			}
+		}
+	}
+	for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(fixture)}) {
+		plain := strings.Trim(strconv.QuoteToASCII(person), `"`)
+		for _, name := range util.Uniq([]string{person, plain, strings.ReplaceAll(person, "/", `\/`), strings.ReplaceAll(plain, "/", `\/`), (&url.URL{Path: person}).EscapedPath()}) {
+			if texts && person != "/" {
+				b.spelled = append(b.spelled, [2]string{name, person})
 			}
 		}
 	}
@@ -226,6 +241,10 @@ type waysBack struct {
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
+	sp             M
+	spelled        [][2]string       // the person's folder as a tool can write it (a\/b in JSON, a%20b in an address), and as it is
+	caches         map[string]string // see cacheOf
+	room           int64             // how many bytes of large files are still looked into
 }
 
 // look walks dir. The copy has what is behind a link as its own.
@@ -396,6 +415,10 @@ func (b *waysBack) build(dir, rel string) bool {
 		b.cargo(dir, rel)
 		return true
 	}
+	if b.texts && isFile(filepath.Join(dir, "service.properties")) && isDir(filepath.Join(dir, "seg0")) {
+		b.derby(dir, rel)
+		return true
+	}
 	if isFile(filepath.Join(dir, "config.gypi")) && !b.copied {
 		for _, m := range gypPlace.FindAllStringSubmatch(smallText(filepath.Join(dir, "Makefile")), -1) {
 			real := Resolve(filepath.Join(filepath.Dir(dir), m[1]))
@@ -514,7 +537,7 @@ func (b *waysBack) build(dir, rel string) bool {
 		}
 		clone := ""
 		if _, err := os.Stat(filepath.Join(top, ".git")); err == nil {
-			clone = " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed)"
+			clone = " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed. Its origin is your repository: what a worker pushes there lands in yours, unless you type git -C <new folder> remote remove origin)"
 		}
 		b.add(file, cures, "leads to "+place+leadsThere, "What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. "+
 			"Set task.fixture_dir to a clean copy of "+top+", or to your folder in one"+clone+", or remove what the build made first ("+distclean+"). "+
@@ -620,13 +643,9 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 	if note != "" {
 		then = "set it up the way you do it yourself, in the same [[setup]] or in the check. If your source lies in there too, set task.fixture_dir to a clean copy of the project instead"
 	}
-	named := thing
-	if strings.HasPrefix(thing, "-") { // no option
-		named = "./" + thing
-	}
 	// Who removes it all before anything else misses nothing; to anybody else it is said.
 	b.add(file, regexp.MustCompile(`\A\s*rm[ \t]+-\w*[rR][^;&|\n]*[ \t]["']?(?:\./)?`+literal(thing)+`/?["']?(?:\s|[;&|]|$)`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
-		tomlText("rm -rf "+util.ShellQuote(named))+", then "+then)
+		tomlText("rm -rf "+shellPath(thing))+", then "+then)
 	f := &b.found[len(b.found)-1]
 	f.own, f.note = thing, note
 }
@@ -659,6 +678,18 @@ func (b *waysBack) names(path, rel, own string) {
 	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {
 		b.notebook = rel
 	}
+	if text == "" || strings.Contains(text, "\x00") {
+		if folders := strings.Split(rel, "/"); b.texts && slices.ContainsFunc(folders[:len(folders)-1], cacheName.MatchString) {
+			if text == "" {
+				text = b.head(path)
+			}
+			b.holds(rel, text)
+		}
+		return
+	}
+	for i := 0; i < len(b.spelled) && !source; i++ {
+		text = strings.ReplaceAll(text, b.spelled[i][0], b.spelled[i][1])
+	}
 	if strings.HasSuffix(rel, ".ninja") {
 		text = strings.ReplaceAll(text, "$ ", " ") // as ninja writes a space in a name
 	}
@@ -667,7 +698,7 @@ func (b *waysBack) names(path, rel, own string) {
 		folders = append(folders, b.fromHome...)
 	}
 	for _, folder := range folders {
-		if folder == "/" || !strings.Contains(text, folder) || strings.Contains(text, "\x00") {
+		if folder == "/" || !strings.Contains(text, folder) {
 			continue
 		}
 		// shortcut: only a path that is written out in the file; one put together from variables is not seen.
@@ -718,13 +749,18 @@ func (b *waysBack) sayRunning() {
 	if len(kept) > 0 {
 		remove := "rm -f"
 		for _, file := range kept {
-			if strings.HasPrefix(file, "-") { // no option
-				file = "./" + file
-			}
-			remove += " " + util.ShellQuote(file)
+			remove += " " + shellPath(file)
 		}
 		say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx")
 	}
+}
+
+// shellPath is a relative path as a command takes it: not as an option, and quoted.
+func shellPath(rel string) string {
+	if strings.HasPrefix(rel, "-") {
+		rel = "./" + rel
+	}
+	return util.ShellQuote(rel)
 }
 
 // someOf names the first files.
@@ -759,38 +795,156 @@ func bigDatabase(path string) string {
 // stored: an SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
 // person's: a run that goes on in the copy overwrites them there.
 func (b *waysBack) stored(rel, text string) {
-	if quietStores.MatchString(rel) || b.removed(rel) {
+	if quietStores.MatchString(rel) {
 		return
 	}
 	if strings.Contains(text, "artifact_location") && strings.Contains(text, "artifact_uri") {
-		if place := b.artifacts(text); place != "" {
-			named := rel
-			if strings.HasPrefix(rel, "-") { // no option
-				named = "./" + rel
-			}
+		if place := b.artifacts(text); place != "" && !b.gone("-f", rel) {
 			b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
-				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = %s: MLflow then makes a new store in the workspace. "+
-				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, tomlText("rm -f "+util.ShellQuote(named)))})
+				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] with %s: MLflow then makes a new store in the workspace. "+
+				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, b.removal("-f", rel))})
 		}
 		return
 	}
-	for _, folder := range util.Uniq([]string{b.fixture, filepath.Clean(b.typed)}) {
-		if folder != "/" && regexp.MustCompile("(?:"+literal(folder)+"|"+literal(strings.ReplaceAll(folder, " ", "%20"))+`)[^\w.-]`).MatchString(text) {
-			b.naming = append(b.naming, [2]string{rel, folder})
+	b.holds(rel, text)
+}
+
+// holds: a file with this data, of any kind, names the person's folder. The byte before the name can be its length, so it says nothing.
+func (b *waysBack) holds(rel, data string) {
+	for _, name := range b.spelled {
+		if slices.ContainsFunc(strings.Split(data, name[0])[1:], func(after string) bool { return !inName.MatchString(after) }) {
+			b.naming = append(b.naming, [2]string{rel, name[1]})
 			return
 		}
 	}
 }
 
-// removed: a [[setup]] removes the file.
-func (b *waysBack) removed(rel string) bool {
-	setup := ""
-	for _, line := range strings.Split(b.setup, "\n") {
-		if !otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
-			setup += line + "\n"
+// head is what a large file begins with. shortcut: what stands after its first 32 MB, or after 256 MB of all such
+// files, is not seen, and not said: a line about each large cache would tell nothing.
+func (b *waysBack) head(path string) string {
+	if !isFile(path) || b.room <= 0 {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, _ := io.ReadAll(io.LimitReader(f, min(b.room, 32<<20)))
+	b.room -= int64(len(data))
+	return string(data)
+}
+
+// derby: a database of Derby. As the metastore of Spark or Hive it has the full path of each table, in binary files.
+func (b *waysBack) derby(dir, rel string) {
+	place, paths := "", []string{rel}
+	_ = filepath.WalkDir(dir, func(path string, _ os.DirEntry, _ error) error {
+		if part := filepath.Base(filepath.Dir(path)); part != "log" && part != "seg0" {
+			return nil
+		}
+		data := b.head(path)
+		for _, name := range b.spelled {
+			for _, after := range strings.Split(data, "file:"+name[0]+"/")[1:] {
+				in := warehouse.FindString(after)
+				if plain, err := url.PathUnescape(in); err == nil && isDir(filepath.Join(b.fixture, plain)) {
+					in = plain
+				}
+				if place == "" || len(paths) == 1 && in != "" {
+					place, paths = filepath.Join(name[1], in), slices.DeleteFunc([]string{rel, in}, func(path string) bool { return path == "" })
+				}
+			}
+		}
+		return nil
+	})
+	if place == "" || b.gone("-rf", paths...) {
+		return
+	}
+	b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s, a metastore of Spark or Hive, has its tables in %s by the full path, and so does each copy: a worker or a check that writes a table works in your folder and may change it there "+
+		"(an overwrite and `drop table` delete your files), so right work can fail and broken work can pass. Add a first [[setup]] with %s: Spark then makes new ones in the workspace, without your tables. "+
+		"If the task needs those, load them again in a [[setup]] after it", rel, place, b.removal("-rf", paths...))})
+}
+
+// removedBy: the commands remove the file, by its name, with a folder that it is in, or with all that is in that (`dir/*`, `dir/*.php`).
+func removedBy(commands, rel string) bool {
+	setup := regexp.MustCompile(`(?m)^.*\b(?:cd|pushd)\b.*$`).ReplaceAllString(commands, "") // `cd sub && rm mlflow.db` removes another one
+	if !strings.Contains(setup, "rm") {
+		return false
+	}
+	for at := rel; strings.Contains(setup, "*") && strings.Contains(at, "/"); at = filepath.Dir(at) {
+		end := ""
+		if at == rel {
+			end = "(?:" + literal(filepath.Ext(rel)) + ")?"
+		}
+		all := `(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?["']?(?:\./)?` + literal(filepath.Dir(at)) + `["']?/\*` + end + `(?:[\s;&|]|$)`
+		if !strings.HasPrefix(filepath.Base(at), ".") && regexp.MustCompile(all).MatchString(setup) { // * leaves a hidden one
+			return true
 		}
 	}
 	return settledIn(setup, rel)
+}
+
+func (b *waysBack) removed(rel string) bool { return removedBy(b.setup, rel) }
+
+// removal is the inside of the [[setup]] that takes these out of the workspace. What git tracks there it marks first: then git does not count that as work.
+func (b *waysBack) removal(how string, paths ...string) string {
+	names, first, where := "", "", "run = "
+	for _, path := range paths {
+		names += " " + shellPath(path)
+	}
+	if b.tracks(paths...) {
+		first, where = "git ls-files -z --"+names+" | git update-index -z --skip-worktree --stdin && ", whereRun(b.sp)
+	}
+	return where + tomlText(first+"rm "+how+names)
+}
+
+// tracks: the project's own repository tracks one of these. shortcut: a repository in a folder of the project is not asked.
+func (b *waysBack) tracks(paths ...string) bool {
+	_, err := os.Lstat(filepath.Join(b.fixture, ".git"))
+	said, _ := askGit(b.fixture, time.Now().Add(20*time.Second), "", append([]string{"--literal-pathspecs", "ls-files", "--"}, paths...)...)
+	return err == nil && said != ""
+}
+
+// gone: a [[setup]] removes them all. When git counts that as work and a check asks git what changed, that is said.
+func (b *waysBack) gone(how string, paths ...string) bool {
+	if slices.ContainsFunc(paths, func(path string) bool { return !b.removed(path) }) {
+		return false
+	}
+	before, lines := "", strings.SplitAfter(b.setup, "\n")
+	for i := 0; i < len(lines) && !removedBy(lines[i], paths[0]); i++ {
+		before += lines[i]
+	}
+	for _, path := range paths {
+		if check := counts(b.sp, path); check != nil && (gitMade.MatchString(before) && !settles.MatchString(b.setup[len(before):]) || !settles.MatchString(b.setup) && b.tracks(path)) {
+			b.found = append(b.found, StartingFile{File: path, Text: fmt.Sprintf("starting files: a [[setup]] removes %s, and the check %s asks git what changed: git counts that as work, so right work can fail, and no work can pass. "+
+				"Write it as the first [[setup]], with %s", path, Repr(util.Str(check["name"])), b.removal(how, paths...))})
+			break
+		}
+	}
+	return true
+}
+
+// cacheOf is the outermost folder on the way to the file that a tool makes anew, "" for none, and how a command removes it: "" when git tracks more in it than what keeps the folder.
+func (b *waysBack) cacheOf(rel string) (dir, remove string) {
+	for at := filepath.Dir(rel); at != "."; at = filepath.Dir(at) {
+		if !cacheName.MatchString(filepath.Base(at)) {
+			continue
+		}
+		how, asked := b.caches[at]
+		if !asked {
+			said, problem := askGit("/", time.Now().Add(20*time.Second), "", "-C", b.fixture, "--literal-pathspecs", "ls-files", "-z", "--", at)
+			if problem != "owner" && problem != "time" && !slices.ContainsFunc(strings.Split(said, "\x00"), func(name string) bool { return name != "" && !keepsIt.MatchString(name) }) {
+				how = shellPath(at)
+				if entries, _ := os.ReadDir(filepath.Join(b.fixture, at)); slices.ContainsFunc(entries, func(e os.DirEntry) bool { return keepsIt.MatchString(e.Name()) }) {
+					how += "/*"
+				}
+			}
+			b.caches[at] = how
+		}
+		if how != "" || remove == "" {
+			dir, remove = at, how
+		}
+	}
+	return dir, remove
 }
 
 // artifacts is the folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
@@ -863,14 +1017,27 @@ func (b *waysBack) toolMade(path, rel, text string) bool {
 
 // sayNames says it once for all the files that name the person's folder.
 func (b *waysBack) sayNames() {
+	slices.SortFunc(b.naming, func(x, y [2]string) int { return strings.Compare(x[0], y[0]) })
+	asked := map[string]bool{}
+	b.naming = slices.DeleteFunc(b.naming, func(n [2]string) bool {
+		thing := n[0]
+		if dir, _ := b.cacheOf(thing); dir != "" && b.removed(dir) {
+			thing = dir
+		}
+		had := asked[thing]
+		asked[thing] = true
+		return had && b.removed(thing) || !had && b.gone("-rf", thing)
+	})
 	if len(b.naming) == 0 {
 		return
 	}
-	slices.SortFunc(b.naming, func(x, y [2]string) int { return strings.Compare(x[0], y[0]) })
-	var files []string
+	var files, caches []string
 	how := "in full"
 	for _, n := range b.naming {
 		files = append(files, n[0])
+		if _, remove := b.cacheOf(n[0]); remove != "" {
+			caches = append(caches, remove)
+		}
 		if !filepath.IsAbs(n[1]) { // ~/work/app
 			how = "as a fixed place"
 		}
@@ -879,8 +1046,18 @@ func (b *waysBack) sayNames() {
 	if len(files) > 1 {
 		who = someOf(files) + " name " + b.fixture
 	}
+	cure := "Write"
+	if len(caches) > 0 {
+		cure = "Add a first [[setup]] with run = " + tomlText("rm -rf "+strings.Join(util.Uniq(caches), " ")) + ": the tool then makes that anew (build again what a check takes from there)"
+	}
+	if len(caches) > 0 && len(caches) < len(files) {
+		cure += ". For the other files: write"
+	}
+	if len(caches) < len(files) {
+		cure += " the path as seen from the project, change it in the copy with [[setup]] (this line then stays), or remove there what a tool makes anew"
+	}
 	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: %s %s, and so does each copy: what uses that path works "+
-		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who, how)})
+		"in your folder, not in the workspace, and may change it there. Right work can then fail, and broken work can pass. %s", who, how, cure)})
 }
 
 // environment: a Python environment whose editable install leads out of the

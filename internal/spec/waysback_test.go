@@ -36,6 +36,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Around map[string]string
 			Env    map[string]string
 			Verify []string
+			Git    []string // what git tracks
 			Cells  json.RawMessage
 			Expect []struct {
 				File         string
@@ -52,7 +53,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
-			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root, "@PID@", strconv.Itoa(os.Getpid())).Replace
+			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root, "@J@", strings.ReplaceAll(root+"/proj", "/", `\/`), "@PID@", strconv.Itoa(os.Getpid())).Replace
 			write := func(path, text string) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
@@ -85,6 +86,13 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, text := range c.Around {
 				write(filepath.Join(root, name), text)
 			}
+			if c.Git != nil {
+				for _, args := range [][]string{{"init", "-q"}, append([]string{"add", "-f"}, c.Git...)} {
+					if out, err := exec.Command("git", append([]string{"-C", root + "/proj"}, args...)...).CombinedOutput(); err != nil {
+						t.Fatalf("%v: %s", err, out)
+					}
+				}
+			}
 			env := map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"}
 			maps.Copy(env, c.Env)
 			for name, value := range env {
@@ -109,7 +117,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			}
 			verify := []any{}
 			for _, run := range c.Verify {
-				verify = append(verify, M{"run": fill(run)})
+				verify = append(verify, M{"name": "c", "type": "shell", "run": fill(run)})
 			}
 			cells := []any{}
 			if c.Cells != nil {

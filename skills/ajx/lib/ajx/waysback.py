@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import doctor_compose, spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
+from .owncopy import ABS_LITERAL, GIT_OWN, ask_git, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -50,8 +50,11 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|bootsnap|storage/framework/views)/|"
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+CACHE_NAME = re.compile(r"\.[\w.-]*cache|_?caches?|target", re.A)   # a folder that a tool makes anew from the source
+KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
+WAREHOUSE = re.compile(rb'[^\x00-\x1f"]*?warehouse')
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
 SQLITE = "SQLite format 3\0"   # what such a database begins with
@@ -86,7 +89,7 @@ def starting_files(spec, texts=True):
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return []
-    look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]), texts)
+    look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]), texts, spec=spec)
     look.walk()
     look.say_names()
     look.say_running()
@@ -135,7 +138,7 @@ def take_out(spec, workspace):
 
 
 class _WaysBack:
-    def __init__(self, fixture, root, copied, leave_out, setup, texts=False, was=""):
+    def __init__(self, fixture, root, copied, leave_out, setup, texts=False, was="", spec=None):
         self.fixture, self.typed = os.path.realpath(fixture), os.path.normpath(fixture)  # the person's folder
         self.root = root  # the folder looked at: the same, or a workspace
         self.copied, self.leave_out, self.setup = copied, leave_out, setup
@@ -152,6 +155,12 @@ class _WaysBack:
         homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
+        self.spec = spec
+        # The person's folder as a tool can write it (a\\/b in JSON, a%20b in an address), and as it is.
+        self.spelled = {name: person for person in (self.fixture, self.typed) if texts and person != "/" for plain in [json.dumps(person)[1:-1]]
+                        for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"))}
+        self.caches = {}   # see cache_of
+        self.room = 256 << 20   # how many bytes of large files are still looked into
         self.seen = lambda path, rel: None  # gets each file, for real_things
 
     def walk(self):
@@ -222,6 +231,9 @@ class _WaysBack:
 
     def build(self, folder, rel):
         """Names what a build tool made in folder, or wrote down there, when it leads back. True: look no further in it."""
+        if self.texts and os.path.isfile(f"{folder}/service.properties") and os.path.isdir(f"{folder}/seg0"):
+            self.derby(folder, rel)
+            return True
         if "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG") or any(os.path.isfile(f"{folder}/{p}/.cargo-lock") for p in ("debug", "release")):
             # No tag in a folder that was there before cargo.
             had = len(self.naming)
@@ -287,7 +299,7 @@ class _WaysBack:
                 self.add(file, cures, f"leads to {place}{LEADS}", f"Remove what the build made in {at[0]} first ({DISTCLEAN})")
                 continue
             top = source if _inside(self.fixture, source) else self.typed   # a source above the project
-            clone = f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed)" if os.path.exists(f"{top}/.git") else ""
+            clone = f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed. Its origin is your repository: what a worker pushes there lands in yours, unless you type git -C <new folder> remote remove origin)" if os.path.exists(f"{top}/.git") else ""
             self.add(file, cures, f"leads to {place}{LEADS}",
                      f"What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. Set task.fixture_dir to a clean copy of {top}, "
                      f"or to your folder in one{clone}, or remove what the build made first ({DISTCLEAN}). "
@@ -358,10 +370,16 @@ class _WaysBack:
                 return
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
+        if not text or "\0" in text:
+            if self.texts and any(CACHE_NAME.fullmatch(name) for name in rel.split("/")[:-1]):
+                self.holds(rel, os.fsencode(text) or self.head(path))
+            return
+        for name, person in () if source else self.spelled.items():
+            text = text.replace(name, person)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
         for person in (*dict.fromkeys((self.fixture, self.typed)), *(() if own or prose else self.from_home)):
-            if person == "/" or person not in text or "\0" in text:
+            if person == "/" or person not in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
             for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
@@ -397,31 +415,116 @@ class _WaysBack:
             say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
                 f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx")
 
-    def removed(self, rel):
-        """A [[setup]] removes the file. `cd sub && rm mlflow.db` removes another one."""
+    def removed(self, rel, commands=None):
+        """A [[setup]] removes the file, by its name, with a folder that it is in, or with all that is in that (`dir/*`, `dir/*.php`). `cd sub && rm mlflow.db` removes another one."""
         from .real_things import _settled  # it imports this module
-        return _settled("".join(f"{line}\n" for line in self.setup.split("\n") if not re.search(r"\b(?:cd|pushd)\b", line, re.A)), rel)
+        setup = re.sub(r"(?m)^.*\b(?:cd|pushd)\b.*$", "", self.setup if commands is None else commands, flags=re.A)
+        at = rel
+        while "*" in setup and "/" in at:
+            folder, name = at.rsplit("/", 1)
+            end = f"(?:{re.escape(os.path.splitext(rel)[1])})?" if at == rel else ""
+            if not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
+                return True   # * leaves a hidden one
+            at = folder
+        return "rm" in setup and _settled(setup, rel)
+
+    def removal(self, how, *paths):
+        """The inside of the [[setup]] that takes these out of the workspace. What git tracks there it marks first: then git does not count that as work."""
+        from .git_checks import where_run  # it imports this module
+        names, first, where = " ".join(map(_shell_path, paths)), "", "run = "
+        if self.tracks(*paths):
+            first, where = f"git ls-files -z -- {names} | git update-index -z --skip-worktree --stdin && ", where_run(self.spec)
+        return where + json.dumps(f"{first}rm {how} {names}", ensure_ascii=False)
+
+    def tracks(self, *paths):
+        """The project's own repository tracks one of these. shortcut: a repository in a folder of the project is not asked."""
+        return os.path.lexists(f"{self.fixture}/.git") and bool(ask_git(self.fixture, None, "", "--literal-pathspecs", "ls-files", "--", *paths)[0])
+
+    def gone(self, how, *paths):
+        """A [[setup]] removes them all. When git counts that as work and a check asks git what changed, that is said."""
+        from . import git_checks  # it imports this module
+        if not all(map(self.removed, paths)):
+            return False
+        lines = self.setup.splitlines(keepends=True)
+        before = "".join(itertools.takewhile(lambda line: not self.removed(paths[0], line), lines))
+        made, settles = git_checks._MADE.search(before), git_checks._SETTLES
+        for path in paths:
+            check = git_checks.counts(self.spec, path)
+            if check and (made and not settles.search(self.setup, len(before)) or not settles.search(self.setup) and self.tracks(path)):
+                self.found.append(StartingFile(path, (
+                    f"starting files: a [[setup]] removes {path}, and the check {check['name']!r} asks git what changed: git counts that as work, so right work can fail, and no work can pass. "
+                    f"Write it as the first [[setup]], with {self.removal(how, *paths)}")))
+                break
+        return True
+
+    def cache_of(self, rel):
+        """The outermost folder on the way to the file that a tool makes anew, "" for none, and how a command removes it: "" when git tracks more in it than what keeps the folder."""
+        found, at = ("", ""), os.path.dirname(rel)
+        while at:
+            if CACHE_NAME.fullmatch(os.path.basename(at)):
+                if at not in self.caches:
+                    said, problem = ask_git("/", None, "", "-C", self.fixture, "--literal-pathspecs", "ls-files", "-z", "--", at)
+                    more = problem in ("owner", "time") or any(name and os.path.basename(name) not in KEEPS_IT for name in said.split("\0"))
+                    kept = any(os.path.lexists(f"{self.fixture}/{at}/{name}") for name in KEEPS_IT)
+                    self.caches[at] = "" if more else _shell_path(at) + "/*" * kept
+                if self.caches[at] or not found[1]:
+                    found = at, self.caches[at]
+            at = os.path.dirname(at)
+        return found
+
+    def head(self, path):
+        """What a large file begins with. shortcut: what stands after its first 32 MB, or after 256 MB of all such
+        files, is not seen, and not said: a line about each large cache would tell nothing."""
+        try:
+            with open(path if os.path.isfile(path) else os.devnull, "rb") as handle:
+                data = handle.read(min(self.room, 32 << 20))
+        except OSError:
+            return b""
+        self.room -= len(data)
+        return data
+
+    def holds(self, rel, data):
+        """A file with this data, of any kind, names the person's folder. The byte before the name can be its length, so it says nothing."""
+        for name, person in self.spelled.items():
+            if re.search(re.escape(os.fsencode(name)) + rb"(?![\w.-])", data):
+                self.naming.append((rel, person))
+                return
+
+    def derby(self, folder, rel):
+        """A database of Derby. As the metastore of Spark or Hive it has the full path of each table, in binary files."""
+        place, paths = "", [rel]
+        for part in ("log", "seg0"):
+            for path in sorted(paths_in(f"{folder}/{part}"), key=os.fsencode):
+                data = self.head(path)
+                for name, person in self.spelled.items():
+                    for after in data.split(b"file:" + os.fsencode(name) + b"/")[1:]:
+                        table = os.fsdecode(m[0]) if (m := WAREHOUSE.match(after)) else ""
+                        plain = urllib.parse.unquote(table, errors="surrogateescape")
+                        table = plain if os.path.isdir(f"{self.fixture}/{plain}") else table
+                        if not place or len(paths) == 1 and table:
+                            place, paths = os.path.normpath(f"{person}/{table}"), [rel, table] if table else [rel]
+        if place and not self.gone("-rf", *paths):
+            self.found.append(StartingFile(rel, (
+                f"starting files: {rel}, a metastore of Spark or Hive, has its tables in {place} by the full path, and so does each copy: a worker or a check that writes a table works in your folder and may change it there "
+                f"(an overwrite and `drop table` delete your files), so right work can fail and broken work can pass. Add a first [[setup]] with {self.removal('-rf', *paths)}: Spark then makes new ones in the workspace, without your tables. "
+                "If the task needs those, load them again in a [[setup]] after it")))
 
     def stored(self, path, rel, data):
         """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the
         person's: a run that goes on in the copy overwrites them there."""
-        if QUIET_STORES.search(rel) or self.removed(rel):
+        if QUIET_STORES.search(rel):
             return
         if os.path.isfile(f"{path}-wal"):
             data += os.fsencode(small_text(f"{path}-wal"))
         if b"artifact_location" in data and b"artifact_uri" in data:
-            if place := self.artifacts(data):
+            if (place := self.artifacts(data)) and not self.gone("-f", rel):
                 self.found.append(StartingFile(rel, (
                     f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {place} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
-                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = "
-                    f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
+                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] with "
+                    f"{self.removal('-f', rel)}: MLflow then makes a new store in the workspace. "
                     "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
             return
-        for folder in dict.fromkeys((self.fixture, self.typed)):
-            holds = b"|".join(re.escape(os.fsencode(name)) for name in (folder, folder.replace(" ", "%20")))
-            if folder != "/" and re.search(b"(?:" + holds + rb")[^\w.-]", data):
-                self.naming.append((rel, folder))
-                return
+        self.holds(rel, data)
 
     def artifacts(self, data):
         """The folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
@@ -469,16 +572,27 @@ class _WaysBack:
 
     def say_names(self):
         """Says it once for all the files that name the person's folder."""
+        self.naming.sort(key=lambda n: os.fsencode(n[0]))
+        asked = {}
+        for rel, _ in self.naming if self.setup else ():
+            folder = self.cache_of(rel)[0]
+            asked[rel] = folder if folder and self.removed(folder) else rel
+        gone = {thing: self.gone("-rf", thing) for thing in dict.fromkeys(asked.values())}
+        self.naming = [n for n in self.naming if not gone.get(asked.get(n[0]))]
         if not self.naming:
             return
-        self.naming.sort(key=lambda n: os.fsencode(n[0]))
         files = [rel for rel, _ in self.naming]
         who = f"{files[0]} names {self.naming[0][1]}"
         if len(files) > 1:
             who = f"{_some_of(files)} name {self.fixture}"
+        caches = [remove for rel in files if (remove := self.cache_of(rel)[1])]
+        cure = f"Add a first [[setup]] with run = {json.dumps('rm -rf ' + ' '.join(dict.fromkeys(caches)), ensure_ascii=False)}: the tool then makes that anew (build again what a check takes from there)" if caches else ""
+        if len(caches) < len(files):
+            cure += ". For the other files: write" if caches else "Write"
+            cure += " the path as seen from the project, change it in the copy with [[setup]] (this line then stays), or remove there what a tool makes anew"
         self.found.append(StartingFile(files[0], (
             f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
-            "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
+            f"change it there. Right work can then fail, and broken work can pass. {cure}")))
 
     def environment(self, folder, rel):
         """A Python environment whose editable install leads out of the starting files. One that leads into them,
