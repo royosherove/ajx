@@ -250,7 +250,7 @@ def worker_view(spec, harness, auth, ctx):
         extra, errors = {}, [f"{harness.name}.clean_env failed: {known_values.error(exc)}"]
     make_env = ctx["runner"].child_env if ctx.get("environment_profile") else child_env
     drop = tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset()))
-    drop += withheld(auth, ctx["cell"], {**ctx["env"], **extra})
+    drop += withheld(auth, ctx.get("cell") or {}, {**ctx["env"], **extra})
     extra = {**extra, **for_agent(auth, {**ctx["env"], **extra}, drop)}
     process = make_env({**ctx["env"], **extra}, drop)
     layers = harness.settings_env(process, ctx["workspace"])

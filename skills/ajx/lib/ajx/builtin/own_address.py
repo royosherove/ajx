@@ -626,7 +626,7 @@ def _claude_in_cloud(env, drop, own):
 
 def callers_drop(ctx):
     """What of the caller's own variables does not reach the agent of this call: in a box no key does."""
-    return NO_CALLERS_KEY if _boxed(ctx) else (*(ctx.get("unset_env") or ()), *withheld(ctx.get("auth"), ctx["cell"], ctx.get("env") or {}))
+    return NO_CALLERS_KEY if _boxed(ctx) else (*(ctx.get("unset_env") or ()), *withheld(ctx.get("auth"), ctx.get("cell") or {}, ctx.get("env") or {}))
 
 
 def _boxed(ctx):

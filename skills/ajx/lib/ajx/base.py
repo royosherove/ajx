@@ -333,7 +333,7 @@ class Harness:
         env = dict(ctx["env"])
         env.update(extra_env or {})
         drop = tuple(self.strip_env) + tuple(ctx.get("unset_env") or ())
-        drop += withheld(ctx.get("auth"), ctx["cell"], env)
+        drop += withheld(ctx.get("auth"), ctx.get("cell") or {}, env)
         env.update(for_agent(ctx.get("auth"), env, drop))
         environment = bool(ctx.get("environment_profile"))
         full_env = ctx["runner"].child_env(env, drop) if environment else child_env(env, drop)
