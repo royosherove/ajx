@@ -19,10 +19,19 @@
   ["API_KEYS", "one-key,two-key"],
   ["STRIPE_KEY2", "hunter22"],
   ["NPM_CONFIG__AUTH", "{A}"],
-  ["SSHPASS", "hunter22"]
+  ["SSHPASS", "hunter22"],
+  ["MYSQL_PW", "sunshine"],
+  ["DB_CREDS", "correct"],
+  ["DB_PSWD", "Winter2024"],
+  ["ORACLE_DSN", "scott/tiger@//db:1521/XE"]
  ],
  "plain": [
   ["NODE_ENV", "production"],
+  ["REDIS_AUTH", "disabled"],
+  ["CACHE_KEYS", "products"],
+  ["SORT_KEYS", "created_at,customer_id"],
+  ["LLM", "{\"max_tokens\": 1024, \"temperature\": 0.2, \"password\": null, \"user\": \"app\"}"],
+  ["PINNED_IMAGE", "node:20-slim@sha256:7a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abcdef1234567890abcde"],
   ["PORT", "3000"],
   ["BASE_URL", "http://localhost:3000"],
   ["REGISTRY", "http://localhost:3000/@acme/app"],

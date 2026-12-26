@@ -119,10 +119,10 @@ func TestParityChangedSettings(t *testing.T) {
 // `ajx ci` gives no "passed" when it cannot tell.
 func TestParityAnotherBuildBehindAHiddenVersion(t *testing.T) {
 	version := filepath.Join(t.TempDir(), "version")
-	for _, first := range []string{"py", "go"} {
+	for first, name := range map[string]string{"py": "shop", "go": strings.Repeat("shop", 38)} { // a version is recorded up to character 160
 		build := func(id string) {
 			t.Setenv("SHOP_IMAGE", "ghcr.example/acme/shop:"+id)
-			put(t, version, "shop "+id+"\n")
+			put(t, version, name+" "+id+"\n")
 		}
 		one, two := strings.Repeat("4f2a9c81d0e7b35a", 2), strings.Repeat("9b1d7e40c3f8a26b", 2)
 		build(one)

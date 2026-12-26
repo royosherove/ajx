@@ -338,7 +338,9 @@ def product_version(spec, run, create=False):
         return f"unavailable ({type(exc).__name__})", ""
     line = lambda text: re.split(r"[\r\n]", text.strip())[0]  # noqa: E731
     text = res["stdout"] or res["stderr"]
-    shown = line(known_values.hide_tail(text, 8000))[:160]
+    shown = line(known_values.hide_tail(text, 8000))
+    end = shown.rfind(known_values.REDACTED, 0, 159 + len(known_values.REDACTED)) + len(known_values.REDACTED)
+    shown = shown[:max(160, end)]   # no mark for a hidden part is cut
     if res["exit_code"] != 0 or not shown:
         return f"unavailable (exit {res['exit_code']})", ""
     if known_values.REDACTED in shown:
@@ -347,9 +349,9 @@ def product_version(spec, run, create=False):
 
 
 def _version_mark(spec, line, create=False):
-    """What stands for the key, and for a version's line; () without a key."""
+    """What stands for a version's line, and for the key; () without a key."""
     key = inputfiles.settings_key(Path(spec["path"]).resolve(), create)
-    return (inputfiles.keyed_digest(key, "key")[:4], inputfiles.keyed_digest(key, f"version\0{line}")[:12]) if key else ()
+    return (inputfiles.keyed_digest(key, f"version\0{line}")[:12], inputfiles.keyed_digest(key, "key")[:4]) if key else ()
 
 
 def same_version(spec, recorded, line):
@@ -359,10 +361,17 @@ def same_version(spec, recorded, line):
         return recorded == line[:160]
     m = _HIDDEN_PART.search(recorded)
     mark = _version_mark(spec, line)
-    if m and mark and m[1] == mark[0]:
-        return m[2] == mark[1]
+    if m and mark and m[2] == mark[1]:
+        return m[1] == mark[0]
     seen = recorded[:m.start()] if m else recorded
-    return None if re.match(".*".join(map(re.escape, seen.split(known_values.REDACTED))) + ("" if len(seen) >= 160 else "$"), line) else False
+    first, *parts = seen.split(known_values.REDACTED)
+    at = len(first)
+    if not line.startswith(first) or len(seen) < 160 and (not line.endswith(parts[-1]) or at + sum(map(len, parts)) > len(line)):
+        return False
+    for part in parts if len(seen) >= 160 else parts[:-1]:
+        if (at := line.find(part, at) + len(part)) < len(part):
+            return False
+    return None if len(seen) >= 160 or at <= len(line) - len(parts[-1]) else False
 
 
 def cleanup_only(stages):
@@ -566,7 +575,7 @@ def version_outside(spec, cell):
 
 
 NO_VERSION = "unavailable ("
-_HIDDEN_PART = re.compile(r" \[hidden part (?:([0-9a-f]{4})-([0-9a-f]{12})|unknown)\]$")
+_HIDDEN_PART = re.compile(r" \[hidden part (?:([0-9a-f]{12})-([0-9a-f]{4})|unknown)\]$")
 REUSE = "The attempts that are in this output folder already are used as they are."
 
 
@@ -616,7 +625,7 @@ def refuse_version(spec, log):
             elif today.startswith(NO_VERSION):
                 doubt(f"product_version_cmd gives no version here: {today}", rid)
             elif same is None:
-                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, or this is another checkout)", rid)
+                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written)", rid)
             elif outside is not None and outside != before:
                 doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
             elif today == before and after in (before, None):

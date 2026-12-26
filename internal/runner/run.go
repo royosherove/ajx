@@ -1334,30 +1334,37 @@ func (r *Run) productVersion(ctx *plugin.Ctx) (any, error) {
 // guesses against it. create: make that key.
 func printedVersion(sp, res M, create bool) (shown, line string) {
 	text := util.OrStr(util.S(res["stdout"]), util.S(res["stderr"]))
-	shown, line = firstLine(strings.TrimSpace(util.HideTail(text, 8000)), 160), firstLine(strings.TrimSpace(text), len(text))
+	shown, line = firstLine(strings.TrimSpace(util.HideTail(text, 8000)), 8000), firstLine(strings.TrimSpace(text), len(text))
+	cut := util.Clip(shown, 160+len(util.Redacted)-1)
+	end := strings.LastIndex(cut, util.Redacted) + len(util.Redacted)
+	if whole := util.Clip(shown, 160); !strings.Contains(cut, util.Redacted) || len(whole) > end {
+		shown = whole
+	} else {
+		shown = cut[:end] // no mark for a hidden part is cut
+	}
 	if !exitZero(res) || shown == "" {
 		return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"])), ""
 	}
 	if strings.Contains(shown, util.Redacted) {
 		mark := "unknown"
-		if key, own := versionMark(sp, line, create); key != "" {
-			mark = key + "-" + own
+		if own, key := versionMark(sp, line, create); key != "" {
+			mark = own + "-" + key
 		}
 		shown += " [hidden part " + mark + "]"
 	}
 	return shown, line
 }
 
-// versionMark is what stands for the key, and for a version's line; "" without a key.
+// versionMark is what stands for a version's line, and for the key; "" without a key.
 func versionMark(sp M, line string, create bool) (string, string) {
 	key := spec.SettingsKey(spec.Resolve(util.S(sp["path"])), create)
 	if key == "" {
 		return "", ""
 	}
-	return spec.KeyedDigest(key, "key")[:4], spec.KeyedDigest(key, "version\x00"+line)[:12]
+	return spec.KeyedDigest(key, "version\x00"+line)[:12], spec.KeyedDigest(key, "key")[:4]
 }
 
-var hiddenPart = regexp.MustCompile(` \[hidden part (?:([0-9a-f]{4})-([0-9a-f]{12})|unknown)\]$`)
+var hiddenPart = regexp.MustCompile(` \[hidden part (?:([0-9a-f]{12})-([0-9a-f]{4})|unknown)\]$`)
 
 // sameVersion tells whether recorded is the version whose line
 // product_version_cmd prints today. Not known: a part of it is hidden, and it has
@@ -1367,8 +1374,8 @@ func sameVersion(sp M, recorded, line string) (same, isKnown bool) {
 		return recorded == util.Clip(line, 160), true
 	}
 	if m := hiddenPart.FindStringSubmatch(recorded); m != nil {
-		if key, own := versionMark(sp, line, false); key != "" && key == m[1] {
-			return own == m[2], true
+		if own, key := versionMark(sp, line, false); key != "" && key == m[2] {
+			return own == m[1], true
 		}
 		recorded = strings.TrimSuffix(recorded, m[0])
 	}

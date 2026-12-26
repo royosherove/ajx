@@ -437,7 +437,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 					whole["cells"] = allCells
 					err = runner.DoctorOutputError(whole)
 					if err == nil && !offline {
-						err = runner.RefuseToday(r.ctx, whole, func(line string) { r.line("    NOTE %s", line) }, false)
+						err = runner.RefuseToday(r.ctx, whole, func(line string) { r.line("    NOTE %s", line) })
 					}
 				}
 				if err != nil {

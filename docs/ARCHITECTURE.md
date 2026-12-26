@@ -38,7 +38,7 @@ What is public in a value (`postgres://`, the host of an address, a `BEGIN` line
 file) can stay in base64 and hex. Hidden like this are also the variables of
 `required_env` (in an `[auth]` profile of any type), a `${VAR}` in the `url` of an `http` check, and an `[env]` or cell `env` value of 6 or more
 characters that is a secret or holds one: its name says so (`KEY`, `TOKEN`, `PASSWORD`, `GITHUB_PAT`, `JWT`, `DB_CREDS` and the like), or,
-whatever its name, it is an address with a password (`DATABASE_URL`) or with a token as the user (`SENTRY_DSN`), has a password or a
+whatever its name, it is an address with a password (`DATABASE_URL`) or with a token as the user (`SENTRY_DSN`), an Oracle address (`scott/...@//db`), has a password or a
 key beside a name or behind `Bearer`, or has letters and digits that look random. Not taken without such a name: a password alone, `user:password`
 without an address, and small letters and digits that look like a commit or an identifier (but for the address of a webhook). So is what
 your shell has for a sign-in that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like).
@@ -63,7 +63,8 @@ The limits: a value of
 variable's name says that it is a secret), a shorter one only after `=` and not in base64 or hex; where a recorded output
 is cut, up to 6 characters of a value in base64 or hex can stay, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters of a value in base64 or hex can stay where ajx cannot join the lines;
 a value broken over lines stays when other text stands between its pieces (a second column of a table, a log's prefix on each line, an offset
-that is not at the start of its line), when it was broken at a space of its own, or when it is hidden only as a word (but in `curl --trace-ascii`); a value
+that is not at the start of its line), when it was broken at a space of its own, or when it is hidden only as a word (but in `curl --trace-ascii`); where an output is cut
+inside a value that stands in such a column, the rest of it can stay; the id inside a cookie (`sid=...`) is hidden only with its name; a value
 that a command itself changes otherwise (shortens, as `rich` does in a table and in the values of a traceback, compresses, writes as `od -c` or as numbers, percent-encodes after base64) can stay; a region, a profile or
 project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
 never given, such as one that a command reads from a file.

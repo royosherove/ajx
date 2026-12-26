@@ -19,7 +19,7 @@ import (
 
 const (
 	noVersion     = "unavailable ("
-	notComparable = "a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, or this is another checkout)"
+	notComparable = "a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written)"
 	reuse         = "The attempts that are in this output folder already are used as they are."
 )
 
@@ -50,9 +50,18 @@ func firstVersions(recorded map[string]map[string]spec.Versions) []string {
 
 // RefuseToday is an error when the product or the docker runner's image is
 // another one today than when the recorded attempts ran. What cannot be compared
-// is said through log. sure: a version that ajx recorded with a hidden part and
-// cannot compare is an error too, for a caller that answers "passed".
-func RefuseToday(ctx context.Context, sp M, log func(string), sure bool) error {
+// is said through log.
+func RefuseToday(ctx context.Context, sp M, log func(string)) error {
+	return refuseToday(ctx, sp, log, false)
+}
+
+// RefuseUnsure is RefuseToday for a caller that answers "passed": a version that
+// was recorded with a hidden part and cannot be compared is an error too.
+func RefuseUnsure(ctx context.Context, sp M, log func(string)) error {
+	return refuseToday(ctx, sp, log, true)
+}
+
+func refuseToday(ctx context.Context, sp M, log func(string), sure bool) error {
 	err := refuseVersion(ctx, sp, log, sure)
 	if err == nil {
 		err = refuseImage(ctx, sp, log)

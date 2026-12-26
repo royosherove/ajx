@@ -148,6 +148,14 @@ class KnownValuesTest(unittest.TestCase):
                 self.assertNotRegex(got, "[0-9a-f]{12}|[A-Za-z0-9+/]{12}", cut)
         self.assertEqual(known_values.hide_tail("0117 is a number", 8000), "0117 is a number")
 
+    def test_a_curl_trace_cut_inside_a_value_keeps_nothing_of_it(self):
+        long = "CANARY" + "".join(f"{i:04x}" for i in range(40))
+        known_values.note("K", long)
+        body = f"Authorization: Bearer {long} x"
+        trace = "".join(f"{i:04x}: {body[i:i + 64]}\n" for i in range(0, len(body), 64))
+        for cut in range(30, len(trace) - 12):
+            self.assertRegex(known_values.hide_tail(trace[cut:], len(trace) - cut), r"^\n?[0-9a-f]{0,4}:? ?<redacted> x\n$", cut)
+
     def test_an_everyday_word_is_no_secret(self):
         known_values.note("DEBUG", "true")
         known_values.note("API_KEY", "localhost")

@@ -39,14 +39,14 @@ _ready = None   # what _compiled answers, made when first needed
 _WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
 
 
-_TYPED_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)"
-                         r"|(KEYS?|(^|_)(PASS|PWD|PW|PATS?|JWT|CREDS?|AUTHORIZATION))_?[0-9]*$|[A-Z](PASS|PWD)$")
+_TYPED_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)")
+_TYPED_TOO = re.compile(r"PASSPHRASE|PASSCODE|PSWD|PINCODE|(KEYS?|COOKIES|(^|_)(PASS|PWD|PW|PATS?|JWT|CREDS?|AUTHORIZATION|BEARER)|[A-Z](PASS|PWD|PW))_?[0-9]*$")
 
 
 def typed_secret(name):
     """Stricter than names_a_secret, for a value typed into the trial file: KEYBOARD and AUTHOR hold no secret."""
     up = name.upper()
-    return _TYPED_NAME.search(up) is not None and not re.search("(BY|COM)PASS$|^OLDPWD$", up)
+    return (_TYPED_NAME.search(up) or _TYPED_TOO.search(up)) is not None and not re.search("(BY|COM)PASS_?[0-9]*$|^OLDPWD$", up)
 
 
 def typed_value_is_secret(name, value):
@@ -54,14 +54,21 @@ def typed_value_is_secret(name, value):
     address with a sign-in, has a password beside a name (`Password=...;`) or a token behind `Bearer`, or looks random. A commit, a
     digest and an identifier look so too: small letters and digits alone count only in the address of a webhook."""
     up = name.upper()
-    if typed_secret(name) or re.search("REDIS.*AUTH$", up) or _SIGN_IN_NAME.search(up) and "://" not in value and (":" in value or not _names(value)):
+    if _TYPED_NAME.search(up) and typed_secret(name):
+        return True
+    # REDIS_AUTH=disabled and SORT_KEYS=created_at are none.
+    listed = re.search("KEYS_?[0-9]*$", up) and not re.search("(API|ACCESS|PRIVATE|AUTH|SERVICE|SIGNING|ENCRYPTION|MASTER|LICENSE|SSH|DEPLOY)_?KEYS", up)
+    if re.search("(AUTH|JWT|COOKIES|KEYS_?[0-9]*)$", up) and len(value) < 12 and _WORD.fullmatch(value) or listed and _names(value):
+        pass
+    elif typed_secret(name) or re.search("REDIS.*AUTH$", up) or _SIGN_IN_NAME.search(up) and "://" not in value and (":" in value or not _names(value)):
         return True
     may_be = not _PUBLIC_NAME.search(up) and not re.search("sha[0-9]{3}-", value)
     random = lambda t: may_be and _looks_random(t) and ("hook" in value.lower() or re.search("[A-Z]", t) is not None)  # noqa: E731
     for text in (value.strip(), _decoded(value, 16)):
-        if any(not _NO_SIGN_IN.search(m[1]) for pattern in _SIGNED_IN for m in pattern.finditer(text)):
+        if _ORACLE.search(text) or any(not _NO_SIGN_IN.search(m[1]) for pattern in _SIGNED_IN for m in pattern.finditer(text)):
             return True
-        if (m := _USER_FIRST.search(text)) and m[1] not in ("npm", "mailto", "jdbc") and (m[3] == "(" or "/" not in m[2] and (m[3] or not _names(m[2]))):
+        text = re.sub(r"\":\s*(-?[0-9][0-9.eE+-]*|true|false|null)(?=\s*[,}\]])", "\":\"\"", text, flags=re.A)   # {"max_tokens": 100}
+        if "@sha256:" not in text and (m := _USER_FIRST.search(text)) and m[1] not in ("npm", "mailto", "jdbc") and (m[3] == "(" or "/" not in m[2] and (m[3] or not _names(m[2]))):
             return True
         # Behind a space it is no "user:password": "app:web;tier:db" is none. And "-parallel=4" is not mysql's -p.
         if not text.startswith("arn:") and any(_secrets_in(" " + re.sub(r"(?a)(^|\s)-p[a-z-]*=\S*", " ", text), 0, 0, random)):
@@ -84,7 +91,7 @@ def note(name, value, least=1):
     global _ready
     if not isinstance(value, str) or len(value) < least or not value.strip() or may_show(name):
         return
-    if value.lower() in _WORDS or len(value) < LONG and not (names_a_secret(name) or name.upper().endswith("PIN")) \
+    if value.lower() in _WORDS or len(value) < LONG and not (names_a_secret(name) or typed_secret(name) or name.upper().endswith("PIN")) \
             and re.fullmatch("[a-z]+|[0-9]+", value):   # CI=1, STAGE=test, PORT=8080
         return
     if value.startswith("/") and "\0" not in value and os.path.exists(value):
@@ -148,6 +155,7 @@ _ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#\s\"']*)(:?)
 _SIGNED_IN = (re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,20}://[^:/?#\s\"'@]*:([^\s\"'<>]+)@", re.A), re.compile(r"^[A-Za-z][A-Za-z0-9+.-]{0,20}://[^:/?#\s\"'@]*:([^\r\n]+)@", re.A))
 _NO_SIGN_IN = re.compile(r"^([0-9]{1,5}[/?#,\s]|\s)", re.A)   # a port
 _USER_FIRST = re.compile(r"^([^:/@\s\"'{]{1,64}):(\S+)@[A-Za-z0-9.-]*(\(|:[0-9]|/|$)", re.A)   # app:x@tcp(db:3306)/shop
+_ORACLE = re.compile(r"(?:^|\s)(?:jdbc:oracle:[a-z]+:[^/@\s]*/(\S+)@|[^/:@\s]+/(\S+)@//)", re.A)   # scott/x@//db:1521/XE
 _PAIR = re.compile(r"^[^:/\s\"'{]{1,64}:([^/\s]\S{3,})$", re.A)
 _ADDRESS_ENDS = (re.compile(r"[\s\"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A), re.compile(r"[\r\n]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A))
 _VALUE_ENDS = (re.compile(r"[ \t\r\n;&,\"'\\<>)}\]]"), re.compile(r"[ \t\r\n;]"), re.compile(r"[\r\n;&]"), re.compile(r"[\r\n]"))
@@ -258,6 +266,8 @@ def _secrets_in(value, sure, deeper=2, random=_looks_random):
             if word in ("-u", "--user"):
                 parts.update(_PAIR.findall(part))
     parts.update(_PGPASS.findall(value))
+    for part in filter(None, itertools.chain(*_ORACLE.findall(value))):
+        parts |= {part, *_halves(part)}
     if sure == 2 and not _NO_PASSWORD.search(value):
         parts |= _halves(value)
     # What a shell and others print of it: a half that looks like no name.
@@ -495,16 +505,17 @@ def _hidden(text, find):
 
 
 _OFFSET_FIRST = re.compile("^([0-9a-f]{4,8}): ", re.M)
+_OFFSET_CUT = re.compile("[0-9a-f]{0,8}: | ")
 _FILL = " \t\r|\u2502"
 _SOURCE = re.compile(r"[ \t][^\s:]{1,100}:[0-9]{1,6}$", re.A)
 
 
 def _offsets(text):
     """What curl --trace-ascii puts into its data after each 64 characters: a line break and the offset."""
-    gaps, last, end = [], None, 0
+    gaps, last, end = [m.span() for m in [_OFFSET_CUT.match(text)] if m], None, 0   # an output can begin inside such a line, or its offset
     for m in _OFFSET_FIRST.finditer(text):
         offset = int(m[1], 16)
-        if last is not None and offset - last == 64 and text.find("\n", end) == m.start() - 1:
+        if (offset - last == 64 if last is not None else 0 < m.start() <= 73 and offset) and text.find("\n", end) == m.start() - 1:
             gaps.append((m.start() - 1, m.end()))
         last, end = offset, m.end()
     return gaps

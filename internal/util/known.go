@@ -72,9 +72,15 @@ func NamesASecret(name string) bool {
 }
 
 var (
-	typedSecret = regexp.MustCompile(`TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)` +
-		`|(KEYS?|(^|_)(PASS|PWD|PW|PATS?|JWT|CREDS?|AUTHORIZATION))_?[0-9]*$|[A-Z](PASS|PWD)$`)
-	typedOther  = regexp.MustCompile(`(BY|COM)PASS$|^OLDPWD$`)
+	typedSecret = regexp.MustCompile(`TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)`)
+	typedToo    = regexp.MustCompile(`PASSPHRASE|PASSCODE|PSWD|PINCODE|(KEYS?|COOKIES|(^|_)(PASS|PWD|PW|PATS?|JWT|CREDS?|AUTHORIZATION|BEARER)|[A-Z](PASS|PWD|PW))_?[0-9]*$`)
+	typedOther  = regexp.MustCompile(`(BY|COM)PASS_?[0-9]*$|^OLDPWD$`)
+	perhapsOn   = regexp.MustCompile(`(AUTH|JWT|COOKIES|KEYS_?[0-9]*)$`)
+	oracle      = regexp.MustCompile(`(?:^|[\s\v])(?:jdbc:oracle:[a-z]+:[^/@\s\v]*/([^\s\v]+)@|[^/:@\s\v]+/([^\s\v]+)@//)`) // scott/x@//db:1521/XE
+	offsetCut   = regexp.MustCompile(`^(?:[0-9a-f]{0,8}: | )`)
+	keyList     = regexp.MustCompile(`KEYS_?[0-9]*$`)
+	secretKeys  = regexp.MustCompile(`(API|ACCESS|PRIVATE|AUTH|SERVICE|SIGNING|ENCRYPTION|MASTER|LICENSE|SSH|DEPLOY)_?KEYS`)
+	jsonPlain   = regexp.MustCompile(`":[\s\v]*(?:-?[0-9][0-9.eE+-]*|true|false|null)([\s\v]*[,}\]])`)
 	redisAuth   = regexp.MustCompile(`REDIS.*AUTH$`)
 	integrity   = regexp.MustCompile(`sha[0-9]{3}-`)
 	oneCapital  = regexp.MustCompile(`[A-Z]`)
@@ -90,7 +96,7 @@ var (
 // file: KEYBOARD and AUTHOR hold no secret.
 func TypedSecret(name string) bool {
 	up := strings.ToUpper(name)
-	return typedSecret.MatchString(up) && !typedOther.MatchString(up)
+	return (typedSecret.MatchString(up) || typedToo.MatchString(up)) && !typedOther.MatchString(up)
 }
 
 // TypedValueIsSecret reports whether a value that the trial file gives to the
@@ -100,13 +106,22 @@ func TypedSecret(name string) bool {
 // look so too: small letters and digits alone count only in the address of a webhook.
 func TypedValueIsSecret(name, value string) bool {
 	up := strings.ToUpper(name)
-	if TypedSecret(name) || redisAuth.MatchString(up) ||
+	if typedSecret.MatchString(up) && TypedSecret(name) {
+		return true
+	}
+	// REDIS_AUTH=disabled and SORT_KEYS=created_at are none.
+	listed := keyList.MatchString(up) && !secretKeys.MatchString(up)
+	if perhapsOn.MatchString(up) && RuneLen(value) < 12 && plainWord.MatchString(value) || listed && nameLike.MatchString(value) {
+	} else if TypedSecret(name) || redisAuth.MatchString(up) ||
 		signInName.MatchString(up) && !strings.Contains(value, "://") && (strings.Contains(value, ":") || !nameLike.MatchString(value)) {
 		return true
 	}
 	mayBe, hook := !publicName.MatchString(up) && !integrity.MatchString(value), strings.Contains(strings.ToLower(value), "hook")
 	random := func(token string) bool { return mayBe && looksRandom(token) && (hook || oneCapital.MatchString(token)) }
 	for _, text := range []string{strings.TrimSpace(value), decodedText(value, 16)} {
+		if oracle.MatchString(text) {
+			return true
+		}
 		for _, pattern := range signedIn {
 			for _, m := range pattern.FindAllStringSubmatch(text, -1) {
 				if !noSignIn.MatchString(m[1]) {
@@ -114,7 +129,8 @@ func TypedValueIsSecret(name, value string) bool {
 				}
 			}
 		}
-		if m := userFirst.FindStringSubmatch(text); m != nil && !Contains([]string{"npm", "mailto", "jdbc"}, m[1]) &&
+		text = jsonPlain.ReplaceAllString(text, `":""$1`) // {"max_tokens": 100}
+		if m := userFirst.FindStringSubmatch(text); m != nil && !strings.Contains(text, "@sha256:") && !Contains([]string{"npm", "mailto", "jdbc"}, m[1]) &&
 			(m[3] == "(" || !strings.Contains(m[2], "/") && (m[3] != "" || !nameLike.MatchString(m[2]))) {
 			return true
 		}
@@ -156,7 +172,7 @@ func NoteSecret(name, value string, least int) {
 			return
 		}
 	}
-	if RuneLen(value) < LongSecret && !NamesASecret(name) && !strings.HasSuffix(strings.ToUpper(name), "PIN") &&
+	if RuneLen(value) < LongSecret && !NamesASecret(name) && !TypedSecret(name) && !strings.HasSuffix(strings.ToUpper(name), "PIN") &&
 		everydayShort.MatchString(value) {
 		return
 	}
@@ -504,6 +520,10 @@ func secretsIn(value string, sure int, deeper int, random func(string) bool) (an
 	}
 	for _, m := range pgpass.FindAllStringSubmatch(value, -1) {
 		parts[m[1]] = true
+	}
+	for _, m := range oracle.FindAllStringSubmatch(value, -1) {
+		parts[m[1]+m[2]] = true
+		maps.Copy(parts, halvesOf(m[1]+m[2]))
 	}
 	if sure == 2 && !notOne.MatchString(value) {
 		maps.Copy(parts, halvesOf(value))
@@ -1038,9 +1058,12 @@ func through(text string, gaps []span, find func(string) []span) []span {
 // characters: a line break and the offset.
 func offsets(text string) (gaps []span) {
 	last, end := int64(-1), 0
+	if cut := offsetCut.FindStringIndex(text); cut != nil { // an output can begin inside such a line, or its offset
+		gaps = append(gaps, span{0, cut[1]})
+	}
 	for _, m := range offsetFirst.FindAllStringSubmatchIndex(text, -1) {
 		offset, _ := strconv.ParseInt(text[m[2]:m[3]], 16, 64)
-		if last >= 0 && offset-last == 64 && strings.IndexByte(text[end:], '\n') == m[0]-1-end {
+		if (last >= 0 && offset-last == 64 || last < 0 && offset > 0 && m[0] > 0 && RuneLen(text[:m[0]]) <= 73) && strings.IndexByte(text[end:], '\n') == m[0]-1-end {
 			gaps = append(gaps, span{m[0] - 1, m[1]})
 		}
 		last, end = offset, m[1]

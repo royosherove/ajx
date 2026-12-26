@@ -145,7 +145,7 @@ class ChangedSettingsTest(unittest.TestCase):
             self.assertEqual(self.said(), [])
             env = self.out / "runs" / "demo-r1" / "environment.json"
             before = json.loads(env.read_text())
-            self.assertRegex(before["product_version_before"], r"^tool 1\.0 \(<redacted>\) \[hidden part [0-9a-f]{4}-[0-9a-f]{12}\]$")
+            self.assertRegex(before["product_version_before"], r"^tool 1\.0 \(<redacted>\) \[hidden part [0-9a-f]{12}-[0-9a-f]{4}\]$")
             os.environ["BUILD"] = commits[1]
             version.write_text(f"tool 1.0 ({commits[1]})\n")
             self.refused("another version of the product")
@@ -153,7 +153,7 @@ class ChangedSettingsTest(unittest.TestCase):
                 for commit in commits:
                     self.assertNotIn(commit, path.read_text(), path)
             record = lambda old: env.write_text(json.dumps({**before, **{f"product_version_{k}": old for k in ("before", "outside", "after")}}))  # noqa: E731
-            for old in ("tool 1.0 (<redacted>)", "tool 1.0 (<redacted>) [hidden part 0000-000000000000]", "tool 1.0 (<redacted>) [hidden part unknown]"):
+            for old in ("tool 1.0 (<redacted>)", "tool 1.0 (<redacted>) [hidden part 000000000000-0000]", "tool 1.0 (<redacted>) [hidden part unknown]"):
                 record(old)
                 self.assertIn("a part of it is hidden, and ajx cannot compare it", self.said()[0])
             for old in ("tool 0.9 (<redacted>)", f"tool 1.0 ({commits[0]})"):   # an older ajx hid another part, or nothing
