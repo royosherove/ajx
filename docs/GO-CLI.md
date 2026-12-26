@@ -990,7 +990,13 @@ the recorded attempts had. When they cannot tell, they say so in one line and go
 it prints something new each time, it prints something else in an attempt than outside one (it reads what a
 `[[setup]]` makes), the trial itself changes it (attempts of the folder met more than one version), an attempt was cut or failed
 before it was asked again, the cell runs in a container, or an older ajx made the attempts. If your command prints more than the
-version (a date), take it out of the trial file and run again. `status` and `results` do not run it; they
+version (a date), take it out of the trial file and run again. The version is
+the first line, up to 160 characters: a build id behind that is not compared. When a part of the version is a value that AJX hides (a commit that
+`required_env` hands on too), the record reads `tool 1.0 (<redacted>) [hidden part 1a2b3c...]`: a digest made with the
+settings' key (below), so another commit is still another version. Without that key (another checkout, or `.ajx-console` cannot be written) or in a folder of an older
+ajx, ajx cannot tell. `run` and `doctor` say so in one line; `ci --allow-reuse` refuses the folder, because it would answer "passed"
+for a build that nobody tried. A job that keeps the output folder between checkouts has to keep `.ajx-console/settings.key` too, in
+a place as private as the variables themselves, or take a new `--output`. `status` and `results` do not run it; they
 print the recorded version.
 
 The same three compare the image of `[runner] type = "docker"`: each attempt keeps the id of the image its worker ran in

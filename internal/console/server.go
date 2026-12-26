@@ -317,7 +317,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		accept := util.Truthy(body["accept_warnings"])
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := start(t, StartOpts{Ctx: a.ctx, Actor: "user", Via: "console", AcceptWarnings: accept, gate: &a.gate}, plan, "", a.watch)
+			_, err := start(t, StartOpts{Ctx: a.ctx, Actor: "user", Via: "console", AcceptWarnings: accept, seen: ownSeen(body), gate: &a.gate}, plan, "", a.watch)
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -405,6 +405,14 @@ func getOr(m M, key string, def any) any {
 	return def
 }
 
+// ownSeen is what the page showed under the box that was ticked; nil when the caller does not say.
+func ownSeen(body M) []string {
+	if body["own_things"] == nil {
+		return nil
+	}
+	return append([]string{}, util.Strings(body["own_things"])...)
+}
+
 // planArg is body.get("plan"): nil when absent or null.
 func planArg(body M) *string {
 	v, ok := body["plan"]
@@ -476,7 +484,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 		return 0, nil, err
 	}
 	accept := util.Truthy(body["accept_warnings"])
-	opts := AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept, left: restart, gate: &a.gate}
+	opts := AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept, seen: ownSeen(body), left: restart, gate: &a.gate}
 	if body["starts"] != nil {
 		opts.told = util.Strings(body["starts"])
 	}

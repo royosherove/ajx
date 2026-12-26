@@ -514,7 +514,61 @@ func readiness(trial, currentPlan string) M {
 		r["status"], currentPlan = "unknown", "" // it never said anything about this plan
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
+	if r["current"] == true {
+		return withOwn(trial, r)
+	}
 	return r
+}
+
+// composeScript: the name of a compose project stands in a script, a Makefile or a command, which can use it in place of
+// the one that ajx gives. In a compose file or .env it does nothing in an attempt, so nobody is asked about that.
+const composeScript = `is fixed in (?:.*[ /])?(?:[^ ./,]+|[^ /,]+\.(?:\w*sh|mk|mak|just|jsonc?|toml))(?:, .*)?\. Every command gets`
+
+// ownThings are words of the warnings that an attempt can change the person's own data, or things
+// outside the workspace. No attempt starts here past one that nobody accepted. The Python console has the same.
+var ownThings = regexp.MustCompile("reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|" +
+	composeScript + "|reaches your own stack of the same name|docker compose takes that file and the folders that it names|can change (?:it|that|them)\\b|may change it there|" +
+	"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|" +
+	"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment")
+
+// shellID stands for the variables of this process. Some warnings come from them, and a plan does not hold them:
+// a start from another shell checks again, as it does after a check of an older ajx, which kept no such id.
+func shellID() string {
+	vars := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return name == "PWD" || name == "OLDPWD" || name == "SHLVL" || name == "_" || name == "PYTHONUNBUFFERED" // jobEnv sets it for a console
+	})
+	slices.Sort(vars)
+	return sha256Hex([]byte(strings.Join(vars, "\x00")))
+}
+
+// ownLines are the warnings of a check that say so.
+func ownLines(ready M) (own []string) {
+	for _, w := range util.Strings(ready["warnings"]) {
+		if ownThings.MatchString(w) && !slices.Contains(util.List(ready["notes"]), any(w)) {
+			own = append(own, w)
+		}
+	}
+	return own
+}
+
+// withOwn is the check as it counts now: own_things are those of its own lines that nobody accepted for its plan yet.
+func withOwn(trial string, ready M) M {
+	own := ownLines(ready)
+	if len(own) == 0 {
+		return ready
+	}
+	entries, _ := readEntries(trial, 0)
+	for _, e := range entries {
+		if e["kind"] == "approved" && e["plan"] == ready["plan"] {
+			accepted := util.Strings(e["accepted_warnings"])
+			own = slices.DeleteFunc(own, func(w string) bool { return slices.Contains(accepted, w) })
+		}
+	}
+	ready = util.Copy(ready)
+	ready["own_things"] = util.List(own)
+	ready["needs_ack"] = util.Truthy(ready["needs_ack"]) || len(own) > 0
+	return ready
 }
 
 var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:`)
@@ -631,10 +685,11 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			problems = append(problems, line)
 		}
 	}
-	if warnings = append(open, warnings...); len(warnings) > 12 {
-		warnings = warnings[:12]
-	}
-	accept := len(warnings) > 0
+	accept := len(open)+len(warnings) > 0
+	own := util.List(ownLines(M{"warnings": warnings})) // then these: none is left out
+	warnings = slices.DeleteFunc(warnings, func(w any) bool { return slices.Contains(own, w) })
+	open = append(open[:min(len(open), 12)], own...)
+	warnings = append(open, warnings[:min(len(warnings), max(12-len(open), 0))]...)
 	warnings = append(warnings, notes...)
 	account := sp != nil && (util.Truthy(util.Get(sp, "task", "identity_cmd")) || util.Truthy(sp["preflight"]))
 	status := "not_ready"
@@ -645,14 +700,14 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note}
+		"warnings": warnings, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note, "shell": shellID()}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {
 		entry["unchecked"] = true
 	}
 	record(trial, actor, "checked", entry)
-	return result, nil
+	return withOwn(trial, result), nil
 }
 
 // splitLines is Python str.splitlines() for \n, \r\n and \r.

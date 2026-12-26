@@ -16,7 +16,7 @@
     tab: TABS.includes(sessionStorage.getItem("ajx-console-tab")) ? sessionStorage.getItem("ajx-console-tab") : "plan",
     snap: null, sigs: {}, offline: null, lastState: null,
     drafts: { settings: {} }, trialText: null, advancedOpen: false, composer: "", exports: {}, exportAsks: {}, seenEntries: 0,
-    openState: {}, inflight: false, acceptWarnings: false, acceptPlan: null, restartOpen: false, stopped: null,
+    openState: {}, inflight: false, acceptWarnings: false, acceptPlan: null, acceptOwn: [], restartOpen: false, stopped: null,
   };
 
   // ------------------------------------------------------------------ helpers
@@ -120,7 +120,8 @@
                    headers: { "X-AJX-Token": TOKEN } };
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
+      // The tick is a yes to the lines this page shows, not to one that a check elsewhere found a moment ago.
+      init.body = JSON.stringify(body.accept_warnings ? { ...body, own_things: ui.acceptOwn } : body);
     }
     const res = await fetch(path, init);
     let data = {};
@@ -220,7 +221,10 @@
     if (!s) return;
     const bubble = $("#toast");
     if (bubble && !bubble.hidden && bubble.dataset.progress && !ui.inflight && !ACTIVE.includes(s.process.state)) bubble.hidden = true;
-    if (ui.acceptPlan !== s.plan.sha) { ui.acceptWarnings = false; ui.acceptPlan = s.plan.sha; }
+    // The tick is for the plan and for what the page showed: a line about the person's own things that came since clears it.
+    const own = s.readiness.current && s.readiness.status !== "checking" ? ownThings(s.readiness) : ui.acceptOwn;
+    if (ui.acceptPlan !== s.plan.sha || own.some((w) => !ui.acceptOwn.includes(w))) { ui.acceptWarnings = false; ui.acceptPlan = s.plan.sha; }
+    ui.acceptOwn = own;
     if (ui.tab === "activity") ui.seenEntries = s.journal.cursor;
     markPlanSeen(s);
     autoSwitch(s);
@@ -516,6 +520,8 @@
 
   // The setup check has warnings that a person must accept before an attempt starts.
   const mustAccept = (r) => Boolean(r && r.current && r.needs_ack && (r.warnings || []).length);
+  // Those that say an attempt can change the person's own data or things outside its workspace, and that nobody accepted for this plan.
+  const ownThings = (r) => (r && r.own_things) || [];
 
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
@@ -654,7 +660,7 @@
     if (!s.plan.complete) return { disabled: true, label: "Check and start", reason: "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run." };
     const ready = r.current && r.status === "ready";
     if (r.current && r.needs_ack && (r.warnings || []).length && !ui.acceptWarnings) {
-      return { disabled: true, label: "Check and start", reason: `${r.unchecked ? "The setup check could not check everything." : "This task acts in an account."} To start, tick “I accept these warnings for this run” above.` };
+      return { disabled: true, label: "Check and start", reason: `${r.unchecked ? "The setup check could not check everything." : ownThings(r).length ? "An attempt can change things of yours outside its workspace." : "This task acts in an account."} To start, tick “I accept these warnings for this run” above.` };
     }
     const go = toStart(s), owed = owedReports(s), cut = (s.runs || []).some((x) => x.abandoned && owed.includes(x.id) && x.execute.status === "running");
     const calls = out.start_calls ? out.start_calls.text : callsText(s, go, owed, finished(s));
@@ -1062,7 +1068,7 @@
       h("pre", { class: "logtail", text: st.output })));
     const warns = r.current ? (r.warnings || []) : [];
     const warnBox = !warns.length ? null : r.needs_ack
-      ? h("div", { class: "warnbox" }, h("b", { text: r.unchecked ? "Not everything was checked." : "Passed with warnings." }), r.unchecked ? " Read what is still open before starting:" : " This task acts in an account, so read them before starting:",
+      ? h("div", { class: "warnbox" }, h("b", { text: r.unchecked ? "Not everything was checked." : "Passed with warnings." }), r.unchecked ? " Read what is still open before starting:" : ownThings(r).length ? " An attempt can change things of yours outside its workspace, so read them before starting:" : " This task acts in an account, so read them before starting:",
           h("ul", { class: "list" }, warns.map((w) => h("li", { text: w }))),
           h("label", { class: "row", style: "margin-top:6px" },
             h("input", { type: "checkbox", "data-key": "accept-warnings", checked: ui.acceptWarnings ? true : null,
@@ -2431,6 +2437,7 @@
       const warnBox = !warns.length ? null : ack
         ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "A warning" : `${warns.length} warnings`} to read before you start` }),
             r.unchecked ? h("div", { class: "cp-h2" }, "The setup check could not settle every check here. Read what is still open. AJX starts only when you accept it.")
+            : ownThings(r).length ? h("div", { class: "cp-h2" }, "The setup itself is in order. But an attempt can change things of yours outside its workspace. Nothing starts until you accept that. To avoid it, follow the advice here, then check again.")
             : h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
               h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
               "), so AJX shows you what it noticed about accounts and starts only when you accept it."),

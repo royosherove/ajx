@@ -348,6 +348,17 @@ test("a run in progress leaves no warning to accept on the Start card", () => {
   assert.equal(warnKind({ current: true, needs_ack: true }, true), "");
 });
 
+test("a line about the person's own things holds the start back and says why", () => {
+  const s = { trial: { error: null, cells: [] }, process: { state: "idle" }, output: { to_start: ["a-r1"] }, plan: { sha: "a", complete: true, approval: { state: "none" } }, runs: [],
+    readiness: { current: true, status: "ready", needs_ack: true, warnings: ["it empties your own local database"], own_things: ["it empties your own local database"] } };
+  ui.pageState.acceptWarnings = false;
+  const held = ui.startState(s);
+  assert.equal(held.disabled, true);
+  assert.match(held.reason, /^An attempt can change things of yours outside its workspace\. To start, tick/);
+  assert.match(ui.startState({ ...s, readiness: { ...s.readiness, own_things: undefined } }).reason, /^This task acts in an account\./);
+  assert.equal(ui.startState({ ...s, readiness: { ...s.readiness, needs_ack: false, own_things: [] } }).disabled, false, "accepted for this plan");
+});
+
 test("Restart on the Live tab asks for the acceptance the Start card no longer shows while a run is on", () => {
   const r = { current: true, needs_ack: true, warnings: ["shell startup files are inherited"] };
   assert.equal(ui.mustAccept(r), true);
