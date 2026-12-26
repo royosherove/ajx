@@ -153,8 +153,8 @@ def _before(text, at, end, last=None):
 
 
 def _looks_random(text):
-    """12 or more letters and digits in a row, large and small ones mixed with digits."""
-    return any(re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
+    """12 or more letters and digits in a row, large and small ones mixed with digits, and 8 of them in no word."""
+    return any(len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
 
 
 def _secrets_in(value, sure, deeper=2):
@@ -172,7 +172,7 @@ def _secrets_in(value, sure, deeper=2):
         for m in _ADDRESS.finditer(text):
             password, at, behind = _before(text, m.end(), _ADDRESS_ENDS[m.start() == 0]).rpartition("@")
             user, scheme = m[1], m.start(1) > m.start()
-            if scheme and "@" in user + at and len(first := user.split("@")[0]) >= 16 and _MIXED.search(first):
+            if scheme and "@" in user + at and len(first := user.split("@")[0]) >= 16 and "." not in first and _MIXED.search(first):
                 maybe.add(first)   # a token in the place of the user
             elif scheme or at and m[2]:
                 public.add(user)
@@ -199,7 +199,7 @@ def _secrets_in(value, sure, deeper=2):
     # What psql makes of a password that a command puts into an address: of one that looks like no name.
     maybe |= {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part)
               for p in re.split("[/@?#]", part, maxsplit=20) if not re.search("[():]", p)}
-    if (m := _PAIR.search(value)) and "@sha256:" not in value and (sure or not _SLUG.fullmatch(m[1]) or len(m[1]) >= 20 and "/" not in m[1] and _MIXED.search(m[1])):
+    if (m := _PAIR.search(value)) and "@sha256:" not in value and (sure or not _SLUG.fullmatch(m[1]) and not re.match("[^:]*@[^:]*:[^/]*/", value) or len(m[1]) >= 20 and "/" not in m[1] and _MIXED.search(m[1])):
         parts.add(m[1])
     found = parts | maybe
     for _ in range(6):   # host:port:database:user:password

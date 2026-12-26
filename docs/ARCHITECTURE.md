@@ -41,7 +41,7 @@ that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like).
 The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
 or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,
 `X-Api-Key: ...`, `"private_key": "..."`), what follows `Bearer` or `--password`, all of these in a value that is itself base64, and
-anything in it with 12 or more letters and digits in a row, large and small ones mixed with digits (the end of a webhook address). A program
+anything in it with 12 or more letters and digits in a row, large and small ones mixed with digits and no words (the end of a webhook address). A program
 that cannot read an address prints that part: `psql` the whole password when it holds a raw `%`, and `psql` and `redis-cli` what
 stands before or behind a raw `/` or `@`, so those halves are hidden as well. A private key is hidden also when its lines
 are broken anew. What of a part stays readable, because hiding it would blank ordinary output: a word of letters alone

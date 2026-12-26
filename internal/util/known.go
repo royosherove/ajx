@@ -253,6 +253,8 @@ var (
 	camel        = regexp.MustCompile(`^[a-z_.-]*(?:[A-Z][a-z]+[_.-]?)*$`)
 	backslashed  = regexp.MustCompile(`\\(.)`)
 	longRun      = regexp.MustCompile(`[A-Za-z0-9]{12,}`)
+	longWord     = regexp.MustCompile(`[A-Z]?[a-z]{3,}`)
+	scpPath      = regexp.MustCompile(`^[^:]*@[^:]*:[^/]*/`) // git@host:owner/name
 	longToken    = regexp.MustCompile(`[A-Za-z0-9_-]{12,}`)
 	randomParts  = []*regexp.Regexp{regexp.MustCompile(`[a-z]`), regexp.MustCompile(`[A-Z]`), regexp.MustCompile(`[0-9][A-Za-z]`)}
 	// A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22, RSA_2048.
@@ -289,10 +291,10 @@ func decodedText(text string, least int) string {
 }
 
 // looksRandom: 12 or more letters and digits in a row, large and small ones
-// mixed with digits.
+// mixed with digits, and 8 of them in no word.
 func looksRandom(text string) bool {
 	return slices.ContainsFunc(longRun.FindAllString(text, -1), func(run string) bool {
-		return !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
+		return len(longWord.ReplaceAllString(run, "")) >= 8 && !slices.ContainsFunc(randomParts, func(part *regexp.Regexp) bool { return !part.MatchString(run) })
 	})
 }
 
@@ -334,7 +336,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 			}
 			at, user, scheme := strings.LastIndex(rest, "@"), text[m[2]:m[3]], m[2] > m[0]
 			first, _, inUser := strings.Cut(user, "@")
-			if scheme && (inUser || at >= 0) && RuneLen(first) >= 16 && mixed.MatchString(first) {
+			if scheme && (inUser || at >= 0) && RuneLen(first) >= 16 && !strings.Contains(first, ".") && mixed.MatchString(first) {
 				maybe[first] = true // a token in the place of the user
 			} else if scheme || at >= 0 && m[4] < m[5] {
 				public[user] = true
@@ -427,7 +429,7 @@ func secretsIn(value string, sure bool, deeper int) (anywhere, words map[string]
 		}
 	}
 	if m := pair.FindStringSubmatch(value); m != nil && !strings.Contains(value, "@sha256:") &&
-		(sure || !slug.MatchString(m[1]) || len(m[1]) >= 20 && !strings.Contains(m[1], "/") && mixed.MatchString(m[1])) {
+		(sure || !slug.MatchString(m[1]) && !scpPath.MatchString(value) || len(m[1]) >= 20 && !strings.Contains(m[1], "/") && mixed.MatchString(m[1])) {
 		parts[m[1]] = true
 	}
 	for _, part := range append(SortedKeys(parts), SortedKeys(maybe)...) {
