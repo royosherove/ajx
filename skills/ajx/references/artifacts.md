@@ -437,8 +437,10 @@ doctor names the folder, which can hold copies of your starting files, and print
 
   | What | Write |
   |---|---|
-  | Supabase | in `trial.toml`: `[[setup]]` with `run = 'sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml'`, and `[[teardown]]` with `run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'`. `git diff` in the workspace shows that change. `SUPABASE_PROJECT_ID` in `[env]` is no cure: older versions of the Supabase CLI ignore it |
+  | Supabase | in `trial.toml`: a first `[[setup]]` with `run = 'sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml'`, and `[[teardown]]` with `run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'`. `git diff` in the workspace shows that change. `SUPABASE_PROJECT_ID` in `[env]` is no cure: older versions of the Supabase CLI ignore it |
   | `docker run` in a script | `${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db` in place of `shop-db`, at each place (`$${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}shop-db` in a Makefile), and `[[teardown]]` with `run = 'docker rm -f $AJX_RUN_TOKEN-shop-db; docker volume rm $AJX_RUN_TOKEN-shop_data'` |
+
+  Stop your own before the run (`supabase stop`, `docker stop shop-db`: both keep the data). Else it keeps its port: the attempt's cannot start, and a command that asks the port reaches yours.
 
   They look three folders down, in shell scripts, Makefiles, justfiles, Taskfiles and `package.json`. Not told: a container that no other docker command
   of that script works on (while yours is there, the second `docker run` only fails), one with `--rm` and no named volume, a volume that is a cache, a name
