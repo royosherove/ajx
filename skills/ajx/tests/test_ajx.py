@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
+from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod, worker_owner  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
@@ -603,6 +603,77 @@ harness = "fake"
             again.go()
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertNotIn("still_running", again.state)
+
+    def test_a_cut_compose_is_gone_only_when_docker_showed_it_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "true", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.go(["prepare"])
+            mine = f"echo '1f2e t-1 {Path(run.state['paths']['workspace']).name} /x'"
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
+                for name, before, after, told in (("silent", "exit 1", "exit 1", 1), ("shown, then gone", mine, "true", 0), ("shown, then silent", mine, mine + "; exit 1", 1),
+                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
+                    run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+                    for script, tells, known in ((before, 1, []), (after, told, ["it"])):   # known: the cleanup before told it
+                        (tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
+                        (tmp / "docker").chmod(0o755)
+                        run.docker_silent, run.docker_took, run._told = False, 0, known
+                        self.assertEqual(len(run._strays()), tells, name)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "ps gives no exact words, so no container is named")
+    def test_a_worker_behind_docker_exec_is_told_until_its_container_was_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            docker = tmp / "docker"
+            docker.write_text(f"#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch {tmp}/gone;; ps) test -e {tmp}/gone || echo '1f2e box  ';; esac\nexit 0\n")
+            docker.chmod(0o755)
+            path = mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"})
+            path.start()
+            self.addCleanup(path.stop)
+
+            def trial(teardown):
+                self._trial(tmp, setup=f'[runner]\ntype = "wrapper"\nprefix = ["{docker}", "exec", "-i", "box"]\n[[teardown]]\nrun = "{teardown}"\n')
+                path = tmp / "trial.toml"
+                path.write_text(path.read_text().replace("[trial]\n", "[trial]\ntimeout_seconds = 1\n"))
+                return specmod.load(path)
+
+            def go(spec, stages, by_hand=False):
+                run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                run.cleaned_by_hand = by_hand
+                run.go(stages)
+                return run
+            spec, stages = trial("true"), ["prepare", "execute", "teardown"]
+            self.assertEqual("\n".join(specmod.runner_warnings(spec, specmod.run_plan(spec))).count("starts the worker through docker"), 1)
+            for step in (stages, ["teardown"]):   # a cleanup that ended well says nothing about a command in there
+                state = go(spec, step).state
+                self.assertEqual(state["teardown"]["status"], "failed", step)
+                self.assertIn("a command inside the container box, whose `docker exec` was cut", state["teardown"]["still_running"][0])
+            self.assertEqual(go(spec, ["teardown"], by_hand=True).state["teardown"]["status"], "ok")
+            shutil.rmtree(spec["trial"]["output_dir"])
+            state = go(trial("docker rm -f box"), stages).state   # docker says that it is gone
+            self.assertEqual((state["teardown"]["status"], state.get("still_running") or []), ("ok", []))
+
+    def test_a_repair_tells_what_the_workers_docker_left(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            docker = tmp / "docker"
+            docker.write_text("#!/bin/sh\nsleep 60\nexit 0\n")
+            docker.chmod(0o755)
+            spec = self._setup_trial(tmp, "true", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.go(["prepare"])
+            worker = worker_owner.OwnedWorker(run.process_record, [str(docker), "compose", "up"], tmp, None, subprocess.DEVNULL, subprocess.DEVNULL,
+                                              subprocess.DEVNULL, own_docker=True)
+            self.addCleanup(worker.stop)
+            time.sleep(0.5)
+            run.state["execute"] = {"process_record": str(run.process_record), "stop_reason": "running"}
+            run.state["stages"]["execute"] = {"status": "interrupted"}
+            run._end_worker()
+            self.assertIn("a container of a `docker compose` command that was cut", run.state["still_running"][0]["name"])
+            run.state.pop("still_running")   # as after --end-left-worker: only the launch record knows
+            run.state.pop("worker_cleanup")
+            self.assertIn("a container of a `docker compose` command that was cut", leftover.cleanup_owed(run.run_dir, run.state))
 
     def test_a_stopped_command_that_ends_during_the_teardown_leaves_it_in_doubt(self):
         with tempfile.TemporaryDirectory() as tmp:

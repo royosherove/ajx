@@ -203,12 +203,16 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		goCtx = util.WithProcessRecord(goCtx, call)
 		defer util.EndCall(call, ctx.Say) // also when the call panics
 	}
+	stray := ctx.Stray
+	if stopper != nil || environment && util.S(ctx.EnvironmentProfile["backend"]) != "local" { // the runner ends what its client leaves
+		stray = nil
+	}
 	began := time.Now()
 	proc, err := util.RunStreaming(goCtx, fullArgv, ctx.Workspace,
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
-			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: ctx.Stray})
+			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: stray})
 	if call != "" {
 		util.EndCall(call, ctx.Say)
 		if proc != nil && proc["process_record"] != nil { // of the owner, which is over

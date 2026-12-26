@@ -106,6 +106,9 @@ func (r *Run) ensureWorkerStopped() error {
 		if err := util.StopRecordedProcess(r.processRecordPath()); err != nil {
 			return r.workerUnconfirmed(err.Error())
 		}
+		for _, s := range util.CutOf(r.processRecordPath()) { // by a repair, else the stop of the run told it
+			r.noteStray(s)
+		}
 		if err := r.stopEnvironmentWorker(ex); err != nil {
 			return err
 		}

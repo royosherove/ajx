@@ -82,9 +82,7 @@ func EndNow() (wait func(limit time.Duration) []string) {
 		l.killSession()
 	}
 	for path, answer := range left {
-		if rec, err := readLaunch(path); err == nil && rec.PID > 1 && !rec.Stopped {
-			noteCut(cutDocker(below(rec.PID)))
-		}
+		noteCut(CutOf(path))
 		go func() { answer <- workerLeft(path, StopRecordedProcess(path)) }()
 	}
 	return func(limit time.Duration) (said []string) {
@@ -122,8 +120,8 @@ func EndNow() (wait func(limit time.Duration) []string) {
 func noteCut(cut []Stray) {
 	ending.mu.Lock()
 	defer ending.mu.Unlock()
-	if len(cut) > 0 && ending.cut == "" {
-		ending.cut = cut[0].Name
+	for i := 0; i < len(cut) && (i > 0 || ending.cut == ""); i++ {
+		ending.cut = strings.TrimPrefix(ending.cut+", and "+cut[i].Name, ", and ")
 	}
 }
 
@@ -151,8 +149,8 @@ func (l *Leftover) killSession() (left []string) {
 		return nil
 	}
 	members, refused := sessionMembers(l.pid, true)
-	if len(l.cut) == 0 {
-		l.cut = cutDocker(append(slices.Collect(maps.Keys(members)), refused...))
+	if len(l.cut) == 0 && l.trial {
+		l.cut = cutDocker(append(slices.Collect(maps.Keys(members)), refused...), false)
 		noteCut(l.cut)
 	}
 	for pid, m := range members {
