@@ -304,8 +304,8 @@ func (b *waysBack) packages(dir, rel string) {
 		there.look(link)
 		for _, f := range there.found {
 			if !strings.HasSuffix(f.File, "/Makefile") { // node-gyp's, which works as it is
-				b.found = append(b.found, StartingFile{File: rel + link[len(dir):], Text: fmt.Sprintf("starting files: the link %s leads to %s, outside your project, and a build is there "+
-					"(%s): what builds, tests or installs through the link can work in that folder, not in a copy", rel+link[len(dir):], to, f.File)})
+				b.found = append(b.found, StartingFile{File: rel + link[len(dir):], Text: util.AsksFirst(fmt.Sprintf("starting files: the link %s leads to %s, outside your project, and a build is there "+
+					"(%s): what builds, tests or installs through the link can work in that folder, not in a copy", rel+link[len(dir):], to, f.File))})
 				break
 			}
 		}
@@ -723,7 +723,7 @@ func (b *waysBack) sayRunning() {
 			}
 			remove += " " + util.ShellQuote(file)
 		}
-		say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx")
+		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx"))
 	}
 }
 
@@ -768,9 +768,9 @@ func (b *waysBack) stored(rel, text string) {
 			if strings.HasPrefix(rel, "-") { // no option
 				named = "./" + rel
 			}
-			b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
+			b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
 				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = %s: MLflow then makes a new store in the workspace. "+
-				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, tomlText("rm -f "+util.ShellQuote(named)))})
+				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, tomlText("rm -f "+util.ShellQuote(named))))})
 		}
 		return
 	}
@@ -879,8 +879,8 @@ func (b *waysBack) sayNames() {
 	if len(files) > 1 {
 		who = someOf(files) + " name " + b.fixture
 	}
-	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: %s %s, and so does each copy: what uses that path works "+
-		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who, how)})
+	b.found = append(b.found, StartingFile{File: files[0], Text: util.AsksFirst(fmt.Sprintf("starting files: %s %s, and so does each copy: what uses that path works "+
+		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who, how))})
 }
 
 // environment: a Python environment whose editable install leads out of the
@@ -905,8 +905,8 @@ func (b *waysBack) environment(dir, rel string) {
 		if slices.ContainsFunc(editableInstalls(dir), func(i install) bool { return inside(real, Resolve(i.root)) && b.copyOf(i) }) { // copied by hand, and the environment does not name its place
 			cure = "If it is another copy of your project, install your project again in this folder"
 		}
-		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
-			"which is not among the starting files: worker and checks use that folder itself, not a copy. %s", rel, imported(place), cure)})
+		b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
+			"which is not among the starting files: worker and checks use that folder itself, not a copy. %s", rel, imported(place), cure))})
 	}
 	for _, to := range links {
 		if made != "" && to != "" && inside(to, made) && !b.among(to) {
@@ -1109,9 +1109,9 @@ func (b *waysBack) pythons(sp M) {
 			read[k.file] = true
 			env := b.nameOf(k.env)
 			install := util.ShellQuote(env+"/bin/python") + " -m ipykernel install --sys-prefix --name " + util.ShellQuote(k.name)
-			b.found = append(b.found, StartingFile{File: k.file, Text: fmt.Sprintf("the Jupyter kernel %s (%s) runs the Python of your project's own environment (%s). A notebook that asks for it runs your files in the workspace too, not the worker's: "+
+			b.found = append(b.found, StartingFile{File: k.file, Text: util.AsksFirst(fmt.Sprintf("the Jupyter kernel %s (%s) runs the Python of your project's own environment (%s). A notebook that asks for it runs your files in the workspace too, not the worker's: "+
 				"right work can fail and broken work can pass, and a %%pip install changes your environment. Add a [[setup]] with run = %s. A jupyter that is not in %s finds that kernel with JUPYTER_PATH=%s before its command",
-				k.name, k.file, k.env, tomlText(install), env, util.ShellQuote(env+"/share/jupyter"))})
+				k.name, k.file, k.env, tomlText(install), env, util.ShellQuote(env+"/share/jupyter")))})
 		}
 		bins := slices.DeleteFunc(strings.Split(value("PATH"), ":"), func(bin string) bool { return !filepath.IsAbs(bin) })
 		pythons := named
@@ -1153,9 +1153,9 @@ func (b *waysBack) pythons(sp M) {
 		for _, p := range programs {
 			all = append(all, p[0]+" (to "+p[1]+")")
 		}
-		b.found = append(b.found, StartingFile{File: programs[0][0], Text: fmt.Sprintf("programs on your PATH lead into your own project: %s. A worker, a check or a script of the project "+
+		b.found = append(b.found, StartingFile{File: programs[0][0], Text: util.AsksFirst(fmt.Sprintf("programs on your PATH lead into your own project: %s. A worker, a check or a script of the project "+
 			"that calls one by its name runs your files, not the workspace's, and can change them. Call it by its path as seen from the project (%s), in the project's scripts too. "+
-			"If nothing calls it by its name, all is well", strings.Join(firstOf(all), ", "), util.ShellQuote("./"+programs[0][1]))})
+			"If nothing calls it by its name, all is well", strings.Join(firstOf(all), ", "), util.ShellQuote("./"+programs[0][1])))})
 	}
 	var known []string
 	for _, venv := range util.Uniq(places) {
