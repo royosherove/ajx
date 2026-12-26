@@ -216,6 +216,32 @@ func CleanupAgain(state M, runDir string) string {
 	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + render.ByHand(state)
 }
 
+// LeftCleanup says why the cleanup of an attempt that nobody works on is not confirmed, and
+// names the command that goes on with it: none when these words have it, or when they name a
+// step that comes first. "" for a cleanup that is confirmed.
+func LeftCleanup(state M, runDir string) (why, again string) {
+	runID, ended := filepath.Base(runDir), util.S(util.Get(state, "stages", "teardown", "status"))
+	if CopiedAttempt(runDir, state) != "" { // that is the first folder's
+		return "", ""
+	}
+	status := util.S(util.Get(state, "teardown", "status"))
+	if _, problem := render.TeardownProblems[status]; problem && (ended == "done" || ended == "interrupted") {
+		why, again = render.TeardownProblem(status, state), CleanupAgain(state, runDir)
+	} else if why = cleanupLeft(runDir, state); why != "" && util.OlderWorker(state, runDir) == "" {
+		again = "ajx run <trial> --runs " + runID + " --stages " + StopStages
+	}
+	if box := render.LeftContainer(state, runID); box != "" {
+		if why != "" {
+			why += ". Its "
+		}
+		why, again = why+box, ""
+	}
+	if note := HeldNote(runDir); note != "" && why != "" {
+		return why + ". First do what " + note + " says", ""
+	}
+	return why, again
+}
+
 // noteWorkerLeft records what the worker left running for the checks, so that a
 // later ajx can tell whether it still does.
 func (r *Run) noteWorkerLeft() {

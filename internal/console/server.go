@@ -457,7 +457,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if _, err := stopRun(t, "user", nil, body["unplaced_ok"]); err != nil {
 				return err
 			}
-			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
+			record(t, "user", "restart_requested", M{"mode": mode, "from": outputDir(t, sp), "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 		} else {
 			if _, err := ensureIdle(t, nil); err != nil {
 				return err

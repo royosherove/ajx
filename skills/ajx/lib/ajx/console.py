@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
+from . import abandoned, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -2080,6 +2080,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
         "pending_start": _pending_start(entries, ready),
         "start_dropped": _start_dropped(entries),
         "start_waits": _start_waits(trial, entries),
+        "left_cleanups": left_cleanups.folders(trial, out, entries, _run_state),
         "locks": {"prompt": lock_reason, "settings": settings_lock, "kind": "job" if job else "attempts" if started else None},
         "plan_model": plan_model,
         "plan_options": plan_options,
@@ -2175,6 +2176,8 @@ def since(trial, cursor=0, touch=True):
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
         + "".join(f" {r['id']}: {r['container_left']}." for r in snap["runs"] if r["container_left"])
         + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
+        + "".join(f" Cleanup not confirmed in the earlier output folder {f['dir']}: {attempt_list([a['id'] for a in f['attempts']])}."
+                  for f in snap["left_cleanups"])
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _entry_text(e)} for e in entries],
@@ -2190,6 +2193,7 @@ def since(trial, cursor=0, touch=True):
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call",
                                                    "index", "pending_reports", "unstarted", "to_start", "start_calls",
                                                    "run_again")},
+        "left_cleanups": snap["left_cleanups"],
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),
                   "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
@@ -2487,6 +2491,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
         _write_private(_readiness_path(trial), {**read_json(_readiness_path(trial), {}), "plan": info["sha"]})
         if kind == "fresh_output":
             _release_abandoned(out)
+            _tell_old_logs(trial, out)
     return proc, entry
 
 
@@ -2644,7 +2649,7 @@ def _new_folder(trial, spec, text, entries):
     reps = _planned_reps(spec, entries)
     if reps != spec["trial"]["repetitions"]:
         text, attempts = set_value(text, "trial", "repetitions", reps), reps
-    return text, "fresh_output", {"output_dir": value, "attempts": attempts}
+    return text, "fresh_output", {"output_dir": value, "from": str(current), "attempts": attempts}
 
 
 def _build_again(trial, mode, spec, text, entries):
@@ -2655,7 +2660,8 @@ def _write_again(trial, mode, spec, base_sha, actor):
     text, kind, fields = _build_again(trial, mode, spec, _file_text(trial), read_entries(trial)[0])
     sha = _write_trial(trial, text, base_sha, actor, kind, **fields)
     if kind == "fresh_output":
-        _release_abandoned(output_dir(trial, spec))
+        _release_abandoned(fields["from"])
+        _tell_old_logs(trial, fields["from"])
     return {"sha256": sha, "output_dir": fields.get("output_dir"), "attempts": fields.get("attempts")}
 
 
@@ -3126,6 +3132,18 @@ def _number(value, label, low, high):
 def fresh_output(trial, base_sha, actor="user"):
     trial = trial_file(trial)
     return _write_again(trial, "fresh-folder", _ensure_idle(trial), base_sha, actor)
+
+
+def _tell_old_logs(trial, out):
+    entries = read_entries(trial)[0]
+    left_cleanups.tell_logs(state_dir(trial) / "logs", out, left_cleanups.says(trial, out, _run_state), entries, _jobs(entries)[1])
+
+
+def left_says(trial):
+    """What `ajx console again --fresh-folder` says before it leaves an output folder whose cleanup is not confirmed; "" when it is."""
+    trial = trial_file(trial)
+    said = left_cleanups.says(trial, output_dir(trial, load(trial)[0]), _run_state)
+    return said and "a fresh folder does not finish the cleanup of the old one. " + said
 
 
 def _release_abandoned(out):
@@ -3604,7 +3622,7 @@ def _handler(app):
                     _restart_preflight(t, spec, mode, plan)
                     _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
                     stop(t, "user", sure=body.get("unplaced_ok"))
-                    record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12],
+                    record(t, "user", "restart_requested", mode=mode, **{"from": str(output_dir(t, spec))}, job_n=job.get("n"), plan=str(plan or "")[:12],
                            pid=os.getpid())
                 else:
                     _ensure_idle(t)

@@ -421,6 +421,7 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	_ = writePrivate(readinessPath(trial), checked)
 	if edit.kind == "fresh_output" {
 		releaseAbandoned(out)
+		tellOldLogs(trial, out)
 	}
 	return cmd, entry, nil
 }

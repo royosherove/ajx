@@ -295,6 +295,12 @@ not copied, so they are not part of the plan and do not count toward its limit o
   cleans up, the new attempt does not start and the Live tab says why. When the setup check has
   warnings to accept, the Restart box has its own box to tick first; while a run is on, the Plan
   tab shows those warnings as a note with nothing to tick.
+- **A cleanup that is left in an earlier folder.** A restart or a new run in a fresh folder starts also when the
+  cleanup in the old folder failed or was cut. Every tab then shows a red box above the tabs: which attempts, in which folder, why,
+  and the commands that clean that folder up. It stays, also after a reload and in a new console, until the
+  cleanup is confirmed or that folder is gone. The log of the old run says so at its end, because the commands
+  it printed before act on the folder that the trial file names now. A folder that you changed by hand in `trial.toml` is
+  not watched like this: `ajx status <old folder>` tells about it.
 - **A trial file that breaks during a run.** The run goes on with the settings it started with.
   The page, `console state` and `console since` still show it, and Stop on the page still ends it,
   when `trial.toml` has an error, names another output folder, or was renamed or deleted. The Live
@@ -471,6 +477,7 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 | `plan` | The plan ID (`sha`) and its approval: `none`, `valid` or `stale`, `via` console or chat. `ready_to_start` says whether the trial is ready to start; when it is `false`, `not_ready` lists why (the setup is not checked for this plan, the last check failed or warned, there is no success check, the trial file has an error, a run is in progress or its runner died, the output folder's lock is another machine's or cannot be read, the output folder blocks a start, the plan is too large to fingerprint). At most ten warnings or problems are quoted, each clipped. Tell the user these reasons; do not call the trial ready. Not every reason stops a start: the user can still start when the only reasons are a setup that is not checked or failed its last check (a start checks it again first), warnings, or no success check. `complete` only says that the plan can be fingerprinted for approval: it does not mean ready |
 | `readiness` | The last check's status, whether it covers the current plan, and its problems |
 | `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts, the attempts a start runs a worker for (`to_start`), the model calls it makes at most (`start_calls`: `workers`, `reports`, `compares` and `text`; `null` when a start is refused), those `console again` would start (`run_again`: `same_folder`, `fresh_folder`), and a model call that a killed ajx left at work and that blocks no start (`left_call`, with the command that ends it; else `null`) |
+| `left_cleanups` | Earlier output folders that a restart or a fresh folder left with a cleanup that is not confirmed: `dir`, and for each attempt its `id`, `why`, the step that comes `first` (or `""`) and the `command` that goes on with it. Tell the user; empty when there is none |
 | `console` | Whether the server is running, and its `url` and `results_url` |
 | `do_not` | Actions to avoid in the current state |
 
