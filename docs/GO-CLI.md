@@ -259,7 +259,10 @@ Task-file output includes the saved `task-prompt.md` SHA-256; native `init --jso
 returns it as `prompt_sha256`. If an existing prompt is kept, the hash describes
 that kept file. Use `--force` only when you intend to replace existing trial files.
 The interactive wizard still composes its prompt from the task and materials
-entered in the form; a supplied task file is kept verbatim instead.
+entered in the form. With `--task` it adds the materials that the task does not
+name to its end, and the review shows them. A supplied task file is kept
+verbatim instead: the review says which materials it does not name, and the
+worker does not get those.
 
 The Python alternative also accepts `--task`, `--task-file`,
 `--product-version-cmd` and `--max-budget-usd`. A requested budget is not a cap

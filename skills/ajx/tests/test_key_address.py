@@ -38,6 +38,11 @@ def dumped(value):
 
 def typed(raw, said):
     """Do what the text tells: change the trial file, with the words that it prints."""
+    if "is not that account" in said:   # the way without `codex login`
+        name, *lines = re.search(r'and \[auth\.(\w+)\] with (type = "[^"]*") and (env = .*)$', said).groups()
+        raw.setdefault("auth", {})[name] = tomllib.loads("\n".join(lines))
+        (raw["reporter"] if said.startswith("reporter: ") else raw["cells"][0])["auth"] = re.search(r': auth = "(\w+)"', said)[1]
+        return
     said = said.replace('"..."', json.dumps(GATEWAY)).replace("the key itself, or a ${VARIABLE} that holds it", KEY)
     said = said.replace("openai_base_url=" + json.dumps(GATEWAY), f'openai_base_url="{GATEWAY}"')
     said = said if "takes only that key away" in said else said[said.rfind("Write the right one (that one counts too) as"):] if "Move them" not in said else said
@@ -46,7 +51,7 @@ def typed(raw, said):
         name, kind = re.search(r'in \[auth\.([\w-]+)\] \(type = "([\w-]+)"\)', said).groups()
         table = auth.setdefault(name, {"type": kind})
         for cell in raw["cells"]:
-            table["args"] = table.get("args", []) + cell.pop("args", [])
+            table["args"] = table.get("args", []) + cell.pop("args", []) + cell.pop("permission_args", [])
         return
     if "takes only that key away" in said:
         name = "report" if "under [reporter]" in said else re.search(r"Write \[auth\.([\w-]+)\]", said)[1]
@@ -108,6 +113,16 @@ class KeyAddressTest(unittest.TestCase):
                     self.assertNotIn("made-up", text)
                     self.assertNotIn("gw.example", text)
 
+    def test_who_pays_stays_for_an_attempt(self):
+        """Whether a sign-in was copied when the attempt began decides, not what lies in the person's folder later."""
+        from ajx.builtin.codex import CodexChatGPT
+        with mock.patch.dict(os.environ, CODEX_HOME=str(self.root)):
+            for signed_in in (False, True):
+                if signed_in:
+                    (self.root / "auth.json").write_text('{"tokens": {"id_token": "x"}}', encoding="utf-8")
+                for state, want in (({}, signed_in), ({"sign_in_copied": False}, False), ({"sign_in_copied": True}, True)):
+                    self.assertEqual(bool(CodexChatGPT({}).withhold({}, {}, state)), want, (signed_in, state))
+
     def test_each_cure_works_as_it_is_printed(self):
         tried = 0
         for number, case in enumerate(CASES):
@@ -115,7 +130,7 @@ class KeyAddressTest(unittest.TestCase):
                 home = self.placed(number, case)
                 path = home / "trial" / "trial.toml"
                 want, said = self.told(home)
-                if not said or not all(re.search(r"Write the right one \(that one counts too\) as|Move them to args|takes only that key away", text) for text in said):
+                if not said or not all(re.search(r"Write the right one \(that one counts too\) as|Move them to args|takes only that key away|is not that account", text) for text in said):
                     continue
                 tried += 1
                 for _ in range(2):   # a line can name the worker's call when the reporter's is right

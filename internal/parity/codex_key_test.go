@@ -238,3 +238,108 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 		}
 	}
 }
+
+// TestParityChatGPTAccountPays: with a key or a token of the caller's in the
+// shell, the ChatGPT account that the trial names, or the one that is saved,
+// signs in for every call. Without a saved one the key goes on to work.
+func TestParityChatGPTAccountPays(t *testing.T) {
+	const work = "[auth.a]\ntype = \"codex-chatgpt\"\ncodex_home = \"~/.codex-work\"\n"
+	for _, c := range []struct {
+		name, auth, cell, more, env, file, who string
+		doctor                                 int
+		says                                   string // of doctor
+	}{
+		{name: "a named account", auth: work, file: ".codex-work", who: "saved", says: "CODEX_API_KEY in your shell is not used"},
+		{name: "a named account and a token", auth: work, env: "CODEX_ACCESS_TOKEN=made-up-pw", file: ".codex-work", who: "saved", says: "CODEX_ACCESS_TOKEN in your shell is not used"},
+		{name: "a named account with own settings", auth: work, cell: "config = \"user\"\n", file: ".codex-work", who: "saved", says: "CODEX_API_KEY in your shell is not used"},
+		{name: "a named account behind a prefix", auth: work, more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"X=y\"]\n", file: ".codex-work", who: "saved", doctor: -1},
+		{name: "the person's own account", file: ".codex", who: "saved", says: "CODEX_API_KEY in your shell is not used"},
+		{name: "only a key", who: "codex", says: "CODEX_API_KEY is set"},
+		{name: "only a key and setup saves it as a sign-in", more: "[[setup]]\nrun = 'printenv CODEX_API_KEY | codex login; mkdir -p ~/.codex; printf \"{\\042OPENAI_API_KEY\\042: \\042x\\042}\" > ~/.codex/auth.json'\n", doctor: -1, who: "codex|saved"},
+		{name: "a named account that nobody signed in", auth: work, file: ".codex", doctor: 1, says: "is not that account. Sign in with"},
+		{name: "a key of the profile's own", auth: work + "env = { CODEX_API_KEY = \"${CODEX_API_KEY}\" }\n", file: ".codex-work", who: "codex", says: "CODEX_API_KEY is set"},
+		{name: "the way out that is printed", auth: "[auth.a]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }\n", file: ".codex", who: "codex", says: "OPENAI_API_KEY is set"},
+	} {
+		for _, which := range []string{"py", "go"} {
+			t.Run(which+" "+c.name, func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				at := func(name string) string { return filepath.Join(dir, name) }
+				use := ""
+				if c.auth != "" {
+					use = "auth = \"a\"\n"
+				}
+				kept := "" // a check still gets what the shell has
+				if c.env == "" {
+					kept = "[[verify]]\nrun = '[ \"$CODEX_API_KEY\" = made-up-codex ]'\n"
+				}
+				files := map[string]string{"bin/codex": codexByVersion, "version": "180", "task-prompt.md": "x\n",
+					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n" +
+						"[reporter]\nharness = \"codex\"\n" + use + c.auth + c.more + kept +
+						"[[cells]]\nid = \"c\"\nharness = \"codex\"\n" + use + c.cell}
+				if c.file != "" {
+					files["home/"+c.file+"/auth.json"] = `{"tokens": {"id_token": "x"}}`
+				}
+				for name, text := range files {
+					if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(at(name), []byte(text), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ajx := func(command string) (int, string) {
+					argv := []string{goBin}
+					if which == "py" {
+						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+					}
+					cmd := exec.Command(argv[0], append(argv[1:], command, at("trial.toml"))...)
+					key := c.env
+					if key == "" {
+						key = "CODEX_API_KEY=made-up-codex"
+					}
+					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), key)
+					out, _ := cmd.CombinedOutput()
+					return cmd.ProcessState.ExitCode(), string(out)
+				}
+				want := c.doctor
+				code, out := ajx("doctor")
+				if c.doctor == 0 && c.file != "" && c.auth != "" == strings.Contains(c.auth, "chatgpt") {
+					want = 4 // the made-up sign-in file has no date
+				}
+				if c.doctor >= 0 && code != want || !strings.Contains(out, c.says) {
+					t.Errorf("doctor: exit %d, want %d and %q\n%s", code, want, c.says, out)
+				}
+				code, out = ajx("run")
+				who, _ := os.ReadFile(at("who"))
+				if c.who == "" {
+					if code != 2 || len(who) > 0 {
+						t.Errorf("run: exit %d, want 2 and no call: %q\n%s", code, who, out)
+					}
+				} else if calls := len(regexp.MustCompile("(?m)^("+c.who+") at openai.com$").FindAll(who, -1)); code != 0 || calls < 3 || calls != strings.Count(string(who), "\n") {
+					t.Errorf("run: exit %d, calls %q, want only %q\n%s", code, who, c.who, out)
+				}
+				if c.name != "a named account" && c.name != "a named account with own settings" {
+					return
+				}
+				// An attempt that an older ajx made, where the key paid: the change of the payer is said once at the start.
+				const says = "WARNING from here on the ChatGPT account in "
+				for _, command := range []string{"run", "report"} {
+					if _, out = ajx(command); strings.Contains(out, says) {
+						t.Errorf("%s says a change that is none:\n%s", command, out)
+					}
+				}
+				file := at("ajx-reports/p/t/runs/c-r1/state.json")
+				data, _ := os.ReadFile(file)
+				if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(data), "kept_from_agent", "x")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, out = ajx("run"); strings.Count(out, says) != 1 || !strings.Contains(out, "/home/.codex-work pays. Earlier calls of this trial (c-r1) got CODEX_API_KEY from your shell.") {
+					t.Errorf("no word about the payer:\n%s", out)
+				}
+				if _, out = ajx("report"); strings.Contains(out, says) { // of one run it makes no call
+					t.Errorf("report makes no call:\n%s", out)
+				}
+			})
+		}
+	}
+}
