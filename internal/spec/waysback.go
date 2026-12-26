@@ -100,6 +100,7 @@ var (
 	hivePlace  = regexp.MustCompile(`(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|$)`)
 	// usesNothing is a command before a removal that does not work with what it removes.
 	usesNothing = regexp.MustCompile(`^(?:(?:\w+=\S*[ \t]+)*(?:rm|cp|mv|ln|mkdir|rmdir|touch|chmod|echo|printf|cat|ls|test|\[|set|export|true|find|git|pip3? install|python3? -m pip install|uv (?:sync|pip install|venv)|npm (?:ci|i|install)|(?:pnpm|yarn|bun) install)(?:[ \t][^\x60]*)?)?$`)
+	toFile      = regexp.MustCompile(`[\d&]*[<>]+&?[ \t]*[^\s;&|<>(]*`)
 	inName      = regexp.MustCompile(`^[\w.-]`)
 	longerPath  = regexp.MustCompile(`[\w./-][\w.-]$`) // com/app is not /app. One such byte can be the length of the path
 	// quietStores are databases of tools that only read a path in them.
@@ -162,10 +163,10 @@ func startingFiles(sp M, texts bool) []StartingFile {
 func earlySetup(sp M) (early string) {
 	for _, cmd := range util.Maps(sp["setup"]) {
 		elsewhere := ""
-		for _, part := range strings.FieldsFunc(redirect.ReplaceAllString(util.S(cmd["run"]), " "), func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
+		for _, part := range strings.FieldsFunc(toFile.ReplaceAllString(util.S(cmd["run"]), " "), func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
 			if part = strings.TrimSpace(part); strings.HasPrefix(part, "cd ") || strings.HasPrefix(part, "pushd ") {
 				elsewhere = "cd "
-			} else if !strings.HasPrefix(part, "#") && !usesNothing.MatchString(part) || strings.Contains(part, "$(") {
+			} else if !strings.HasPrefix(part, "#") && (!usesNothing.MatchString(part) || strings.Contains(part, "(") || strings.Contains(part, " -exec")) {
 				return early
 			} else {
 				early += elsewhere + part + "\n"

@@ -58,6 +58,7 @@ MADE_BY = ("dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml
 HIVE_PLACE = re.compile(rb'(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|\Z)')
 # A command before a removal that does not work with what it removes.
 USES_NOTHING = re.compile(r"(?:(?:\w+=\S*[ \t]+)*(?:rm|cp|mv|ln|mkdir|rmdir|touch|chmod|echo|printf|cat|ls|test|\[|set|export|true|find|git|pip3? install|python3? -m pip install|uv (?:sync|pip install|venv)|npm (?:ci|i|install)|(?:pnpm|yarn|bun) install)(?:[ \t][^`]*)?)?", re.A)
+_TO_FILE = re.compile(r"[\d&]*[<>]+&?[ \t]*[^\s;&|<>(]*", re.A)
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
@@ -962,15 +963,14 @@ def _shell_path(rel):
 
 def _early_setup(spec):
     """The commands of [[setup]] that work in the workspace itself, each on a line, up to the first one that can use the files there."""
-    from .git_checks import _REDIRECT  # it imports this module
     early = ""
     for cmd in spec["setup"]:
         elsewhere = ""
-        for part in filter(None, re.split(r"[;&|\n]+", _REDIRECT.sub(" ", cmd.get("run") or ""))):
+        for part in filter(None, re.split(r"[;&|\n]+", _TO_FILE.sub(" ", cmd.get("run") or ""))):
             part = part.strip()
             if part.startswith(("cd ", "pushd ")):
                 elsewhere = "cd "
-            elif not part.startswith("#") and not USES_NOTHING.fullmatch(part) or "$(" in part:
+            elif not part.startswith("#") and (not USES_NOTHING.fullmatch(part) or "(" in part or " -exec" in part):
                 return early
             else:
                 early += f"{elsewhere}{part}\n"
