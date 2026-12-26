@@ -26,6 +26,10 @@ class UnrunSetupTests(unittest.TestCase):
                 project.mkdir()
                 server = subprocess.Popen(["sleep", "60"], cwd=project)
                 try:
+                    for name, text in case.get("head", {}).items():
+                        (project / name).write_text(text)
+                    if "head" in case:
+                        subprocess.run(["sh", "-c", "git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a"], cwd=project, check=True)
                     for folder, files in ((project, case["files"]), (workspace, case["files"]), (workspace, case.get("workspace", {}))):
                         for name, text in files.items():
                             if text is None:

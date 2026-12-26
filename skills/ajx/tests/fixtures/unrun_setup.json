@@ -1,5 +1,5 @@
 {
- "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well.",
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project.",
  "cases": [
   {
    "name": "notes of servers",
@@ -756,6 +756,208 @@
    },
    "setup": [
     "sh -c 'cd web && rm -f .pids'"
+   ],
+   "live": []
+  },
+  {
+   "name": "the setup ended well, and git brought the file back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "step": "Type `(cd @W@ && rm -f ./.env)`"
+  },
+  {
+   "name": "git brought back the last commit, and the person's has a change",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   }
+  },
+  {
+   "name": "the worker's own .env, after a setup that ended well",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [],
+   "head": {
+    "a": ""
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nPORT=1\n"
+   }
+  },
+  {
+   "name": "the worker's own .env, after a setup with a way to another folder and back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "cd web\nnpm ci\ncd ..\nrm -f .env"
+   ],
+   "done": [
+    "cd web\nnpm ci\ncd ..\nrm -f .env"
+   ],
+   "live": [],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nPORT=1\n"
+   }
+  },
+  {
+   "name": "the worker's own Terraform state, after a setup that ended well",
+   "files": {
+    "terraform.tfstate": "{\"version\": 4, \"lineage\": \"yours\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate"
+   ],
+   "done": [
+    "rm -f terraform.tfstate"
+   ],
+   "live": [],
+   "workspace": {
+    "terraform.tfstate": "{\"version\": 4, \"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   }
+  },
+  {
+   "name": "git brought the stack's name back",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ]
+  },
+  {
+   "name": "the stack has its new name",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "live": [],
+   "workspace": {
+    "supabase/config.toml": "project_id = \"ajx-1\"\n"
+   }
+  },
+  {
+   "name": "a note that a setup looked for in another folder",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd web\nnpm ci\nrm -f .pids"
+   ],
+   "done": [
+    "cd web\nnpm ci\nrm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a note that came back, with a server of the attempt's own",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "done": [
+    "rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "workspace": {
+    ".pids": "@PID@\n@PID@\n999999999\n"
+   }
+  },
+  {
+   "name": "a note of the attempt's own, after a setup that ended well",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "done": [
+    "rm -f .pids"
+   ],
+   "live": [],
+   "workspace": {
+    ".pids": "999999999\n999999999\n"
+   }
+  },
+  {
+   "name": "a setup that ended well, and a file that none was to remove",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    "a.log": ""
+   },
+   "setup": [
+    "rm -f a.log"
+   ],
+   "done": [
+    "rm -f a.log"
+   ],
+   "live": []
+  },
+  {
+   "name": "a note in another folder: \\cd",
+   "files": {
+    ".pids": "@PID@"
+   },
+   "setup": [
+    "\\cd web && rm -f .pids"
+   ],
+   "live": []
+  },
+  {
+   "name": "a note in another folder: cd>/dev/null",
+   "files": {
+    ".pids": "@PID@"
+   },
+   "setup": [
+    "cd>/dev/null web && rm -f .pids"
    ],
    "live": []
   }

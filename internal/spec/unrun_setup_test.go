@@ -19,7 +19,7 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 	var shared struct {
 		Cases []struct {
 			Name                   string
-			Files, Links           map[string]string
+			Files, Links, Head     map[string]string
 			Workspace              map[string]*string
 			Setup, Live, Old, Done []string
 			Step                   *string
@@ -46,6 +46,15 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			fill := strings.NewReplacer("@PID@", strconv.Itoa(server.Process.Pid), "@P@", project, "@W@", workspace).Replace
 			put := func(path, text string) {
 				must(errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(fill(text)), 0o644)))
+			}
+			for name, text := range c.Head {
+				put(filepath.Join(project, name), text)
+			}
+			if c.Head != nil {
+				out, err := exec.Command("sh", "-c", `cd "$0" && git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a`, project).CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
 			}
 			for name, text := range c.Files {
 				put(filepath.Join(project, name), text)

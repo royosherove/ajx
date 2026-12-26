@@ -1,11 +1,12 @@
 """A [[setup]] can take out of the workspace what leads to the person's own servers or data. An attempt that ended before that
-setup is cleaned up all the same, and its [[teardown]] would then work on the person's. (Go: internal/spec/unrun_setup.go.)"""
+setup is cleaned up all the same, git can bring such a file back later, and a setup can have changed another one: its
+[[teardown]] would then work on the person's. (Go: internal/spec/unrun_setup.go.)"""
 import os
 import re
 import shlex
 
 from . import local_things, spec as specmod, waysback
-from .owncopy import servers_in, small_text, working_in
+from .owncopy import ask_git, servers_in, small_text, working_in
 from .real_things import LIST, _has, _removed, _settled
 
 
@@ -14,10 +15,10 @@ def still_leads(spec, cell, workspace, since, done):
     with that command, and whether it removes the file. since: when the attempt began, 0 when that is not known. done: the
     commands of [[setup]] that ended well."""
     fixture, out = spec["task"].get("fixture_dir"), []
-    setup = [cmd for cmd in spec["setup"] if _has(r"\brm\b|-delete|backend|project_id", cmd["run"])]   # else the whole workspace is read for nothing
+    setup = [cmd for cmd in spec["setup"] if _has(r"\brm\b|-delete|backend|project_id", cmd["run"])]
     if not fixture or not setup:
         return out
-    look = waysback._WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "")
+    look = waysback._WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: [name for name in names if not named(os.path.relpath(f"{folder}/{name}", look.root))], "")
     own_env, its = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), working_in(look.root)
     working = {pid: one for pid, one in working_in(look.fixture).items() if pid not in its}
 
@@ -33,9 +34,11 @@ def still_leads(spec, cell, workspace, since, done):
             return
         remove = _removed(_beside_cd(cmd["run"]), rel) or not _settled(_beside_cd(cmd["run"]), rel)   # else it writes an override
         text, theirs = small_text(path), small_text(yours)
-        if remove and _beside_cd(cmd["run"]) == cmd["run"] and cmd["run"] in done and (text == "" or text != theirs):
-            return   # it was gone: what is there now is the attempt's own, or git brought it back
+        if text != theirs and ask_git(look.fixture, None, "", "cat-file", "blob", f"HEAD:./{rel}")[0] == text:   # git brought it back
+            theirs = text
         leads = servers_in(path, rel, working) > 0
+        if not leads and remove and cmd["run"] in done and (_beside_cd(cmd["run"]) == cmd["run"] or os.path.getmtime(path) >= since) and (text == "" or text != theirs):
+            return   # it was gone: what is there now is the attempt's own
         # The copy keeps the time of a file, and the person can have changed theirs since.
         copied = text != "" and (text == theirs or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since))
 
@@ -59,7 +62,10 @@ def still_leads(spec, cell, workspace, since, done):
         if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))):
             out.append((rel, cmd, remove))
     text = "\n".join(cmd["run"] for cmd in setup)
-    look.seen, look.inner = seen, lambda rel: rel in text or look.removed(rel, text)   # links in a ring make very many ways
+
+    def named(rel):   # else the whole workspace is read, and links in a ring make very many ways
+        return rel in text or look.removed(rel, text)
+    look.seen, look.inner = seen, named
     look.walk()
     return out
 
