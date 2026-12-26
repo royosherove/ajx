@@ -39,6 +39,9 @@ const reinspectDelay = 0.5
 var baseEnv = map[string]string{"PATH": containerPath, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
 	"TZ": "UTC", "SHELL": "/bin/sh", "TERM": "dumb", "HOME": "/nonexistent"}
 
+// shellNames are the variables that Docker or a shell (dash, bash, busybox, ksh, zsh) sets by itself.
+var shellNames = []string{"HOME", "HOSTNAME", "PWD", "OLDPWD", "SHLVL", "LOGNAME", "_", "A__z"}
+
 // StopWorkers runs only through Docker inside an ownership-checked, private
 // PID namespace. The non-root control process cannot signal the root-owned
 // lifetime supervisor.
