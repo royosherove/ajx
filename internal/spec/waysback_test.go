@@ -311,7 +311,7 @@ func TestANoteOfAServerThatRunsIsNamed(t *testing.T) {
 	}
 	const start = "starting files: the number of a process of yours that runs now is in "
 	want := []string{start + "tests/status.json (" + pid + "). The copy starts without that, so that a stop in a workspace does not end yours. " +
-		"If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx",
+		"If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours",
 		start + "run/api, run/state and run/web (" + pid + " in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: " +
 			`add a [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx`}
 	if said := StartingFileWarnings(sp); !slices.Equal(said, want) {

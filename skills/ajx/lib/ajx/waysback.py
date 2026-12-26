@@ -392,7 +392,7 @@ class _WaysBack:
             self.found.append(StartingFile(files[0], (
                 f"starting files: the number of a process of yours that runs now is in {_some_of(files)} ({self.process[files[0]]}{' in the first' * (len(files) > 1)}). {then}")))
         if left:
-            say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
+            say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours")
         if kept:
             say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
                 f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx")

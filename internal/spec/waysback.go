@@ -713,7 +713,7 @@ func (b *waysBack) sayRunning() {
 		b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: the number of a process of yours that runs now is in %s (%d%s). %s", someOf(files), b.process[files[0]], in, then)})
 	}
 	if len(left) > 0 {
-		say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, commit it (`git add -f` when git ignores it), or stop what runs before you start ajx")
+		say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours")
 	}
 	if len(kept) > 0 {
 		remove := "rm -f"
