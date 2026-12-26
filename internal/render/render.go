@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,7 +47,7 @@ func LeftContainer(state M, runID string) string {
 		return ""
 	}
 	if cleanup["status"] == "deferred_teardown" {
-		return keptContainer(name, environment, runID)
+		return keptContainer(name, environment, runID, ByHand(state))
 	}
 	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
 		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
@@ -70,7 +71,7 @@ func RemoveContainer(environment M) string {
 
 // keptContainer: its [[teardown]] is not done, and only that container can run
 // it again. "" once its lifetime is over.
-func keptContainer(name string, environment M, runID string) string {
+func keptContainer(name string, environment M, runID, byHand string) string {
 	expires, timed := util.Num(environment["expires_at"])
 	if util.S(environment["backend"]) != "container" || timed && float64(time.Now().Unix()) >= expires {
 		return ""
@@ -80,7 +81,7 @@ func keptContainer(name string, environment M, runID string) string {
 		until = " It ends by itself at " + time.Unix(int64(expires), 0).UTC().Format("2006-01-02 15:04") + " UTC."
 	}
 	return "container " + name + " was left running on purpose: its [[teardown]] did not succeed, and only this container can run it again. " +
-		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive`. To end the container " +
+		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive" + byHand + "`. To end the container " +
 		"without that cleanup: `ajx run <trial> --runs " + runID + " --stages release,render,archive`." + until
 }
 
@@ -101,7 +102,7 @@ func RepairCommand(stages M, runID, named string) string {
 	return ""
 }
 
-const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
+const containerGone = "its container is removed, so the commands that ran in it cannot be repeated; remove what is left yourself, then type `ajx run <trial> --runs <attempt> --stages teardown,release,render,archive --cleaned-by-hand`"
 
 // TeardownGone: the container was removed before its teardown was ok. The
 // record is in state.json and in environment.json.
@@ -109,10 +110,24 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
+// ByHand is " --cleaned-by-hand" when a repeated cleanup cannot confirm this attempt: a docker client was
+// cut, and ajx cannot tell whether its container still runs (runner.strays). Else "".
+func ByHand(state M) string {
+	for _, s := range util.Maps(state["still_running"]) {
+		if util.Int(s["pid"], 0) == 0 && util.S(s["of"]) == "" {
+			return " --cleaned-by-hand"
+		}
+	}
+	return ""
+}
+
 func teardownWords(status string, teardown M) string {
 	var more []string
 	if left := util.Strings(teardown["still_running"]); len(left) > 0 {
-		more = append(more, "a command that ajx stopped may still run and can still make things: "+strings.Join(left, ", ")+"; end it, then run the teardown again")
+		more = append(more, "a command that ajx stopped may still run and can still make things: "+strings.Join(left, ", "))
+		if slices.ContainsFunc(left, func(name string) bool { return !strings.Contains(name, "cannot tell whether") }) { // else it says so itself
+			more[0] += "; end it, then run the teardown again"
+		}
 	}
 	if left := util.S(teardown["left_behind"]); left != "" {
 		more = append(more, left)
@@ -137,6 +152,9 @@ func TeardownOwed(state M) string {
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
 	problem := teardownWords(status, rec(state["teardown"]))
+	if ByHand(state) != "" { // also a text of an older ajx, and one beside it
+		problem = strings.Replace(problem, "; end it, then run the teardown again", "; end it", 1)
+	}
 	if TeardownGone(state) {
 		return problem + "; " + containerGone
 	}
@@ -572,13 +590,13 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if note := filepath.Join(runDir, "SIGN-IN-MOVED.txt"); isFile(note) { // runner.HeldNote
 		redo = "first do what " + note + " says, then "
 	}
-	redo += spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup))
+	redo += spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup+ByHand(state)))
 	counted := verify
 	if envcheck.WasCut(state) {
 		counted = nil // see authErrorChecks
 	}
 	for _, l := range CredentialLimitations(env, counted, rec(state["teardown"]), redo) {
-		limitations = append(limitations, l)
+		limitations = append(limitations, spec.NameOutput(sp, l))
 	}
 	profiles, err := profileRecords(sc, runDir, state, cellM, nil)
 	if err != nil {
