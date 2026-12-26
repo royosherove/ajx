@@ -20,6 +20,12 @@ stand-in fails. A new Go test package needs a `TestMain` that calls
 `testenv.GuardMain`; a new Python test module imports `_guard`. A test that
 needs such a program writes a fake of its own and puts it ahead on `PATH`.
 
+A line of `ajx validate` or `ajx doctor` that says that an attempt can overwrite,
+delete, empty, change or stop something of the person's is made with
+`util.AsksFirst` (Go) and `asks.first` (Python): a console then starts nothing
+before the person accepts it. A test asks for a group for each new line, in
+`skills/ajx/tests/fixtures/asks_first.json`.
+
 For console JavaScript changes, also run the component tests with Node.js:
 
 ```sh

@@ -111,8 +111,8 @@ func rootSays(sp M, stopsOnly bool) string {
 	} else if len(ways) == 0 { // a file in / and more below it
 		ways = append(ways, "first move "+movable(all[len(all)-1:])+" away")
 	}
-	return fmt.Sprintf("trial.workspace_root (%s) is inside %s%s. To go on, %s. Attempts made before keep their folder", root, named(all), harm(all),
-		strings.Join(ways, ", or "))
+	return util.AsksFirst(fmt.Sprintf("trial.workspace_root (%s) is inside %s%s. To go on, %s. Attempts made before keep their folder", root, named(all), harm(all),
+		strings.Join(ways, ", or ")))
 }
 
 // FreeRoot is a workspace root that a run can use, about which there is nothing to say; "" when none of the usual ones is.
@@ -172,8 +172,8 @@ func PreparedInside(sp, cell M, id, workspace string, asked bool) (text string, 
 		return text, true
 	}
 	if files := place.Files(); files != "" && files != Around(sp, Resolve(util.S(util.Get(sp, "trial", "workspace_root")))).Files() {
-		return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%s. To go on without that, set a new trial.output_dir",
-			id, workspace, files, harm(place.warns)), false
+		return util.AsksFirst(fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%s. To go on without that, set a new trial.output_dir",
+			id, workspace, files, harm(place.warns))), false
 	}
 	return "", false
 }
