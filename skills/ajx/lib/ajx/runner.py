@@ -4127,9 +4127,8 @@ class Run(held_sign_in.Holder):
         if not home or changed is True:
             return
         if seen is None:
-            if not self.state.get("workspace_waits") and not self.state.get("workspace_kept") and not self.status("archive") and not (self.state.get("archived") or {}).get("workspace") \
-                    and (self.state.get("environment_cleanup") or {}).get("status") != "deferred_teardown":
-                return   # no line of ajx had named it
+            if not self.status("execute") and not self.state.get("setup_started"):
+                return   # nobody worked there
             changed = True
         else:
             try:

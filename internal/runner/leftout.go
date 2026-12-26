@@ -660,8 +660,7 @@ func (r *Run) notKept(ctx context.Context, workspace string) ([]string, error) {
 // leave out (a mended .env, a commit), is not deleted at the archive: it goes into the folder
 // ChangedFolder names. So at the end of each command ajx notes how these files look, and the next
 // one compares before it runs anything: what a cleanup command changes is not taken for the
-// person's. Without a note (an older ajx, a kill) all of it counts as changed when a line of ajx
-// had named the folder.
+// person's. Without a note (an older ajx, a kill) all of it counts as changed.
 
 // ChangedFolder is where that goes, beside the workspace and closed to others.
 func ChangedFolder(workspace string) string { return workspace + "-changed" }
@@ -723,15 +722,14 @@ func (r *Run) compareWorkspace(stages []string) {
 	seen, noted := r.State["workspace_seen"].(M)
 	delete(r.State, "workspace_seen")
 	home := r.waitsAt()
-	if home == "" || r.State["workspace_changed"] == true {
+	if home == "" || r.State["workspace_changed"] == true || !noted && r.Status("execute") == "" && !r.setupStarted() { // nobody worked there
 		return
 	}
 	names, err := []string(nil), error(nil)
 	if noted {
 		names, err = r.notKept(r.goctx, home)
 	}
-	if named := util.Truthy(r.State["workspace_waits"]) || util.Get(r.State, "environment_cleanup", "status") == "deferred_teardown" ||
-		r.archived()["workspace"] != nil || r.State["workspace_kept"] == true || r.Status("archive") != ""; err != nil || !noted && named {
+	if err != nil || !noted {
 		r.State["workspace_changed"] = true
 		_ = r.save()
 		return

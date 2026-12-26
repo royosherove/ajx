@@ -304,7 +304,7 @@ def listing(names):
 # What the person changes in a workspace that waits between two commands, and that the reports leave out (a mended .env, a
 # commit), is not deleted at the archive: it goes into changed_folder(). So at the end of each command ajx notes how these
 # files look, and the next one compares before it runs anything: what a cleanup command changes is not taken for the
-# person's. Without a note (an older ajx, a kill) all of it counts as changed when a line of ajx had named the folder.
+# person's. Without a note (an older ajx, a kill) all of it counts as changed.
 
 def changed_folder(workspace):
     """Where that goes, beside the workspace and closed to others."""

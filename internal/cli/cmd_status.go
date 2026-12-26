@@ -460,7 +460,11 @@ func readRun(d string) (runRow, []string, error) {
 			in = append(in, to)
 		}
 		if len(in) > 0 {
-			row.changed = filepath.Base(d) + ": what changed in its workspace after ajx had worked there is in " + strings.Join(in, " and ") + "; keep what you need of it, then delete that folder"
+			row.changed = filepath.Base(d) + ": what changed, or may have changed, in its workspace after ajx had worked there is in "
+			if in[0] == home {
+				row.changed = filepath.Base(d) + ": its workspace is not in the reports. To try that again: `ajx run <trial> --runs " + filepath.Base(d) + " --stages archive,render`. All that is left of it is in "
+			}
+			row.changed += strings.Join(in, " and ") + "; keep what you need of it, then delete that folder"
 		}
 	}
 	if row.liveness != "running" {
@@ -746,7 +750,7 @@ func status(path string, tail int, skills bool) (int, error) {
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
 		}
 		if row.changed != "" {
-			outln("  " + row.changed)
+			outln("  " + name(row.changed))
 		}
 		if row.note != "" {
 			outln("  " + name(onlyCleansUp(row.note, d, trial, refused)))

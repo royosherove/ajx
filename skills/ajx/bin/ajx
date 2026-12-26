@@ -1654,8 +1654,9 @@ def cmd_status(args):
         elif files and not copied and not older_worker:
             stayed = Path(files).is_dir() and st.get("workspace_changed") and files == (st.get("archived") or {}).get("workspace")   # it could not be moved
             if places := [files] * bool(stayed) + [at for at in (leftout.changed_folder(files),) if Path(at).is_dir()]:
-                print(f"  {d.name}: what changed in its workspace after ajx had worked there is in {' and '.join(places)}; "
-                      "keep what you need of it, then delete that folder")
+                what = f"its workspace is not in the reports. To try that again: `ajx run <trial> --runs {d.name} --stages archive,render`. All that is left of it" if stayed else "what changed, or may have changed, in its workspace after ajx had worked there"
+                print(named(f"  {d.name}: {what} is in {' and '.join(places)}; "
+                      "keep what you need of it, then delete that folder"))
         if trial and not left and not older_worker and stopped:
             for cell, rep in specmod.run_plan(trial):
                 if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused()))):
