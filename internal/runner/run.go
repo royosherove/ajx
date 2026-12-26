@@ -62,6 +62,7 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	compared        bool   // with the note of the last command: see compareWorkspace
 	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
@@ -911,6 +912,9 @@ func (r *Run) stagePrepare() error {
 	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
 	delete(r.State, "home_closed")
+	delete(r.State, "workspace_seen")
+	delete(r.State, "workspace_changed")
+	delete(r.State, "workspace_promised")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -3141,8 +3145,8 @@ func (r *Run) stageArchive() error {
 			var err error
 			if copied {
 				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
-			} else if copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()); errors.Is(err, os.ErrPermission) && unlockTree(src) {
-				copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()) // a file the worker itself closed to everybody
+			} else if copied, err = moveTree(src, target, key == "workspace"); errors.Is(err, os.ErrPermission) && unlockTree(src) {
+				copied, err = moveTree(src, target, key == "workspace") // a file the worker itself closed to everybody
 			}
 			if err != nil {
 				if key == "workspace" {

@@ -7,12 +7,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
+
+var printedSetup = regexp.MustCompile(`\[\[setup\]\] (?:with )?run = ('[^'\n]+')`)
 
 // The cases are shared with the Python suite (test_git_checks.py).
 func TestWhatGitAnswersCounts(t *testing.T) {
@@ -71,6 +74,24 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 				}
 			}
 			sp := loadSpec(t, filepath.Join(trial, "trial.toml"))
+			if c.Setup == "as printed" { // each printed line, word for word, in the printed order
+				plan, err := spec.RunPlan(sp, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines, printed := "", printedSetup.FindAllStringSubmatch(strings.Join(append(spec.GitCheckWarnings(sp), spec.RunnerWarnings(sp, plan)...), "\n"), -1)
+				for _, m := range printed {
+					lines += "[[setup]]\nrun = " + m[1] + "\n"
+				}
+				if len(printed) == 0 {
+					t.Fatal("nothing was printed")
+				}
+				toml = strings.Replace(toml, "[[setup]]\nrun = \"as printed\"\n", lines, 1)
+				if err := os.WriteFile(filepath.Join(trial, "trial.toml"), []byte(toml), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				sp = loadSpec(t, filepath.Join(trial, "trial.toml"))
+			}
 			if warned := strings.Join(spec.GitCheckWarnings(sp), "\n"); (warned == "") != (warn == "") || !strings.Contains(warned, warn) {
 				t.Errorf("warnings: %q", warned)
 			}

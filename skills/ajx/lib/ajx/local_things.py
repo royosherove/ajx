@@ -3,7 +3,7 @@ volume that a script starts with `docker run`. A command of an attempt then work
 before the start. (Go: internal/spec/local_things.go.)"""
 import re
 
-from . import waysback
+from . import git_checks, waysback
 
 _TABLE = re.compile(r"^[ \t]*\[", re.M)
 _TOML_ID = re.compile(r"""^[ \t]*["']?project_id["']?[ \t]*=[ \t]*("[^"\n]+"|'[^'\n]+')""", re.M)
@@ -102,6 +102,8 @@ def warning(spec, env, texts):
             own = supabase_id(text)
             if own and not (re.search(rf"""(?:^|[\s"']|\./){re.escape(path)}""", setup, re.A | re.M) and "project_id" in setup and (own in setup or ".*" in setup) or own in [f"env({name})" for name in chosen]):
                 stacks[path] = own if _PLAIN.search(own) else "<its project_id>"
+            elif own and not own.startswith("env(") and (until := git_checks.holds_until(spec, path, own)):
+                says.append(until)
         else:
             runs[path] = _runs(path[path.rfind("/") + 1:], text, chosen)
     for thing in sorted({thing for starts, _ in runs.values() for thing in starts}):
@@ -116,7 +118,9 @@ def warning(spec, env, texts):
         path, own = next(iter(stacks.items()))
         says.append(f"the local Supabase stack has one name in every folder ({', '.join([*stacks][:3])}), so `supabase db reset` in an attempt empties your own local "
                     f"""database. Give each attempt another stack: a first [[setup]] with run = 'sed -i.bak "/project_id/s/\\"{own}\\"/\\"ajx-$AJX_RUN_TOKEN\\"/" {path}' and a [[teardown]] """
-                    "with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data")
+                    "with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data"
+                    + (f". Git counts that change of {path} as work, and a check here asks git what changed. {git_checks.leave_out(path)}" if git_checks.counts(spec, path) else "")
+                    + (f". But {until}" if (until := git_checks.holds_until(spec, path, own)) else ""))
     if things:
         says.append(f"docker commands in {', '.join(sorted(scripts)[:6])} use one name in every folder ({', '.join(things[:4])}), so an attempt that runs them stops, replaces or changes your own. "
                     f"Give each attempt another one, and keep yours: write ${{AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}} (in a Makefile $${{AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there. If each docker command there gets the name with that text, all is well")

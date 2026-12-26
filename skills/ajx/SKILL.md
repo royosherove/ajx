@@ -166,7 +166,9 @@ git could not show all of these, and when `core.hooksPath` leads out of the work
 stops before the worker starts. In a workspace that
 has no repository, as when the fixture is one package of a monorepo, git finds none: `test -z "$(git status --porcelain
 tests)"` would pass whatever the worker did. `validate`, `doctor` and `run` warn of a check that asks git what changed
-there, and print a `[[setup]]` that makes a repository. A check that hangs on such an answer reads "could not check",
+there, and print a `[[setup]]` that makes a repository and gives it what the `.gitignore` files above the fixture ignore: use it word for word. A plain
+`git init && git add -A && git commit` counts what the tests leave (`__pycache__`, `coverage/`) as work, and they warn of it. The new repository
+has one commit: let a check ask for `HEAD`, not `origin/main`. A check that hangs on such an answer reads "could not check",
 and one that passed after a script asked carries a note. Where git tracks what the copy leaves out or changes (committed
 reports of AJX, a committed `.venv`), git calls it changed from the start: the run says so before the worker, and on each check that asks git.
 AJX makes no copy of a jj or Mercurial repository that lies elsewhere (`jj workspace add`, `jj git init --git-repo`, `hg share`): what
