@@ -43,7 +43,7 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 		"docker compose up|docker-compose compose up":                                         "compose:",
 		"docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": "compose:||exec box|exec b2",
 		"docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x":         "exec box|exec b2",
-		"docker -H tcp://h exec box x":                                                        "exec ", "docker compose -p other up": "", "docker --context=a run x": "", "podman exec box x": "exec ",
+		"docker -H tcp://h exec box x":                                                        "exec ", "docker compose -p other up": "", "docker --context=a run x": "", "docker logs -f x|docker start -a x": "looks|", "docker wait x": "looks", "docker stop x": "looks", "podman exec box x": "exec ",
 		"docker exec --new-option v box x": "exec ", "docker compose exec db sh": "exec compose:",
 	} {
 		wordsOf = func([]int) (words []string) {
@@ -65,6 +65,14 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 	}
 	if cut := cutDocker(nil, false); len(cut) != 2 || cut[0].Name == cut[1].Name { // a run keeps one row for one text
 		t.Errorf("own and another project: %v", cut)
+	}
+	wordsOf = func([]int) []string {
+		return []string{"docker\x00run\x00-e\x00K=part\x00x\x00", "docker\x00--new\x00part\x00run\x00x\x00"}
+	}
+	for n, says := range []string{"`docker run`", "`docker`"} { // the command is named, but no word that can be a value
+		if name := cutDocker(nil, false)[n].Name; !strings.Contains(name, says) || !strings.Contains(name, "cannot tell whether") || !strings.Contains(name, "--cleaned-by-hand") || strings.Contains(name, "part") {
+			t.Error(name)
+		}
 	}
 	exactWords = false // ps on a Mac: `-e "AUTH=Bearer part"` is two words more, and the second is no container
 	wordsOf = func([]int) []string { return []string{"docker\x00exec\x00-e\x00AUTH=Bearer\x00part\x00box\x00x\x00"} }

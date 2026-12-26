@@ -586,7 +586,7 @@ harness = "fake"
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertNotIn("still_running", again.state)
 
-    def test_a_cut_docker_run_is_told_until_the_cleanup_is_repeated(self):
+    def test_a_cut_docker_run_is_told_until_the_person_confirms(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = self._setup_trial(Path(tmp), "exit 3", "true")
             run = runner.Run(spec, spec["cells"][0], 1, [].append)
@@ -599,10 +599,55 @@ harness = "fake"
             killed = runner.Run(spec, spec["cells"][0], 1, [].append)   # in its cleanup: nobody was told
             killed.state["teardown"]["status"] = "unfinished"
             self.assertEqual(killed._strays(), ["a container of `docker run`"])
-            again = runner.Run(spec, spec["cells"][0], 1, [].append)   # the person looked
-            again.go()
-            self.assertEqual(again.state["teardown"]["status"], "ok")
-            self.assertNotIn("still_running", again.state)
+        for name, starts in (("setup", "For a fresh attempt"), ("preflight", "Then `ajx run <trial> --runs f-r1` starts it")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                begins = "exit 3" if name == "setup" else ": $AJX_RUN_TOKEN; exit 3"
+                self._trial(Path(tmp), setup=f'[[{name}]]\nrun = "{begins}"\n[[teardown]]\nrun = "true"\n')
+                spec = specmod.load(Path(tmp) / "trial.toml")
+
+                def go(stages=None, by_hand=False):
+                    run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                    run.cleaned_by_hand = by_hand
+                    if not run.status("prepare"):
+                        run.ctx()["stray"]({"pid": 0, "id": "", "name": "a container of `docker run`"})
+                    run.go(stages)
+                    return run.state
+                for stages in (None, None, ["render"], ["teardown", "render"], ["teardown", "render"]):   # the one that cut it, then others
+                    teardown = go(stages)["teardown"]
+                    self.assertEqual((teardown["status"], teardown.get("still_running")), ("failed", ["a container of `docker run`"]), stages)
+                way = leftover.why_not_started(spec, spec["cells"][0], 1)
+                self.assertIn("`ajx run <trial> --runs f-r1 --stages teardown,render --cleaned-by-hand`", way)
+                self.assertIn(starts, way)
+                elsewhere = leftover.why_not_started({**spec, "_own_output_dir": "/x"}, spec["cells"][0], 1)
+                self.assertEqual(elsewhere.count(" --runs "), elsewhere.count(" --output "))
+                cut = runner.Run(spec, spec["cells"][0], 1, [].append)   # the cleanup itself was cut: the person who names it confirms it at once
+                cut.state["teardown"]["status"] = "unfinished"
+                cut.save()
+                state = go(["teardown", "render"], by_hand=True)
+                self.assertEqual((state["teardown"]["status"], state.get("still_running")), ("ok", None))
+
+    def test_the_person_confirms_also_with_an_environment(self):   # its preflight was cut before anything was set up
+        with tempfile.TemporaryDirectory() as tmp:
+            self._trial(Path(tmp), 'environment = "e"\nauth = "z"', '[auth.z]\ntype = "env"\nenv = { ZZ = "1" }\n[environments.e]\nbackend = "local"\n[[teardown]]\nrun = "true"\n')
+            spec = specmod.load(Path(tmp) / "trial.toml")
+            for of in ("", "exec box", "looks"):
+                run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                run.state["stages"] = {"prepare": {"status": "interrupted"}}
+                run.state.update(still_running=[{"pid": 0, "id": "", "of": of, "name": "it"}], teardown={"status": "failed", "still_running": ["it"]})
+                run.save()
+                run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                run.cleaned_by_hand = True
+                run.go(["teardown", "release", "render", "archive"])
+                self.assertEqual(run.state["teardown"]["status"], "ok", of)
+
+    def test_a_stop_while_docker_is_asked_forgets_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = self._setup_trial(Path(tmp), "true", "true")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+            with mock.patch.object(runner.compose_left, "containers", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                run._strays()
+            self.assertEqual(len(run.state["still_running"]), 1)
 
     def test_a_cut_compose_is_gone_only_when_docker_showed_it_before(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -613,8 +658,8 @@ harness = "fake"
             mine = f"echo '1f2e t-1 {Path(run.state['paths']['workspace']).name} /x'"
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 for name, before, after, told in (("silent", "exit 1", "exit 1", 1), ("shown, then gone", mine, "true", 0), ("shown, then silent", mine, mine + "; exit 1", 1),
-                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1)):
-                    run.state["still_running"] = [{"pid": 0, "id": "", "of": "compose:", "name": "it"}]
+                                                  ("never shown", "true", "true", 0), ("another stack", "echo '1f2e t-1 other /x'", "true", 0), ("still there", mine, mine, 1), ("looks", mine, mine, 0)):
+                    run.state["still_running"] = [{"pid": 0, "id": "", "of": "looks" if name == "looks" else "compose:", "name": "it"}]
                     for script, tells, known in ((before, 1, []), (after, told, ["it"])):   # known: the cleanup before told it
                         (tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
                         (tmp / "docker").chmod(0o755)

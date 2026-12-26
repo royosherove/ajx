@@ -385,6 +385,8 @@ func readRun(d string) (runRow, []string, error) {
 				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
 				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
+				} else if by := render.ByHand(row.state); by != "" && row.redo {
+					line, row.redo = line+". When it is gone: `"+runner.CleanupAgain(row.state, d)+"`", false
 				}
 				cleanup = append(cleanup, line)
 			}
@@ -418,7 +420,7 @@ func readRun(d string) (runRow, []string, error) {
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
-					filepath.Base(d) + " --stages teardown,release,render,archive`" + goesTo(src)
+					filepath.Base(d) + " --stages teardown,release,render,archive" + render.ByHand(state) + "`" + goesTo(src)
 			} else if state["workspace_kept"] == true {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ", as asked with --keep-workspace"
 			} else if util.Truthy(state["workspace_waits"]) && render.TeardownGone(state) {
@@ -426,8 +428,12 @@ func readRun(d string) (runRow, []string, error) {
 					"what it made: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + runner.ByHandStages + "`" + goesTo(src)
 			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
 				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
+				by := ""
+				if waits == "teardown" { // the flag goes with no checks
+					by = render.ByHand(state)
+				}
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
-					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render`" + goesTo(src)
+					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render" + by + "`" + goesTo(src)
 			}
 		}
 	}

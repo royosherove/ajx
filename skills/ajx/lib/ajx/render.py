@@ -203,8 +203,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     if ex.get("docker_note"):
         limitations.append(ex["docker_note"])
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
-    limitations += credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
-                                          _first_the_note(run_dir) + specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}"))
+    limitations += (specmod.name_output(spec, text) for text in credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
+                                          _first_the_note(run_dir) + specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}{by_hand(state)}")))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
@@ -322,7 +322,7 @@ def repair_command(stages, run_id, named):
     return f"ajx run <trial> --runs {run_id}" if stages.get("execute") in ("done", "error", "interrupted") else ""
 
 
-_CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated"
+_CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated; remove what is left yourself, then type `ajx run <trial> --runs <attempt> --stages teardown,release,render,archive --cleaned-by-hand`"
 
 
 def teardown_gone(record):
@@ -330,10 +330,17 @@ def teardown_gone(record):
     return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
 
 
+def by_hand(state):
+    """" --cleaned-by-hand" when a repeated cleanup cannot confirm this attempt: a docker client was cut, and ajx cannot tell
+    whether its container still runs (Run._strays). Else ""."""
+    return " --cleaned-by-hand" if any(not stray["pid"] and not stray.get("of") for stray in state.get("still_running") or ()) else ""
+
+
 def _teardown_words(status, teardown):
     more = []
     if left := teardown.get("still_running"):
-        more.append(f"a command that ajx stopped may still run and can still make things: {', '.join(left)}; end it, then run the teardown again")
+        more.append(f"a command that ajx stopped may still run and can still make things: {', '.join(left)}"
+                    + ("" if all("cannot tell whether" in name for name in left) else "; end it, then run the teardown again"))   # else it says so itself
     if teardown.get("left_behind"):
         more.append(teardown["left_behind"])
     alone = more and status == "failed" and not teardown.get("failed")
@@ -351,17 +358,20 @@ def teardown_owed(state):
 
 
 def teardown_problem(status, state):
-    return _teardown_words(status, state.get("teardown") or {}) + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
+    words = _teardown_words(status, state.get("teardown") or {})
+    if by_hand(state):   # also a text of an older ajx, and one beside it
+        words = words.replace("; end it, then run the teardown again", "; end it", 1)
+    return words + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
-def _kept_container(name, environment, run_id):
+def _kept_container(name, environment, run_id, hand):
     """Its [[teardown]] is not done, and only that container can run it again. "" once its lifetime is over."""
     expires = environment.get("expires_at")
     if environment.get("backend") != "container" or expires and time.time() >= expires:
         return ""
     until = f" It ends by itself at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(expires))} UTC." if expires else ""
     return (f"container {name} was left running on purpose: its [[teardown]] did not succeed, and only this container can run it "
-            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive`. To end "
+            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive{hand}`. To end "
             f"the container without that cleanup: `ajx run <trial> --runs {run_id} --stages release,render,archive`.{until}")
 
 
@@ -373,7 +383,7 @@ def left_container(state, run_id):
     if not name or not cleanup or cleanup.get("confirmed") is True:
         return ""
     if cleanup.get("status") == "deferred_teardown":
-        return _kept_container(name, environment, run_id)
+        return _kept_container(name, environment, run_id, by_hand(state))
     if "ownership labels do not match" in (cleanup.get("error") or ""):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")

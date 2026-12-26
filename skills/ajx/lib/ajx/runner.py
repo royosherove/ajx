@@ -2668,19 +2668,20 @@ class Run(held_sign_in.Holder):
                  "End it yourself")
 
     def _strays(self):
-        """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
-        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that. A
-        command inside a container is not: a cleanup that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
+        """The names of those of them that run now; the others are forgotten. Nobody can ask about the container of a `docker
+        run`, nor about a command inside a container, and a cleanup that ended well says nothing about them: only the person does
+        (--cleaned-by-hand), or docker where it can tell. Of docker compose it can: what it never showed is forgotten when an
+        earlier cleanup named it."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
         kept, lines = [], ""   # not asked yet
-        for stray in self.state.pop("still_running", ()):
+        for stray in self.state.get("still_running") or ():   # it stays there while docker is asked: a stop can come
             runs = stray["pid"] and stray_runs(stray)
             if not stray["pid"]:
                 of = stray.get("of") or ""
-                still_open = of.startswith("exec")
-                if of not in ("", "exec "):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
+                still_open = not of or of.startswith("exec")
+                if of not in ("", "exec ", "looks"):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
                     lines = compose_left.containers(self) if lines == "" else lines
                     seen = stray.get("seen") or ""
                     there = compose_left.in_docker(self, lines, of, seen)
@@ -2690,11 +2691,14 @@ class Run(held_sign_in.Holder):
                     if there:
                         stray["seen"] = there
                     still_open = still_open or bool(there) or lines is None
-                runs = stray["name"] not in self._told or not self.cleaned_by_hand and still_open
+                runs = stray["name"] not in self._told or still_open
+                if self.cleaned_by_hand:   # what this very call cut, the person does not know yet
+                    runs = stray["name"] in self._cut
             if runs:
                 kept.append(stray)
-        if kept:
-            self.state["still_running"] = kept
+        self.state["still_running"] = kept
+        if not kept:
+            del self.state["still_running"]
         return [stray["name"] for stray in kept]
 
     def stage_verify(self):
@@ -3694,7 +3698,7 @@ class Run(held_sign_in.Holder):
             elif self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun {rerun} "
                          f"it; resources the task created may still exist; finish it with "
-                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
+                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`")
             raise
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
@@ -3752,7 +3756,7 @@ class Run(held_sign_in.Holder):
                      + render.teardown_owed(self.state))
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`"
                      + render.teardown_owed(self.state))
         if cut:
             raise cut
@@ -4732,6 +4736,8 @@ class Run(held_sign_in.Holder):
                 self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
+            if self.cleaned_by_hand and self.state.get("still_running"):   # what a cut preflight left; the rest is as ever
+                self._safe_or_stop("teardown", keep_workspace)
             # As with failed preparation, release before archiving and purging credentials.
             # Retry unconfirmed cleanup against the same paths, even with --stages prepare.
             if not self.done("archive"):

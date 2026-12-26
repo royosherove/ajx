@@ -623,6 +623,8 @@ with `0` at once:
   `docker run`, `docker compose up` or `docker exec` is a process of a command:
   its container, or the command in it, can stay at work. ajx says so, and to look
   with `docker ps`, because it cannot tell which container it was. After
+  `docker run` no repeated cleanup confirms: end the container, then repeat the
+  cleanup with `--cleaned-by-hand`. After
   `docker exec` it names the container, and a repeated cleanup confirms only
   when docker says that this container does not run any more: else end the
   command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
@@ -1329,7 +1331,8 @@ an environment profile: `--stages teardown,release,render,archive`). For the att
 `ajx ci --output DIR`, add `--output DIR`: `ajx run <trial> --output DIR --runs <attempt> ...`
 finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
-repeats the cleanup until it is `ok` and does nothing else.
+repeats the cleanup until it is `ok` and does nothing else. (After a cut `docker run`
+only `--cleaned-by-hand` confirms it.)
 
 Once the files of the attempt are in the reports, that command first has to have them back at their first place:
 `status` names the command for it (`First: ...`), and the console shows it below "Retry task cleanup" and in Activity
