@@ -146,12 +146,12 @@ func ProcessStart(pid int) (string, time.Time) {
 	if self, err := os.Readlink("/proc/self"); err != nil || self != strconv.Itoa(os.Getpid()) {
 		return "", time.Time{} // another pid namespace's /proc
 	}
-	own, ok := relativeOf(pid)
+	own, ok := numberOf(pid)
 	if !ok {
 		return "", time.Time{}
 	}
 	const ticksPerSecond = 100 // what /proc shows on every Linux, whatever the kernel's own pace
-	ticks := int64(own.id >> 22)
+	ticks := int64(own >> 22)
 	boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id") // the ticks count from the start of the machine
 	var booted int64
 	stat, _ := os.ReadFile("/proc/stat")

@@ -2294,7 +2294,9 @@ class Run(held_sign_in.Holder):
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
-            owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
+            self.state.pop("helpers_left_out", None)
+            if left := owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile):
+                self.state["helpers_left_out"] = left   # only for who wonders where they are
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
             if not self.environment_profile:   # else its links come later
