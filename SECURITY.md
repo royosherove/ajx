@@ -112,7 +112,9 @@ transcript a report is made from, but arbitrary command output and
 task files are not guaranteed to be sanitized. A password inside an address or a
 connection string that you give to AJX, also under `[env]` with any name, is hidden alone too, but not when it is an
 everyday word such as `postgres`, or the user's or the database's name: that would
-blank ordinary output. The full list is in
+blank ordinary output. Docker repeats a line of an `--env-file` that it does not take, value and all: AJX takes it out
+of what it makes and of what the trial's commands print, but when a `wrapper` starts docker, that line stays in the
+raw output of the worker (`execute.raw.jsonl`, `execute.stderr.txt`). The full list is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#plugin-model). AJX has git leave out the output
 folders it makes; see [Git and the output folder](skills/ajx/references/artifacts.md#git-and-the-output-folder).
 Keep output private and review it before sharing. Agent and reporter providers receive the prompts and evidence

@@ -353,6 +353,37 @@ func TestDockerRunnerShowsNoLineOfAnEnvFile(t *testing.T) {
 	}
 }
 
+func TestALineOfAnEnvFileThatDockerRepeatsIsOnlyInTheRawOutput(t *testing.T) {
+	const said = "docker: poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces."
+	for script, limit := range map[string]int{`echo starting; echo "` + said + `"`: 60, `echo "` + said + `"; sleep 60`: 2} { // the last: the time limit
+		tmp := resolvePath(t.TempDir())
+		if err := os.WriteFile(tmp+"/w.sh", []byte(script), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		path := writeTrial(t, tmp, "[runner]\ntype = \"wrapper\"\nprefix = [\"sh\", \""+tmp+"/w.sh\"]\n[adapters.worker]\nexecute = [\"true\"]\n", "[[cells]]\nid = \"f\"\nharness = \"worker\"\n")
+		text := strings.Replace(readFile(t, path), "product = \"p\"\n", fmt.Sprintf("product = \"p\"\ntimeout_seconds = %d\n", limit), 1)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := newRun(t, loadSpec(t, path), nil)
+		if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown", "normalize"}, false); err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		if err := filepath.WalkDir(r.RunDir, func(path string, e fs.DirEntry, err error) error {
+			if err == nil && e.Type().IsRegular() && strings.Contains(readFile(t, path), "GSECRET73") {
+				kept = append(kept, e.Name())
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if digest := readFile(t, filepath.Join(r.RunDir, "digest.md")); strings.Join(kept, " ") != "execute.raw.jsonl" || !strings.Contains(digest, "variable '<redacted>' contains whitespaces") {
+			t.Errorf("%s: %v\n%s", script, kept, digest)
+		}
+	}
+}
+
 // A worker without an end of its own is no failed worker: its checks are not made.
 func TestDockerRunnerAsksDockerHowTheWorkerEnded(t *testing.T) {
 	for _, c := range []struct {

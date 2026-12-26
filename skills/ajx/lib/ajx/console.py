@@ -1227,7 +1227,7 @@ def _execution_uncached(spec, d, st):
         candidates += [str(i.get("text") or "").strip() for i in reversed(feed) if i.get("kind") == "text"][:1]
         stderr = d / "execute.stderr.txt"
         if stderr.is_file():
-            candidates += [line.strip() for line in stderr.read_text(encoding="utf-8", errors="replace").splitlines()
+            candidates += [known_values.without_said(line.strip()) for line in stderr.read_text(encoding="utf-8", errors="replace").splitlines()
                            if line.strip()][:1]
         error = next((" ".join(c.split()) for c in candidates if c), None) or f"exit {code}"
     duration = None

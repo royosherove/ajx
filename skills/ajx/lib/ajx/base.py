@@ -248,10 +248,11 @@ TEXT_EVENT_MAX = 1200
 
 def plain_output(raw_path, whole=False):
     """final_text of an agent that prints plain text: what it printed, or its last PLAIN_LINES lines and how
-    many came before them. The capture at raw_path keeps every line."""
+    many came before them. The capture at raw_path keeps every line, also that of an env file
+    which docker repeats."""
     lines = [r.get("line", "") for r in read_jsonl(raw_path)]
     before = 0 if whole else max(len(lines) - PLAIN_LINES, 0)
-    out = {"final_text": "\n".join(lines[before:])}
+    out = {"final_text": known_values.without_said("\n".join(lines[before:]))}
     return {**out, "final_text_lines_before": before} if before else out
 
 
