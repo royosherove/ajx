@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/demo"
 	"github.com/royosherove/ajx/internal/export"
@@ -46,6 +47,9 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	unlock, err := render.LockReport(ctx, out, log)
 	if err != nil {
 		return 1, err
+	}
+	if _, note := spec.ReporterKeyProblem(sp, nil); !ns.Bool("no_synthesis") && strings.HasPrefix(note, builtin.PayerChanges) {
+		log("WARNING " + note)
 	}
 	var rendered []any
 	for _, d := range runDirs(out) {

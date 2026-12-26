@@ -58,6 +58,7 @@ type Call struct {
 	Boxed    bool              // it runs in a box: the caller's own keys and settings do not get there
 	State    M                 // of the attempt, when there is one
 	h        plugin.Harness
+	output   string            // the trial's folder of attempts
 	withheld []string          // the caller's own that would count before the sign-in
 	args     []string          // those that each of its calls gets
 	execute  []string          // the command of an [adapters.*] agent
@@ -80,6 +81,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		return c
 	}
 	cell, reporter := c.Cell, isReporter(c.Cell)
+	c.output = util.S(util.Get(sp, "trial", "output_dir"))
 	var runner M
 	if !reporter {
 		runner = util.MapOr(util.Or(cell["runner"], sp["runner"]))
@@ -224,11 +226,18 @@ func (c Call) starts(program string) bool {
 // this very key to another one. note is a line for what ajx cannot tell for
 // sure. No value of a setting is told.
 func (c Call) KeyElsewhere() (why, note string) {
-	if a, ok := c.Auth.(*CodexChatGPT); ok && !c.Boxed && !c.mends && (c.codex || c.starts("codex")) {
-		if why := a.noAccount(c); why != "" {
+	first := ""
+	if a, ok := c.Auth.(*CodexChatGPT); ok && !c.Boxed && (c.codex || c.starts("codex")) {
+		if why := a.noAccount(c); why != "" && !c.mends {
 			return why, ""
 		}
+		first = a.payerChanges(c)
 	}
+	why, note = c.keyElsewhere()
+	return why, util.OrStr(first, note)
+}
+
+func (c Call) keyElsewhere() (why, note string) {
 	if c.codex {
 		why, note = c.codexElsewhere()
 	} else if c.claude {

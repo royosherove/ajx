@@ -257,6 +257,7 @@ class Call:
         self.drop, self.boxed = NO_CALLERS_KEY if boxed else drop, boxed
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
         self.codex, self.claude, self.reads, self.unsure = self.is_codex, self.is_claude, False, False
+        self.spec = spec
         self.places, self.args, self.reporter, self.fixture = {}, list(auth.extra_args()), _is_reporter(cell), ""
         self.taken, self.helper = drop, False   # what the sign-in takes away; whether a command in the starting files gives the key
         if not self.reporter:
@@ -352,6 +353,13 @@ class Call:
         if (isinstance(self.auth, CodexChatGPT) and not self.boxed and not self.mends and (self.codex or self._starts("codex"))
                 and (why := self.auth.no_account(self))):
             return why, ""
+        first = ""
+        if isinstance(self.auth, CodexChatGPT) and not self.boxed and (self.codex or self._starts("codex")):
+            first = self.auth.payer_changes(self.spec, self)
+        why, note = self._key_elsewhere()
+        return why, "" if why else first or note
+
+    def _key_elsewhere(self):
         why, note = self._codex_elsewhere() if self.codex else self._claude_elsewhere() if self.claude else ("", "")
         if (self.unsure or self.in_box) and why:
             return "", why + _LEAVE

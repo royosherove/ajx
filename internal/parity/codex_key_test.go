@@ -318,6 +318,26 @@ func TestParityChatGPTAccountPays(t *testing.T) {
 				} else if calls := len(regexp.MustCompile("(?m)^("+c.who+") at openai.com$").FindAll(who, -1)); code != 0 || calls < 3 || calls != strings.Count(string(who), "\n") {
 					t.Errorf("run: exit %d, calls %q, want only %q\n%s", code, who, c.who, out)
 				}
+				if c.name != "a named account" && c.name != "a named account with own settings" {
+					return
+				}
+				// An attempt that an older ajx made, where the key paid: the change of the payer is said once at the start.
+				const says = "WARNING from here on the ChatGPT account in "
+				for _, command := range []string{"run", "report"} {
+					if _, out = ajx(command); strings.Contains(out, says) {
+						t.Errorf("%s says a change that is none:\n%s", command, out)
+					}
+				}
+				file := at("ajx-reports/p/t/runs/c-r1/state.json")
+				data, _ := os.ReadFile(file)
+				if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(data), "kept_from_agent", "x")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				for _, command := range []string{"run", "report"} {
+					if _, out = ajx(command); strings.Count(out, says) != 1 || !strings.Contains(out, "/home/.codex-work pays. Earlier calls of this trial (c-r1) got CODEX_API_KEY from your shell.") {
+						t.Errorf("%s: no word about the payer:\n%s", command, out)
+					}
+				}
 			})
 		}
 	}

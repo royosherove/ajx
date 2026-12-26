@@ -202,6 +202,7 @@ func (h *Codex) Report(ctx *plugin.Ctx, prompt string, schema M) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	proc["kept_from_agent"] = anyList(plugin.WithheldFrom(ctx, ctx.Env))
 	proc["tools_policy"] = "read-only sandbox; read-only commands may still run"
 	result, err := h.ReportResult(ctx, proc)
 	if err != nil {
@@ -388,6 +389,41 @@ func (a *CodexChatGPT) noAccount(c Call) string {
 		shellWord(home) + " && " + loginAt(home) + "`, or " + payWith(name)
 }
 
+// PayerChanges begins what payerChanges says.
+const PayerChanges = "from here on the ChatGPT account in "
+
+// payerChanges: a key of the caller's, which this call does not get, paid for
+// calls like it in the trial's output folder: an older ajx handed it over, or
+// nobody was signed in then.
+func (a *CodexChatGPT) payerChanges(c Call) string {
+	name := withheldKey(c.Env)
+	if name == "" || c.Boxed || !util.Contains(c.withheld, name) || util.Dropped(name, a.Unset()) {
+		return ""
+	}
+	pattern := util.Str(c.Cell["id"]) + "-r*"
+	if isReporter(c.Cell) {
+		pattern = "*"
+	}
+	files, _ := filepath.Glob(filepath.Join(globQuoted.Replace(c.output), "runs", pattern, "state.json"))
+	for _, file := range files {
+		run := filepath.Dir(file)
+		had := util.Strings(util.ReadMap(filepath.Join(run, "environment.json"))["caller_env_names"])
+		state := util.ReadMap(file)
+		record, paid := state, util.Contains([]string{"done", "error", "interrupted", "running"}, util.S(util.Get(state, "stages", "execute", "status")))
+		if isReporter(c.Cell) {
+			record = util.MapOr(state["extract"])
+			paid = record["harness"] == "codex"
+		}
+		if paid && util.Contains(had, name) && !util.Contains(util.Strings(record["kept_from_agent"]), name) {
+			return PayerChanges + filepath.Dir(a.SignInSource()) + " pays. Earlier calls of this trial (" + filepath.Base(run) + ") got " + name +
+				" from your shell. To go on with the key, start a new output folder and " + payWith(name)
+		}
+	}
+	return ""
+}
+
+var globQuoted = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
 // loginAt is the command that signs in to the account in this folder.
 func loginAt(home string) string {
 	if home == util.OwnCodexHome() {
@@ -422,6 +458,9 @@ func payWith(name string) string {
 }
 
 func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
+	if ctx.State != nil { // on record, for payerChanges
+		ctx.State["kept_from_agent"] = anyList(plugin.WithheldFrom(ctx, ctx.Env))
+	}
 	src := a.SignInSource()
 	if _, err := os.Stat(src); err != nil || ctx.ConfigDir == "" {
 		return nil

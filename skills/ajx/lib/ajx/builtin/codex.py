@@ -15,13 +15,13 @@ import shlex
 import tempfile
 from pathlib import Path
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event
+from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event, withheld_from
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
 from .own_address import _codex_args, _codex_provider, _codex_setting, _own_settings, _saved_key, _strings, _toml, call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
-                    own_codex_home)
+                    own_codex_home, read_json)
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -116,6 +116,7 @@ class Codex(Harness):
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
             argv += ["--output-schema", str(schema_path)]
         proc = self.run(ctx, argv + ["-"], stage, stdin_data=prompt, extra_env=self.clean_env(ctx))
+        proc["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         proc["tools_policy"] = "read-only sandbox; read-only commands may still run"
         result = self.report_result(ctx, proc)
         if response.exists():
@@ -223,7 +224,32 @@ class CodexChatGPT(Auth):
         return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
                 f"Sign in with `mkdir -p {shlex.quote(home)} && {login_at(home)}`, or {pay_with(name)}")
 
+    def payer_changes(self, spec, call):
+        """A key of the caller's, which this call does not get, paid for calls like it in the trial's output folder: an older ajx
+        handed it over, or nobody was signed in then."""
+        name, reporter = withheld_key(call.env), call.reporter
+        if not name or name not in call.withheld or env_name_matches(name, self.unset()):
+            return ""
+        runs = Path((spec.get("trial") or {}).get("output_dir") or os.devnull) / "runs"
+        for file in sorted(runs.glob("*/state.json")):
+            run = file.parent
+            if not reporter and not run.name.startswith(f"{call.cell['id']}-r"):
+                continue
+            try:
+                had, state = read_json(run / "environment.json", {}), read_json(file, {})
+            except (OSError, ValueError):   # it says nothing
+                continue
+            record = (state.get("extract") or {}) if reporter else state
+            paid = (record.get("harness") == "codex" if reporter else
+                    ((state.get("stages") or {}).get("execute") or {}).get("status") in ("done", "error", "interrupted", "running"))
+            if paid and name in (had.get("caller_env_names") or ()) and name not in (record.get("kept_from_agent") or ()):
+                return (f"{PAYER_CHANGES}{self.sign_in_source().parent} pays. Earlier calls of this trial ({run.name}) got {name} from your "
+                        f"shell. To go on with the key, start a new output folder and {pay_with(name)}")
+        return ""
+
     def prepare(self, ctx):
+        if isinstance(ctx.get("state"), dict):   # on record, for payer_changes
+            ctx["state"]["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         src = self.sign_in_source()
         if src.exists() and ctx.get("config_dir"):
             note_original(src)
@@ -249,6 +275,7 @@ class CodexChatGPT(Auth):
         return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
 
 
+PAYER_CHANGES = "from here on the ChatGPT account in "   # begins what payer_changes says
 _LOCAL_PROVIDER = re.compile(r"--(oss|local-provider)(=|\Z)")
 
 

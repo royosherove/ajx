@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
+from ajx.builtin.codex import PAYER_CHANGES  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -1971,6 +1972,8 @@ def _report(args):
 
     left_worker.end_lost_comparison(spec, log)
     runner.note_launches(out, spec["_output_name"])
+    if not args.no_synthesis and (note := specmod.reporter_key_problem(spec)[1]).startswith(PAYER_CHANGES):
+        log(f"WARNING {note}")
     with render.report_lock(out, log):
         for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
             if (d / "run.json").exists():
