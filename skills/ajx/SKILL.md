@@ -141,7 +141,7 @@ refused, with the setting to change, when the fixture is itself the output
 folder, the workspace root or the temp folder, or holds a link that leads back
 to a folder that holds it.
 A workspace stands alone. A file in which a server that runs keeps its process id (`tmp/pids/server.pid`,
-`postmaster.pid`; not one that git tracks) names no process there, and sbt's `project/target/active.json` is
+`postmaster.pid`; not one that git has just so) names no process there, and sbt's `project/target/active.json` is
 left out, so that a stop in a workspace never ends the user's. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never

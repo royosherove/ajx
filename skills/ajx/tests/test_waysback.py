@@ -57,6 +57,8 @@ class WaysBackTests(unittest.TestCase):
                     self.write(f"ws/{name}", text)
                 for folder in ("old", "far", "proj/lib", "proj/src"):
                     (self.root / folder).mkdir(parents=True, exist_ok=True)
+                for name in case.get("aged", ()):
+                    os.utime(self.root / "proj" / name, (1e9, 1e9))
                 for name in case.get("old", ()):
                     self.write(f"old/{name}", case["files"].get(name, ""))
                 for name, text in case.get("around", {}).items():

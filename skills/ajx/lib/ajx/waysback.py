@@ -9,7 +9,6 @@ starts empty in the copy. What is written to (a place to install in, a preset's 
 Go CLI does the same (internal/spec/waysback.go)."""
 
 import collections
-import datetime
 import itertools
 import json
 import os
@@ -361,11 +360,11 @@ class _WaysBack:
         """A copy of the files that a database writes to is no good one."""
         from .real_things import _settled  # it imports this module
         folder = os.path.dirname(rel) or "."
-        pid = server_of(path, datetime.datetime.fromtimestamp(os.path.getmtime(path), datetime.timezone.utc).isoformat())
-        if pid and (os.path.basename(path) in ("postmaster.pid", "mongod.lock") or os.path.exists(os.path.join(os.path.dirname(path), "ibdata1"))) and (folder == "." or not _settled(self.setup, folder)):
+        pid = server_of(path, wrote=True)
+        if pid and (os.path.basename(path) in ("postmaster.pid", "mongod.lock") or os.path.isfile(os.path.join(os.path.dirname(path), "ibdata1"))) and (folder == "." or not _settled(self.setup, folder)):
             self.found.append(StartingFile(rel, (
                 f"starting files: a database works in {folder} right now (process {pid}). A copy that is made while it writes can be broken: then it does not start in the workspace, and right work reads as failed. "
-                f"Stop it before you start ajx, or make a new one with [[setup]] (rm -rf {shlex.quote('./' + folder)} first). In the copy {rel} names no process, so a stop there does not end yours")))
+                f"Stop it before you start ajx, or let a [[setup]] remove {folder} and make a new one. In the copy {rel} names no process, so a stop there does not end yours")))
 
     def tool_made(self, path, rel, text):
         """A build tool wrote it, which is looked at for itself."""

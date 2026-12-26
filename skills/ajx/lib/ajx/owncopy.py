@@ -6,6 +6,7 @@ git or pip in such a copy works on the person's own repository or environment. o
 stand alone right after the fixture was copied; it writes in the workspace only. The Go CLI does the same
 (internal/spec/owncopy.go)."""
 
+import datetime
 import os
 import re
 import shutil
@@ -90,6 +91,7 @@ class _OwnCopy:
                 if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
                     self.pdm_python(src, dst, entry.path)
                 if self.rest and f"{dst}/{entry.name}".endswith("/project/target/active.json") and not entry.is_dir():
+                    os.chmod(dst, 0o755)
                     os.remove(entry.path)   # sbt's client goes to the server that it names
                 elif self.rest and not os.path.islink(entry.path) and server_of(entry.path) and not in_git(source):
                     _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
@@ -474,20 +476,25 @@ def venv_made_at(folder, rel):
 
 # A server that runs keeps its process id in such a file: a start in the copy would say that it runs already, and a stop
 # there would end the person's.
-PID_FILE = re.compile(r"(?:(?:\A|\.)(?i:pid)(?:\.oldbin|\.\d+)?|\Amongod\.lock|\Apuma\.state)\Z", re.A)
+PID_FILE = re.compile(r"(?:(?:\A|\.)(?i:pid)(?:\.oldbin|\.\d+)?|\Amongod\.lock|\Apuma\.state|\ARUNNING_PID)\Z", re.A)
 NO_PROCESS = 999999999   # no system gives such a number
 
 
-def server_of(path, at=None):
-    """The living process that the file names, 0 for none. at: when the file was written, for the one that wrote it."""
-    m = re.match(r"(?:(?:---\s)?pid:)?[ \t]*([0-9]{1,9})(?:\s|\Z)", small_text(path), re.A) if PID_FILE.search(os.path.basename(path)) else None
-    return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1], "at": at}) else 0
+def server_of(path, wrote=False):
+    """The living process that the file names, 0 for none. wrote: only one that began before the file was written."""
+    # shortcut: a number of the person's own in such a file counts too, when a process has it by chance.
+    m = re.match(r"(?:(?:---\n)?pid:)?[ \t]*([0-9]{1,9})[ \t\r]*(?:\n|\Z)", small_text(path), re.A) if PID_FILE.search(os.path.basename(path)) else None
+    with suppress(OSError):
+        at = wrote and datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
+        return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1], "at": at}) else 0
+    return 0
 
 
 def in_git(path):
-    """Whether git tracks the file. From "/", for _ask_git looks for no repository above its folder."""
+    """Whether git has the file just as it is. From "/", for _ask_git looks for no repository above its folder."""
     from .outside_links import _ask_git  # it imports this module
-    return bool(_ask_git("/", time.monotonic() + 20, "", "-C", os.path.dirname(path), "ls-files", "--", f":(literal){os.path.basename(path)}"))
+    folder, name = os.path.split(os.path.realpath(path))
+    return _ask_git("/", time.monotonic() + 20, "", "-C", folder, "ls-files", "-z", "-c", "-m", "--", f":(literal){name}").count("\0") == 1   # one that was changed is there twice
 
 
 def same_venv(folder, env):

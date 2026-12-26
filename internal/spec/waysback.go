@@ -673,7 +673,7 @@ func (b *waysBack) database(path, rel string) {
 	dir := filepath.ToSlash(filepath.Dir(rel))
 	if pid := serverOf(path, util.FormatTS(st.ModTime())); pid > 0 && (dir == "." || !settledIn(b.setup, dir)) {
 		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: a database works in %s right now (process %d). A copy that is made while it writes can be broken: then it does not start in the workspace, and right work reads as failed. "+
-			"Stop it before you start ajx, or make a new one with [[setup]] (rm -rf %s first). In the copy %s names no process, so a stop there does not end yours", dir, pid, util.ShellQuote("./"+dir), rel)})
+			"Stop it before you start ajx, or let a [[setup]] remove %s and make a new one. In the copy %s names no process, so a stop there does not end yours", dir, pid, dir, rel)})
 	}
 }
 
