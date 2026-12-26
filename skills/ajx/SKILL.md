@@ -144,7 +144,7 @@ to a folder that holds it.
 A workspace stands alone. A file in which a server that runs keeps its process id (`tmp/pids/server.pid`,
 `postmaster.pid`; not one that is so in the last commit) names no process there, and sbt's `project/target/active.json` is
 left out, so that a stop in a workspace never ends the user's. Left out too is the record of any other helper that runs for the
-project (`.dmypy.json`, eslint_d, shadow-cljs, a Next or Nuxt dev server): a small file, not tracked by git, with the number (and in JSON the port or address) of a process of the user's that began at
+project (`.dmypy.json`, eslint_d, shadow-cljs, a Next or Nuxt dev server): a small file, not tracked by git, with the number of a process of the user's (and a port or address, or a file name that says so) that began at
 most five minutes before the file was written and still runs, and the port files that it wrote beside it. The `helpers_left_out` list in the attempt's
 `state.json` names them. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
