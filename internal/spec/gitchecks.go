@@ -137,18 +137,25 @@ func counts(sp M, path string) M {
 		}
 		for _, asked := range compareCall.FindAllStringSubmatch(run, -1) {
 			left, named, whole := false, false, false
-			for _, word := range strings.Fields(redirect.ReplaceAllString(asked[1], " ")) {
-				kind, name := "", word
+			about, _, _ := strings.Cut(asked[1], " #")
+			for _, word := range strings.Fields(redirect.ReplaceAllString(about, " ")) {
+				kind, name, there := "", word, folder
 				if m := pathMagic.FindStringSubmatch(word); m != nil {
 					kind, name = m[1]+m[2], m[3]
 				}
-				fromTop := strings.Contains(kind, "/") || strings.Contains(kind, "top")
-				name = filepath.Clean(filepath.Join(map[bool]string{false: folder}[fromTop], name))
-				covers := name == "." || path == name || strings.HasPrefix(path, name+"/") || strings.HasSuffix(name, "*") && strings.HasPrefix(path, strings.TrimRight(name, "*"))
+				if strings.Contains(kind, "/") || strings.Contains(kind, "top") {
+					there = ""
+				}
+				there = filepath.Clean(filepath.Join(there, name))
 				if strings.ContainsAny(kind, "!^") || strings.Contains(kind, "exclude") {
-					left = left || covers
-				} else if _, err := os.Lstat(filepath.Join(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/"), name)); err == nil {
-					named, whole = true, whole || covers
+					left = left || strings.HasPrefix(path+"/", there+"/") || strings.HasSuffix(there, "*") && strings.HasPrefix(path, strings.TrimRight(there, "*"))
+					continue
+				}
+				for _, name := range []string{there, filepath.Clean(name)} { // a `cd` before it may not hold there
+					start, _, _ := strings.Cut(strings.NewReplacer("?", "*", "[", "*").Replace(name), "*")
+					if _, err := os.Lstat(filepath.Join(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/"), name)); start != name || err == nil {
+						named, whole = true, whole || name == "." || strings.HasPrefix(path+"/", name+"/") || start != name && strings.HasPrefix(path, start)
+					}
 				}
 			}
 			if !left && (whole || !named) {
@@ -162,6 +169,24 @@ func counts(sp M, path string) M {
 func leaveOut(path string) string {
 	return "Leave that file out of each such check: `git diff --exit-code -- . ':!/" + path + "*'`, `git status --porcelain -- . ':!/" + path + "*'`. " +
 		"They then do not see what the worker changes in it: test that by the text of the file"
+}
+
+// holdsUntil is what brings the person's own project_id back into the file at path after a [[setup]] changed it, and what does not; "" where git never saw it.
+func holdsUntil(sp M, path, project string) string {
+	setup, way := "", ""
+	for _, c := range util.Maps(sp["setup"]) {
+		setup += util.S(c["run"]) + "\n"
+	}
+	if _, own := repositoryAbove(sp); own {
+		way = "take as task.fixture_dir a copy of the project without its .git and with another project_id in that file"
+	} else if at := changedID.FindStringIndex(setup); at != nil && gitMade.MatchString(setup[:at[0]]) {
+		way = "write that [[setup]] before the one with `git init`"
+	} else {
+		return ""
+	}
+	return "the new name in " + path + " holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). " +
+		"After that a `supabase db reset` empties your own local database, also a stopped one that a `supabase start` there has started again. " +
+		"To be sure, " + way + ". If you go on without that, copy the docker volume supabase_db_" + project + " first"
 }
 
 type ignoreFile struct {

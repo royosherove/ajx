@@ -915,6 +915,42 @@
    "outcomes": [
     "succeeded"
    ]
+  },
+  {
+   "name": "the Supabase line, no work, and the check: a folder that is left again",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
+   "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml",
+   "worker": "echo # a folder that is left again",
+   "check": "(cd supabase/.. && test -f calc) && ! git diff --quiet -- .",
+   "warn": "git counts what a [[setup]] changes in supabase/config.toml as work",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the Supabase line, no work, and the check: a remark",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
+   "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml",
+   "worker": "echo # a remark",
+   "check": "! git diff --quiet # calc stays",
+   "warn": "git counts what a [[setup]] changes in supabase/config.toml as work",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the Supabase line, no work, and the check: a file and a pattern",
+   "make": "mkdir -p proj/supabase && cd proj && printf 'project_id = \"shop\"\\n[api]\\nport = 1\\n' > supabase/config.toml && echo 1 > calc && git init -q -b main && git add -f . && git commit -qm i && printf '#!/bin/sh\\nexit 1\\n' | tee .git/hooks/pre-commit .git/hooks/prepare-commit-msg > .git/hooks/commit-msg && chmod +x .git/hooks/*",
+   "setup": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml",
+   "worker": "echo # a file and a pattern",
+   "check": "! git diff --quiet -- calc '*.toml'",
+   "warn": "git counts what a [[setup]] changes in supabase/config.toml as work",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
   }
  ]
 }

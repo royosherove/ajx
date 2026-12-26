@@ -159,6 +159,8 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 			settled := regexp.MustCompile(`(?m)(?:^|[\s"']|\./)`+regexp.QuoteMeta(path)).MatchString(setup) && strings.Contains(setup, "project_id") && (strings.Contains(setup, own) || strings.Contains(setup, ".*")) || slices.ContainsFunc(chosen, func(name string) bool { return own == "env("+name+")" })
 			if own != "" && !settled {
 				stacks, id = append(stacks, path), cmp.Or(id, own)
+			} else if until := holdsUntil(sp, path, own); own != "" && !strings.HasPrefix(own, "env(") && until != "" {
+				says = append(says, until)
 			}
 		} else {
 			starts[path], dones[path] = runsIn(path[strings.LastIndex(path, "/")+1:], text, chosen)
@@ -191,7 +193,10 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 			"with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data",
 			strings.Join(stacks[:min(3, len(stacks))], ", "), id, stacks[0]))
 		if counts(sp, stacks[0]) != nil {
-			says[0] += ". Git counts that change of " + stacks[0] + " as work, and a check here asks git what changed. " + leaveOut(stacks[0])
+			says[len(says)-1] += ". Git counts that change of " + stacks[0] + " as work, and a check here asks git what changed. " + leaveOut(stacks[0])
+		}
+		if until := holdsUntil(sp, stacks[0], id); until != "" {
+			says[len(says)-1] += ". But " + until
 		}
 	}
 	if scripts = util.Uniq(scripts); len(things) > 0 {

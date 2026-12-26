@@ -88,15 +88,17 @@ def counts(spec, path):
         folder = found[1] if (found := _GOES_TO.search(run)) else ""
         for asked in _COMPARE.findall(run):
             left = named = whole = False
-            for word in _REDIRECT.sub(" ", asked).split():
+            for word in _REDIRECT.sub(" ", asked.partition(" #")[0]).split():
                 magic = _MAGIC.match(word)
                 kind, name = ((magic[1] or "") + (magic[2] or ""), magic[3]) if magic else ("", word)
-                name = os.path.normpath(os.path.join("" if "/" in kind or "top" in kind else folder, name))
-                covers = name == "." or path == name or path.startswith(name + "/") or name.endswith("*") and path.startswith(name.rstrip("*"))
+                there = os.path.normpath(os.path.join("" if "/" in kind or "top" in kind else folder, name))
                 if "!" in kind or "^" in kind or "exclude" in kind:
-                    left = left or covers
-                elif os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/", name)):
-                    named, whole = True, whole or covers
+                    left = left or f"{path}/".startswith(there + "/") or there.endswith("*") and path.startswith(there.rstrip("*"))
+                    continue
+                for name in (there, os.path.normpath(name)):   # a `cd` before it may not hold there
+                    start = re.split(r"[*?\[]", name)[0]
+                    if start != name or os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/", name)):
+                        named, whole = True, whole or name == "." or f"{path}/".startswith(name + "/") or start != name and path.startswith(start)
             if not left and (whole or not named):
                 return check
     return None
@@ -105,6 +107,21 @@ def counts(spec, path):
 def leave_out(path):
     return (f"Leave that file out of each such check: `git diff --exit-code -- . ':!/{path}*'`, `git status --porcelain -- . ':!/{path}*'`. "
             "They then do not see what the worker changes in it: test that by the text of the file")
+
+
+def holds_until(spec, path, project):
+    """What brings the person's own project_id back into the file at path after a [[setup]] changed it, and what does not; "" where git never saw it."""
+    setup = "\n".join(c["run"] for c in spec["setup"])
+    changed = _CHANGED_ID.search(setup)
+    if _repository_above(spec)[1]:
+        way = "take as task.fixture_dir a copy of the project without its .git and with another project_id in that file"
+    elif changed and _MADE.search(setup, 0, changed.start()):
+        way = "write that [[setup]] before the one with `git init`"
+    else:
+        return ""
+    return (f"the new name in {path} holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). "
+            "After that a `supabase db reset` empties your own local database, also a stopped one that a `supabase start` there has started again. "
+            f"To be sure, {way}. If you go on without that, copy the docker volume supabase_db_{project} first")
 
 
 def _ignored_above(spec, above):
