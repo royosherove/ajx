@@ -700,6 +700,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		warnings := spec.RunnerWarnings(sp, starts)
 		if len(starts) > 0 {
 			warnings = append(append(warnings, spec.StartingFileWarnings(sp)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...)
+			warnings = append(warnings, spec.OwnServerWarnings(sp, starts)...)
 		}
 		if !o.DryRun {
 			warnings = append(warnings, PreparedInside(sp, plan)...)

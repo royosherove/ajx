@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -623,7 +623,7 @@ def cmd_doctor(args):
         for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)) + runner.prepared_inside(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
-        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec) + git_checks.warnings(spec):
+        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, plan):
             print(f"    WARNING {warning}")
         for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
             print(f"    NOTE {note}")
@@ -1242,7 +1242,7 @@ def _trial_warnings(spec, plan):
     return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan) + specmod.account_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + own_server.warnings(spec, plan) + specmod.shell_warnings(spec, plan))
 
 
 def cmd_validate(args):
