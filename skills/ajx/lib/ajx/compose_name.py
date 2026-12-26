@@ -6,7 +6,7 @@ import contextlib
 import os
 import re
 
-from . import local_things, ownvars, root_inside
+from . import asks, local_things, ownvars, root_inside
 from . import spec as specmod
 from .owncopy import small_text
 
@@ -30,8 +30,8 @@ def warnings(spec, cell, fixed):
     if files and spec["task"].get("fixture_dir"):
         files = ownvars.PathMap(spec["task"]["fixture_dir"], there, specmod.fixture_leaves_out(spec)).value(files)
     if any(os.path.isabs(path) and not specmod._inside(path, there) for path in files.split(shell.get("COMPOSE_PATH_SEPARATOR") or ":")):
-        out.append("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
-                   "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
+        out.append(asks.first("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
+                   "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]"))
     fixture = spec["task"].get("fixture_dir")
     if env.get(NAME) != "" and (fixes := fixed()[0]):   # "": the person chose what is fixed
         gets, needs = ("the one in [env]", "") if NAME in env else (
@@ -39,10 +39,12 @@ def warnings(spec, cell, fixed):
         out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets {gets}. A command that drops that (sudo without "
                    "-E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, "
                    f"and set no name in the script. {needs}Else all is well")
+        if any(map(_USES_FIXED.search, fixes)):
+            asks.first(out[-1])
     if volumes := fixed()[1]:
-        out.append(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
+        out.append(asks.first(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
                    f'attempt another one, and keep yours: write name: "${{AJX_RUN_TOKEN:+${{COMPOSE_PROJECT_NAME}}_}}{volumes[0]}"{volumes[1]}. '
-                   "The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well")
+                   "The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well"))
     if things := local_things.warning(spec, env, fixed()[2]):
         out[-1:] = [f"{out[-1]}. Also, {things}"] if fixed()[1] else [*out[-1:], things]
     if NAME in env or not fixture:
@@ -58,6 +60,9 @@ def warnings(spec, cell, fixed):
     return out
 
 
+# A script, a Makefile or a command of the trial can use the fixed name in place of the one that ajx gives. In a compose file or
+# .env it does nothing in an attempt, so nobody is asked about that.
+_USES_FIXED = re.compile(r"(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|toml)|\.justfile|\.?taskfile[^/]*)\Z", re.A | re.I)
 _SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)\Z", re.A | re.I)
 _HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
 _FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)

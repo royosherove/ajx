@@ -3,8 +3,6 @@ package console
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -48,7 +46,9 @@ func TestNothingStartsPastAnUnseenLineAboutThePersonsOwnThings(t *testing.T) {
 			t.Fatalf("%s: how to accept: %v", what, err)
 		}
 	}
-	own := func(lines ...string) { t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+strings.Join(lines, "|WARNING ")) }
+	own := func(lines ...string) { // one that says so has the mark
+		t.Setenv("AJX_FAKE_DOCTOR", strings.ReplaceAll("WARNING "+strings.Join(lines, "|WARNING "), "WARNING "+ownLine, "ASKS "+ownLine))
+	}
 
 	own("a port is used twice", ownLine)
 	try("a yes before the line was seen", "", "chat", true, "empties your own local database")
@@ -88,7 +88,15 @@ func TestAStartTrustsOnlyACheckOfItsOwnShellAndATickWhatThePageShowed(t *testing
 	if res, err := check(nil, d.trial, "user"); err != nil || res["needs_ack"] != false {
 		t.Fatal(res, err)
 	}
-	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+ownLine)
+	old := readMap(readinessPath(d.trial)) // an older ajx marked nothing: its check says nothing about such lines
+	delete(old, "asks")
+	t.Setenv("AJX_FAKE_DOCTOR", "ASKS "+ownLine)
+	old["shell"] = shellID()
+	_ = writePrivate(readinessPath(d.trial), old)
+	if err := try(true, nil); err == nil || !strings.Contains(err.Error(), ownLine) {
+		t.Fatalf("a check of an older ajx: %v", err)
+	}
+	os.Remove(readinessPath(d.trial))
 	if err := try(false, nil); err == nil || !strings.Contains(err.Error(), ownLine) {
 		t.Fatalf("a check of another shell: %v", err)
 	}
@@ -100,48 +108,19 @@ func TestAStartTrustsOnlyACheckOfItsOwnShellAndATickWhatThePageShowed(t *testing
 	}
 }
 
-// ajx gives a compose project a name of its own. Only a script or a command can use the fixed one all the same.
-func TestAComposeProjectWithANameAsksOnlyWhenAScriptHasIt(t *testing.T) {
-	for places, want := range map[string]bool{"compose.yaml": false, "a/docker-compose.yml, .env, b/compose.yaml": false, "ops/docker-compose.prod.yml": false,
-		"Makefile": true, "compose.yaml, Makefile": true, "a b/reset.sh, compose.yaml": true, "bin/dev": true, "a command of the trial": true, "package.json, a/x.yml": true} {
-		line := "cell a: the name of a docker compose project is fixed in " + places + ". Every command gets another name. A command that drops that (a script or Makefile, -p) reaches your own stack of the fixed name"
-		if got := len(ownLines(M{"warnings": []any{line}})) > 0; got != want {
-			t.Errorf("%s: asks %v", places, got)
-		}
-	}
-}
-
-// None of these lines is cut from a long list. The record on disk is as an older ajx writes it: what stands in one counts too.
+// None of these lines is cut from a long list, nor lost with the end of a long output.
 func TestALineAboutThePersonsOwnThingsIsNeverCut(t *testing.T) {
 	d := newDemo(t, "0")
-	t.Setenv("AJX_FAKE_DOCTOR", "WARNING 1|WARNING 2|WARNING 3|WARNING 4|WARNING 5|WARNING 6|WARNING 7|WARNING 8|WARNING 9|WARNING 10|WARNING 11|WARNING 12|WARNING "+ownLine)
+	t.Setenv("AJX_FAKE_DOCTOR", "WARNING 1|WARNING 2|WARNING 3|WARNING 4|WARNING 5|WARNING 6|WARNING 7|WARNING 8|WARNING 9|WARNING 10|WARNING 11|WARNING 12|ASKS "+ownLine)
 	res, err := check(nil, d.trial, "user")
 	if w := util.Strings(res["warnings"]); err != nil || len(w) != 12 || w[0] != ownLine || res["needs_ack"] != true {
 		t.Fatalf("%v %v", res, err)
 	}
-	if raw := readMap(readinessPath(d.trial)); raw["needs_ack"] != false || raw["own_things"] != nil {
-		t.Fatalf("the record %v", raw)
+	if steps := util.Str(res["steps"]); strings.Contains(steps, "AJX-ASKS") {
+		t.Fatalf("the marks are not for the page: %s", steps)
 	}
-}
-
-// The words by which the page knows these lines are those of the warnings, and Python has the same.
-func TestTheWordsForThePersonsOwnThingsAreThoseOfTheWarnings(t *testing.T) {
-	var source strings.Builder
-	for _, glob := range []string{"../spec/*.go", "../runner/*.go", "../envcheck/*.go"} {
-		files, _ := filepath.Glob(glob)
-		for _, f := range files {
-			if data, _ := os.ReadFile(f); !strings.HasSuffix(f, "_test.go") {
-				source.Write(data)
-			}
-		}
-	}
-	text := regexp.MustCompile("[\"`]\\s*\\+\\s*[\"`]").ReplaceAllString(source.String(), "")
-	for _, words := range strings.Split(strings.NewReplacer(`(?:it|that|them)\b`, "them", composeScript, "the name of a docker compose project is fixed in ").Replace(ownThings.String()), "|") {
-		if !strings.Contains(text, words) {
-			t.Errorf("no warning says %q", words)
-		}
-	}
-	if got := python(t, `print(json.dumps(console._OWN_THINGS.pattern))`, nil); got != ownThings.String() {
-		t.Errorf("Go     %s\nPython %v", ownThings, got)
+	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+strings.Repeat("x", 40000)+"|ASKS "+ownLine)
+	if res, err = check(nil, d.trial, "user"); err != nil || util.Strings(res["warnings"])[0] != ownLine || res["needs_ack"] != true {
+		t.Fatalf("%v %v", res, err)
 	}
 }

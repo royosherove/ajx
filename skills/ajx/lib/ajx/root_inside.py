@@ -15,6 +15,8 @@ import stat
 import sys
 from collections import namedtuple
 
+from . import asks
+
 # The names that docker compose looks for by itself.
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
 # Names by which an everyday tool finds its project from a folder below.
@@ -87,7 +89,7 @@ def root_says(spec, stops_only=False):
         ways.append(f"move {files} away")
     elif not ways:   # a file in / and more below it
         ways.append(f"first move {_movable(reasons[-1:])} away")
-    return (f"trial.workspace_root ({root}) is inside {_named(reasons)}{_harm(reasons)}. To go on, {', or '.join(ways)}. "
+    return asks.first(f"trial.workspace_root ({root}) is inside {_named(reasons)}{_harm(reasons)}. To go on, {', or '.join(ways)}. "
             "Attempts made before keep their folder")
 
 
@@ -129,7 +131,7 @@ def prepared_inside(spec, profile, run_id, workspace, asked):
                 "For another attempt set a new trial.output_dir" + (f", or move {place.movable} away" if place.movable else "")), True
     if not place.files or place.files == around(spec, os.path.realpath(spec["trial"]["workspace_root"])).files:
         return "", False
-    return (f"{run_id} was prepared in {workspace}, and its worker starts there. That is inside {place.files}{_harm(place.warns)}. "
+    return asks.first(f"{run_id} was prepared in {workspace}, and its worker starts there. That is inside {place.files}{_harm(place.warns)}. "
             "To go on without that, set a new trial.output_dir"), False
 
 

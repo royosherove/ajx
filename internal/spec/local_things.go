@@ -188,10 +188,10 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 		if !oneName.MatchString(id) {
 			id = "<its project_id>"
 		}
-		says = append(says, fmt.Sprintf("the local Supabase stack has one name in every folder (%s), so `supabase db reset` in an attempt empties your own local "+
+		says = append(says, util.AsksFirst(fmt.Sprintf("the local Supabase stack has one name in every folder (%s), so `supabase db reset` in an attempt empties your own local "+
 			`database. Give each attempt another stack: a first [[setup]] with run = 'sed -i.bak "/project_id/s/\"%s\"/\"ajx-$AJX_RUN_TOKEN\"/" %s' and a [[teardown]] `+
 			"with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data",
-			strings.Join(stacks[:min(3, len(stacks))], ", "), id, stacks[0]))
+			strings.Join(stacks[:min(3, len(stacks))], ", "), id, stacks[0])))
 		if counts(sp, stacks[0]) != nil {
 			says[len(says)-1] += ". Git counts that change of " + stacks[0] + " as work, and a check here asks git what changed. " + leaveOut(stacks[0])
 		}
@@ -200,9 +200,9 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 		}
 	}
 	if scripts = util.Uniq(scripts); len(things) > 0 {
-		says = append(says, fmt.Sprintf("docker commands in %s use one name in every folder (%s), so an attempt that runs them stops, replaces or changes your own. "+
+		says = append(says, util.AsksFirst(fmt.Sprintf("docker commands in %s use one name in every folder (%s), so an attempt that runs them stops, replaces or changes your own. "+
 			"Give each attempt another one, and keep yours: write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} (in a Makefile $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there. If each docker command there gets the name with that text, all is well",
-			strings.Join(scripts[:min(6, len(scripts))], ", "), strings.Join(things[:min(4, len(things))], ", ")))
+			strings.Join(scripts[:min(6, len(scripts))], ", "), strings.Join(things[:min(4, len(things))], ", "))))
 	}
 	return strings.Join(says, ". Also, ")
 }

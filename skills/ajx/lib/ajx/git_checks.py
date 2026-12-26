@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 
+from . import asks
 from .outside_links import _first_of, _same_thing, _stat
 from .owncopy import ask_git, is_venv
 
@@ -120,7 +121,7 @@ def holds_until(spec, path, project):
         way = "write that [[setup]] before the one with `git init`"
     else:
         return ""
-    return (f"the new name in {path} holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). "
+    return asks.first(f"the new name in {path} holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). "
             "After that a `supabase db reset` empties your own local database, also a stopped one that a `supabase start` there has started again. "
             f"To be sure, {way}. If you go on without that, copy the docker volume supabase_db_{project} first")
 

@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
+from . import abandoned, asks, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -885,7 +885,7 @@ CHECK_ENDS = 3
 
 
 def _run_cli(args, timeout, cwd, env=None, stop=None, started=None):
-    """Run `ajx <args>` to its end, or until the event `stop` is set. started is given its pid."""
+    """Run `ajx <args>` to its end, or until the event `stop` is set. started is given its pid. asks: the lines that it marked."""
     process = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(cwd), text=True, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**_job_env(), **(env or {})})
     if started:
@@ -909,11 +909,13 @@ def _run_cli(args, timeout, cwd, env=None, stop=None, started=None):
                 process.terminate()  # KILL would leave its commands running
                 process.send_signal(signal.SIGCONT)  # Ctrl-Z of a foreground console freezes it too
             timed_out, stop, deadline = True, None, time.monotonic() + (1 if killed else CHECK_ENDS)
-    output = "".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in parts)
+    said, errors = (x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in parts)
+    errors, marked = asks.take(errors)
+    output = said + errors
     code = None if timed_out else process.returncode
     if timed_out:
         output += f"\n(timed out after {timeout}s)"
-    return {"command": _display(args), "exit_code": code, "timed_out": timed_out, "output": _clip(output, 40000)}
+    return {"command": _display(args), "exit_code": code, "timed_out": timed_out, "output": _clip(output, 40000), "asks": marked}
 
 
 # --------------------------------------------------------------------------- readiness
@@ -933,31 +935,19 @@ def readiness(trial, current_plan=None):
     return _with_own(trial, r) if r["current"] else r
 
 
-# Words of the warnings that an attempt can change the person's own data, or things outside the workspace. No attempt
-# starts here past one that nobody accepted. The Go console has the same. "is fixed in": the name of a compose project stands in
-# a script, a Makefile or a command, which can use it in place of the one that ajx gives. In a compose file or .env it does
-# nothing in an attempt, so nobody is asked about that.
-_OWN_THINGS = re.compile(
-    r"reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|"
-    r"is fixed in (?:.*[ /])?(?:[^ ./,]+|[^ /,]+\.(?:\w*sh|mk|mak|just|jsonc?|toml))(?:, .*)?\. Every command gets|"
-    r"reaches your own stack of the same name|docker compose takes that file and the folders that it names|can change (?:it|that|them)\b|may change it there|"
-    r"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|"
-    r"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment", re.A)
-
-
 def _shell_id():
     """Stands for the variables of this process. Some warnings come from them, and a plan does not hold them: a start from
-    another shell checks again, as it does after a check of an older ajx, which kept no such id."""
+    another shell checks again."""
     found = sorted(name + b"=" + value for name, value in os.environb.items() if name not in (b"PWD", b"OLDPWD", b"SHLVL", b"_",
                                                                                                  b"PYTHONUNBUFFERED"))   # _job_env
     return hashlib.sha256(b"\0".join(found)).hexdigest()
 
 
 def _own_lines(ready):
-    """The warnings of a check that say so."""
-    warnings, notes = ([w for w in found if isinstance(w, str)] if isinstance(found := ready.get(key), list) else []
-                       for key in ("warnings", "notes"))
-    return [w for w in warnings if _OWN_THINGS.search(w) and w not in notes]
+    """The warnings of a check that an attempt can change or stop things of the person's (asks.first): no attempt starts here
+    past one that nobody accepted. The Go console has the same."""
+    warnings, marked = (found if isinstance(found := ready.get(key), list) else [] for key in ("warnings", "asks"))
+    return [w for w in warnings if isinstance(w, str) and w in marked]
 
 
 def _with_own(trial, ready):
@@ -1023,15 +1013,16 @@ def _check(trial, actor, plan, env, stop):
                 "started": worker_owner.process_start(os.getpid())[0]}
     _write_private(_readiness_path(trial), checking)
     record(trial, actor, "check_started", plan=plan[:12])
-    steps, ok, unchecked = [], True, False
+    steps, ok, unchecked, marked = [], True, False, {}
     for name, timeout in (("validate", 120), ("doctor", 300)):
-        res = _run_cli([name, str(trial)], timeout, trial.parent, env, stop, lambda pid: _write_private(
+        res = _run_cli([name, str(trial)], timeout, trial.parent, {**(env or {}), asks.ENV: "1"}, stop, lambda pid: _write_private(
             _readiness_path(trial), {**checking, "step": {"name": name, "pid": pid, "at": now(),  # noqa: B023
                                                           "started": worker_owner.process_start(pid)[0]}}))
         if stop.is_set():
             _readiness_path(trial).unlink(missing_ok=True)
             record(trial, "console", "check_stopped", plan=plan[:12])
             raise Closing
+        marked.update(dict.fromkeys(res.pop("asks", ())))
         steps.append({"name": name, **res})
         if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
             unchecked = True
@@ -1043,7 +1034,8 @@ def _check(trial, actor, plan, env, stop):
     warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
     accept = bool(warnings)
     open_ = [w for w in warnings if w.startswith("NOT CHECKED ")]  # these come first: a start hangs on them
-    own = [w for w in _own_lines({"warnings": warnings}) if w not in open_]  # then these: none is left out
+    own = [w for w in warnings if w not in open_ and any(line in w for line in marked)]  # then these: none is left out
+    own += [line for line in marked if not any(line in w for w in own)]   # marked, and cut from a long output
     first = open_[:12] + own
     warnings = first + [w for w in warnings if w not in open_ and w not in own][:max(12 - len(first), 0)]
     notes = [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept
@@ -1053,7 +1045,7 @@ def _check(trial, actor, plan, env, stop):
     left = next((line.partition(" Not checked: ")[2] for line in lines if line.startswith("READY: ")), "")
     note = f"Not checked: {left}" if left else ""  # what READY did not prove
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
-              "problems": problems, "warnings": warnings, "notes": notes, "needs_ack": accept and (account or unchecked),
+              "problems": problems, "warnings": warnings, "asks": own, "notes": notes, "needs_ack": accept and (account or unchecked),
               "unchecked": unchecked, "note": note, "shell": _shell_id()}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
@@ -2371,7 +2363,7 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         _, current = preflight_start(trial, plan)
         ready = readiness(trial, current)
         known = _known_own(ready, seen)
-        if not (ready["current"] and ready.get("status") == "ready" and ready.get("shell") == _shell_id()):
+        if not (ready["current"] and ready.get("status") == "ready" and ready.get("shell") == _shell_id() and "asks" in ready):   # an older ajx marked no line
             ready = check(trial, actor, stop=stop)
         _may_start(ready, accept_warnings, known, via)
         with gate or contextlib.nullcontext():

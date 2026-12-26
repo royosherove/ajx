@@ -268,6 +268,9 @@ func fakeCLI(args []string) int {
 		}
 		fmt.Println("doctor: ready")
 		for _, line := range strings.Split(os.Getenv("AJX_FAKE_DOCTOR"), "|") {
+			if own, ok := strings.CutPrefix(line, "ASKS "); ok {
+				line = "WARNING " + util.AsksFirst(own)
+			}
 			if line != "" {
 				fmt.Println(line)
 			}

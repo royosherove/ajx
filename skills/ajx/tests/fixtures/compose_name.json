@@ -1,0 +1,2 @@
+{"uses_fixed_name": {"compose.yaml": false, "a/docker-compose.yml": false, ".env": false, "ops/docker-compose.prod.yml": false, "docker-compose.yml.old": false,
+ "Makefile": true, "a b/reset.sh": true, "bin/dev": true, "a command of the trial": true, "package.json": true, "a.b/.justfile": true, "Taskfile.yml": true, "v1,2/up.sh": true}}

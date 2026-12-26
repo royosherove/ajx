@@ -240,8 +240,8 @@ func (r *Run) olderChecks() string {
 	if r.State["own_compose_worker"] == true || r.Status("execute") == "" || r.Status("verify") == "done" || r.checksRefused() != "" || !r.trialSays(saysCompose, "verify") || !r.olderCompose() {
 		return ""
 	}
-	return r.RunID + ": an older ajx ran its worker without a docker compose project of its own, so its checks use the name that your files or your shell give. " +
-		"A check that stops or removes that project reaches your own stack of the same name: look with `docker compose ls -a` first"
+	return util.AsksFirst(r.RunID + ": an older ajx ran its worker without a docker compose project of its own, so its checks use the name that your files or your shell give. " +
+		"A check that stops or removes that project reaches your own stack of the same name: look with `docker compose ls -a` first")
 }
 
 func hasComposeFile(folder string) bool {

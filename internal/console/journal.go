@@ -455,7 +455,7 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 const checkEnds = 3 * time.Second
 
 // runCLI runs `ajx <args>` to completion, or until ctx ends, and returns
-// M{command, exit_code, timed_out, output}. started (or nil) is given its pid.
+// M{command, exit_code, timed_out, output, asks}, asks being the lines that it marked. started (or nil) is given its pid.
 func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd string, started func(pid int), env ...string) M {
 	argv := append(ajxCommand(), args...)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -481,7 +481,8 @@ func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd strin
 		}
 		err = cmd.Wait()
 	}
-	output := strings.ToValidUTF8(stdout.String()+stderr.String(), "�")
+	rest, asks := util.TakeAsks(strings.ToValidUTF8(stderr.String(), "�"))
+	output := strings.ToValidUTF8(stdout.String(), "�") + rest
 	var code any
 	timedOut := false
 	switch {
@@ -498,7 +499,7 @@ func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd strin
 	default:
 		code = util.ExitCode(cmd.ProcessState)
 	}
-	return M{"command": display(args), "exit_code": code, "timed_out": timedOut, "output": clip(output, 40000)}
+	return M{"command": display(args), "exit_code": code, "timed_out": timedOut, "output": clip(output, 40000), "asks": asks}
 }
 
 // ---------------------------------------------------------------- readiness
@@ -520,19 +521,8 @@ func readiness(trial, currentPlan string) M {
 	return r
 }
 
-// composeScript: the name of a compose project stands in a script, a Makefile or a command, which can use it in place of
-// the one that ajx gives. In a compose file or .env it does nothing in an attempt, so nobody is asked about that.
-const composeScript = `is fixed in (?:.*[ /])?(?:[^ ./,]+|[^ /,]+\.(?:\w*sh|mk|mak|just|jsonc?|toml))(?:, .*)?\. Every command gets`
-
-// ownThings are words of the warnings that an attempt can change the person's own data, or things
-// outside the workspace. No attempt starts here past one that nobody accepted. The Python console has the same.
-var ownThings = regexp.MustCompile("reach real things outside it|works on your own data|empties your own local database|stops, replaces or changes your own|" +
-	composeScript + "|reaches your own stack of the same name|docker compose takes that file and the folders that it names|can change (?:it|that|them)\\b|may change it there|" +
-	"change that repository|it then runs for you too|lands in it, so in your own|can work in that folder, not in a copy|" +
-	"use that folder itself, not a copy|work with your files, not the workspace's|changes your environment")
-
 // shellID stands for the variables of this process. Some warnings come from them, and a plan does not hold them:
-// a start from another shell checks again, as it does after a check of an older ajx, which kept no such id.
+// a start from another shell checks again.
 func shellID() string {
 	vars := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
@@ -542,10 +532,11 @@ func shellID() string {
 	return sha256Hex([]byte(strings.Join(vars, "\x00")))
 }
 
-// ownLines are the warnings of a check that say so.
+// ownLines are the warnings of a check that an attempt can change or stop things of the person's (util.AsksFirst): no
+// attempt starts here past one that nobody accepted. The Python console has the same.
 func ownLines(ready M) (own []string) {
 	for _, w := range util.Strings(ready["warnings"]) {
-		if ownThings.MatchString(w) && !slices.Contains(util.List(ready["notes"]), any(w)) {
+		if slices.Contains(util.Strings(ready["asks"]), w) {
 			own = append(own, w)
 		}
 	}
@@ -630,6 +621,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 	_ = writePrivate(readinessPath(trial), checking)
 	record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
 	var steps []any
+	var asks []string
 	ok, unchecked := true, false
 	for _, step := range []struct {
 		name    string
@@ -640,12 +632,14 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			since, _ := util.ProcessStart(pid)
 			checking["step"] = M{"name": step.name, "pid": pid, "started": since, "at": util.Now()}
 			_ = writePrivate(readinessPath(trial), checking)
-		}, env...)
+		}, append(env, util.AsksEnv+"=1")...)
 		if ctx.Err() != nil {
 			_ = os.Remove(readinessPath(trial))
 			record(trial, "console", "check_stopped", M{"plan": util.Clip(plan, 12)})
 			return nil, errClosing
 		}
+		asks = append(asks, util.Strings(res["asks"])...)
+		delete(res, "asks")
 		entry := M{"name": step.name}
 		for k, v := range res {
 			entry[k] = v
@@ -686,7 +680,17 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		}
 	}
 	accept := len(open)+len(warnings) > 0
-	own := util.List(ownLines(M{"warnings": warnings})) // then these: none is left out
+	own := []any{} // then these: none is left out
+	for _, w := range warnings {
+		if slices.ContainsFunc(asks, func(line string) bool { return strings.Contains(util.S(w), line) }) {
+			own = append(own, w)
+		}
+	}
+	for _, line := range util.Uniq(asks) { // marked, and cut from a long output
+		if !slices.ContainsFunc(own, func(w any) bool { return strings.Contains(util.S(w), line) }) {
+			own = append(own, line)
+		}
+	}
 	warnings = slices.DeleteFunc(warnings, func(w any) bool { return slices.Contains(own, w) })
 	open = append(open[:min(len(open), 12)], own...)
 	warnings = append(open, warnings[:min(len(warnings), max(12-len(open), 0))]...)
@@ -700,7 +704,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note, "shell": shellID()}
+		"warnings": warnings, "asks": own, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note, "shell": shellID()}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {
