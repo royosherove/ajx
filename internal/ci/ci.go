@@ -482,10 +482,9 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: doctor ready")
 	}
 
-	for _, line := range dlines {
-		if strings.Contains(line, builtin.PayerChanges) {
-			s.o.Say("ci: " + strings.TrimSpace(line))
-			break
+	for _, line := range spec.CellWarnings(sp, plan) { // doctor does not know --output
+		if strings.HasPrefix(line, builtin.PayerChanges) {
+			s.o.Say("ci: WARNING " + line)
 		}
 	}
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
