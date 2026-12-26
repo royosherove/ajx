@@ -35,7 +35,8 @@ class GuardTest(unittest.TestCase):
     def test_a_forked_child_ends_with_that_limit_set(self):
         code, out = self._child("pid = os.fork()\nif not pid: sys.exit(0)\nprint(os.waitpid(pid, 0)[1])",
                                 AJX_TEST_LIMIT_SECONDS="60")
-        self.assertEqual((code, out), (0, "0\n"))
+        # Only the first line: the limit's thread may still be on its way out at the fork, and Python then warns on stderr.
+        self.assertEqual((code, out.splitlines()[:1]), (0, ["0"]), out)
 
     def test_every_harness_program_is_behind_the_guard(self):
         builtin = Path(plugins.__file__).resolve().parent / "builtin"
