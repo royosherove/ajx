@@ -45,6 +45,9 @@ func settledIn(setup, rel string) bool {
 
 // removedIn reports whether setup removes the file rel or a folder that it is in.
 func removedIn(setup, rel string) bool {
+	if top, _, _ := strings.Cut(rel, "/"); !strings.Contains(setup, top) { // most files: no pattern is made for them
+		return false
+	}
 	parts := strings.ReplaceAll(literal(rel), "/", "(?:/") + `\*?` + strings.Repeat(")?", strings.Count(rel, "/")) + "/?"
 	return regexp.MustCompile(`(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?["']?(?:\./)?` + parts + `["']?(?:[\s;&|]|$)`).MatchString(setup)
 }

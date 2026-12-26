@@ -26,6 +26,8 @@ def _settled(setup, rel):
 
 def _removed(setup, rel):
     """Whether setup removes the file rel or a folder that it is in."""
+    if rel.partition("/")[0] not in setup:   # most files: no pattern is made for them
+        return False
     parts = re.escape(rel).replace("/", "(?:/") + r"\*?" + ")?" * rel.count("/") + "/?"
     return _has(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + parts + r"[\"']?(?:[\s;&|]|$)", setup)
 

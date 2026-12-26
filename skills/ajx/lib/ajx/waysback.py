@@ -180,7 +180,7 @@ class _WaysBack:
                     self.packages(entry.path, name)
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
-            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and len(self.links) < 3:
+            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and not self.links:
                 if entry.is_dir():
                     self.links.append(to)
                     self.visit(entry.path, name)

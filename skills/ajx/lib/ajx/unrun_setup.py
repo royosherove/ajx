@@ -14,7 +14,8 @@ def still_leads(spec, cell, workspace, since, done):
     with that command, and whether it removes the file. since: when the attempt began, 0 when that is not known. done: the
     commands of [[setup]] that ended well."""
     fixture, out = spec["task"].get("fixture_dir"), []
-    if not fixture or not spec["setup"]:
+    setup = [cmd for cmd in spec["setup"] if _has(r"\brm\b|backend|project_id", cmd["run"])]   # else the whole workspace is read for nothing
+    if not fixture or not setup:
         return out
     look = waysback._WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "")
     own_env, its = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), working_in(look.root)
@@ -25,9 +26,9 @@ def still_leads(spec, cell, workspace, since, done):
         if local_things._STACK.search(rel):
             own = local_things.supabase_id(small_text(path))
             if own and own == local_things.supabase_id(small_text(yours)) and not own.startswith("env("):
-                out.extend([(rel, cmd, False) for cmd in spec["setup"] if local_things.settled(cmd["run"], rel, own)][:1])
+                out.extend([(rel, cmd, False) for cmd in setup if local_things.settled(cmd["run"], rel, own)][:1])
             return
-        cmd = next((cmd for cmd in spec["setup"] if _settled(_beside_cd(cmd["run"]), rel)), None)
+        cmd = next((cmd for cmd in setup if _settled(_beside_cd(cmd["run"]), rel)), None)
         if not cmd:
             return
         remove = _removed(_beside_cd(cmd["run"]), rel)

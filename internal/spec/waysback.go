@@ -264,7 +264,7 @@ func (b *waysBack) look(dir string) {
 		}
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
-		} else if to := Resolve(path); b.inner && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) < 3 {
+		} else if to := Resolve(path); b.inner && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) == 0 {
 			if isDir(path) {
 				b.links = append(b.links, to)
 				b.look(path)

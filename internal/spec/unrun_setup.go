@@ -27,7 +27,8 @@ type Undone struct {
 // StillLeads are such files in the workspace now. since: when the attempt began, zero when that is not known. done: the
 // commands of [[setup]] that ended well.
 func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (out []Undone) {
-	fixture, setup := util.S(util.Get(sp, "task", "fixture_dir")), util.Maps(sp["setup"])
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	setup := slices.DeleteFunc(slices.Clone(util.Maps(sp["setup"])), func(cmd M) bool { return !canCure.MatchString(util.S(cmd["run"])) })
 	if fixture == "" || len(setup) == 0 {
 		return nil
 	}
@@ -138,7 +139,8 @@ func holdsPart(text, part string) bool {
 }
 
 var (
-	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
+	canCure      = regexp.MustCompile(`\brm\b|backend|project_id`) // else the whole workspace is read for nothing
+	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`)      // each new Terraform state has its own
 	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)
