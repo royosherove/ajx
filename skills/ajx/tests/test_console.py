@@ -1545,10 +1545,9 @@ class RunAgainTest(ServerCase):
             with mock.patch.object(console.abandoned, "look", return_value=None):   # an ajx is at work on it
                 self.assertIs(console._run_view(console.load(self.trial)[0], self.out(), "demo-r1", True, 0)["after_stop"], want, state)
         shutil.rmtree(self.out() / "runs")
-        before = self.trial.read_text()
-        with self.assertRaisesRegex(console.Conflict, r"would start 2 agents \(demo-r1, demo-r2\), and the page had named 1 agent \(demo-r2\)"):
-            console.run_again(self.trial, actor="user", via="console", mode="same-folder", plan=self.plan(), left=True, told=["demo-r2"])
-        self.assertEqual(self.trial.read_text(), before)
+        console.run_again(self.trial, actor="user", via="console", mode="same-folder", plan=self.plan(), left=True, told=["demo-r2"],
+                          on_launch=lambda proc, entry: proc.wait())
+        self.assertEqual([d.name for d in (self.out() / "runs").iterdir()], ["demo-r2"])
 
     def test_a_restart_can_be_taken_back_until_its_new_attempt_begins(self):
         for way in ("restart-back", "stop"):   # Stop says it too: whoever asks for a stop wants no new attempt

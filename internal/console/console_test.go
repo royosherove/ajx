@@ -1514,10 +1514,12 @@ func TestAfterAStopNoAttemptStartsThatThePageDidNotName(t *testing.T) {
 		}
 	}
 	d := newDemo(t, "0")
-	before := d.text()
-	_, err := RunAgain(d.trial, AgainOpts{Actor: "user", Via: "console", Mode: "same-folder", Plan: *d.plan(), left: true, told: []string{"demo-r2"}})
-	if err == nil || !strings.Contains(err.Error(), "it would start 2 agents (demo-r1, demo-r2), and the page had named 1 agent (demo-r2)") || d.text() != before {
-		t.Fatalf("%v", err)
+	if _, err := runAgain(d.trial, AgainOpts{Actor: "user", Via: "console", Mode: "same-folder", left: true, told: []string{"demo-r2"}},
+		d.plan(), func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() }); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(runDirs(d.out()), ","); got != "demo-r2" {
+		t.Fatalf("started %s; the page had named demo-r2", got)
 	}
 }
 

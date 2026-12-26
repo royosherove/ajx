@@ -368,7 +368,7 @@ test("Restart on the Live tab asks for the acceptance the Start card no longer s
 
 const running = (runs, unstarted = [], teardown = []) => ({
   process: { state: "running", job: "run", since: "2026-01-01T00:00:00Z", log_tail: [] },
-  output: { unstarted }, plan: { sha: "a".repeat(64), approval: { state: "none" } }, journal: { entries: [] },
+  output: { unstarted }, readiness: { current: true }, plan: { sha: "a".repeat(64), approval: { state: "none" } }, journal: { entries: [] },
   plan_model: { workers: [{ cli: "claude-code" }], reporter: { cli: "claude-code" }, account: { teardown } },
   runs: [...Object.entries(runs).map(([id, current]) => ({ id, planned: true, current, after_stop: false, stages: [{ name: current, status: "running", at: "2026-01-01T00:00:01Z" }] })),
     ...unstarted.map((id) => ({ id, planned: true, current: null, after_stop: true, stages: [] }))],
@@ -416,7 +416,7 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.equal(ui.stopWords(running({ "a-r1": "teardown" })).label, "Stop reporting", "no cleanup commands: nothing to cut");
   assert.equal(ui.stopWords(running({ "a-r1": "verify" })).label, "Stop", "checks are no reporting");
   assert.match(ui.stopWords(running({ "a-r1": "verify" })).ask, /ends them for good, so there is no verdict/);
-  assert.match(ui.stopWords(running({ "a-r1": "prepare" })).ask, /the worker never starts/);
+  assert.match(ui.stopWords(running({ "a-r1": "prepare" })).ask, /the worker of this attempt never starts/);
   assert.doesNotMatch(ui.stopWords(running({ "a-r1": "prepare" })).ask, /Finish the report/, "there will be no report");
   const preflight = running({ "a-r1": "prepare" });
   preflight.runs[0].after_stop = true;   // no [[setup]] began: a start prepares it again
@@ -473,10 +473,14 @@ test("the Restart box names the model calls that Restart here makes first", () =
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 with no worker yet \(a-r2\)\./, "the attempt that runs now is stopped, not started");
   s.runs[0].current = "prepare";
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\)/, "in [[setup]]: never prepared again");
-  assert.match(ui.processCard(s).textContent, /a-r1: still in setup\. A stop in setup means the worker never starts/);
+  assert.match(ui.processCard(s).textContent, /a-r1: still in setup\. A stop in setup means the worker of this attempt never starts/);
   s.runs[0].after_stop = true;
   assert.match(starts(), /Here starts 3 agents \(a-r1, a-r2, a-r3\): the new attempt, and 2 with no worker yet \(a-r1, a-r2\)\./, "in its [[preflight]]: prepared again");
   assert.doesNotMatch(ui.processCard(s).textContent, /never starts/);
+  const unchecked = () => descendants(ui.processCard(s)).some((n) => n.attributes["data-key"] === "restart-unchecked");
+  assert.ok(!unchecked());
+  s.readiness = { current: false };   // the run was started in a terminal
+  assert.ok(unchecked(), "a check comes after the stop, and can refuse");
   assert.match(starts(), /In a fresh folder starts 2 agents \(a-r1, a-r2\)\./);
   const cleaning = descendants(ui.processCard(running({ "a-r1": "teardown" }, [], ["rm made"]))).find((n) => n.attributes["data-key"] === "restart-cuts");
   assert.match(cleaning.textContent, /can cut it short/, "Restart cuts a running cleanup as Stop does");
@@ -548,6 +552,17 @@ test("a stop the server asks about ends nothing before a yes to that run", async
   }
   const other = await press("/api/stop", {}, ["12", "13"], [true, false]);
   assert.deepEqual([other.sent.length, other.asked.length, other.said], [2, 2, ["Nothing was stopped."]], "another run by then: asked again");
+});
+
+test("a stop is sent also while an earlier press still waits for its answer", async () => {
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const from = all.indexOf("  async function act("), source = all.slice(from, all.indexOf("\n  }\n", from) + 4), sent = [], page = { inflight: true };
+  const act = vm.runInNewContext(`(${source.trim()})`, { ui: page, api: async (to) => { sent.push(to); return {}; }, ownWrite() {}, toast() {}, refresh: async () => {},
+    document: { body: { classList: { add() {}, remove() {} } } } });
+  await act("/api/again", {});
+  await act("/api/stop", {});
+  assert.deepEqual(sent, ["/api/stop"]);
+  assert.equal(page.inflight, true, "the earlier press still waits");
 });
 
 test("a restart whose new attempt did not start says so until a run starts", () => {

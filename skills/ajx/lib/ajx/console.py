@@ -2387,13 +2387,17 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
     entries, _ = read_entries(trial)
     text, kind, fields = _build_again(trial, mode, spec, before, entries)
     out = output_dir(trial, spec)
-    runs = named = _again_runs(spec, out, mode, entries)[1]
+    reps, named = _again_runs(spec, out, mode, entries)
+    runs = named
     if mode != "same-folder":
         runs = None
     elif left:
         named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
-        if told is not None and set(named) - set(told):   # fewer is right: a stop can come after the setup began
-            raise Conflict(f"after the stop it would start {agents(named)}, and the page had named {agents(told)}")
+        # What can start only since the stop was not named to the person: it stays left. The others go on as they are.
+        untold = [rid for rid in named if told is not None and rid not in told]
+        if untold:
+            named = [rid for rid in named if rid not in untold]
+            runs = [rid for rid in (f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))) if rid not in untold]
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
     ready = _check_again(trial, actor, current, text, stop)
     _may_start(ready, accept_warnings)
