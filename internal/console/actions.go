@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,12 +328,19 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		return nil, nil, err
 	}
 	out := outputDir(trial, sp)
-	_, runs := againRuns(sp, out, o.Mode, entries)
+	reps, runs := againRuns(sp, out, o.Mode, entries)
 	named, only := runs, runs
 	if o.Mode != "same-folder" {
 		only = nil
 	} else if o.left {
 		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
+		// What can start only since the stop was not named to the person: it stays left. The others go on as they are.
+		untold := func(id string) bool { return o.told != nil && !util.Contains(o.told, id) }
+		if slices.ContainsFunc(named, untold) {
+			left := named
+			only = slices.DeleteFunc(plannedIDs(withReps(sp, reps)), func(id string) bool { return util.Contains(left, id) && untold(id) })
+			named = slices.DeleteFunc(slices.Clone(named), untold)
+		}
 	}
 	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
 	ready, err := checkAgain(o.Ctx, trial, o.Actor, from, edit)
