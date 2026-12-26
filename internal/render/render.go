@@ -1645,6 +1645,11 @@ type MatrixOpts struct {
 	ChangedSince string          // files that changed after the attempts were made (spec.InputList)
 }
 
+// NotReported says which run a failed report is about: the error itself may be no more than the name of a key.
+func NotReported(runDir string, err error) error {
+	return fmt.Errorf("run %s could not be reported: %w (its saved files are in %s)", filepath.Base(runDir), err, runDir)
+}
+
 // MatrixReport writes matrix.json, matrix.md and index.html for the trial.
 func MatrixReport(sp M, o MatrixOpts) error {
 	_, err := MatrixData(sp, o)
@@ -1687,7 +1692,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		}
 		row, err := cellRow(sc, d)
 		if err != nil {
-			return nil, err
+			return nil, NotReported(d, err)
 		}
 		rows = append(rows, row)
 	}

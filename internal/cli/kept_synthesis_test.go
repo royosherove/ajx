@@ -224,3 +224,30 @@ func TestTwoReportsAtOnceMakeOneCall(t *testing.T) {
 		t.Fatal("no synthesis shown")
 	}
 }
+
+// One damaged saved file ends the report, and the error says which run it is of and where its files are.
+func TestReportNamesTheRunItCannotReport(t *testing.T) {
+	trial, out, record, _ := oneAttemptTrial(t, 1)
+	os.Remove(record)
+	folder, err := filepath.EvalSymlinks(filepath.Join(out, "runs", "a-r2")) // macOS keeps the temporary folder behind a link
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, damaged := range [][2]string{{"run.json", "{}"}, {"run.json", "null"}, {"run.json", "[]"}, {"run.json", `{"agent": "x"}`},
+		{"run.json", `{"run_id": "a-r2", `}, {"measurements.json", "{"}} {
+		path := filepath.Join(folder, damaged[0])
+		saved, _ := os.ReadFile(path)
+		os.WriteFile(path, []byte(damaged[1]), 0o644)
+		code, stdout, stderr := run(t, "report", trial)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "ajx: error: run a-r2 could not be reported: ") ||
+			!strings.Contains(stderr, "(its saved files are in "+folder+")") || len(modelCalls(t, record)) != 0 {
+			t.Fatalf("%v: exit %d, %q, calls %v\n%s", damaged, code, stdout, modelCalls(t, record), stderr)
+		}
+		os.WriteFile(path, saved, 0o644)
+	}
+	os.Remove(filepath.Join(folder, "run.json")) // no page of its own: the comparison reads it all the same
+	os.WriteFile(filepath.Join(folder, "measurements.json"), []byte("{"), 0o644)
+	if code, _, stderr := run(t, "report", trial); code != 1 || !strings.Contains(stderr, "ajx: error: run a-r2 could not be reported: ") {
+		t.Fatalf("in the comparison: exit %d\n%s", code, stderr)
+	}
+}

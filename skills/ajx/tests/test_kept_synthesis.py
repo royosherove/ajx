@@ -105,6 +105,22 @@ class KeptSynthesisTest(attempts.OneAttemptCase):
             self.assertIn("synthesis skipped: ", self.notes)
         self.assertNotIn(self.report(calls=CALL), (None, self.first))
 
+    def test_a_damaged_run_is_named(self):
+        """No traceback: the error says which run it is and where its files are, as in the native CLI."""
+        folder = self.out / "runs" / "a-r2"
+        for name, damaged in (("run.json", "{}"), ("run.json", "null"), ("run.json", "[]"), ("run.json", '{"agent": "x"}'),
+                              ("run.json", '{"run_id": "a-r2", '), ("asks.json", '{"asks": ["x"]}'),
+                              ("verify.json", "[1]")):   # the last one ends the comparison, not the run's own page
+            with self.subTest(name, damaged=damaged):
+                saved = (folder / name).read_bytes()
+                (folder / name).write_text(damaged)
+                res = subprocess.run(self.command(), capture_output=True, text=True, timeout=180, env=self.env)
+                (folder / name).write_bytes(saved)
+                self.assertEqual((res.returncode, res.stdout, self.model_calls()), (1, "", []), res.stderr)
+                self.assertIn("ajx: error: run a-r2 could not be reported: ", res.stderr)
+                self.assertIn(f"(its saved files are in {folder})", res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+
     def test_a_damaged_or_older_kept_file_is_made_again(self):
         good = read_json(self.kept)
         text = self.kept.read_text()

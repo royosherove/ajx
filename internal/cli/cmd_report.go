@@ -56,7 +56,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		if isFile(filepath.Join(d, "run.json")) {
 			if err := render.RunReport(d, changed); err != nil {
 				unlock()
-				return 1, err
+				return 1, render.NotReported(d, err)
 			}
 			rendered = append(rendered, filepath.Base(d))
 		}
