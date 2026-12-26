@@ -67,7 +67,10 @@ _GIVES_TO = re.compile(_GIVES, re.A)
 _KEEPS = re.compile(r"\$\{COMPOSE_PROJECT_NAME(?::?[-=][^{}]*)?\}|\$COMPOSE_PROJECT_NAME\b", re.A)   # ajx's own, for that is set
 _OF_CI = re.compile(r"^\.(?:github|gitlab|circleci|buildkite|travis)|(?:^|/)(?:azure-pipelines|bitbucket-pipelines|cloudbuild)[^/]*\Z")
 # A script or a makefile takes the variables of a .env, which then win over those of ajx. What follows can name it.
-_READS_ENV = re.compile(r"""(?:^|[;&|({"'`:]|\b(?:then|do|else)\b)[ \t@-]*(?:\.|source)[ \t]+([^\n;&|]*)|^[ \t]*-?s?include[ \t]+([^\n]*)|\b(?:export|eval|env)[ \t]+["']?(?:\$\(|`)([^\n]*)""", re.A | re.M)
+_READS_ENV = re.compile(r"""(?:^|[;&|({"'`:]|\b(?:then|do|else)\b)[ \t@-]*(?:\.|source)[ \t]+((?:[$<]\([^\n]*\)|[^\n;&|])*)|^[ \t]*-?s?include[ \t]+([^\n]*)|\b(?:export|eval|env)[ \t]+["']?(?:\$\(|`)([^\n]*)""", re.A | re.M)
+# ajx's name does not reach docker compose, so any fixed one counts. Not when sudo is told to keep it.
+_DROPS = re.compile(r"\bsudo[ \t]+[^\n;&|]*\bcompose\b|\benv[ \t]+-i[ \t][^\n;&|]*\bcompose\b|\b(?:unset|env[ \t]+-u)[ \t]+COMPOSE_PROJECT_NAME\b", re.A)
+_KEEPS_IT = re.compile(r"[ \t](?:-\w*E\w*|--preserve-env)\b|COMPOSE_PROJECT_NAME=", re.A)
 _ENV_FILE = re.compile(r"""([^\s"'`;|&()<>=]{0,200}\.env(?:\.[\w-]+)*)(?:[^\w./-]|\Z)""", re.A)
 _ENV_IN_VAR = re.compile(r"^[ \t]*(?:(?:export|local|readonly)[ \t]+)?\w+[ \t]*[:?]?=[ \t]*([^\n]*)", re.A | re.M)
 _FROM_HERE = re.compile(r"^(?:.*/)?(?:\.{0,2}|[^/]*[$})][^/]*)/")
@@ -91,6 +94,11 @@ def _can_use(name, text):
     text = _KEEPS.sub("\0", text)
     text = _GIVES_TO.sub(lambda m: "\0" * len(m[0]) if "run" in m[0].split() or text[m.end():].lstrip(" \t=\"'").startswith("\0") else m[0], text)
     return bool(_USES_FIXED.search(name) and _FIXES.search(text) or _GIVES_TO.search(text) and not _OF_CI.search(name))
+
+
+def _drops(text):
+    """See _DROPS."""
+    return any(not _KEEPS_IT.search(said) for said in _DROPS.findall(waysback.LINE_COMMENT.sub(r"\1", text)))
 
 
 def _envs_read(text):
@@ -122,7 +130,9 @@ def fixed_names(spec):
                         look(entry.path, f"{rel}{entry.name}/", depth + 1)
                 elif _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
                     text = _HASH_LINE.sub("", small_text(entry.path))
-                    read.extend(() if _OF_CI.search(rel + entry.name) else _envs_read(text))
+                    if not _OF_CI.search(rel + entry.name):
+                        read.extend(_envs_read(text))
+                        uses.append(_drops(text))
                     if local_things.can_hold(rel + entry.name):
                         texts.append((rel + entry.name, text))
                     services = _TOP_SERVICES.search(text) and _OF_SERVICE.search(text)
@@ -145,6 +155,7 @@ def fixed_names(spec):
         look(os.path.realpath(fixture), "", 0)
     runs = [_HASH_LINE.sub("", cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]]
     read += [file for run in runs for file in _envs_read(run)]
+    uses += map(_drops, runs)
     if any(map(_FIXES.search, runs)):
         found.append("a command of the trial")
         uses += [_can_use("a command of the trial", run) for run in runs]
