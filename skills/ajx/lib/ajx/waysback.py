@@ -340,7 +340,7 @@ class _WaysBack:
             self.database(path, rel)
             return   # owncopy settles it
         text = small_text(path)
-        if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or TEXT_NOTEBOOK.match(text)):
+        if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
@@ -520,7 +520,7 @@ class _WaysBack:
             for name, file, venv in _user_kernels(env):
                 # The environment's own goes before the one in the home folder, for a jupyter that is in the environment too.
                 settled = ((os.path.isfile(f"{venv}/share/jupyter/kernels/{name}/kernel.json") or _makes_kernel(runs, name))
-                           and (os.path.isfile(f"{venv}/bin/jupyter") or "JUPYTER_PATH=" in runs))
+                           and (os.path.isfile(f"{venv}/bin/jupyter") or "JUPYTER_PATH=" in runs or f"{self.name_of(venv)}/bin/jupyter" in runs))
                 if not self.notebook and not USES_NOTEBOOKS.search(runs) or file in read or not own(venv) or settled:
                     continue
                 read.add(file)
@@ -642,14 +642,14 @@ class _WaysBack:
 
 USES_NOTEBOOKS = re.compile(r"\b(?:jupyter|jupytext|nbconvert|nbmake|nbval|papermill|quarto)\b", re.A)
 OLD_OUTPUT = re.compile(r"""(?:^|[\s"'=;&|(]|\./)((bazel-(?:bin|out|testlogs)|out)/[^\s"';&|)]*)""", re.A)
-BUILDS = re.compile(r"\b(?:bazel|bazelisk|mill|make|just)(?:\s|\Z)|\.sh\b", re.A)
+BUILDS = re.compile(r"(?i:build\b)|\b(?i:bazel|bazelisk|mill|millw|make|just|task|rm)(?:[\s;]|\Z)|\.(?i:sh)\b|[$!>]", re.A)   # or may do so, or takes it away
 TEXT_NOTEBOOK = re.compile(r"(?:# )?---\r?\n(?:[^\n]*\n){0,30}?(?:# )?[ \t]*(?:kernelspec|jupyter):")   # as jupytext and Quarto keep one
 
 
 def _makes_kernel(command, name):
     """Whether the command makes that kernel in the environment that it runs."""
     return any("prefix" in install and re.search(r"""--name[ \t=]+["']?""" + re.escape(name) + r"""(?:["'\s)]|\Z)""", install, re.A | re.I)
-               for install in re.findall(r"\bipykernel[ \t]+install[^\n;&|]*", command, re.A))
+               for install in re.findall(r"\b(?:ipykernel|ipython[ \t]+kernel)[ \t]+install[^\n;&|]*", command, re.A))
 
 
 def _user_kernels(env):

@@ -111,10 +111,10 @@ class _OwnCopy:
                     record = os.path.getmtime(entry.path)
                     self.leave(dst, entry.path)
                 elif plain and server_of(entry.path) and not in_git(source):
-                    record = os.path.getmtime(source)
+                    record = os.path.getmtime(entry.path)
                     _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
             for entry in entries if record is not None and dst != self.workspace else ():
-                if entry.name.lower().endswith("port") and os.path.isfile(entry.path) and not os.path.islink(entry.path) and abs(os.path.getmtime(entry.path) - record) < 60 \
+                if PORT_NAME.search(entry.name) and os.path.isfile(entry.path) and not os.path.islink(entry.path) and abs(os.path.getmtime(entry.path) - record) < 60 \
                         and HELPER_PORT.fullmatch(small_text(entry.path)) and not tracked(os.path.join(src, entry.name)):
                     self.leave(dst, entry.path)
         self.settled()
@@ -578,13 +578,15 @@ def server_of(path, wrote=False):
 # tool needs a name here: the record holds the number of a process that lived when it was written and lives still.
 HELPER_KEY = re.compile(r'"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]', re.A)
 # Where it is reached; an object with a pid alone is a record too, other JSON with a pid can be the person's own notes.
-HELPER_PLACE = re.compile(r'[_"](?:port|sock|socket|socketPath|socket_path|address|url|host|hostname|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Url|URL|Host|Endpoint)"\s*:|\A\{[^,]*\}\Z', re.A)
+HELPER_PLACE = re.compile(r'[_"](?:port|sock|socket|socketPath|socket_path|address|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Endpoint)"\s*:|\A\{[^,]*\}\Z', re.A)
+HELPER_NAME = re.compile(r"(?i:pid|process|daemon|server|lock)", re.A)
+PORT_NAME = re.compile(r"(?:\A|[^A-Za-z])(?i:port)\Z|[a-z]Port\Z", re.A)
 HELPER_PORT = re.compile(r"(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*", re.A)   # all that a file beside it holds
 
 
 def helper_of(path):
     """The process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four
-    words, its id among them, from the time when it began: another number is that of a living process by chance too.
+    words with a port among them or in a file whose name tells, its id among them, from the time when it began: another number is that of a living process by chance too.
     shortcut: a record of another form, one written anew later, or with a port alone, is not seen; add its file name beside .nrepl-port
     when a tool has one."""
     if not os.path.isfile(path) or os.path.islink(path) or not 0 < os.path.getsize(path) <= 4096:
@@ -597,8 +599,9 @@ def helper_of(path):
             return next((int(pid) for pid in HELPER_KEY.findall(text) if _began_with(int(pid), path) and json.loads(text, parse_constant=int)), 0)   # int: NaN is no JSON
         return 0
     words = re.findall(r"[^ \t]+", text)
-    if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)):
-        return 0
+    named = HELPER_NAME.search(os.path.basename(path))
+    if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)) or not named and (len(words) < 3 or not any(map(HELPER_PORT.fullmatch, words))):
+        return 0   # a number alone can be anything
     return next((int(word) for word in words if re.fullmatch("[0-9]{3,18}", word) and int(word) > 100 and _began_with(int(word), path)), 0)   # in a container each small number is a process
 
 

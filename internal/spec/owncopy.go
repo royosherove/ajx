@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,7 +219,7 @@ func (c ownCopy) walk(src, dst string) error {
 				return err
 			}
 		} else if pid := serverOf(to, ""); c.rest && !linked && pid > 0 && !inGit(from) {
-			record, _ = os.Stat(from)
+			record, _ = os.Stat(to)
 			if err := rewrite(to, map[bool]string{true: "pid: "}[e.Name() == "puma.state"]+noProcess+"\n"); err != nil { // there still, for a [[setup]] that removes it
 				return err
 			}
@@ -454,13 +455,15 @@ func serverOf(path, at string) int {
 var (
 	helperKey = regexp.MustCompile(`"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]`)
 	// where it is reached; an object with a pid alone is a record too, other JSON with a pid can be the person's own notes
-	helperPlace = regexp.MustCompile(`[_"](?:port|sock|socket|socketPath|socket_path|address|url|host|hostname|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Url|URL|Host|Endpoint)"\s*:|\A\{[^,]*\}\z`)
+	helperPlace = regexp.MustCompile(`[_"](?:port|sock|socket|socketPath|socket_path|address|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Endpoint)"\s*:|\A\{[^,]*\}\z`)
 	helperPort  = regexp.MustCompile(`\A(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*\z`) // all that a file beside it holds
-	portName    = regexp.MustCompile(`(?i)port\z`)
+	portName    = regexp.MustCompile(`(?:\A|[^A-Za-z])(?i:port)\z|[a-z]Port\z`)
+	helperName  = regexp.MustCompile(`(?i)pid|process|daemon|server|lock`)
 	kernelHome  = regexp.MustCompile(`(/[^\s"'` + "`" + `;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'` + "`" + `;]|$)`) // in a command
 )
 
-// helperOf is the process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four words,
+// helperOf is the process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four words
+// with a port among them or in a file whose name tells,
 // its id among them, from the time when it began: another number is that of a living process by chance too.
 // shortcut: a record of another form, one written anew later, or with a port alone, is not seen; add its file name beside .nrepl-port when a tool has one.
 func helperOf(path string) int {
@@ -468,7 +471,7 @@ func helperOf(path string) int {
 	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > 4096 {
 		return 0
 	}
-	text := strings.TrimSpace(smallText(path))
+	text := strings.Trim(smallText(path), " \t\r\n")
 	if strings.HasPrefix(text, "{") {
 		if !helperPlace.MatchString(text) {
 			return 0
@@ -481,12 +484,15 @@ func helperOf(path string) int {
 		return 0
 	}
 	words := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == '\t' })
-	if len(words) > 4 || strings.Contains(text, "\n") || pidFile.MatchString(filepath.Base(path)) {
-		return 0
+	named := helperName.MatchString(filepath.Base(path))
+	if len(words) > 4 || strings.Contains(text, "\n") || pidFile.MatchString(filepath.Base(path)) || !named && !slices.ContainsFunc(words, helperPort.MatchString) {
+		return 0 // a number alone can be anything
 	}
 	for _, word := range words {
 		if pid, err := strconv.Atoi(word); err == nil && pid > 100 && strings.Trim(word, "0123456789") == "" && beganWith(pid, st) { // in a container each small number is a process
-			return pid
+			if named || len(words) > 2 {
+				return pid
+			}
 		}
 	}
 	return 0

@@ -635,7 +635,7 @@ func (b *waysBack) names(path, rel, own string) {
 		return
 	}
 	text := smallText(path)
-	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textNotebook.MatchString(text)) {
+	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {
 		b.notebook = rel
 	}
 	if strings.HasSuffix(rel, ".ninja") {
@@ -943,7 +943,7 @@ func (b *waysBack) pythons(sp M) {
 		for _, k := range userKernels(value) {
 			// The environment's own goes before the one in the home folder, for a jupyter that is in the environment too.
 			settled := (isFile(filepath.Join(k.env, "share/jupyter/kernels", k.name, "kernel.json")) || madeKernel(runs, k.name)) &&
-				(isFile(filepath.Join(k.env, "bin/jupyter")) || strings.Contains(runs, "JUPYTER_PATH="))
+				(isFile(filepath.Join(k.env, "bin/jupyter")) || strings.Contains(runs, "JUPYTER_PATH=") || strings.Contains(runs, b.nameOf(k.env)+"/bin/jupyter"))
 			if b.notebook == "" && !usesNotebooks.MatchString(runs) || read[k.file] || !own(k.env) || settled {
 				continue
 			}
@@ -1019,7 +1019,7 @@ func (b *waysBack) pythons(sp M) {
 
 var (
 	oldOutput = regexp.MustCompile(`(?:^|[\s"'=;&|(]|\./)((bazel-(?:bin|out|testlogs)|out)/[^\s"';&|)]*)`)
-	builds    = regexp.MustCompile(`\b(?:bazel|bazelisk|mill|make|just)(?:\s|$)|\.sh\b`)
+	builds    = regexp.MustCompile(`(?i)build\b|\b(?:bazel|bazelisk|mill|millw|make|just|task|rm)(?:[\s;]|$)|\.sh\b|[$!>]`) // or may do so, or takes it away
 )
 
 // oldBuild names a command that uses what Bazel or Mill built before, when no command of the trial builds: the copy is without it.
@@ -1048,8 +1048,9 @@ func (b *waysBack) nameOf(venv string) string {
 }
 
 var (
-	kernelInstall = regexp.MustCompile(`\bipykernel[ \t]+install[^\n;&|]*`)
+	kernelInstall = regexp.MustCompile(`\b(?:ipykernel|ipython[ \t]+kernel)[ \t]+install[^\n;&|]*`)
 	usesNotebooks = regexp.MustCompile(`\b(?:jupyter|jupytext|nbconvert|nbmake|nbval|papermill|quarto)\b`)
+	textName      = regexp.MustCompile(`\.(?:q?md|Rmd|py)$`)
 	textNotebook  = regexp.MustCompile(`\A(?:# )?---\r?\n(?:[^\n]*\n){0,30}?(?:# )?[ \t]*(?:kernelspec|jupyter):`) // as jupytext and Quarto keep one
 )
 
