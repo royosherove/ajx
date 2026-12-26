@@ -316,7 +316,8 @@ in every later run of that attempt, which names it. Only an archive without a cl
   as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.
 - What you change or add in a workspace that waits, among the files listed above (a mended
   `.env`, a commit in `.git`), is not deleted then. AJX moves it to `<workspace>-changed`, closed
-  to others, and `status` names that folder until you delete it. An ignored folder goes there
+  to others, and `status` names that folder until you delete it (`workspace_changed_in` in `state.json`). When something of that
+  name is there that is not a folder of your own closed to others, the folder is `<workspace>-changed-1`, and so on. An ignored folder goes there
   whole when one file in it changed. AJX compares names, sizes and times (`workspace_seen` in
   `state.json`), which it noted when its last command ended, so what the teardown itself
   writes does not count, nor does what you change while a command of AJX runs. A program that still runs there between two commands does. Of a workspace that an older AJX or a killed one left,

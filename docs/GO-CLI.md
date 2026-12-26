@@ -1347,7 +1347,8 @@ runs no command and records `teardown.by_hand` in `state.json`.
 
 Meanwhile the workspace stays where it is. What you mend there and the reports leave out
 (`.env`, a commit) is not deleted when the cleanup ends well: ajx moves it to
-`<workspace>-changed` and names that folder.
+`<workspace>-changed` and names that folder (`<workspace>-changed-1` when something is there that is not a folder of
+your own closed to others).
 
 An owed cleanup runs with the `[env]` and `[auth]` values that the attempt ran with, or
 not at all: with another value the same command could remove another resource. When one
