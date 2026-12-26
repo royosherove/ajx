@@ -258,7 +258,8 @@ func TestACutAtACodeLeavesNothing(t *testing.T) {
 	for _, c := range [][3]string{{"Harbor!Copper42", `'\!'Copper42' z`, "<redacted>' z"}, {"Harbor!Copper42", `'Harbor'\!'`, "<redacted>"},
 		{"Winter\u20acHarbor42", `xe2\x82\xacHarbor42' z`, "<redacted>' z"}, {"Winter<Harbor42", "amp;amp;lt;Harbor42 z", "<redacted> z"},
 		{"Harbor\u00e9Copper42", `x Harbor\u00e9`, "x <redacted>"}, {"Harbor\u00e9Copper42", `x Harbor\u00`, "x <redacted>"},
-		{"H5vX%268%26tpKHd%3D", "x H5vX%25268%2526tpKHd%253", "x <redacted>"}, {`Garden\Falcon70`, "cmRlblxcRmFsY29uNzAifQ== z", "<redacted>ifQ== z"}} {
+		{"H5vX%268%26tpKHd%3D", "x H5vX%25268%2526tpKHd%253", "x <redacted>"}, {`Garden\Falcon70`, "cmRlblxcRmFsY29uNzAifQ== z", "<redacted>ifQ== z"},
+		{`c4'08u6d!'duxcr0un!5%"9n`, "x=%c4%2708u6d%21%27duxcr0un", "x=%<redacted>"}, {`Q\n%41qw4Gh%25jCV`, "1qw4Gh%2525jCV z", "<redacted> z"}} {
 		forgetSecrets(t)
 		NoteSecret("DB_PASSWORD", c[0], 1)
 		if got := HideLine(c[1]); got != c[2] {

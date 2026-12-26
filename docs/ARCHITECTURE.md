@@ -75,9 +75,9 @@ podman's, an older compose's, that of a library for `.env` files, or compose's `
 The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
 variable's name says that it is a secret), a shorter one only after `=` and not in base64 or hex; where a recorded output
-is cut, up to 3 characters of a value can stay, with the signs and codes beside them (more when a code that is encoded twice was cut), and up to 6 of one in base64 or hex, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters of a value in base64 or hex can stay where ajx cannot join the lines;
+is cut, up to 3 characters of a value can stay, with the signs and codes beside them, and up to 7 when it is in base64 or hex or encoded twice, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters of a value in base64 or hex can stay where ajx cannot join the lines;
 a value broken over lines stays when other text stands between its pieces (a second column of a table, a log's prefix on each line, an offset
-that is not at the start of its line, the other part in the error output), when it was broken at a space of its own, or when it is hidden only as a word (but in `curl --trace-ascii`); where an output is cut
+that is not at the start of its line, the other part in the error output), when it was broken at a space of its own, when it was broken first and then put into JSON, an address or base64, or when it is hidden only as a word (but in `curl --trace-ascii`); where an output is cut
 inside a value that stands in such a column, the rest of it can stay; the id inside a cookie (`sid=...`) is hidden only with its name; a value
 that a command itself changes otherwise (drops a sign of it, as `make` does with a `$`, shortens, as `rich` does in a table and in the values of a traceback, compresses, writes as `od -c` or as numbers, percent-encodes after base64) can stay; a region, a profile or
 project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was

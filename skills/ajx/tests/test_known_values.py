@@ -241,7 +241,8 @@ class KnownValuesTest(unittest.TestCase):
         for value, text, want in (("Harbor!Copper42", r"'\!'Copper42' z", "<redacted>' z"), ("Harbor!Copper42", r"'Harbor'\!'", "<redacted>"),
                                   ("Winter\u20acHarbor42", r"xe2\x82\xacHarbor42' z", "<redacted>' z"), ("Winter<Harbor42", "amp;amp;lt;Harbor42 z", "<redacted> z"),
                                   ("Harbor\u00e9Copper42", r"x Harbor\u00e9", "x <redacted>"), ("Harbor\u00e9Copper42", r"x Harbor\u00", "x <redacted>"),
-                                  ("H5vX%268%26tpKHd%3D", "x H5vX%25268%2526tpKHd%253", "x <redacted>"), ("Garden\\Falcon70", "cmRlblxcRmFsY29uNzAifQ== z", "<redacted>ifQ== z")):
+                                  ("H5vX%268%26tpKHd%3D", "x H5vX%25268%2526tpKHd%253", "x <redacted>"), ("Garden\\Falcon70", "cmRlblxcRmFsY29uNzAifQ== z", "<redacted>ifQ== z"),
+                                  ("c4'08u6d!'duxcr0un!5%\"9n", "x=%c4%2708u6d%21%27duxcr0un", "x=%<redacted>"), ("Q\\n%41qw4Gh%25jCV", "1qw4Gh%2525jCV z", "<redacted> z")):
             known_values._values, known_values._ready = set(), None
             known_values.note("DB_PASSWORD", value)
             self.assertEqual(known_values.hide_line(text), want)
