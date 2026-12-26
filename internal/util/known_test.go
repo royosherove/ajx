@@ -1,6 +1,7 @@
 package util
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +18,7 @@ import (
 func forgetSecrets(t *testing.T) {
 	clear := func() {
 		known.Lock()
-		known.values, known.ready = nil, false
+		known.values, known.sure, known.ready = nil, nil, false
 		known.Unlock()
 	}
 	clear()
@@ -106,6 +107,60 @@ func TestHideCodedSecrets(t *testing.T) {
 		if got := Hide(c.Text); got != c.Want {
 			t.Errorf("%s: %q, not %q", c.Name, got, c.Want)
 		}
+	}
+}
+
+// The secret part of a value goes alone too, and everyday words stay.
+// skills/ajx/tests/test_known_values.py reads the same cases.
+func TestHideTheSecretPartOfAValue(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/secret-parts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Name, Variable, Value, Text, Want string }
+	if err := json.Unmarshal([]byte(strings.NewReplacer("{A}", "Zq7made1Up9", "{B}", "Kd8made2Up7").Replace(string(data))), &cases); err != nil || len(cases) == 0 {
+		t.Fatal(err, len(cases))
+	}
+	for _, c := range cases {
+		forgetSecrets(t)
+		NoteSecret(cmp.Or(c.Variable, "A_VALUE"), c.Value, 1)
+		if got := Hide(c.Text); got != c.Want {
+			t.Errorf("%s: %q, not %q", c.Name, got, c.Want)
+		}
+	}
+}
+
+func TestHideAPrivateKeyInJSON(t *testing.T) {
+	wrap := func(text string, width int) string {
+		return strings.TrimSuffix(regexp.MustCompile(fmt.Sprintf(".{1,%d}", width)).ReplaceAllString(text, "$0\n"), "\n")
+	}
+	body := ""
+	for i := range 90 {
+		body += fmt.Sprintf("M%03x", i)
+	}
+	lines := wrap(body, 64)
+	key := "-----BEGIN PRIVATE" + " KEY-----\n" + lines + "\n-----END PRIVATE" + " KEY-----\n"
+	doc, _ := json.Marshal(map[string]string{"type": "service_account", "private_key": key})
+	for _, value := range []string{string(doc), base64.StdEncoding.EncodeToString(doc), "A=b\nTLS_KEY=\"" + key + "\"\n"} {
+		forgetSecrets(t)
+		NoteSecret("A_VALUE", value, 1)
+		for _, text := range []string{key, strings.ReplaceAll(key, "\n", `\n`), lines[65:129], body, wrap(body, 40), wrap(body, 76)} {
+			if got := Hide(text); regexp.MustCompile("M[0-9a-f]{3}").MatchString(got) {
+				t.Errorf("%.20q: %.200q", value, got)
+			}
+		}
+	}
+}
+
+func TestHideALineThatBeginsWithTheEndOfAnotherValue(t *testing.T) {
+	forgetSecrets(t)
+	NoteSecret("DB_URL", "postgres://db.example.test/shop", 1)
+	NoteSecret("DB_PASSWORD", "shop-Zq7made1Up9", 1)
+	if got := HideLine("shop-Zq7made1Up9: 401 Unauthorized"); got != "<redacted>: 401 Unauthorized" {
+		t.Error(got)
+	}
+	if got := HideCut("it was shop-Zq7made1Up9 of shop-Zq7m"); got != "it was <redacted> of <redacted>" {
+		t.Error(got)
 	}
 }
 
