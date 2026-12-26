@@ -70,7 +70,7 @@ func (r *Run) closeHome() {
 	}
 	delete(r.State, "home_closed")
 	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
-	open := st.Mode&0o077&^uint32(mode) != 0
+	open := uint32(st.Mode)&0o077&^uint32(mode) != 0
 	if mode &= fs.FileMode(st.Mode & 0o777); open {
 		r.State["home_closed"] = int64(mode)
 	}
