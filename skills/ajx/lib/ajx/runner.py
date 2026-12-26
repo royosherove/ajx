@@ -4116,8 +4116,8 @@ class Run(held_sign_in.Holder):
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             if key == "workspace" and first_place.their_folder(self.state):
-                self.log(f"[{self.run_id}] archive: {src} stays as it is. The worker's files are in the reports already, and ajx does not take the "
-                         "folder that is there now for its own. Delete it when you need it no more")
+                self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
+                         "tell, so it is yours. Delete it when you need it no more")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
                 self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
             if not src or not self._live_root(key):

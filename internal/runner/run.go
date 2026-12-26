@@ -2963,8 +2963,8 @@ func (r *Run) stageArchive() error {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
 		}
 		if key == "workspace" && TheirFolder(r.State) {
-			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. The worker's files are in the reports already, and ajx does not take the folder that is "+
-				"there now for its own. Delete it when you need it no more", r.RunID, src))
+			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. It is not the folder that ajx took into the reports, or ajx cannot tell, so it is "+
+				"yours. Delete it when you need it no more", r.RunID, src))
 		}
 		if src == "" || !r.ownedPath(src) {
 			continue
