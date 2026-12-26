@@ -66,7 +66,7 @@ def still_leads(spec, cell, workspace, since, done):
 
 def _beside_cd(run):
     """A command without its lines that can work in another folder."""
-    return "\n".join(line for line in run.split("\n") if not _has(r"\b(?:cd|pushd)\b", line))
+    return "\n".join(line for line in run.split("\n") if not waysback.OTHER_FOLDER.search(line))
 
 
 def _leads_elsewhere(name, value):

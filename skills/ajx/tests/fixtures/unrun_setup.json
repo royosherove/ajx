@@ -712,6 +712,52 @@
    "live": [
     "run/a/api.pid"
    ]
+  },
+  {
+   "name": "a store in a folder whose name has the word cd",
+   "files": {
+    "ci-cd/mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -f ci-cd/mlflow.db"
+   ],
+   "live": [
+    "ci-cd/mlflow.db"
+   ]
+  },
+  {
+   "name": "a store that git tracks, with the printed command",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "git ls-files -z -- mlflow.db | git update-index -z --skip-worktree --stdin && rm -f mlflow.db"
+   ],
+   "live": [
+    "mlflow.db"
+   ]
+  },
+  {
+   "name": "a store in a folder that a setup empties",
+   "files": {
+    "store/mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -rf store/*"
+   ],
+   "live": [
+    "store/mlflow.db"
+   ]
+  },
+  {
+   "name": "a note in another folder, removed in a shell of its own",
+   "files": {
+    ".pids": "@PID@"
+   },
+   "setup": [
+    "sh -c 'cd web && rm -f .pids'"
+   ],
+   "live": []
   }
  ]
 }

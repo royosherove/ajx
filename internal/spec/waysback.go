@@ -971,7 +971,7 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 
 // removedBy: the commands remove the file, by its name, with a folder that it is in, or with all that is in that (`dir/*`, `dir/*.php`).
 func removedBy(commands, rel string) bool {
-	setup := regexp.MustCompile(`(?m)^(?:.*[\s;&|(])?(?:cd|pushd)[ \t].*$`).ReplaceAllString(commands, "") // `cd sub && rm mlflow.db` removes another one
+	setup := otherFolder.ReplaceAllString(commands, "") // `cd sub && rm mlflow.db` removes another one
 	for at := rel; strings.Contains(at, "/"); at = filepath.Dir(at) {
 		if strings.Contains(setup, emptyFolder(filepath.Dir(at))) {
 			return true
