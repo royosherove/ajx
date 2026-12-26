@@ -66,6 +66,7 @@ It stays open, or open to some, in these cases:
 - A `workspace_root` or an output folder that you gave to a group, and that others
   cannot enter: your choice counts, for that group and nobody else. AJX gives the
   saved workspace to the group, so others stay out when you open the output folder later.
+  Give the folder to the group before the run: a workspace saved earlier stays yours alone.
   When you are not in that group yourself, AJX cannot do that: the group can read the
   reports, but not the saved workspaces. `validate`, `doctor` and `run` say so.
   AJX reads the modes, not access lists (`setfacl`). When others can enter it too, the group can
@@ -97,7 +98,9 @@ that only you and that user's group can enter, or open the workspace yourself wi
 `[[setup]] run = "chmod a+x .."`. The second holds while the attempt runs. It does
 not hold for checks that are owed after a stop, which run in the saved workspace: a
 script that works as another user is refused there, and its check fails. A container
-is not.
+is not, but for one case: only a script of yours names it, others can get to the output
+folder, and an `ajx run` ended since the stop without making the checks. Then run
+`chmod 755 <run folder>/workspace` before the next `ajx run`, which closes it again.
 
 The other files of a run (logs, reports, the event stream) have the ordinary modes
 of new files. Keep the output folder where others cannot enter.

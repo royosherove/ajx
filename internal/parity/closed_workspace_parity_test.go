@@ -362,31 +362,48 @@ func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
 
 // TestParityOwedCommandUnderClosedReports: nobody else gets to the reports, so a container of
 // another user that no command names finds the saved workspace open while owed commands run,
-// as it did when ajx never closed it there. Before and after it is closed.
+// as it did when ajx never closed it there. Before and after it is closed, and the first modes
+// stay known when the person closes the reports to their group in between.
 func TestParityOwedCommandUnderClosedReports(t *testing.T) {
-	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+	groups, _ := os.Getgroups()
+	groups = slices.DeleteFunc(groups, func(gid int) bool { return gid == os.Getegid() })
+	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "group"}, {"go", "py", "group"}} {
 		dir := printedTrial(t, "touch x", "true", "cat HERE/where 2>/dev/null | xargs -r ls -ld | cut -c1-10 >> HERE/seen; test -e HERE/second", "")
 		open := openPlace(t, dir)
-		if err := os.Chmod(dir+"fixture", 0o755); err != nil {
+		if err := os.Chmod(dir+"fixture", 0o775); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Mkdir(open+"own", 0o700); err != nil {
 			t.Fatal(err)
 		}
+		first := fs.FileMode(0o700)
+		if order[2] != "" {
+			if len(groups) == 0 || os.Chown(open+"own", -1, groups[0]) != nil {
+				continue // the caller is in one group only
+			}
+			if err := os.Chmod(open+"own", 0o750); err != nil {
+				t.Fatal(err)
+			}
+			first = 0o750
+		}
 		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 		saved := open + "own/runs/a-r1/workspace"
-		if modeOf(t, saved) != 0o700 {
+		if modeOf(t, saved) != first {
 			t.Errorf("%v: saved with %o", order, modeOf(t, saved))
 		}
 		put(t, dir+"where", saved+" "+filepath.Dir(saved)+"\n")
 		put(t, dir+"second", "")
+		if err := os.Chmod(open+"own", 0o700); err != nil {
+			t.Fatal(err)
+		}
 		args := []string{"run", "trial.toml", "--no-synthesis", "--stages", "teardown,render"}
 		if r := runCLI(t, order[1], dir, args...); !putBack(t, r.stderr) {
 			t.Fatalf("%+v", r)
 		}
 		runDir := modeOf(t, filepath.Dir(saved))
 		r := runCLI(t, order[1], dir, args...)
-		if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwx------\ndrwxr-xr-x\n" || modeOf(t, saved) != 0o700 || modeOf(t, filepath.Dir(saved)) != runDir {
+		opened := map[bool]string{false: "drwxrwxr-x", true: "drwxr-xr-x"}[order[2] != ""] // the group gets what others had
+		if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwx------\n"+opened+"\n" || modeOf(t, saved) != 0o700 || modeOf(t, filepath.Dir(saved)) != runDir {
 			t.Errorf("%v: saw %q, now %o\n%s%s", order, seen, modeOf(t, saved), r.stdout, r.stderr)
 		}
 	}

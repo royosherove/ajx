@@ -116,14 +116,22 @@ func (r *Run) closeWorkspace(path string) {
 	if mode == uint32(st.Mode)&0o7777 {
 		return
 	}
-	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
+	open := uint32(st.Mode) & 0o7777
+	if known := util.Int(r.State["workspace_mode"], 0); known != 0 && util.S(r.archived()["workspace"]) == path {
+		open = uint32(known) // since the archive
+	}
+	if group >= 0 && group != int(st.Gid) {
+		if os.Lchown(path, -1, group) != nil {
+			mode &^= 0o070 // not a group of the caller: spec.groupWarning
+		} else {
+			open = open&^0o070 | open&0o007<<3 // else the group could do more once it is opened again
+		}
+	}
+	r.State["workspace_mode"] = int64(open)
 	if path == util.S(r.paths()["workspace"]) { // see openHome
 		r.State["home_closed"] = int64(st.Mode & 0o700)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if group >= 0 && group != int(st.Gid) && os.Lchown(path, -1, group) != nil {
-		mode &^= 0o070 // not a group of the caller: spec.GroupWarning
-	}
 	if syscall.Chmod(path, mode) != nil && strings.HasPrefix(path, r.RunDir) {
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
 			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
@@ -176,8 +184,8 @@ func (r *Run) checksOwed() bool { return util.Contains(r.stillNeeded(), "verify"
 // they are made. So nobody else can get hold of the saved workspace before openArchived
 // opens it: who holds a closed folder can read it as soon as it is open.
 func (r *Run) holdRunDir() {
-	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.savedGroup() < 0 && r.checksOwed() && r.closeRunDir() == nil {
-		if _, more := util.Admits(filepath.Dir(r.RunDir)); !more {
+	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.checksOwed() && r.closeRunDir() == nil {
+		if _, more := util.Admits(filepath.Dir(r.RunDir)); !more && slices.Contains([]int{-1, os.Geteuid()}, r.savedGroup()) {
 			return // they cannot now either
 		}
 		r.Log(fmt.Sprintf("[%s] other users of this machine cannot open %s until the checks of this attempt are made", r.RunID, r.RunDir))
@@ -222,7 +230,7 @@ func (r *Run) openArchived() {
 	}) {
 		return
 	}
-	if other == "" && r.savedGroup() < 0 && r.closeRunDir() != nil {
+	if other == "" && r.closeRunDir() != nil {
 		return
 	}
 	r.openWorkspace(saved)
@@ -234,9 +242,7 @@ var asksContainer = regexp.MustCompile(`\b(docker|podman|nerdctl|devcontainer)\b
 // have opened the workspace itself (chmod -R a+rX .). owed: the run folder stays closed.
 func (r *Run) closeArchived(owed bool) {
 	if saved := util.S(r.archived()["workspace"]); r.State["workspace_mode"] != nil && strings.HasPrefix(saved, r.RunDir) {
-		first := r.State["workspace_mode"]
 		r.closeWorkspace(saved)
-		r.State["workspace_mode"] = first
 	}
 	if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && !owed && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
 		delete(r.State, "run_dir_mode")

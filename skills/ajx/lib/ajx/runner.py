@@ -3039,16 +3039,20 @@ class Run(held_sign_in.Holder):
                 mode |= (info.st_mode & 0o007) << 3
             if mode == stat.S_IMODE(info.st_mode):
                 return
-            self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
+            first = stat.S_IMODE(info.st_mode)
+            if (self.state.get("archived") or {}).get("workspace") == path:
+                first = self.state.get("workspace_mode") or first   # since the archive
+            if group not in (-1, info.st_gid):
+                try:
+                    os.chown(path, -1, group)
+                    first = first & ~0o070 | (first & 0o007) << 3   # else the group could do more once it is opened again
+                except OSError:
+                    mode &= ~0o070   # not a group of the caller: closed_folder.group_warning
+            self.state["workspace_mode"] = first
             if path == self.state.get("paths", {}).get("workspace"):   # see _open_home
                 self.state["home_closed"] = info.st_mode & 0o700
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
-            if group not in (-1, info.st_gid):
-                try:
-                    os.chown(path, -1, group)
-                except OSError:
-                    mode &= ~0o070   # not a group of the caller: closed_folder.group_warning
             try:
                 os.chmod(path, mode)
             except OSError:
@@ -3093,10 +3097,10 @@ class Run(held_sign_in.Holder):
         get hold of the saved workspace before _archived_open opens it: who holds a closed folder can read it as soon as
         it is open."""
         if not self.environment_profile and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0] \
-                and self._saved_group() < 0 and self._checks_owed():
+                and self._checks_owed():
             with suppress(OSError):
                 self._close_run_dir()
-                if closed_folder.admits(self.run_dir.parent)[1]:   # else they cannot now either
+                if closed_folder.admits(self.run_dir.parent)[1] or self._saved_group() not in (-1, os.geteuid()):   # else they cannot now either
                     self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
 
     def _close_run_dir(self):
@@ -3125,7 +3129,7 @@ class Run(held_sign_in.Holder):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
             if other or "run_dir_mode" in self.state or not closed_folder.admits(self.run_dir.parent)[1] or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
                 with suppress(OSError):
-                    if not other and self._saved_group() < 0:
+                    if not other:
                         self._close_run_dir()
                     self._open_workspace(saved)
         owed = True
@@ -3138,10 +3142,9 @@ class Run(held_sign_in.Holder):
     def _close_archived(self, owed=False):
         """End _archived_open, also that of an ajx that was killed. A command can have opened the workspace itself
         (chmod -R a+rX .). owed: the run folder stays closed."""
-        saved, first = (self.state.get("archived") or {}).get("workspace") or "", self.state.get("workspace_mode")
-        if first and saved.startswith(str(self.run_dir)):
+        saved = (self.state.get("archived") or {}).get("workspace") or ""
+        if self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)):
             self._close_workspace(saved)
-            self.state["workspace_mode"] = first
         if not owed and (mode := self.state.get("run_dir_mode")):
             with suppress(OSError):
                 os.chmod(self.run_dir, mode)
