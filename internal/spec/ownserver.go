@@ -17,8 +17,10 @@ import (
 
 var (
 	// asksNone are programs that ask no server, but for one that the command names.
-	asksNone     = append(strings.Fields("awk basename chmod cp date dirname file find git jq md5sum mkdir mv pwd readlink realpath rm sed sha256sum shasum sleep stat touch tr which"), sameOnBothSides...)
-	asksVariable = regexp.MustCompile(`\b(?:curl|wget)\b[^;|&\n]*\$`)
+	asksNone = append(strings.Fields("awk basename break chmod comm continue cp date dirname done egrep esac expr export fgrep fi file find for git gunzip gzip jq local md5sum mkdir mv paste pwd read readlink realpath return rg rm sed seq sha1sum sha256sum shasum sleep stat strings tar tee touch tr type unset unzip which xxd zcat"), sameOnBothSides...)
+	// asksMore: one of them asks an address that the command does not show, or starts another program.
+	asksMore = regexp.MustCompile(`\b(?:curl|wget)\b[^;|&\n]*(?:\$|\s-K|\s--config)|\s-(?:exec|ok)(?:dir)?\s|\bsystem\(|\bbisect\b|\bforeach\b`)
+	looksUp  = regexp.MustCompile(`\bcommand\s+-[vV]\s+[^\s;|&)]+`)
 )
 
 func ownServers(sp M) map[int]int {
@@ -37,8 +39,8 @@ func canAsk(sp, check, cell M) func(port int) bool {
 		run = plugin.Resolve(check["url"])
 	case kind == "file_exists" || util.S(check["location"]) == "environment" && util.S(EnvironmentFor(sp, cell)["backend"]) == "container":
 		return nil
-	case kind != "shell" || asksVariable.MatchString(run) ||
-		slices.ContainsFunc(shellParts(run), func(p shellPart) bool { return len(p.words) > 0 && !slices.Contains(asksNone, p.words[0]) }):
+	case kind != "shell" || asksMore.MatchString(run) ||
+		slices.ContainsFunc(shellParts(looksUp.ReplaceAllString(run, "true")), func(p shellPart) bool { return len(p.words) > 0 && !slices.Contains(asksNone, p.words[0]) }):
 		return func(int) bool { return true }
 	}
 	if ports := LocalPorts(run); len(ports) > 0 {
@@ -47,8 +49,9 @@ func canAsk(sp, check, cell M) func(port int) bool {
 	return nil
 }
 
+// meantServer: a [[preflight]] looks for it. A [[setup]] can wait for the server that it started.
 func meantServer(sp M, port int) bool {
-	return slices.ContainsFunc(append(util.Maps(sp["setup"]), util.Maps(sp["preflight"])...), func(cmd M) bool { return AsksPort(util.S(cmd["run"]), port) })
+	return slices.ContainsFunc(util.Maps(sp["preflight"]), func(cmd M) bool { return AsksPort(util.S(cmd["run"]), port) })
 }
 
 func sayServers(found map[int]int) (ports, look string) {
@@ -57,7 +60,7 @@ func sayServers(found map[int]int) (ports, look string) {
 		held = append(held, fmt.Sprintf("port %d (pid %s)", port, util.ProcessName(found[port])))
 		asks = append(asks, fmt.Sprintf("http://localhost:%d/", port))
 	}
-	return strings.Join(held, " and "), "`curl -s " + strings.Join(asks, " ") + " || true`"
+	return strings.Join(held, " and "), "`curl -s -m 5 " + strings.Join(asks, " ") + " || true`"
 }
 
 // OwnServerWarnings are for validate, doctor and a run before its worker starts.
@@ -82,7 +85,7 @@ func OwnServerWarnings(sp M, plan []PlanItem) []string {
 	}
 	ports, look := sayServers(found)
 	return []string{"a server of yours works in your starting files' folder and listens on " + ports + ". A check that asks there, also inside a script or a test " +
-		"(Playwright's reuseExistingServer), tests your folder and not the worker's copy: right work can fail, and wrong work can pass. Stop that " +
+		"(Playwright's reuseExistingServer), gets its answer from that server and not from the worker's copy: right work can fail, and wrong work can pass. Stop that " +
 		"server until the run has ended. If no check asks it, or it is meant to answer, say so with a [[preflight]] command: " + look + ". ajx then does " +
 		"not say this again"}
 }
@@ -111,5 +114,5 @@ func OwnServerNote(sp, check, cell, res M, was map[int]int, said string) string 
 	}
 	ports, look := sayServers(found)
 	return "while this check ran, a server of yours that works in your starting files' folder listened on " + ports + ": if the check asked there, also inside a " +
-		"script or a test, it tested your folder and not what the worker made. Stop that server before the next run, or say with a [[preflight]] command that all is well (" + look + ")"
+		"script or a test, its answer came from there and not from what the worker made. Stop that server before the next run, or say with a [[preflight]] command that all is well (" + look + ")"
 }

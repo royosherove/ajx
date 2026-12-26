@@ -1,6 +1,7 @@
 package util
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -10,7 +11,10 @@ import (
 // anyPort is the range from which the system gives a program any free port.
 func anyPort() (first, last int) { return 49152, 65535 }
 
-var lsofSlow atomic.Bool
+var (
+	lsofSlow atomic.Bool
+	lsofByte = regexp.MustCompile(`\\x[0-9a-f]{2}`) // so lsof writes what is not ASCII
+)
 
 // tcpListeners asks lsof, which shows the person's own programs only.
 func tcpListeners() (out []aListener) {
@@ -47,7 +51,9 @@ func tcpListeners() (out []aListener) {
 	if len(pids) == 0 {
 		return nil
 	}
-	each(func(pid int, name string) { folders[pid] = name }, "-p", strings.Join(pids, ","), "-d", "cwd", "-Fpn")
+	each(func(pid int, name string) {
+		folders[pid] = lsofByte.ReplaceAllStringFunc(name, func(b string) string { n, _ := strconv.ParseUint(b[2:], 16, 8); return string([]byte{byte(n)}) })
+	}, "-p", strings.Join(pids, ","), "-d", "cwd", "-Fpn")
 	for _, line := range strings.Split(ask("/bin/ps", "-ww", "-o", "pid=,command=", "-p", strings.Join(pids, ",")), "\n") {
 		if f := strings.Fields(line); len(f) > 1 {
 			pid, _ := strconv.Atoi(f[0])

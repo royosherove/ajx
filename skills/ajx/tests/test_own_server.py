@@ -72,7 +72,7 @@ class OwnServer(unittest.TestCase):
                 note = own_server.note(run, check, res, own_server.before(run, check), "")
                 self.assertEqual(bool(note), case["said"], note)
                 if said:
-                    self.assertRegex(said, rf"listens on port {port} \(pid {pid} \(.*`curl -s http://localhost:{port}/ \|\| true`")
+                    self.assertRegex(said, rf"listens on port {port} \(pid {pid} \(.*`curl -s -m 5 http://localhost:{port}/ \|\| true`")
                     self.assertIn(f"listened on port {port} (pid {pid} (", note)
                     self.assertEqual(own_server.note(run, check, res, {}, f"port {port} was in use"), "")
                 if case["port"] == 0:   # such a port counts when a file at the top of the project names it

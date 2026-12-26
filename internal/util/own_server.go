@@ -22,7 +22,7 @@ type aListener struct {
 var (
 	// Ports of helpers beside a dev server: a debugger's, live reload's, vite's websocket.
 	helperPorts = []int{9222, 9229, 9230, 24678, 35729}
-	helperNames = regexp.MustCompile(`(?i)language[-_.]?server|\blsp\b|gopls|jdtls|tsserver|rust-analyzer|pylsp|pyright|metals`)
+	helperNames = regexp.MustCompile(`(?i)(?:^|[/\s])(?:[\w.-]*lang(?:uage)?[-_.]?server|(?:[\w.]+-)?lsp|gopls|jdtls|tsserver|rust-analyzer|pylsp|pyright|metals)(?:\.\w+)?(?:[/\s]|$)`)
 	ajxConsole  = regexp.MustCompile(`ajx\S* console `)
 )
 
@@ -51,9 +51,13 @@ func OwnServers(root string, leavesOut func(path string) bool) map[int]int {
 		return is
 	}
 	namesIt := func(folder string, words []string) bool {
-		for _, word := range words[min(1, len(words)):] {
+		for i, word := range words {
 			path := word[strings.LastIndex(word, "=")+1:]
-			if !filepath.IsAbs(path) {
+			if filepath.IsAbs(path) {
+				if i == 0 {
+					continue
+				}
+			} else {
 				if path == "" || !strings.HasPrefix(root+"/", strings.TrimSuffix(folder, "/")+"/") {
 					continue
 				}
@@ -70,8 +74,9 @@ func OwnServers(root string, leavesOut func(path string) bool) map[int]int {
 	}
 	found := map[int]int{}
 	first, last := anyPort()
+	numbers := map[string]map[string]bool{}
 	for _, one := range tcpListeners() {
-		text := strings.Join(one.words, " ")
+		text := strings.ReplaceAll(strings.Join(one.words, " "), root, "") // the project's own name says nothing
 		if !inside(one.folder) && !namesIt(one.folder, one.words) || helperNames.MatchString(text) || ajxConsole.MatchString(text) {
 			continue
 		}
@@ -85,8 +90,15 @@ func OwnServers(root string, leavesOut func(path string) bool) map[int]int {
 		}
 		for _, port := range ports {
 			// What a language server gets when it asks for any free port counts only when the person chose it.
-			if port >= first && port <= last && !portNamed(port, []string{one.folder, root}, text, environ) {
-				continue
+			number := strconv.Itoa(port)
+			if port >= first && port <= last && !regexp.MustCompile(`\b`+number+`\b`).MatchString(text) &&
+				!regexp.MustCompile(`(?:^|[\x00 ])\w*PORT=`+number+`(?:[\x00 ]|$)`).MatchString(environ) {
+				if numbers[one.folder] == nil {
+					numbers[one.folder] = numbersIn(Uniq([]string{one.folder, root}))
+				}
+				if !numbers[one.folder][number] {
+					continue
+				}
 			}
 			if pid, seen := found[port]; !seen || one.pid < pid {
 				found[port] = one.pid
@@ -101,25 +113,25 @@ func liesIn(path, root string) bool {
 	return strings.HasPrefix(strings.ToLower(path)+"/", strings.ToLower(strings.TrimSuffix(root, "/"))+"/")
 }
 
-// portNamed: on the command line, in PORT, or in a file at the top of the project.
-func portNamed(port int, folders []string, text, environ string) bool {
-	number := regexp.MustCompile(`(?:^|[^\w.])` + strconv.Itoa(port) + `(?:\W|$)`)
-	if number.MatchString(text) || regexp.MustCompile(`(?:^|[\x00 ])\w*PORT=`+strconv.Itoa(port)+`(?:[\x00 ]|$)`).MatchString(environ) {
-		return true
-	}
+var fiveDigits = regexp.MustCompile(`\b\d{5}\b`)
+
+// numbersIn are the numbers of five digits in the small files at the top of these folders: a port that the project chose is one.
+func numbersIn(folders []string) map[string]bool {
+	found, room := map[string]bool{}, int64(2<<20)
 	for _, folder := range folders {
 		entries, _ := os.ReadDir(folder)
 		for _, e := range entries {
 			path := filepath.Join(folder, e.Name())
-			if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() >= 1<<18 || strings.Contains(e.Name(), "lock") {
-				continue
-			}
-			if data, _ := os.ReadFile(path); number.Match(data) {
-				return true
+			if st, err := os.Stat(path); err == nil && !strings.Contains(e.Name(), "lock") && st.Mode().IsRegular() && st.Size() <= min(room, 1<<16) {
+				room -= st.Size()
+				data, _ := os.ReadFile(path)
+				for _, number := range fiveDigits.FindAll(data, -1) {
+					found[string(number)] = true
+				}
 			}
 		}
 	}
-	return false
+	return found
 }
 
 // ProcessName is "12 (node)": the program's name only, for arguments can hold a secret.

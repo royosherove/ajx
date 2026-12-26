@@ -86,7 +86,7 @@ func TestThePersonsOwnServerIsNamed(t *testing.T) {
 				t.Fatal(err)
 			}
 			said := strings.Join(OwnServerWarnings(sp, plan), "\n")
-			want := regexp.MustCompile(fmt.Sprintf("listens on port %d \\(pid %d \\(.*`curl -s http://localhost:%d/ \\|\\| true`", port, pid, port))
+			want := regexp.MustCompile(fmt.Sprintf("listens on port %d \\(pid %d \\(.*`curl -s -m 5 http://localhost:%d/ \\|\\| true`", port, pid, port))
 			if c.Said != (said != "") || c.Said && !want.MatchString(said) {
 				t.Errorf("said %q, want one: %v", said, c.Said)
 			}

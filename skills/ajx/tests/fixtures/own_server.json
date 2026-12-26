@@ -25,5 +25,12 @@
   {"name": "a preflight that looks at one other", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = 'npm test'", "more": "[[preflight]]\nrun = \"curl -s http://localhost:1/ || true\"\n", "said": true},
   {"name": "a python line that starts a test", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = 'sh -c \"npm test\"'", "more": "", "said": true},
   {"name": "a check with only plain programs in a shell", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = 'sh -c \"grep -q x a.txt; test ! -e b\"'", "more": "", "said": false},
-  {"name": "a folder with the same start", "folder": "p/web2", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = 'npm test'", "more": "", "said": false}
+  {"name": "a folder with the same start", "folder": "p/web2", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = 'npm test'", "more": "", "said": false},
+  {"name": "a project with pyright in its name", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": ["DIR/p/web/copyright-site/metalshop/vite.js"], "check": "run = 'npm test'", "more": "", "said": true},
+  {"name": "pyright-langserver", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": ["/x/node_modules/pyright/dist/pyright-langserver.js"], "check": "run = 'npm test'", "more": "", "said": false},
+  {"name": "a setup that waits for its own server", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = 'npm test'", "more": "[[setup]]\nrun = \"curl -sf http://localhost:PORT/ || true\"\n", "said": true},
+  {"name": "plain words of the shell", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''if grep -q x a.txt; then exit 0; else exit 1; fi; for f in a b; do test -f $f; done; while read l; do echo $l; done < a.txt'''", "more": "", "said": false},
+  {"name": "more programs that ask nobody", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''command -v node; cat a.txt | tee b | egrep x; seq 3; tar tzf x.tgz'''", "more": "", "said": false},
+  {"name": "find that starts a program", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''find . -name x.js -exec node {} +'''", "more": "", "said": true},
+  {"name": "a loop with a program that ajx does not know", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''for f in a b; do node $f; done'''", "more": "", "said": true}
 ]

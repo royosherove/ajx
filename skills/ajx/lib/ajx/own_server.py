@@ -4,6 +4,7 @@ folder and not the worker's copy. ajx tells before the start and beside the verd
 (Go: internal/spec/ownserver.go, internal/util/own_server.go.)"""
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -14,11 +15,15 @@ from .base import resolve
 
 # Ports of helpers beside a dev server: a debugger's, live reload's, vite's websocket.
 _HELPER_PORTS = {9222, 9229, 9230, 24678, 35729}
-_HELPERS = re.compile(r"language[-_.]?server|\blsp\b|gopls|jdtls|tsserver|rust-analyzer|pylsp|pyright|metals", re.I)
+_HELPERS = re.compile(r"(?:^|[/\s])(?:[\w.-]*lang(?:uage)?[-_.]?server|(?:[\w.]+-)?lsp|gopls|jdtls|tsserver|rust-analyzer|pylsp|pyright|metals)(?:\.\w+)?(?:[/\s]|$)", re.A | re.I)
 _SLOW = []   # not empty: lsof took too long
 _CONSOLE = re.compile(r"ajx\S* console ")
 # Programs that ask no server, but for one that the command names.
-_ASKS_NONE = {*specmod._SAME_ON_BOTH_SIDES, *"awk basename chmod cp date dirname file find git jq md5sum mkdir mv pwd readlink realpath rm sed sha256sum shasum sleep stat touch tr which".split()}
+_ASKS_NONE = {*specmod._SAME_ON_BOTH_SIDES, *"awk basename break chmod comm continue cp date dirname done egrep esac expr export fgrep fi file find for git gunzip gzip jq local md5sum mkdir mv paste pwd read readlink realpath return rg rm sed seq sha1sum sha256sum shasum sleep stat strings tar tee touch tr type unset unzip which xxd zcat".split()}
+
+# How one of them asks an address that the command does not show, or starts another program.
+_ASKS_MORE = re.compile(r"\b(?:curl|wget)\b[^;|&\n]*(?:\$|\s-K|\s--config)|\s-(?:exec|ok)(?:dir)?\s|\bsystem\(|\bbisect\b|\bforeach\b", re.A)
+_LOOKS_UP = re.compile(r"\bcommand\s+-[vV]\s+[^\s;|&)]+", re.A)
 
 
 def _any_port():
@@ -51,7 +56,7 @@ def _processes():
             if line[:1] == "p":
                 pid = int(line[1:] or 0)
             elif line[:1] == "n":
-                folders[pid] = line[1:]
+                folders[pid] = os.fsdecode(re.sub(rb"\\x([0-9a-f]{2})", lambda m: bytes.fromhex(m[1].decode()), os.fsencode(line[1:])))   # so lsof writes what is not ASCII
         for line in check_truth._ask("/bin/ps", "-ww", "-o", "pid=,command=", "-p", names).splitlines():
             number, _, text = line.strip().partition(" ")
             words[int(number or 0)] = text.split()
@@ -82,27 +87,30 @@ def _processes():
     for pid in check_truth._pids() if sockets else ():
         if folder := check_truth._folder(pid):
             try:
-                words = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").rstrip("\0").split("\0")
+                words = Path(f"/proc/{pid}/cmdline").read_bytes()
+                words = os.fsdecode(words).rstrip("\0").split("\0")
             except OSError:
                 continue
             yield pid, folder, words, lambda pid=pid: held(pid)
 
 
-def _named(port, folders, words, environ):
-    """A port that the system could have given counts only when the person chose it: on the command line, in PORT, or in
-    a file at the top of the project."""
-    number = re.compile(rf"(?<![\w.]){port}(?!\w)")
-    if number.search(" ".join(words)) or re.search(rf"(?:^|[\0 ])\w*PORT={port}(?:[\0 ]|$)", environ):
-        return True
+def _numbers(folders):
+    """The numbers of five digits in the small files at the top of these folders: a port that the project chose is one."""
+    found, room = set(), 2 << 20
     for folder in folders:
         try:
-            for one in os.scandir(folder):
-                if "lock" not in one.name and one.is_file() and one.stat().st_size < 1 << 18 and number.search(
-                        Path(one.path).read_bytes().decode("utf-8", "replace")):
-                    return True
+            names = sorted(os.listdir(folder), key=os.fsencode)
         except OSError:
             continue
-    return False
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                if "lock" not in name and stat.S_ISREG((st := os.stat(path)).st_mode) and st.st_size <= min(room, 1 << 16):
+                    room -= st.st_size
+                    found.update(map(int, re.findall(rb"\b\d{5}\b", Path(path).read_bytes())))
+            except OSError:
+                continue
+    return found
 
 
 def listening(spec):
@@ -132,18 +140,18 @@ def listening(spec):
         return known[path]
 
     def names_it(folder, words):
-        for word in words[1:]:
+        for number, word in enumerate(words):
             path = word.rpartition("=")[2]
-            if not path or not os.path.isabs(path) and not specmod._inside(root, folder):
+            if not path or number == 0 and os.path.isabs(path) or not os.path.isabs(path) and not specmod._inside(root, folder):
                 continue
             path = os.path.normpath(os.path.join(folder, path))
             if specmod._inside(path.lower(), root.lower()) and inside(os.path.realpath(path)):
                 return True
         return False
 
-    found, any_port = {}, _any_port()
+    found, any_port, numbers = {}, _any_port(), {}
     for pid, folder, words, ports in _processes():
-        text = " ".join(words)
+        text = " ".join(words).replace(root, "")   # the project's own name says nothing
         if not (inside(folder) or names_it(folder, words)) or _HELPERS.search(text) or _CONSOLE.search(text):
             continue
         if not (held := ports() - _HELPER_PORTS):
@@ -152,8 +160,13 @@ def listening(spec):
         if check_truth._CHECK_MARK.search(environ) or check_truth._TOKEN_MARK.search(environ):
             continue
         for port in held:
-            if port not in any_port or _named(port, {folder, root}, words, environ):
-                found[port] = min(pid, found.get(port, pid))
+            # What a language server gets when it asks for any free port counts only when the person chose it.
+            if port in any_port and not re.search(rf"\b{port}\b", text) and not re.search(rf"(?:^|[\0 ])\w*PORT={port}(?:[\0 ]|$)", environ):
+                if folder not in numbers:
+                    numbers[folder] = _numbers(dict.fromkeys((folder, root)))
+                if port not in numbers[folder]:
+                    continue
+            found[port] = min(pid, found.get(port, pid))
     return dict(sorted(found.items()))
 
 
@@ -164,19 +177,19 @@ def _asks(spec, check, cell, ports):
     if check["type"] == "file_exists" or check.get("location") == "environment" and (
             specmod.environment_for(spec, cell) or {}).get("backend") == "container":
         return []
-    if check["type"] != "shell" or any(part.words and part.words[0] not in _ASKS_NONE for part in erroroutput.command_parts(check["run"])) \
-            or re.search(r"\b(?:curl|wget)\b[^;|&\n]*\$", check["run"]):
+    if check["type"] != "shell" or _ASKS_MORE.search(check["run"]) or any(
+            part.words and part.words[0] not in _ASKS_NONE for part in erroroutput.command_parts(_LOOKS_UP.sub("true", check["run"]))):
         return list(ports)
     return [port for port in ports if port in specmod.local_ports(check["run"])]
 
 
 def _meant(spec, port):
-    return any(specmod.asks_port(command["run"], port) for command in [*spec["setup"], *spec["preflight"]])
+    return any(specmod.asks_port(command["run"], port) for command in spec["preflight"])   # a [[setup]] can wait for the server that it started
 
 
 def _say(found):
     ports = " and ".join(f"port {port} (pid {worker_owner._name(pid)})" for port, pid in found.items())
-    return ports, f"`curl -s {' '.join(f'http://localhost:{port}/' for port in found)} || true`"
+    return ports, f"`curl -s -m 5 {' '.join(f'http://localhost:{port}/' for port in found)} || true`"
 
 
 def warnings(spec, plan):
@@ -187,7 +200,7 @@ def warnings(spec, plan):
         return []
     ports, look = _say(found)
     return [f"a server of yours works in your starting files' folder and listens on {ports}. A check that asks there, also inside a script or a test "
-            "(Playwright's reuseExistingServer), tests your folder and not the worker's copy: right work can fail, and wrong work can pass. Stop that "
+            "(Playwright's reuseExistingServer), gets its answer from that server and not from the worker's copy: right work can fail, and wrong work can pass. Stop that "
             f"server until the run has ended. If no check asks it, or it is meant to answer, say so with a [[preflight]] command: {look}. ajx then does "
             "not say this again"]
 
@@ -209,4 +222,4 @@ def note(run, check, res, was, said):
         return ""
     ports, look = _say(found)
     return (f"while this check ran, a server of yours that works in your starting files' folder listened on {ports}: if the check asked there, also inside a "
-            f"script or a test, it tested your folder and not what the worker made. Stop that server before the next run, or say with a [[preflight]] command that all is well ({look})")
+            f"script or a test, its answer came from there and not from what the worker made. Stop that server before the next run, or say with a [[preflight]] command that all is well ({look})")
