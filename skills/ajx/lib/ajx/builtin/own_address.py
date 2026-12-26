@@ -356,7 +356,16 @@ class Call:
                 and (why := self.auth.no_account(self))):
             return why, ""
         why, note = self._key_elsewhere()
-        return why, "" if why else self.payer_changes() or note
+        return why, "" if why else self.payer_changes() or note or self._only_login()
+
+    def _only_login(self):
+        """The trial names the login that the agent saved. ajx cannot tell whether there is one, and until now a key of the shell
+        paid."""
+        kept = payers.kept(self.auth, self.withheld)
+        if self.boxed or not kept or payers.PAYER_OF.get(self.auth.plugin_name) != "login":
+            return ""
+        return (f"auth {self.auth.profile} names the login that the agent itself saved, and {payers.not_used(kept)}. To use it, "
+                f"{payers.pay_with(self.auth, kept[0])}")
 
     def payer_changes(self):
         """An older ajx handed a credential of the caller's, which this call does not get, to calls like it in the trial's output

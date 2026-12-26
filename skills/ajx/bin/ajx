@@ -455,13 +455,12 @@ def _ask_sign_in(query, ready, identity):
     """(identity probe, sign-in): the identity command of the auth profile when it has one, and else what AJX
     knows about the agent's own sign-in. ready is false when the profile already reports a problem."""
     probe, (state, text) = _asked_sign_in(query, ready, identity)
-    return probe, (state, text + (sign_in.not_used(query, state == sign_in.OUT) if text and state in (sign_in.OUT, sign_in.OPEN) else ""))
+    return probe, (state, text + (sign_in.not_used(query, True) if text and state in (sign_in.OUT, sign_in.OPEN) else ""))
 
 
 def _asked_sign_in(query, ready, identity):
     if name := sign_in.pays_first(query):
         return unchecked_probe(), (sign_in.GIVEN, f"{name} is set, and goes before the account that identity_cmd asks for")
-    query = query._replace(env=sign_in.as_claude(query.harness, query.env))
     own = sign_in.asks_own_status(query.auth)
     if own:
         known = sign_in.sign_in_of(query._replace(run=None))
@@ -855,7 +854,6 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         (tmp / "reporter").mkdir(mode=0o700, parents=True, exist_ok=True)
         query = sign_in.Query(reporter, reporter_auth, True, envcheck.worker_view(bare, reporter, reporter_auth, at)["effective"],
                               [], reporter.binary, tmp / "reporter", run, kept(reporter_auth, withheld_from({**at, "auth": reporter_auth}, at["env"])))
-        reporter_env = sign_in.as_claude(reporter, reporter_env)
         if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
                 query._replace(run=None))[0] == sign_in.GIVEN:
             reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in
@@ -1000,7 +998,6 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         here = checks["local_runner"]  # behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
         auth_probe, state, text = unchecked_probe(), "", ""
-        ask_env = sign_in.as_claude(harness, ask_env)
         query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run,
                               kept(auth, withheld_from({**ctx, "auth": auth}, ctx["env"])) if here and not profile else ())
         if rn.name == "docker":  # the caller's own keys stay here

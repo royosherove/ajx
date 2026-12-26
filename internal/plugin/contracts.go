@@ -345,8 +345,11 @@ func Withheld(auth Auth, sp, cell M, env map[string]string, state M, words []str
 	}); ok {
 		names = append(names, a.Withhold(sp, cell, state)...)
 	}
+	handed := strings.FieldsFunc(strings.Join(words, "\n"), func(r rune) bool {
+		return r != '_' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
+	})
 	for _, name := range names {
-		if _, own := env[name]; !own && !util.Contains(out, name) && !strings.Contains(strings.Join(words, "\n"), name) {
+		if _, own := env[name]; !own && !util.Contains(out, name) && !util.Contains(handed, name) {
 			out = append(out, name)
 		}
 	}
@@ -576,8 +579,9 @@ type AuthBase struct {
 	PluginName       string
 	Conf             M
 	Profile          string
-	Harness          string // set by spec.AuthFor to the cell's harness
-	Named            bool   // the trial chose this sign-in: it is not the default of the agent
+	Harness          string   // set by spec.AuthFor to the cell's harness
+	Execute          []string // of an [adapters.*] agent
+	Named            bool     // the trial chose this sign-in: it is not the default of the agent
 	EnvironmentCheck func() []string
 	Harnesses        []string // harness plugin names this applies to ("*" = all)
 	Description      string
@@ -719,7 +723,7 @@ func (a *AuthBase) IdentityOf(argv []string, env map[string]string) (string, boo
 		a.identityProbe = &CommandProbe{}
 		return "", false
 	}
-	p := ProbeCommand(a.Stop, argv, 30*time.Second, env)
+	p := ProbeCommand(a.Stop, AskAWS(argv, env), 30*time.Second, env)
 	a.identityProbe = &p
 	out := Excerpt(p.Output, 400)
 	if !p.OK {

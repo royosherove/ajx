@@ -18,7 +18,9 @@ var Payers = map[string][][]string{
 	"claude-code": {
 		{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY|CLAUDE_CODE_USE_MANTLE|CLAUDE_CODE_USE_ANTHROPIC_AWS|CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 			"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_PROFILE|ANTHROPIC_FEDERATION_RULE_ID"},
-		{"CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE", "AWS_ACCESS_KEY_ID"},
+		{"CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_WEB_IDENTITY_TOKEN_FILE",
+			"AWS_CONTAINER_CREDENTIALS_FULL_URI|AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"},
+		{"CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK", "AWS_CONFIG_FILE|AWS_SHARED_CREDENTIALS_FILE"},
 		{"CLAUDE_CODE_SKIP_VERTEX_AUTH", "GOOGLE_APPLICATION_CREDENTIALS"},
 		{"ANTHROPIC_FOUNDRY_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "AZURE_CLIENT_ID"},
 	},
@@ -27,14 +29,50 @@ var Payers = map[string][][]string{
 	"cursor-agent": {{"CURSOR_API_KEY", "login"}},
 	"gemini-cli": {{"GOOGLE_GENAI_USE_GCA", "GOOGLE_GENAI_USE_VERTEXAI", "GEMINI_API_KEY"},
 		{"GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"}},
-	"kiro-cli": {{"KIRO_API_KEY", "login"}}, // a saved login goes first; the key pays when that login has ended
+	"kiro-cli": {{"login", "KIRO_API_KEY"}},
 }
 
-// PayerOf is the credential that a sign-in type itself names.
+// PayerOf is the credential that a sign-in type itself names, or the first of
+// those that it is for.
 var PayerOf = map[string]string{
-	"claude-subscription": "CLAUDE_CODE_OAUTH_TOKEN", "claude-bedrock": "CLAUDE_CODE_USE_BEDROCK", "claude-vertex": "CLAUDE_CODE_USE_VERTEX",
-	"claude-foundry": "CLAUDE_CODE_USE_FOUNDRY", "gemini-vertex": "GOOGLE_GENAI_USE_VERTEXAI",
+	"anthropic-api": "ANTHROPIC_AUTH_TOKEN", "claude-subscription": "CLAUDE_CODE_OAUTH_TOKEN", "claude-bedrock": "CLAUDE_CODE_USE_BEDROCK", "claude-vertex": "CLAUDE_CODE_USE_VERTEX",
+	"claude-foundry": "CLAUDE_CODE_USE_FOUNDRY", "gemini-api": "GEMINI_API_KEY", "gemini-vertex": "GOOGLE_GENAI_USE_VERTEXAI",
 	"kiro-login": "login", "cursor-login": "login", "github-login": "login",
+}
+
+var programs = map[string]string{"claude": "claude-code", "codex": "codex", "copilot": "copilot-cli", "cursor-agent": "cursor-agent", "gemini": "gemini-cli", "kiro-cli": "kiro-cli"}
+
+// AgentOf is the known agent that this sign-in is for: also when a command of
+// the trial's own ([adapters.*]) starts it. "" for none.
+func AgentOf(auth Auth) string {
+	b := auth.Base()
+	if len(Payers[b.Harness]) > 0 {
+		return b.Harness
+	}
+	for i, word := range b.Execute {
+		if agent := programs[filepath.Base(word)]; agent != "" && (i == 0 || !strings.HasPrefix(b.Execute[i-1], "-")) {
+			return agent
+		}
+	}
+	if len(b.Harnesses) > 0 && len(Payers[b.Harnesses[0]]) > 0 {
+		return b.Harnesses[0]
+	}
+	return ""
+}
+
+// isOn: "0" and its like switch a variable such as CLAUDE_CODE_USE_BEDROCK off.
+func isOn(value string) bool {
+	return !util.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(strings.TrimSpace(value)))
+}
+
+// AskAWS is argv for a question to aws about Claude Code on Bedrock: its SDK
+// takes AWS_PROFILE before the keys beside it, aws only a --profile.
+func AskAWS(argv []string, env map[string]string) []string {
+	if filepath.Base(argv[0]) != "aws" || env["CLAUDE_CODE_USE_BEDROCK"] == "" || env["AWS_PROFILE"] == "" || env["AWS_ACCESS_KEY_ID"] == "" ||
+		slices.ContainsFunc(argv, func(word string) bool { return strings.HasPrefix(word, "--profile") }) {
+		return argv
+	}
+	return append(slices.Clone(argv), "--profile", env["AWS_PROFILE"])
 }
 
 // outranked are the variables of the caller's shell with which the agent would
@@ -44,13 +82,9 @@ var PayerOf = map[string]string{
 // what the trial gives this call.
 func outranked(auth Auth, env map[string]string) (out []string) {
 	b := auth.Base()
-	agent := b.Harness
-	if len(Payers[agent]) == 0 && len(b.Harnesses) > 0 { // a command of the trial's own
-		agent = b.Harnesses[0]
-	}
-	named := util.Strings(b.Conf["required_env"])
+	named, typed := util.Strings(b.Conf["required_env"]), ""
 	if b.Named {
-		named = append(named, PayerOf[auth.Name()])
+		typed = PayerOf[auth.Name()]
 	}
 	own := util.Map(b.Conf["env"])
 	for _, name := range append(util.SortedKeys(own), b.RequiredEnv...) {
@@ -58,19 +92,21 @@ func outranked(auth Auth, env map[string]string) (out []string) {
 			named = append(named, name)
 		}
 	}
-	for _, order := range Payers[agent] {
-		at := slices.IndexFunc(order, func(rank string) bool {
-			return slices.ContainsFunc(strings.Split(rank, "|"), func(name string) bool { return util.Contains(named, name) })
-		})
-		for _, name := range strings.Split(strings.Join(order[:at+1], "|"), "|") {
-			if name != "" && name != "login" && !util.Contains(named, name) {
-				out = append(out, name)
+	for _, order := range Payers[AgentOf(auth)] {
+		for _, by := range [][]string{{typed}, named} {
+			at := slices.IndexFunc(order, func(rank string) bool {
+				return slices.ContainsFunc(strings.Split(rank, "|"), func(name string) bool { return util.Contains(by, name) })
+			})
+			for _, name := range strings.Split(strings.Join(order[:at+1], "|"), "|") {
+				if name != "" && name != "login" && !util.Contains(append(by, named...), name) && !util.Contains(out, name) {
+					out = append(out, name)
+				}
 			}
 		}
 	}
 	// A gateway that signs in for the caller: its address goes with it.
-	for _, cloud := range []string{"BEDROCK", "VERTEX"} {
-		if skip := "CLAUDE_CODE_SKIP_" + cloud + "_AUTH"; util.Contains(out, skip) && os.Getenv(skip) != "" {
+	for _, cloud := range []string{"BEDROCK", "VERTEX", "FOUNDRY"} {
+		if skip := "CLAUDE_CODE_SKIP_" + cloud + "_AUTH"; util.Contains(out, skip) && isOn(os.Getenv(skip)) && (cloud != "FOUNDRY" || env["ANTHROPIC_FOUNDRY_RESOURCE"] != "") {
 			out = append(out, "ANTHROPIC_"+cloud+"_BASE_URL")
 		}
 	}
@@ -86,7 +122,7 @@ func outranked(auth Auth, env map[string]string) (out []string) {
 // Kept are those of names that the shell has and the sign-in keeps from the agent.
 func Kept(auth Auth, names []string) (out []string) {
 	for _, name := range names {
-		if os.Getenv(name) != "" && !util.Dropped(name, auth.Unset()) {
+		if isOn(os.Getenv(name)) && !util.Dropped(name, auth.Unset()) {
 			out = append(out, name)
 		}
 	}

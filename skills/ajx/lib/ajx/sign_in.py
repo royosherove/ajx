@@ -7,8 +7,9 @@ import shutil
 from datetime import datetime, timezone
 from typing import NamedTuple
 
+from . import payers
 from .base import _ENV_REF, Auth, probe_failure
-from .payers import pay_with
+from .payers import agent_of, ask_aws, pay_with
 
 UNKNOWN = "unknown"  # not a built-in agent: AJX knows no way to ask it
 NONE = "none"        # the simulated agent: there is no sign-in
@@ -96,28 +97,20 @@ class Query(NamedTuple):
 def not_used(query, out=False):
     """What doctor adds about the credentials of the shell that the sign-in of the trial keeps from this agent. _codex says its own."""
     from .builtin.codex import CodexChatGPT
-    if not query.kept or isinstance(query.auth, CodexChatGPT):
+    if not query.kept or isinstance(query.auth, CodexChatGPT) and not query.env.get("CODEX_API_KEY") and not query.env.get("CODEX_ACCESS_TOKEN"):
         return ""
-    return (f". {', '.join(query.kept)} in your shell is not used"
+    return (f". {payers.not_used(query.kept)}"
             + (f": to use it, {pay_with(query.auth, query.kept[0])}" if out else ""))
 
 
 def pays_first(query):
     """A credential that Claude Code takes before the AWS account that an identity_cmd of the trial asks for; "" for none."""
-    argv = query.auth.conf.get("identity_cmd")
-    if (query.harness.name != "claude-code" or not query.env.get("CLAUDE_CODE_USE_BEDROCK") or not isinstance(argv, list) or not argv
-            or os.path.basename(str(argv[0])) != "aws"):
+    conf = getattr(query.auth, "conf", None)   # a plugin's own Auth may keep none
+    argv = conf.get("identity_cmd") if isinstance(conf, dict) else None
+    if (agent_of(query.auth) != "claude-code" or not query.env.get("CLAUDE_CODE_USE_BEDROCK") or not isinstance(argv, list)
+            or not re.search(r"\baws\b", " ".join(map(str, argv)), re.ASCII)):
         return ""
     return next(filter(query.env.get, ("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK")), "")
-
-
-def as_claude(harness, env):
-    """env for a question to aws about Claude Code on Bedrock: its SDK takes AWS_PROFILE before the keys beside it, aws itself the
-    other way round."""
-    if harness.name != "claude-code" or not env.get("CLAUDE_CODE_USE_BEDROCK") or not env.get("AWS_PROFILE"):
-        return env
-    return {name: value for name, value in env.items()
-            if name not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE")}
 
 
 def sign_in_of(query):
@@ -223,7 +216,7 @@ def _claude(query):
         if found := _given(env, "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK"):
             return found
         if here and shutil.which("aws", path=env.get("PATH", "")):
-            probe = query.ask("aws", "sts", "get-caller-identity", "--output", "text")
+            probe = query.ask(*ask_aws(["aws", "sts", "get-caller-identity", "--output", "text"], env))
             said = _one_line(probe["output"])
             if probe["ok"]:
                 return SHOWN, said
@@ -235,8 +228,10 @@ def _claude(query):
         if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
             return _given(env, "AWS_ACCESS_KEY_ID")
         return OPEN, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"
-    if env.get("CLAUDE_CODE_USE_MANTLE"):
+    if env.get("CLAUDE_CODE_USE_MANTLE") or env.get("CLAUDE_CODE_USE_ANTHROPIC_AWS"):
         return OPEN, "Claude Code signs in with the AWS sign-in, which AJX does not ask here"
+    if env.get("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"):
+        return OPEN, "Claude Code signs in with the Google sign-in, which AJX does not ask here"
     if env.get("CLAUDE_CODE_USE_VERTEX"):
         return _google(query)
     if env.get("CLAUDE_CODE_USE_FOUNDRY"):

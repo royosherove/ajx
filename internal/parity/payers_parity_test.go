@@ -40,10 +40,10 @@ func TestParityTheNamedCredentialPays(t *testing.T) {
 			gets: []string{"CLAUDE_CODE_OAUTH_TOKEN"}, says: []string{"CLAUDE_CODE_OAUTH_TOKEN is set. ANTHROPIC_AUTH_TOKEN in your shell is not used\n"}},
 		{name: "a named login token and a key", harness: "claude-code", use: "a", auth: "[auth.a]\ntype = \"env\"\nenv = { CLAUDE_CODE_OAUTH_TOKEN = \"${CLAUDE_CODE_OAUTH_TOKEN}\" }\n", shell: []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"},
 			kept: []string{"ANTHROPIC_API_KEY"}, gets: []string{"CLAUDE_CODE_OAUTH_TOKEN"}, says: []string{"CLAUDE_CODE_OAUTH_TOKEN is set. ANTHROPIC_API_KEY in your shell is not used\n"}},
-		{name: "a named Kiro login", harness: "kiro-cli", use: "kiro-login", shell: []string{"KIRO_API_KEY"}, kept: []string{"KIRO_API_KEY"}, says: []string{"kiro-cli 9.9.9 (stand-in). KIRO_API_KEY in your shell is not used\n"}},
+		{name: "a named Kiro login that goes before the key", harness: "kiro-cli", use: "kiro-login", shell: []string{"KIRO_API_KEY"}, gets: []string{"KIRO_API_KEY"}, says: []string{"Kiro CLI takes this saved login before KIRO_API_KEY\n"}},
 		{name: "Kiro with only the default", harness: "kiro-cli", shell: []string{"KIRO_API_KEY"}, gets: []string{"KIRO_API_KEY"}, says: []string{"signed in, says `kiro-cli whoami`. Kiro CLI takes this saved login before KIRO_API_KEY\n"}},
-		{name: "a named Cursor login", harness: "cursor-agent", use: "cursor-login", shell: []string{"CURSOR_API_KEY"}, kept: []string{"CURSOR_API_KEY"}, says: []string{"(stand-in). CURSOR_API_KEY in your shell is not used\n"}},
-		{name: "a named GitHub login", harness: "copilot-cli", use: "github-login", shell: []string{"GH_TOKEN"}, kept: []string{"GH_TOKEN"}, doctor: 4, says: []string{"GitHub Copilot CLI has no command that says whether it is signed in. GH_TOKEN in your shell is not used. "}},
+		{name: "a named Cursor login", harness: "cursor-agent", use: "cursor-login", shell: []string{"CURSOR_API_KEY"}, kept: []string{"CURSOR_API_KEY"}, says: []string{"(stand-in). CURSOR_API_KEY in your shell is not used\n", "WARNING auth cursor-login names the login that the agent itself saved, and CURSOR_API_KEY in your shell is not used. To use it, write CURSOR_API_KEY = "}},
+		{name: "a named GitHub login", harness: "copilot-cli", use: "github-login", shell: []string{"GH_TOKEN"}, kept: []string{"GH_TOKEN"}, doctor: 4, says: []string{"GitHub Copilot CLI has no command that says whether it is signed in. GH_TOKEN in your shell is not used: to use it, write GH_TOKEN = "}},
 		{name: "GitHub with only the default", harness: "copilot-cli", shell: []string{"GH_TOKEN"}, gets: []string{"GH_TOKEN"}, says: []string{"GH_TOKEN is set\n"}},
 	} {
 		for _, which := range []string{"py", "go"} {

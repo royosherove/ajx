@@ -488,6 +488,7 @@ class Auth:
             self.isolates_config = bool(self.conf["isolates_config"])
         self.profile = self.plugin_name
         self.harness = None       # set by spec.auth_for to the cell's harness
+        self.execute = ()         # the command of an [adapters.*] agent
         self.named = False        # the trial chose this sign-in: it is not the default of the agent
         self.environment_check = None  # optional readiness callback bound by spec.auth_for
         self.identity_probe = None     # how the last identity command ended (probe_command), if one ran
@@ -577,7 +578,7 @@ class Auth:
         if not argv:
             return None
         env = child_env(self.env(), self.unset()) if env is None else env
-        self.identity_probe = probe = probe_command(argv, 30, env)  # doctor reads how the command ended
+        self.identity_probe = probe = probe_command(payers.ask_aws(argv, env), 30, env)  # doctor reads how the command ended
         out = excerpt(probe["output"], 400)
         return out if probe["ok"] else f"identity check failed ({probe_failure(probe)}): {out}".strip()
 
@@ -609,7 +610,7 @@ def withheld(auth, spec, cell, env, state=None, runner=None):
     """The caller's own variables that the launch of the agent drops for auth. What the trial hands over stays: in env, or by
     name in the words of its runner (docker's -e NAME). runner: that table."""
     names = [*payers.outranked(auth, env), *(auth.withhold(spec or {}, cell, state or {}) if hasattr(auth, "withhold") else ())]
-    words = "\n".join(word for key in ("prefix", "args") for word in (runner or {}).get(key) or () if isinstance(word, str))
+    words = set(re.findall(r"[A-Za-z0-9_]+", "\n".join(word for key in ("prefix", "args") for word in (runner or {}).get(key) or () if isinstance(word, str))))
     return tuple(name for name in dict.fromkeys(names) if name not in env and name not in words)
 
 

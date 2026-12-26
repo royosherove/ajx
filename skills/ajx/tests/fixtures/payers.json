@@ -12,7 +12,14 @@
     "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
     "AWS_BEARER_TOKEN_BEDROCK",
     "AWS_PROFILE",
-    "AWS_ACCESS_KEY_ID"
+    "AWS_ACCESS_KEY_ID",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI|AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"
+   ],
+   [
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_CONFIG_FILE|AWS_SHARED_CREDENTIALS_FILE"
    ],
    [
     "CLAUDE_CODE_SKIP_VERTEX_AUTH",
@@ -58,16 +65,18 @@
   ],
   "kiro-cli": [
    [
-    "KIRO_API_KEY",
-    "login"
+    "login",
+    "KIRO_API_KEY"
    ]
   ]
  },
  "types": {
+  "anthropic-api": "ANTHROPIC_AUTH_TOKEN",
   "claude-subscription": "CLAUDE_CODE_OAUTH_TOKEN",
   "claude-bedrock": "CLAUDE_CODE_USE_BEDROCK",
   "claude-vertex": "CLAUDE_CODE_USE_VERTEX",
   "claude-foundry": "CLAUDE_CODE_USE_FOUNDRY",
+  "gemini-api": "GEMINI_API_KEY",
   "gemini-vertex": "GOOGLE_GENAI_USE_VERTEXAI",
   "kiro-login": "login",
   "cursor-login": "login",
@@ -725,12 +734,8 @@
     "KIRO_API_KEY"
    ],
    "files": {},
-   "kept": [
-    "KIRO_API_KEY"
-   ],
-   "reporter": [
-    "KIRO_API_KEY"
-   ]
+   "kept": [],
+   "reporter": []
   },
   {
    "name": "kiro-login-as-a-table",
@@ -742,12 +747,8 @@
     "KIRO_API_KEY"
    ],
    "files": {},
-   "kept": [
-    "KIRO_API_KEY"
-   ],
-   "reporter": [
-    "KIRO_API_KEY"
-   ]
+   "kept": [],
+   "reporter": []
   },
   {
    "name": "kiro-with-nothing-named",
@@ -943,6 +944,178 @@
    ],
    "reporter": [
     "ANTHROPIC_AUTH_TOKEN"
+   ]
+  },
+  {
+   "name": "gemini-key-type-and-the-google-login",
+   "harness": "gemini-cli",
+   "auth": "gemini-api",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "GEMINI_API_KEY",
+    "GOOGLE_GENAI_USE_GCA"
+   ],
+   "files": {},
+   "kept": [
+    "GOOGLE_GENAI_USE_GCA"
+   ],
+   "reporter": []
+  },
+  {
+   "name": "a-prefix-with-a-longer-name",
+   "harness": "copilot-cli",
+   "auth": "github-login",
+   "cell": "runner={type=\"wrapper\",prefix=[\"env\",\"-u\",\"COPILOT_GITHUB_TOKEN\"]}\n",
+   "more": "",
+   "shell": [
+    "GITHUB_TOKEN",
+    "COPILOT_GITHUB_TOKEN"
+   ],
+   "files": {},
+   "kept": [
+    "GITHUB_TOKEN"
+   ],
+   "reporter": []
+  },
+  {
+   "name": "a-command-that-starts-claude-and-a-token-by-name",
+   "harness": "mine",
+   "auth": "type=\"env\"\nenv={CLAUDE_CODE_OAUTH_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "[adapters.mine]\nexecute=[\"env\",\"claude\",\"-p\",\"{prompt}\"]\n",
+   "shell": [
+    "MY_KEY",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_USE_BEDROCK"
+   ],
+   "files": {},
+   "kept": [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "ANTHROPIC_API_KEY"
+   ],
+   "reporter": [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "ANTHROPIC_API_KEY"
+   ]
+  },
+  {
+   "name": "a-command-that-starts-claude-and-required-env",
+   "harness": "mine",
+   "auth": "type=\"env\"\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "",
+   "more": "[adapters.mine]\nexecute=[\"env\",\"claude\",\"-p\",\"{prompt}\"]\n",
+   "shell": [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "files": {},
+   "kept": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "reporter": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ]
+  },
+  {
+   "name": "bedrock-role-of-a-token-file",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_ROLE_ARN=\"r\",AWS_WEB_IDENTITY_TOKEN_FILE=\"/t\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE",
+    "AWS_ACCESS_KEY_ID"
+   ],
+   "files": {},
+   "kept": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE",
+    "AWS_ACCESS_KEY_ID"
+   ],
+   "reporter": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE",
+    "AWS_ACCESS_KEY_ID"
+   ]
+  },
+  {
+   "name": "bedrock-credentials-of-a-container",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_CONTAINER_CREDENTIALS_FULL_URI=\"http://x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE"
+   ],
+   "files": {},
+   "kept": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE"
+   ],
+   "reporter": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE"
+   ]
+  },
+  {
+   "name": "bedrock-file-of-its-own",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_CONFIG_FILE=\"/c\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE"
+   ],
+   "files": {},
+   "kept": [
+    "AWS_BEARER_TOKEN_BEDROCK"
+   ],
+   "reporter": [
+    "AWS_BEARER_TOKEN_BEDROCK"
+   ]
+  },
+  {
+   "name": "the-api-type-and-another-provider",
+   "harness": "claude-code",
+   "auth": "anthropic-api",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "files": {},
+   "kept": [
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS"
+   ],
+   "reporter": [
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS"
+   ]
+  },
+  {
+   "name": "foundry-by-azure-and-a-gateway-that-signs-in",
+   "harness": "claude-code",
+   "auth": "type=\"claude-foundry\"\nenv={ANTHROPIC_FOUNDRY_RESOURCE=\"r\",AZURE_CLIENT_ID=\"a\",AZURE_TENANT_ID=\"b\",AZURE_CLIENT_SECRET=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "MY_KEY",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "ANTHROPIC_FOUNDRY_BASE_URL"
+   ],
+   "files": {},
+   "kept": [
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "ANTHROPIC_FOUNDRY_BASE_URL"
+   ],
+   "reporter": [
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "ANTHROPIC_FOUNDRY_BASE_URL"
    ]
   }
  ]

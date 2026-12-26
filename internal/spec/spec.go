@@ -1329,6 +1329,7 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	}
 	b.Profile = ref
 	b.Harness = harnessName
+	b.Execute = util.Strings(util.Get(spec, "adapters", harnessName, "execute"))
 	b.Named = override != "" || util.Str(cell["auth"]) != ""
 	if a, ok := auth.(*builtin.OpenAIAPI); ok {
 		_, a.Codex = h.(*builtin.Codex)

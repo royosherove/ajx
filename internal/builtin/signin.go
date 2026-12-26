@@ -142,40 +142,36 @@ func (q SignInQuery) passes(words ...string) bool {
 	return false
 }
 
+func notUsed(kept []string) string {
+	if len(kept) == 1 {
+		return kept[0] + " in your shell is not used"
+	}
+	return strings.Join(kept, ", ") + " in your shell are not used"
+}
+
 // NotUsed is what doctor adds about the credentials of the shell that the sign-in
 // of the trial keeps from this agent. codexSignIn says its own.
 func (q SignInQuery) NotUsed(out bool) string {
-	if _, saved := q.Auth.(*CodexChatGPT); saved || len(q.Kept) == 0 {
+	if _, saved := q.Auth.(*CodexChatGPT); saved && isSet(q.Env, codexKey, codexToken) == "" || len(q.Kept) == 0 {
 		return ""
 	}
-	text := ". " + strings.Join(q.Kept, ", ") + " in your shell is not used"
+	text := ". " + notUsed(q.Kept)
 	if out {
 		text += ": to use it, " + plugin.PayWith(q.Auth, q.Kept[0])
 	}
 	return text
 }
 
+var asksAWS = regexp.MustCompile(`\baws\b`)
+
 // PaysFirst is a credential that Claude Code takes before the AWS account that
 // an identity_cmd of the trial asks for; "" for none.
 func (q SignInQuery) PaysFirst() string {
 	argv := util.Strings(q.Auth.Base().Conf["identity_cmd"])
-	if q.Harness.Name() != "claude-code" || q.Env["CLAUDE_CODE_USE_BEDROCK"] == "" || len(argv) == 0 || filepath.Base(argv[0]) != "aws" {
+	if plugin.AgentOf(q.Auth) != "claude-code" || q.Env["CLAUDE_CODE_USE_BEDROCK"] == "" || !asksAWS.MatchString(strings.Join(argv, " ")) {
 		return ""
 	}
 	return isSet(q.Env, "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK")
-}
-
-// AsClaude is env for a question to aws about Claude Code on Bedrock: its SDK
-// takes AWS_PROFILE before the keys beside it, aws itself the other way round.
-func AsClaude(h plugin.Harness, env map[string]string) map[string]string {
-	if h.Name() != "claude-code" || env["CLAUDE_CODE_USE_BEDROCK"] == "" || env["AWS_PROFILE"] == "" {
-		return env
-	}
-	env = util.MergeEnv(env)
-	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE"} {
-		delete(env, name)
-	}
-	return env
 }
 
 // SignInOf says what is known about the sign-in of an agent.
@@ -276,7 +272,7 @@ func claudeSignIn(q SignInQuery) SignIn {
 			return given(v)
 		}
 		if here && util.WhichIn("aws", env) != "" {
-			p := q.run("aws", "sts", "get-caller-identity", "--output", "text")
+			p := q.run(plugin.AskAWS([]string{"aws", "sts", "get-caller-identity", "--output", "text"}, env)...)
 			switch said := util.OneLine(p.Output, 200); {
 			case p.OK:
 				return SignIn{SignInShown, said}
@@ -292,8 +288,10 @@ func claudeSignIn(q SignInQuery) SignIn {
 			return given("AWS_ACCESS_KEY_ID")
 		}
 		return SignIn{SignInOpen, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"}
-	case env["CLAUDE_CODE_USE_MANTLE"] != "":
+	case isSet(env, "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS") != "":
 		return SignIn{SignInOpen, "Claude Code signs in with the AWS sign-in, which AJX does not ask here"}
+	case env["CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"] != "":
+		return SignIn{SignInOpen, "Claude Code signs in with the Google sign-in, which AJX does not ask here"}
 	case env["CLAUDE_CODE_USE_VERTEX"] != "":
 		return googleSignIn(q)
 	case env["CLAUDE_CODE_USE_FOUNDRY"] != "":

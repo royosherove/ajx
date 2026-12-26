@@ -232,7 +232,17 @@ func (c Call) KeyElsewhere() (why, note string) {
 		}
 	}
 	why, note = c.keyElsewhere()
-	return why, util.OrStr(c.payerChanges(), note)
+	return why, util.OrStr(util.OrStr(c.payerChanges(), note), c.onlyLogin())
+}
+
+// onlyLogin: the trial names the login that the agent saved. ajx cannot tell
+// whether there is one, and until now a key of the shell paid.
+func (c Call) onlyLogin() string {
+	kept := plugin.Kept(c.Auth, c.withheld)
+	if c.Boxed || len(kept) == 0 || plugin.PayerOf[c.Auth.Name()] != "login" {
+		return ""
+	}
+	return "auth " + c.Auth.Base().Profile + " names the login that the agent itself saved, and " + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
 }
 
 func (c Call) keyElsewhere() (why, note string) {

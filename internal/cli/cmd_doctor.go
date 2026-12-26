@@ -852,7 +852,7 @@ func (q signInAsk) there() builtin.SignIn {
 func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 	probe, in := q.asked(ready)
 	if in.State == builtin.SignInOut || in.State == builtin.SignInOpen && in.Text != "" {
-		in.Text += q.NotUsed(in.State == builtin.SignInOut)
+		in.Text += q.NotUsed(true)
 	}
 	return probe, in
 }
@@ -861,7 +861,6 @@ func (q signInAsk) asked(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 	if name := q.PaysFirst(); name != "" {
 		return plugin.CommandProbe{}, builtin.SignIn{State: builtin.SignInGiven, Text: name + " is set, and goes before the account that identity_cmd asks for"}
 	}
-	q.Env, q.identityEnv = builtin.AsClaude(q.Harness, q.Env), builtin.AsClaude(q.Harness, q.identityEnv)
 	own := builtin.AsksOwnStatus(q.Auth)
 	if own {
 		known := q.SignInQuery
