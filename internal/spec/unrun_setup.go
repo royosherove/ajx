@@ -1,13 +1,13 @@
 package spec
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -15,80 +15,138 @@ import (
 // A [[setup]] can take out of the workspace what leads to the person's own servers or data. An attempt that ended before
 // that setup is cleaned up all the same, and its [[teardown]] would then work on the person's. (Python: unrun_setup.py.)
 
-// newName is the name that a [[setup]] gives a Supabase stack.
-var newName = regexp.MustCompile(`project_id.*?([\w.-]*)['"]*\$\{?AJX_RUN_TOKEN\}?['"]*([\w.-]*)`)
+// Undone is a file in the workspace that still leads to the person's own things, though Setup, a command of the trial, changes
+// that. Remove: by removing it.
+type Undone struct {
+	File   string
+	Setup  M
+	Remove bool
+}
 
-// BeforeTeardown does in the workspace what a [[setup]] of the trial says and has not done: it removes the copied note of a
-// server that runs and a store of MLflow, and gives a Supabase stack another name. done: the commands of [[setup]] that ended
-// well. said: what it did. stays: why no [[teardown]] command may run, "" when they may.
-func BeforeTeardown(sp M, workspace, token string, done []string) (said []string, stays string) {
-	fixture, all, open, never := util.S(util.Get(sp, "task", "fixture_dir")), "", "", ""
-	for _, cmd := range util.Maps(sp["setup"]) {
-		run := util.S(cmd["run"])
-		all += run + "\n"
-		if slices.Contains(done, run) && !otherFolder.MatchString(run) { // one with cd can have removed another file
-			continue
-		}
-		for _, line := range strings.Split(run, "\n") {
-			if !otherFolder.MatchString(line) { // as removed() reads it: what is silent before the start is done here
-				open += line + "\n"
-				if !slices.Contains(done, run) {
-					never += line + "\n"
-				}
-			}
-		}
+// StillLeads are such files in the workspace now. since: when the attempt began, zero when that is not known.
+func StillLeads(sp, cell M, workspace string, since time.Time) (out []Undone) {
+	fixture, setup := util.S(util.Get(sp, "task", "fixture_dir")), util.Maps(sp["setup"])
+	if fixture == "" || len(setup) == 0 {
+		return nil
 	}
-	if fixture == "" || !strings.Contains(all, "project_id") && !strings.Contains(open, "rm") {
-		return nil, ""
+	list, set := realThings(), map[string]string{}
+	if auth, err := AuthFor(sp, cell, ""); err == nil {
+		set = WorkerEnv(sp, cell, auth)
 	}
 	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, inner: true, leaveOut: func(string) bool { return false }}
-	var took []string
 	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
-	failed := func(rel string) {
-		stays = fmt.Sprintf("ajx did not run this command: %s in %s still leads to your own servers or data. Its [[setup]] had not run, and ajx could not do it. Do that there yourself, then repeat the cleanup", rel, b.root)
-	}
 	b.seen = func(path, rel string) {
+		text, yours := smallText(path), filepath.Join(b.fixture, rel)
 		if stackFile.MatchString(rel) {
-			text := smallText(path)
-			own := supabaseID(text)
-			if own == "" || own != supabaseID(smallText(filepath.Join(b.fixture, rel))) || strings.HasPrefix(own, "env(") || !stackSettled(all, rel, own) {
-				return
-			}
-			name := "ajx-" + token
-			for _, line := range strings.Split(all, "\n") {
-				if m := newName.FindStringSubmatch(line); m != nil && strings.Contains(line, rel) {
-					name = m[1] + token + m[2]
+			if own := supabaseID(text); own != "" && own == supabaseID(smallText(yours)) && !strings.HasPrefix(own, "env(") {
+				if i := slices.IndexFunc(setup, func(cmd M) bool { return stackSettled(util.S(cmd["run"]), rel, own) }); i >= 0 {
+					out = append(out, Undone{File: rel, Setup: setup[i]})
 				}
 			}
-			text = regexp.MustCompile(`(project_id["']?\s*[=:]\s*["'])`+regexp.QuoteMeta(strings.Trim(own, "'"))+`(["'])`).ReplaceAllString(text, "${1}"+name+"${2}")
-			if st, err := os.Stat(path); err == nil {
-				_ = os.Chmod(path, st.Mode().Perm()|0o200) // `sed -i` writes a new file, whatever the old one allows
-			}
-			if supabaseID(text) == own || os.WriteFile(path, []byte(text), 0o644) != nil {
-				failed(rel)
-				return
-			}
-			said = append(said, fmt.Sprintf("%s in the workspace had your own project_id. Before the cleanup ajx wrote %s there, so that no command takes your own stack from that file", rel, name))
 			return
 		}
-		if !settledIn(open, rel) {
+		i := slices.IndexFunc(setup, func(cmd M) bool { return settledIn(besideCd(util.S(cmd["run"])), rel) })
+		if i < 0 {
 			return
 		}
+		st, err := os.Stat(path)
+		copied := text != "" && (text == smallText(yours) || err == nil && st.ModTime().Before(since)) // the copy keeps the time of a file
 		leads := serversIn(path, rel, working) > 0
-		if store := bigDatabase(path); store != "" && settledIn(never, rel) { // the attempt's own store has its files in another place
-			its, yours := b.artifacts(store+smallText(path+"-wal")), filepath.Join(b.fixture, rel)
-			leads = its != "" && its == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
+		if copied && !list.Skip.MatchString(rel) {
+			for _, f := range list.Files {
+				leads = leads || f.Name.MatchString(rel) && f.Holds.MatchString(text)
+			}
+			for _, m := range list.Assignment.FindAllStringSubmatch(text, -1) {
+				_, own := set[m[1]]
+				leads = leads || !own && list.Dotenv.MatchString(rel) && leadsElsewhere(m[1], m[2])
+			}
 		}
-		if leads && os.Remove(path) != nil {
-			failed(rel)
-		} else if leads {
-			took = append(took, rel)
+		if store := bigDatabase(path); store != "" { // the attempt's own store has its files in another place
+			place := b.artifacts(store + smallText(path+"-wal"))
+			leads = place != "" && place == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
+		}
+		remove := removedIn(besideCd(util.S(setup[i]["run"])), rel)
+		if leads && (remove || !hasOverride(filepath.Dir(path))) {
+			out = append(out, Undone{rel, setup[i], remove})
 		}
 	}
 	b.look(b.root)
-	if len(took) > 0 {
-		said = append(said, fmt.Sprintf("%s was still in the workspace, though a [[setup]] removes that. ajx removed it before the cleanup, because it leads to your own servers or data", someOf(took)))
+	return out
+}
+
+// besideCd is a command without its lines that can work in another folder.
+func besideCd(run string) string {
+	lines := strings.Split(run, "\n")
+	return strings.Join(slices.DeleteFunc(lines, otherFolder.MatchString), "\n")
+}
+
+// leadsElsewhere: the variable of a .env leads to another machine.
+func leadsElsewhere(name, value string) bool {
+	list := realThings()
+	for _, v := range list.Variables {
+		if value != "" && v.Name.MatchString(name) && v.Leads.MatchString(value) && !v.Harmless.MatchString(value) {
+			if host := v.Remote.FindStringSubmatch(value); len(host) > 1 && !list.Here.MatchString(host[1]) {
+				return true
+			}
+		}
 	}
-	return said, stays
+	return false
+}
+
+// hasOverride: a file in dir gives Terraform another backend.
+func hasOverride(dir string) bool {
+	entries, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return overrideFile.MatchString(e.Name()) && strings.Contains(smallText(filepath.Join(dir, e.Name())), "backend")
+	})
+}
+
+var (
+	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)$`)
+	toStream     = regexp.MustCompile(`\d*>&\d|&>`)
+	hereTag      = regexp.MustCompile(`<<-?[ \t]*["']?(\w+)["']?`)
+	touchesFiles = regexp.MustCompile(`^(?:rm|mv|cp|sed|printf|echo|cat|mkdir|rmdir|touch|test|\[|true|:|cd|set|[;&|()\n])$`)
+)
+
+// OnlyFiles reports whether a command does nothing but read and write files, so that it can run in a cleanup too.
+func OnlyFiles(run string) bool {
+	if strings.Contains(run, "`") || strings.Contains(run, "$(") || strings.Contains(run, "<(") {
+		return false
+	}
+	text, tag := "", ""
+	for _, line := range strings.Split(strings.ReplaceAll(run, "\\\n", " "), "\n") {
+		if tag != "" { // what is written, no command
+			if strings.TrimSpace(line) == tag {
+				tag = ""
+			}
+			continue
+		}
+		if m := hereTag.FindStringSubmatch(line); m != nil {
+			tag = m[1]
+		}
+		text += toStream.ReplaceAllString(line, "") + "\n"
+	}
+	first := true
+	for _, word := range commandWord.FindAllString(text, -1) {
+		if first && !touchesFiles.MatchString(word) {
+			return false
+		}
+		first = strings.Contains(";&|()\n", word)
+	}
+	return true
+}
+
+// StepFor is what the person can type in the workspace in place of the [[setup]] of the first of them.
+func StepFor(undone []Undone, token string) string {
+	if !undone[0].Remove {
+		return strings.NewReplacer("${AJX_RUN_TOKEN}", token, "$AJX_RUN_TOKEN", token).Replace(util.S(undone[0].Setup["run"]))
+	}
+	step := "rm -f"
+	for _, one := range undone {
+		if one.Remove {
+			step += " " + util.ShellQuote("./"+one.File)
+		}
+	}
+	return step
 }

@@ -1,88 +1,96 @@
 {
- "about": "What ajx does in the workspace of an attempt whose [[setup]] did not end, before its [[teardown]]. @PID@: a server of the person's; @P@: the project; @W@: the workspace. after: null is gone.",
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. only_files: commands that ajx may run in a cleanup.",
  "cases": [
   {
-   "name": "notes of servers, below npm ci",
+   "name": "notes of servers",
    "files": {
-    ".pids": "@PID@\n",
-    "run/api": "@PID@",
-    "a.txt": "a"
+    ".pids": "@PID@\n@PID@\n",
+    "run/api": "@PID@"
    },
    "setup": [
     "npm ci",
     "rm -f .pids run/api"
    ],
-   "after": {
-    ".pids": null,
-    "run/api": null,
-    "a.txt": "a"
-   },
-   "said": ".pids and run/api was still in the workspace, though a [[setup]] removes that"
+   "live": [
+    ".pids",
+    "run/api"
+   ],
+   "step": "rm -f ./.pids ./run/api"
   },
   {
-   "name": "that command ended well, and a later one wrote a note",
+   "name": "a note in one command with more",
    "files": {
-    ".pids": "@PID@\n"
-   },
-   "setup": [
-    "rm -f .pids",
-    "npm ci"
-   ],
-   "done": [
-    "rm -f .pids"
-   ],
-   "after": {
-    ".pids": "@PID@\n"
-   }
-  },
-  {
-   "name": "no [[setup]] removes it: that was said before the start",
-   "files": {
-    ".pids": "@PID@\n"
-   },
-   "setup": [
-    "npm ci"
-   ],
-   "after": {
-    ".pids": "@PID@\n"
-   }
-  },
-  {
-   "name": "a note of no process of the person's",
-   "files": {
-    ".pids": "999999999\n"
-   },
-   "setup": [
-    "rm -f .pids"
-   ],
-   "after": {
-    ".pids": "999999999\n"
-   }
-  },
-  {
-   "name": "another folder's note",
-   "files": {
-    ".pids": "@PID@\n"
-   },
-   "setup": [
-    "cd web && rm -f .pids"
-   ],
-   "after": {
-    ".pids": "@PID@\n"
-   }
-  },
-  {
-   "name": "one command that does more",
-   "files": {
-    ".pids": "@PID@\n"
+    ".pids": "@PID@\n@PID@\n"
    },
    "setup": [
     "npm ci && rm -f .pids"
    ],
-   "after": {
-    ".pids": null
+   "live": [
+    ".pids"
+   ],
+   "step": "rm -f ./.pids"
+  },
+  {
+   "name": "a note after a way to another folder and back",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
    },
-   "said": ".pids was still in the workspace, though a [[setup]] removes that"
+   "setup": [
+    "cd web\nnpm ci\ncd ..\nrm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a note that no setup removes: said before the start",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "npm ci"
+   ],
+   "live": []
+  },
+  {
+   "name": "a note that is gone",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "live": [],
+   "workspace": {
+    ".pids": null
+   }
+  },
+  {
+   "name": "a note of nobody's",
+   "files": {
+    ".pids": "999999999\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "live": []
+  },
+  {
+   "name": "a workspace that is a Python environment by now",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "python3 -m venv .",
+    "rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "workspace": {
+    "pyvenv.cfg": "home = /usr/bin\n",
+    "bin/python": ""
+   }
   },
   {
    "name": "a store of MLflow",
@@ -90,148 +98,11 @@
     "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
    },
    "setup": [
-    "npm ci",
     "rm -f mlflow.db"
    ],
-   "after": {
-    "mlflow.db": null
-   },
-   "said": "mlflow.db was still in the workspace, though a [[setup]] removes that"
-  },
-  {
-   "name": "a store of MLflow that the workspace made",
-   "files": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
-   },
-   "workspace": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/mlruns/0active\u0003\u0000"
-   },
-   "setup": [
-    "rm -f mlflow.db && make train"
-   ],
-   "after": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/mlruns/0active\u0003\u0000"
-   }
-  },
-  {
-   "name": "a Supabase stack",
-   "files": {
-    "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   },
-   "setup": [
-    "npm ci",
-    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = \"ajx-t0k\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   },
-   "said": "supabase/config.toml in the workspace had your own project_id. Before the cleanup ajx wrote ajx-t0k there"
-  },
-  {
-   "name": "a Supabase stack whose name git brought back",
-   "files": {
-    "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   },
-   "setup": [
-    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
-   ],
-   "done": [
-    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = \"ajx-t0k\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   },
-   "said": "had your own project_id"
-  },
-  {
-   "name": "a Supabase stack with a name of its own",
-   "files": {
-    "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   },
-   "workspace": {
-    "supabase/config.toml": "project_id = \"mine\"\n"
-   },
-   "setup": [
-    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = \"mine\"\n"
-   }
-  },
-  {
-   "name": "a Supabase stack that no [[setup]] renames",
-   "files": {
-    "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   },
-   "setup": [
-    "npm ci"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = \"shop\"\n[auth.third_party.firebase]\nproject_id = \"shopify\"\n"
-   }
-  },
-  {
-   "name": "a Supabase id in single quotes, and a name of the person's choice",
-   "files": {
-    "supabase/config.toml": "project_id = 'shop'\n"
-   },
-   "setup": [
-    "npm ci",
-    "sed -i \"s/^project_id = .*/project_id = 'shop-$AJX_RUN_TOKEN'/\" supabase/config.toml"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = 'shop-t0k'\n"
-   },
-   "said": "Before the cleanup ajx wrote shop-t0k there"
-  },
-  {
-   "name": "a link to the Supabase folder",
-   "files": {
-    "infra/supabase/config.toml": "project_id = \"shop\"\n"
-   },
-   "links": {
-    "supabase": "infra/supabase"
-   },
-   "setup": [
-    "npm ci",
-    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = \"ajx-t0k\"\n"
-   },
-   "said": "ajx wrote ajx-t0k there"
-  },
-  {
-   "name": "a link to the Supabase config, and one that goes round",
-   "files": {
-    "sb.toml": "project_id = \"shop\"\n",
-    "supabase/a": ""
-   },
-   "links": {
-    "supabase/config.toml": "../sb.toml",
-    "supabase/up": ".."
-   },
-   "setup": [
-    "npm ci",
-    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
-   ],
-   "after": {
-    "supabase/config.toml": "project_id = \"ajx-t0k\"\n"
-   },
-   "said": "ajx wrote ajx-t0k there"
-  },
-  {
-   "name": "a command that goes to another folder and back",
-   "files": {
-    ".pids": "@PID@\n"
-   },
-   "setup": [
-    "set -e\ncd web\nnpm ci\ncd ..\nrm -f .pids"
-   ],
-   "after": {
-    ".pids": null
-   },
-   "said": ".pids was still in the workspace, though a [[setup]] removes that"
+   "live": [
+    "mlflow.db"
+   ]
   },
   {
    "name": "a store of MLflow whose tables are still in its log",
@@ -240,98 +111,192 @@
     "mlflow.db-wal": "artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
    },
    "setup": [
-    "npm ci",
     "rm -f mlflow.db"
    ],
-   "after": {
-    "mlflow.db": null
-   },
-   "said": "mlflow.db was still in the workspace, though a [[setup]] removes that"
+   "live": [
+    "mlflow.db"
+   ]
   },
   {
-   "name": "a store of MLflow that the attempt made, with its files elsewhere",
+   "name": "a store of MLflow of the attempt's own",
    "files": {
     "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
-   },
-   "workspace": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/../mlruns/0active\u0003\u0000"
    },
    "setup": [
     "rm -f mlflow.db && make train"
    ],
-   "after": {
+   "live": [],
+   "workspace": {
     "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/../mlruns/0active\u0003\u0000"
    }
   },
   {
-   "name": "two Supabase stacks, the variable in quotes",
+   "name": "a Terraform state",
    "files": {
-    "a/supabase/config.toml": "project_id = \"a\"\n",
-    "b/supabase/config.toml": "project_id = \"b\"\n"
+    "infra/terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
    },
    "setup": [
     "npm ci",
-    "sed -i '/project_id/s/\"a\"/\"a-'\"$AJX_RUN_TOKEN\"'\"/' a/supabase/config.toml",
-    "sed -i '/project_id/s/\"b\"/\"b-'\"$AJX_RUN_TOKEN\"'\"/' b/supabase/config.toml"
+    "rm -rf infra/terraform.tfstate*"
    ],
-   "after": {
-    "a/supabase/config.toml": "project_id = \"a-t0k\"\n",
-    "b/supabase/config.toml": "project_id = \"b-t0k\"\n"
-   },
-   "said": "ajx wrote b-t0k there",
-   "lines": 2
+   "live": [
+    "infra/terraform.tfstate"
+   ]
   },
   {
-   "name": "a command that went to another folder and ended well",
+   "name": "a Terraform state that the person changed since",
    "files": {
-    ".pids": "@PID@\n"
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
    },
    "setup": [
-    "cd web && npm ci && cd ..\nrm -f .pids"
+    "rm -f terraform.tfstate"
    ],
-   "done": [
-    "cd web && npm ci && cd ..\nrm -f .pids"
+   "live": [
+    "terraform.tfstate"
    ],
-   "after": {
-    ".pids": null
-   },
-   "said": ".pids was still in the workspace"
-  },
-  {
-   "name": "a store of MLflow that the worker made after a command with cd",
-   "files": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
-   },
    "workspace": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000new"
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "old": [
+    "terraform.tfstate"
+   ]
+  },
+  {
+   "name": "a Terraform state of the attempt's own",
+   "files": {
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
    },
    "setup": [
-    "cd web && true && cd ..\nrm -f mlflow.db"
+    "rm -f terraform.tfstate && terraform init && terraform apply"
    ],
-   "done": [
-    "cd web && true && cd ..\nrm -f mlflow.db"
-   ],
-   "after": {
-    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000new"
+   "live": [],
+   "workspace": {
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
    }
   },
   {
-   "name": "a workspace that is a Python environment by now",
+   "name": "a Terraform backend",
    "files": {
-    ".pids": "@PID@\n"
-   },
-   "workspace": {
-    "pyvenv.cfg": "home = /usr/bin\n",
-    "bin/python": ""
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
    },
    "setup": [
-    "python3 -m venv . && ./bin/pip install -r r.txt",
-    "rm -f .pids"
+    "npm ci",
+    "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF"
    ],
-   "after": {
-    ".pids": null
+   "live": [
+    "main.tf"
+   ],
+   "step": "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF"
+  },
+  {
+   "name": "a Terraform backend, changed already",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
    },
-   "said": ".pids was still in the workspace"
+   "setup": [
+    "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF\nterraform init"
+   ],
+   "live": [],
+   "workspace": {
+    "backend_override.tf": "terraform { backend \"local\" {} }"
+   }
+  },
+  {
+   "name": "a .env with an address elsewhere",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@db.shop-prod.io:5432/shop\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a .env with nothing of the kind",
+   "files": {
+    ".env": "DB_PASSWORD=x\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a Supabase stack",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ],
+   "step": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml"
+  },
+  {
+   "name": "a Supabase stack with its new name",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "live": [],
+   "workspace": {
+    "supabase/config.toml": "project_id = \"ajx-t0k\"\n"
+   }
+  },
+  {
+   "name": "a Supabase id in single quotes",
+   "files": {
+    "supabase/config.toml": "project_id = 'shop'\n"
+   },
+   "setup": [
+    "sed -i 's/^project_id = .*/project_id = \"x\"/' supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ]
+  },
+  {
+   "name": "a link to the Supabase folder, and one that goes round",
+   "files": {
+    "infra/supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ],
+   "links": {
+    "supabase": "infra/supabase",
+    "infra/up": ".."
+   }
   }
- ]
+ ],
+ "only_files": {
+  "rm -f .pids": true,
+  "cd web && rm -f .pids; cd ..": true,
+  "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml": true,
+  "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF": true,
+  "printf 'terraform { backend \"local\" {} }' > o_override.tf 2>/dev/null": true,
+  "[ -f .env ] || echo none >&2\nmv .env .env.off": true,
+  "rm -f a \\\n  b": true,
+  "npm ci && rm -f .pids": false,
+  "rm -f terraform.tfstate && terraform init && terraform apply": false,
+  "rm -f .pids; ./start.sh": false,
+  "echo $(terraform apply)": false,
+  "echo `x`": false,
+  "rm -f a | sh": false,
+  "rm -f a & npm ci": false,
+  "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF\nterraform init": false,
+  "cat <(x)": false,
+  "X=1 npm ci": false,
+  "sh -c 'rm a'": false
+ }
 }

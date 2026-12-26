@@ -19,10 +19,15 @@ def _has(pattern, text):
 
 def _settled(setup, rel):
     """Whether setup removes the file rel or a folder that it is in, or writes a backend's override beside it."""
-    parts = re.escape(rel).replace("/", "(?:/") + r"\*?" + ")?" * rel.count("/") + "/?"
-    return _has(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + parts + r"[\"']?(?:[\s;&|]|$)", setup) or (
+    return _removed(setup, rel) or (
         not rel.endswith(".tfstate") and "backend" in setup
         and _has(r">[ \t]*[\"']?(?:\./)?" + re.escape(rel[:rel.rfind("/") + 1]) + r"\w*override\.(?:tf|tofu)\b", setup))
+
+
+def _removed(setup, rel):
+    """Whether setup removes the file rel or a folder that it is in."""
+    parts = re.escape(rel).replace("/", "(?:/") + r"\*?" + ")?" * rel.count("/") + "/?"
+    return _has(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + parts + r"[\"']?(?:[\s;&|]|$)", setup)
 
 
 def real_things(spec, plan):
@@ -65,7 +70,7 @@ def real_things(spec, plan):
                 elif not file and (v.get("copy_leads") or name not in led) and (files or not v.get("beside_files")) and (
                         elsewhere or _has(v["words"], text) or any(_has(v["files"], rel) for rel in names)):
                     in_shell.append(name)
-    cures = ["start from files without them (or override a backend in a [[setup]])"] if files else []
+    cures = ["start from files without them (or override a backend in a first [[setup]] of its own)"] if files else []
     files += [f"{file} ({', '.join(sorted(named[file]))})" for file in sorted(named)]
     if len(files) > 3:
         files[3:] = [f"{len(files) - 3} more files"]

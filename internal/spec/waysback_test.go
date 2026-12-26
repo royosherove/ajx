@@ -313,7 +313,7 @@ func TestANoteOfAServerThatRunsIsNamed(t *testing.T) {
 	want := []string{start + "tests/status.json (" + pid + "). The copy starts without that, so that a stop in a workspace does not end yours. " +
 		"If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours",
 		start + "run/api, run/state and run/web (" + pid + " in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: " +
-			`add a first [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx`}
+			`add a first [[setup]] of its own with run = "rm -f run/api run/state run/web", or stop them before you start ajx`}
 	if said := StartingFileWarnings(sp); !slices.Equal(said, want) {
 		t.Fatalf("%q", said)
 	}

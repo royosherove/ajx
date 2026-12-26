@@ -6,78 +6,84 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-// A [[teardown]] never works on the person's own things because the [[setup]] that takes them out of the workspace had not run.
-func TestACleanupDoesFirstWhatASetupHadNotDone(t *testing.T) {
+// Which files of the workspace still lead to the person's own things though a [[setup]] changes that, and what a cleanup may run.
+func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json") // the Python CLI has the same cases
 	var shared struct {
 		Cases []struct {
 			Name             string
-			Files, Workspace map[string]string
-			Links            map[string]string
-			Setup, Done      []string
-			After            map[string]*string
-			Said             string
-			Lines            int
+			Files, Links     map[string]string
+			Workspace        map[string]*string
+			Setup, Live, Old []string
+			Step             string
 		}
+		OnlyFiles map[string]bool `json:"only_files"`
 	}
-	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 {
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 || len(shared.OnlyFiles) == 0 {
 		t.Fatal(err)
+	}
+	for run, want := range shared.OnlyFiles {
+		if OnlyFiles(run) != want {
+			t.Errorf("only files is %v: %s", !want, run)
+		}
 	}
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
 			project, workspace := root+"/proj", root+"/ws"
-			if err := os.Mkdir(project, 0o755); err != nil {
-				t.Fatal(err)
+			must := func(err error) {
+				if t.Helper(); err != nil {
+					t.Fatal(err)
+				}
 			}
+			must(os.Mkdir(project, 0o755))
 			server := exec.Command("sleep", "60")
 			server.Dir = project
-			if err := server.Start(); err != nil {
-				t.Fatal(err)
-			}
+			must(server.Start())
 			defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
 			fill := strings.NewReplacer("@PID@", strconv.Itoa(server.Process.Pid), "@P@", project, "@W@", workspace).Replace
-			for _, put := range []struct {
-				dir   string
-				files map[string]string
-			}{{project, c.Files}, {workspace, c.Files}, {workspace, c.Workspace}} {
-				for name, text := range put.files {
-					if err := os.MkdirAll(filepath.Dir(filepath.Join(put.dir, name)), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(put.dir, name), []byte(fill(text)), 0o644); err != nil {
-						t.Fatal(err)
-					}
+			put := func(path, text string) {
+				must(errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(fill(text)), 0o644)))
+			}
+			for name, text := range c.Files {
+				put(filepath.Join(project, name), text)
+				put(filepath.Join(workspace, name), text)
+			}
+			for name, text := range c.Workspace {
+				if text == nil {
+					must(os.Remove(filepath.Join(workspace, name)))
+				} else {
+					put(filepath.Join(workspace, name), *text)
 				}
 			}
 			for name, to := range c.Links {
-				if err := errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))); err != nil {
-					t.Fatal(err)
-				}
+				must(errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))))
+			}
+			since := time.Now().Add(-time.Hour)
+			for _, name := range c.Old {
+				must(os.Chtimes(filepath.Join(workspace, name), since, since.Add(-time.Hour)))
 			}
 			setup := []any{}
 			for _, run := range c.Setup {
 				setup = append(setup, M{"run": run})
 			}
-			said, stays := BeforeTeardown(M{"task": M{"fixture_dir": project}, "setup": setup}, workspace, "t0k", c.Done)
-			if all := strings.Join(said, "\n"); len(said) > max(1, c.Lines) || stays != "" || (all == "") != (c.Said == "") || !strings.Contains(all, c.Said) {
-				t.Errorf("said %q", said)
+			live := []string{}
+			undone := StillLeads(M{"task": M{"fixture_dir": project}, "setup": setup}, M{"harness": "claude-code"}, workspace, since)
+			for _, one := range undone {
+				live = append(live, one.File)
 			}
-			for name, want := range c.After {
-				got, err := os.ReadFile(filepath.Join(workspace, name))
-				if (err == nil) != (want != nil) || want != nil && string(got) != fill(*want) {
-					t.Errorf("%s: %q %v", name, got, err)
-				}
+			if slices.Sort(live); !slices.Equal(live, c.Live) {
+				t.Fatalf("%q", live)
 			}
-			for name, text := range c.Files { // the person's own stay as they are
-				if got, _ := os.ReadFile(filepath.Join(project, name)); string(got) != fill(text) {
-					t.Errorf("the project's %s: %q", name, got)
-				}
+			if c.Step != "" && StepFor(undone, "t0k") != c.Step {
+				t.Errorf("%q", StepFor(undone, "t0k"))
 			}
 		})
 	}

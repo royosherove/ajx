@@ -732,7 +732,7 @@ func (b *waysBack) sayRunning() {
 			}
 			remove += " " + util.ShellQuote(file)
 		}
-		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx"))
+		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] of its own with run = "+tomlText(remove)+", or stop them before you start ajx"))
 	}
 }
 
@@ -778,7 +778,7 @@ func (b *waysBack) stored(rel, text string) {
 				named = "./" + rel
 			}
 			b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
-				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] with run = %s: MLflow then makes a new store in the workspace. "+
+				"a worker or a check that goes on with one of these runs overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] of its own with run = %s: MLflow then makes a new store in the workspace. "+
 				"If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)", rel, place, tomlText("rm -f "+util.ShellQuote(named))))})
 		}
 		return

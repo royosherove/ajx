@@ -139,7 +139,7 @@ def warning(spec, env, texts):
     if stacks:
         path, own = next(iter(stacks.items()))
         says.append(asks.first(f"the local Supabase stack has one name in every folder ({', '.join([*stacks][:3])}), so `supabase db reset` in an attempt empties your own local "
-                    f"""database. Give each attempt another stack: a first [[setup]] with run = 'sed -i.bak "/project_id/s/\\"{own}\\"/\\"ajx-$AJX_RUN_TOKEN\\"/" {path}' and a [[teardown]] """
+                    f"""database. Give each attempt another stack: a first [[setup]] of its own with run = 'sed -i.bak "/project_id/s/\\"{own}\\"/\\"ajx-$AJX_RUN_TOKEN\\"/" {path}' and a [[teardown]] """
                     "with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data"
                     + (f". Git counts that change of {path} as work, and a check here asks git what changed. {git_checks.leave_out(path)}" if git_checks.counts(spec, path) else "")
                     + (f". But {until}" if (until := git_checks.holds_until(spec, path, own)) else "")))

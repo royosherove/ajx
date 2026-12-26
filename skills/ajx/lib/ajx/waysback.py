@@ -403,7 +403,7 @@ class _WaysBack:
         if left:
             say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours")
         if kept:
-            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] with run = "
+            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] of its own with run = "
                 f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx"))
 
     def removed(self, rel):
@@ -429,7 +429,7 @@ class _WaysBack:
             if place := self.artifacts(data):
                 self.found.append(StartingFile(rel, asks.first(
                     f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {place} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
-                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] with run = "
+                    "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a first [[setup]] of its own with run = "
                     f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
                     "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
             return

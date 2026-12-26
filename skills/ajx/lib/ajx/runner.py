@@ -3480,17 +3480,38 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
-    def _before_teardown(self, ctx):
-        """Makes sure that no [[teardown]] command works on the person's own things because a [[setup]] had not run: see
-        unrun_setup.before_teardown."""
-        done = [cmd["run"] for cmd in self.spec["setup"]] if self.done("prepare") else [
-            rec.get("cmd") for rec in read_json(self.run_dir / "setup.json", None) or () if rec.get("exit_code") == 0]
-        said, stays = unrun_setup.before_teardown(self.spec, str(ctx["workspace"]), ctx["run_token"] or "", done)
-        if stays:
-            said.append(f"WARNING no [[teardown]] command was started: {stays.removeprefix('ajx did not run this command: ')}")
-        for line in said:
-            self.log(f"[{self.run_id}] {line}")
-        return stays
+    def _protect(self, ctx):
+        """Runs, before the first [[teardown]] command, a [[setup]] that the attempt ended before and that takes the way to the person's
+        own things out of the workspace, when it only touches files. Returns why no [[teardown]] command may run, "" when they may."""
+        if self.done("prepare"):
+            return ""
+        began = self.state["stages"].get("prepare", {}).get("started_at")
+
+        def live():
+            return unrun_setup.still_leads(self.spec, self.cell, str(ctx["workspace"]), util.parse_ts(began).timestamp() if began else 0)
+        undone, ran = live(), set()
+        for one in undone:
+            run = one[1]["run"]
+            if run in ran or one[0] not in [now[0] for now in undone] or not unrun_setup.only_files(run) or not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in run:
+                continue
+            ran.add(run)
+            self.log(f"[{self.run_id}] before the cleanup ajx runs the [[setup]] `{run}`: the attempt ended before it, and {one[0]} in the workspace still leads to your own servers or data")
+            try:
+                code = self._command(one[1], ctx)["exit_code"]
+            except (ValueError, environments.EnvironmentError):   # as below: its container is gone
+                code = None
+            if code != 0:
+                undone = [one]
+                break
+            undone = live()
+        if not undone:
+            return ""
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        stays = (f"{undone[0][0]} in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. "
+                 f"Type `cd {shlex.quote(str(ctx['workspace']))} && {unrun_setup.step_for(undone, ctx['run_token'] or '')}`, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. "
+                 "Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
+        self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
+        return f"ajx did not run this command: {stays}"
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -3501,7 +3522,7 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            stays = self._before_teardown(ctx)
+            stays = self._protect(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
