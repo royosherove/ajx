@@ -1737,6 +1737,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    _cleanup_named = False   # the person named the stages of this call, and they only clean up
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -2625,8 +2626,9 @@ class Run(held_sign_in.Holder):
 
     def _strays(self):
         """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
-        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that. A
-        command inside a container is not: a cleanup that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
+        when the record of an earlier cleanup named it and the person repeats that by its name, because they were told there to
+        look first. A cleanup that a plain run repeats forgets none. A command inside a container stays also then: a cleanup
+        that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
@@ -2635,7 +2637,7 @@ class Run(held_sign_in.Holder):
             runs = stray["pid"] and stray_runs(stray)
             if not stray["pid"]:
                 of = stray.get("of") or ""
-                still_open = of.startswith("exec")
+                still_open = of.startswith("exec") or not of and not self._cleanup_named
                 if of not in ("", "exec "):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
                     lines = compose_left.containers(self) if lines == "" else lines
                     seen = stray.get("seen") or ""
@@ -4570,6 +4572,7 @@ class Run(held_sign_in.Holder):
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
             raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
+        self._cleanup_named = cleanup_only(stages)
         # A release-only request explicitly disposes of the environment. A teardown retry
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -167,13 +168,17 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	idle := unprepared && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] != "" ||
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
+	finish, starts := "`ajx run <trial> --runs "+r.RunID+"`", "the same command"
+	if slices.ContainsFunc(util.Maps(r.State["still_running"]), func(s M) bool { return util.Int(s["pid"], 0) == 0 && util.S(s["of"]) == "" }) {
+		finish, starts = "`ajx run <trial> --runs "+r.RunID+" --stages "+cleanupStages(r.State)+"`", finish // see strays: a plain run does not confirm it
+	}
 	if why == preflightOpen && r.inProject() == "" {
-		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup, or names the step that comes first; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made under the token %s, then type %s", r.RunID, util.S(r.State["run_token"]), r.byHandWay())
+		way = fmt.Sprintf("%s finishes its cleanup, or names the step that comes first; once that is confirmed, %s starts it. If it cannot end well, remove yourself what was made under the token %s, then type %s", finish, starts, util.S(r.State["run_token"]), r.byHandWay())
 	} else if !r.cleanedUp() && !idle {
 		if r.inProject() != "" && r.cleansWithCommand() {
 			way = "Its cleanup is yours, for its folder lies inside " + r.inProject() + ": remove what the task made, then type " + r.byHandWay() + ". " + way
 		} else {
-			way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
+			way = finish + " only finishes its cleanup. " + way
 		}
 	}
 	return &NotStarted{r.RunID, why, spec.NameOutput(sp, way)}

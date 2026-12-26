@@ -94,7 +94,7 @@ func TestAStoppedCommandThatEndsDuringTheTeardownLeavesItInDoubt(t *testing.T) {
 }
 
 // Nobody can ask about a container that a cut `docker run` may have left. The run that cut it does not confirm the cleanup; one
-// that the person starts after they looked does.
+// that the person names after they looked does. A plain run after a cut [[setup]] repeats the cleanup too: that proves nothing.
 func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 	sp := loadSpec(t, writeTrial(t, t.TempDir(), "[[teardown]]\nrun = \"true\"\n", ""))
 	r := newRun(t, sp, nil)
@@ -131,6 +131,34 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 	}
 	if td := util.MapOr(again.State["teardown"]); td["status"] != "ok" || again.State["still_running"] != nil {
 		t.Errorf("after the person looked: %v", td)
+	}
+	for _, c := range []struct{ name, begins, starts string }{
+		{"setup", "[[setup]]\nrun = \"exit 3\"\n", ""},
+		{"preflight", "[[preflight]]\nrun = \": $AJX_RUN_TOKEN; exit 3\"\n", "; once that is confirmed, `ajx run <trial> --runs f-r1` starts it."},
+	} {
+		sp := loadSpec(t, writeTrial(t, t.TempDir(), c.begins+"[[teardown]]\nrun = \"true\"\n", ""))
+		go1 := func(byHand bool, stages ...string) M {
+			r := newRun(t, sp, nil)
+			if r.cleanedByHand = byHand; r.Status("prepare") == "" {
+				r.Ctx().Stray(util.Stray{Name: "a container of `docker run`"})
+			}
+			if _, err := r.Go(context.Background(), stages, true); err != nil {
+				t.Fatal(err)
+			}
+			return util.MapOr(r.State["teardown"])
+		}
+		for n := range 3 { // the one that cut it, and two plain ones
+			if td := go1(false); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 {
+				t.Errorf("%s, plain run %d: %v", c.name, n+1, td)
+			}
+		}
+		left := WhyNotStarted(sp, util.Maps(sp["cells"])[0], 1)
+		if left == nil || !strings.Contains(left.Way, "`ajx run <trial> --runs f-r1 --stages teardown,render` ") || !strings.Contains(left.Way, c.starts) {
+			t.Errorf("%s, the way on: %v", c.name, left)
+		}
+		if td := go1(c.name == "setup", "teardown", "render"); td["status"] != "ok" {
+			t.Errorf("%s, by its name: %v", c.name, td)
+		}
 	}
 }
 

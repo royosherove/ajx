@@ -600,9 +600,31 @@ harness = "fake"
             killed.state["teardown"]["status"] = "unfinished"
             self.assertEqual(killed._strays(), ["a container of `docker run`"])
             again = runner.Run(spec, spec["cells"][0], 1, [].append)   # the person looked
-            again.go()
+            again.go(["teardown"])
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertNotIn("still_running", again.state)
+
+    def test_a_plain_run_does_not_confirm_the_cleanup_after_a_cut_docker_run(self):
+        for name, starts in (("setup", ""), ("preflight", "; once that is confirmed, `ajx run <trial> --runs f-r1` starts it.")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                begins = "exit 3" if name == "setup" else ": $AJX_RUN_TOKEN; exit 3"
+                self._trial(Path(tmp), setup=f'[[{name}]]\nrun = "{begins}"\n[[teardown]]\nrun = "true"\n')
+                spec = specmod.load(Path(tmp) / "trial.toml")
+
+                def go(stages=None, by_hand=False):
+                    run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                    run.cleaned_by_hand = by_hand
+                    if not run.status("prepare"):
+                        run.ctx()["stray"]({"pid": 0, "id": "", "name": "a container of `docker run`"})
+                    run.go(stages)
+                    return run.state["teardown"]
+                for _ in range(3):   # the one that cut it, and two plain ones: they repeat the cleanup, and that proves nothing
+                    teardown = go()
+                    self.assertEqual((teardown["status"], teardown.get("still_running")), ("failed", ["a container of `docker run`"]))
+                way = leftover.why_not_started(spec, spec["cells"][0], 1)
+                self.assertIn("`ajx run <trial> --runs f-r1 --stages teardown,render` ", way)
+                self.assertIn(starts, way)
+                self.assertEqual(go(["teardown", "render"], by_hand=name == "setup")["status"], "ok")   # the person looked
 
     def test_a_cut_compose_is_gone_only_when_docker_showed_it_before(self):
         with tempfile.TemporaryDirectory() as tmp:

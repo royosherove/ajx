@@ -60,6 +60,7 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
+	cleanupNamed    bool     // the person named the stages of this call, and they only clean up
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	toldOpen        bool   // that others can read the workspace now: see openHome
@@ -1504,9 +1505,10 @@ func (r *Run) noteStray(s util.Stray) {
 }
 
 // strays names those of them that run now, and forgets the others. Nobody can ask about a
-// container: it is forgotten when the record of an earlier cleanup named it, because the
-// person was told there to look before they repeat that. A command inside a container is not:
-// a cleanup that ended well says nothing about it, only docker or the person does (--cleaned-by-hand).
+// container: it is forgotten when the record of an earlier cleanup named it and the person
+// repeats that by its name, because they were told there to look first. A cleanup that a plain
+// run repeats forgets none. A command inside a container stays also then: a cleanup that ended
+// well says nothing about it, only docker or the person does (--cleaned-by-hand).
 func (r *Run) strays() []any {
 	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
 		r.told = []string{""}
@@ -1521,7 +1523,7 @@ func (r *Run) strays() []any {
 		name, of := util.S(s["name"]), util.S(s["of"])
 		runs := util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}.Runs()
 		if util.Int(s["pid"], 0) == 0 {
-			open := strings.HasPrefix(of, "exec")
+			open := strings.HasPrefix(of, "exec") || of == "" && !r.cleanupNamed
 			if of != "" && of != "exec " { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
 				if !asked {
 					list, answered = r.dockerList()

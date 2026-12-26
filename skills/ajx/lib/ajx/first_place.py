@@ -76,10 +76,13 @@ def _command_gone(run, cmd):
     return run._needs_released(cmd) and (run.state.get("environment_cleanup") or {}).get("confirmed") is True and not in_project(run)
 
 
+def cleanup_stages(run):
+    return "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
+
+
 def by_hand_way(run):
     """The command with which the person says that the cleanup is done."""
-    stages = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
-    return specmod.name_output(run.spec, f"`ajx run <trial> --runs {run.run_id} --stages {stages} --cleaned-by-hand`")
+    return specmod.name_output(run.spec, f"`ajx run <trial> --runs {run.run_id} --stages {cleanup_stages(run)} --cleaned-by-hand`")
 
 
 def left_to_person(run):
