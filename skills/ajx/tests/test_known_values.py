@@ -122,30 +122,6 @@ class KnownValuesTest(unittest.TestCase):
             self.assertNotRegex(known_values.hide_tail(line, keep), "SECRET", keep)
             self.assertLessEqual(len(known_values.hide_tail("x" * 5000 + line, keep)), max(keep, 12))
 
-    def test_a_recorded_output_loses_such_a_line_and_nothing_else(self):
-        said = "docker: poorly formatted environment: variable '%s' contains whitespaces."
-        with tempfile.TemporaryDirectory() as tmp:
-            file = Path(tmp) / "out"
-            other = b"\xff\xfe one\r\n\x1b[31m two\n variable x\n"
-            for text, want in ((other, other), (other + said.encode() % b"A: GSECRET73" + b"\nend", other + said.encode() % b"<redacted>" + b"\nend")):
-                file.write_bytes(text)
-                file.chmod(0o640)
-                before = file.stat()
-                self.assertEqual(known_values.hide_said(file), "")
-                self.assertEqual((file.read_bytes(), file.stat().st_mode), (want, before.st_mode))
-                self.assertEqual(file.stat().st_ino == before.st_ino, text == want)   # without such a line it is not written
-            event = json.dumps({"type": "tool", "text": said % "A: B"})
-            lines = [json.dumps({"at": "t", "line": line}) + "\n" for line in ("one", said % "A: GSECRET73", event)] + ['{"at": "t", "line": "variable']
-            file.write_text("".join(lines))
-            self.assertEqual(known_values.hide_said(file, records=True), "")
-            lines[1] = json.dumps({"at": "t", "line": said % "<redacted>"}) + "\n"
-            self.assertEqual(file.read_text(), "".join(lines))
-            file.write_text(said % "A: GSECRET73")
-            with mock.patch.object(os, "replace", side_effect=OSError(28, "No space left on device")):
-                self.assertIn("out can hold a line of an env file", known_values.hide_said(file))
-            self.assertEqual((file.read_text(), os.listdir(tmp)), (said % "A: GSECRET73", ["out"]))   # whole or not at all
-            self.assertEqual(known_values.hide_said(Path(tmp) / "none"), "")
-
     def test_a_private_key_in_json_is_hidden_line_by_line_and_wrapped_anew(self):
         body = "".join(f"M{i:03x}" for i in range(90))   # 360 characters
         lines = "\n".join(body[i:i + 64] for i in range(0, 360, 64))

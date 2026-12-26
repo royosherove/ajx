@@ -213,13 +213,6 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
 			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: stray})
-	if ctx.Runner.Name() == "wrapper" { // its command can be docker, which repeats a wrong line of an env file
-		for _, name := range []string{stage + ".raw.jsonl", stage + ".stderr.txt"} {
-			if err := util.HideSaid(ctx.RunDir+"/"+name, strings.HasSuffix(name, ".jsonl")); err != nil {
-				ctx.Say(fmt.Sprintf("WARNING %s can hold a line of an env file that docker did not take, and ajx could not take it out: %v", name, err))
-			}
-		}
-	}
 	if call != "" {
 		util.EndCall(call, ctx.Say)
 		if proc != nil && proc["process_record"] != nil { // of the owner, which is over

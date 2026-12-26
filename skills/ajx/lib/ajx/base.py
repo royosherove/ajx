@@ -248,10 +248,11 @@ TEXT_EVENT_MAX = 1200
 
 def plain_output(raw_path, whole=False):
     """final_text of an agent that prints plain text: what it printed, or its last PLAIN_LINES lines and how
-    many came before them. The capture at raw_path keeps every line."""
+    many came before them. The capture at raw_path keeps every line, also that of an env file
+    which docker repeats."""
     lines = [r.get("line", "") for r in read_jsonl(raw_path)]
     before = 0 if whole else max(len(lines) - PLAIN_LINES, 0)
-    out = {"final_text": "\n".join(lines[before:])}
+    out = {"final_text": known_values.without_said("\n".join(lines[before:]))}
     return {**out, "final_text_lines_before": before} if before else out
 
 
@@ -360,17 +361,11 @@ class Harness:
             began = time.monotonic()
             # Else the runner ends what its docker client leaves.
             own_docker = getattr(type(ctx["runner"]), "stop_worker", Runner.stop_worker) is Runner.stop_worker and (not environment or ctx["environment_profile"].get("backend") == "local")
-            try:
-                proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
-                                     ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
-                                     env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
-                                     record=record, container=_container_of(ctx["runner"], full_argv, full_env),
-                                     stray=ctx.get("stray") if own_docker else None)
-            finally:
-                if ctx["runner"].name == "wrapper":   # its command can be docker, which repeats a wrong line of an env file
-                    for kind in ("raw.jsonl", "stderr.txt"):
-                        if why := known_values.hide_said(ctx["run_dir"] / f"{stage}.{kind}", records=kind == "raw.jsonl"):
-                            say(ctx, f"WARNING {why}")
+            proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
+                                 ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
+                                 env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
+                                 record=record, container=_container_of(ctx["runner"], full_argv, full_env),
+                                 stray=ctx.get("stray") if own_docker else None)
             if call:
                 end_call(call, ctx)
                 if proc.pop("process_record", None):   # of the owner, which is over

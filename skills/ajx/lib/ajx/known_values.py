@@ -9,7 +9,6 @@ internal/util/known.go is the same code."""
 
 import base64
 import bisect
-import contextlib
 import html
 import itertools
 import json
@@ -500,13 +499,9 @@ def _through(text, gaps, find):
     return [(place(a), place(b - 1) + 1) for a, b in find("".join(parts) + text[end:])] if gaps else []
 
 
-def _through_colours(text, find):
-    return _through(text, [m.span() for m in _COLOUR.finditer(text)], find) if "\x1b" in text else find(text)
-
-
 def _hidden(text, find):
     """`text` without the spans that find(text) gives. Colour codes are looked through: a value can have one in it."""
-    return _without(text, _through_colours(text, find))
+    return _without(text, _through(text, [m.span() for m in _COLOUR.finditer(text)], find) if "\x1b" in text else find(text))
 
 
 _OFFSET_FIRST = re.compile("^([0-9a-f]{4,8}): ", re.M)
@@ -546,14 +541,14 @@ def _line_ends(text):
 _DOCKER = r"(?:poorly formatted environment|invalid env file \([^\n]*\)|failed to parse env_file [^\n]*): $"
 _COMPOSE = r"failed to read [^\n]*: "   # and no less: a library that reads such files, or a template engine, says the rest too
 _SAID = tuple((first, before, re.compile(re.escape(first) + rest)) for first, before, rest in (
-    ("variable '", re.compile(_DOCKER), r"(?:([^\n]*?)' contains whitespaces|([^\n]*))"),   # the second: a sign in the line ended the output's line
+    ("variable '", re.compile(_DOCKER), r"(?:([^\n]*)' contains whitespaces|([^\n]*))"),   # the second: a sign in the line ended the output's line
     ("no variable name on line '", re.compile(_DOCKER), r"(?:([^\n]*)'|([^\n]*))"),
     ("invalid utf8 bytes at line ", re.compile(_DOCKER + r"|env file [^\n]* contains $"), r"[0-9]{1,9}: \[([0-9 ]*)"),   # the bytes of the line, as numbers
     ("unterminated quoted value ", re.compile(_COMPOSE + "line [0-9]+: $"), r"([^\n]*)"),
     ("in variable name ", re.compile(_COMPOSE + r'line [0-9]+: unexpected character "[^\n]{1,12}" $'), r'"((?:[^"\\\n]|\\[^\n])*)'),
     ('Invalid template: "', re.compile(_COMPOSE + "$"), r'((?:[^"\\\n]|\\[^\n])*)')))
 # The end of one, at the start of an output.
-_SAID_END = re.compile(r"(?:[^\n]*?variable ')?([^\n]*?)' contains whitespaces|(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]\.?(?:\n|\Z)|(?:[^\n]*?line ')?([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker ")
+_SAID_END = re.compile(r"(?:[^\n]*?variable ')?([^\n]*)' contains whitespaces|(?:(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]|(?:[^\n]*?line ')?([^\n]*)')\.?(?:\r?\n){1,2}(?:See|Run) 'docker ")
 
 
 def _said(text, start=False):
@@ -564,7 +559,7 @@ def _said(text, start=False):
         while at >= 0:
             line = text.rfind("\n", max(at - 4200, 0), at) + 1 or max(at - 4200, 0)   # as long as the path of a file can be
             end = at + len(first)
-            if before.search(text[line:at]) and (m := sentence.match(text, at)):
+            if text[max(at - 2, 0):at] in (": ", "s ", '" ') and before.search(text[line:at]) and (m := sentence.match(text, at)):
                 end = m.end()
                 if m[m.lastindex or 0]:
                     found.append(m.span(m.lastindex))
@@ -575,46 +570,14 @@ def _said(text, start=False):
 
 
 def _said_in(text, start=False):
-    return _through_colours(text, lambda text: _said(text, start))
+    colours = [m.span() for m in _COLOUR.finditer(text)] if "\x1b" in text else []
+    found = _through(text, colours, lambda text: _said(text, start))   # as it is, too: a cut colour code takes the next letter with it
+    return found + [(a, b) for a, b in _said(text, start) if all(b <= c or d <= a for c, d in found)]
 
 
-_MAY_SAY = re.compile(rb"variable |utf8 bytes|unterminated quoted|Invalid template|\x1b|\\u001b")   # a look at a raw line, before it is read as JSON
-
-
-def hide_said(path, records=False):
-    """Take the lines of env files out of a recorded output, line by line: a new file in its place, or nothing is changed. `records`:
-    the lines are {"at", "line"}; one that is JSON itself is the agent's own event and stays. Returns why it could not, or ""."""
-    def clean(raw):
-        if not _MAY_SAY.search(raw):
-            return raw
-        try:
-            record = json.loads(raw) if records else {}
-        except ValueError:   # cut by a full disk
-            return raw
-        text = record["line"] if records else raw.decode("utf-8", "surrogateescape")
-        spans = [] if records and text.lstrip()[:1] == "{" else _said_in(text)
-        now = _without(text, spans)
-        return raw if now == text else (json.dumps({**record, "line": now}) + "\n").encode() if records else now.encode("utf-8", "surrogateescape")
-    new = f"{path}.new"
-    try:
-        with open(path, "rb") as old:
-            if all(clean(raw) is raw for raw in old):
-                return ""
-            old.seek(0)
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(new)   # of an ajx that was killed
-            with open(new, "xb") as out:
-                os.fchmod(out.fileno(), os.fstat(old.fileno()).st_mode & 0o7777)
-                out.writelines(map(clean, old))
-        os.replace(new, path)
-    except FileNotFoundError:
-        return ""
-    except OSError as exc:
-        return f"{os.path.basename(path)} can hold a line of an env file that docker did not take, and ajx could not take it out: {exc}"
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(new)
-    return ""
+def without_said(text):
+    """`text`, which the worker printed, without the lines of env files that docker or compose repeats in it."""
+    return _without(text, _said_in(text))
 
 
 def hide(text, start=False, end=False, line=False):
@@ -622,7 +585,7 @@ def hide(text, start=False, end=False, line=False):
     line of a value that has several."""
     if not isinstance(text, str) or not text:
         return text
-    text = _without(text, _said_in(text))
+    text = without_said(text)
     if not _values:
         return text
     found, short, lines, probes, plain_short, keys, plain = _compiled()

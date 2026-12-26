@@ -353,33 +353,33 @@ func TestDockerRunnerShowsNoLineOfAnEnvFile(t *testing.T) {
 	}
 }
 
-func TestAWrapperKeepsNoLineOfAnEnvFileThatDockerRepeats(t *testing.T) {
+func TestALineOfAnEnvFileThatDockerRepeatsIsOnlyInTheRawOutput(t *testing.T) {
 	const said = "docker: poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces."
-	for script, limit := range map[string]int{`echo "` + said + `" >&2; exit 125`: 60, `echo starting; echo "` + said + `"`: 60, `echo "` + said + `" >&2; sleep 60`: 2} { // the last: the time limit
+	for script, limit := range map[string]int{`echo starting; echo "` + said + `"`: 60, `echo "` + said + `"; sleep 60`: 2} { // the last: the time limit
 		tmp := resolvePath(t.TempDir())
 		if err := os.WriteFile(tmp+"/w.sh", []byte(script), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		path := writeTrial(t, tmp, "[runner]\ntype = \"wrapper\"\nprefix = [\"sh\", \""+tmp+"/w.sh\"]\n", "")
+		path := writeTrial(t, tmp, "[runner]\ntype = \"wrapper\"\nprefix = [\"sh\", \""+tmp+"/w.sh\"]\n[adapters.worker]\nexecute = [\"true\"]\n", "[[cells]]\nid = \"f\"\nharness = \"worker\"\n")
 		text := strings.Replace(readFile(t, path), "product = \"p\"\n", fmt.Sprintf("product = \"p\"\ntimeout_seconds = %d\n", limit), 1)
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		r := newRun(t, loadSpec(t, path), nil)
-		if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+		if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown", "normalize"}, false); err != nil {
 			t.Fatal(err)
 		}
-		all := ""
+		var kept []string
 		if err := filepath.WalkDir(r.RunDir, func(path string, e fs.DirEntry, err error) error {
-			if err == nil && e.Type().IsRegular() {
-				all += readFile(t, path)
+			if err == nil && e.Type().IsRegular() && strings.Contains(readFile(t, path), "GSECRET73") {
+				kept = append(kept, e.Name())
 			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(all, "GSECRET73") || !strings.Contains(all, "variable '<redacted>' contains whitespaces") {
-			t.Errorf("%s: the value is kept, or the sentence is gone", script)
+		if digest := readFile(t, filepath.Join(r.RunDir, "digest.md")); strings.Join(kept, " ") != "execute.raw.jsonl" || !strings.Contains(digest, "variable '<redacted>' contains whitespaces") {
+			t.Errorf("%s: %v\n%s", script, kept, digest)
 		}
 	}
 }

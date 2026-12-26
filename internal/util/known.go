@@ -1,12 +1,9 @@
 package util
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
 	"iter"
 	"maps"
 	"os"
@@ -1029,18 +1026,14 @@ func without(text string, spans []span) string {
 // hidden is text without the spans that find gives. Colour codes are looked
 // through: a value can have one in it (grep --color).
 func hidden(text string, find func(string) []span) string {
-	return without(text, throughColours(text, find))
-}
-
-func throughColours(text string, find func(string) []span) []span {
 	if !strings.Contains(text, "\x1b") {
-		return find(text)
+		return without(text, find(text))
 	}
 	var codes []span
 	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
 		codes = append(codes, span{m[0], m[1]})
 	}
-	return through(text, codes, find)
+	return without(text, through(text, codes, find))
 }
 
 // through is what find gives for text without gaps, as it stands in text.
@@ -1115,7 +1108,7 @@ var envSaid = []struct {
 	first          string
 	before, behind *regexp.Regexp
 }{
-	{"variable '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*?)' contains whitespaces|([^\n]*))`)}, // the second: a sign in the line ended the output's line
+	{"variable '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*)' contains whitespaces|([^\n]*))`)}, // the second: a sign in the line ended the output's line
 	{"no variable name on line '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*)'|([^\n]*))`)},
 	{"invalid utf8 bytes at line ", regexp.MustCompile(dockerSays + `|env file [^\n]* contains $`), regexp.MustCompile(`^[0-9]{1,9}: \[([0-9 ]*)`)}, // the bytes of the line, as numbers
 	{"unterminated quoted value ", regexp.MustCompile(composeSays + `line [0-9]+: $`), regexp.MustCompile(`^([^\n]*)`)},
@@ -1124,7 +1117,7 @@ var envSaid = []struct {
 }
 
 // envSaidEnd is the end of one, at the start of an output.
-var envSaidEnd = regexp.MustCompile(`^(?:(?:[^\n]*?variable ')?([^\n]*?)' contains whitespaces|(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]\.?(?:\n|$)|(?:[^\n]*?line ')?([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker )`)
+var envSaidEnd = regexp.MustCompile(`^(?:(?:[^\n]*?variable ')?([^\n]*)' contains whitespaces|(?:(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]|(?:[^\n]*?line ')?([^\n]*)')\.?(?:\r?\n){1,2}(?:See|Run) 'docker )`)
 
 // said tells where text holds a line of an env file, in the words of docker or
 // compose. start: it can begin inside such a line.
@@ -1147,7 +1140,7 @@ func said(text string, start bool) (found []span) {
 			from = at + len(one.first)
 			line := max(at-4200, 0) // as long as the path of a file can be
 			line += strings.LastIndexByte(text[line:at], '\n') + 1
-			if !one.before.MatchString(text[line:at]) {
+			if near := text[max(at-2, 0):at]; near != ": " && near != "s " && near != `" ` || !one.before.MatchString(text[line:at]) {
 				continue
 			}
 			if m := one.behind.FindStringSubmatchIndex(text[from:]); m != nil {
@@ -1169,77 +1162,24 @@ func said(text string, start bool) (found []span) {
 }
 
 func saidIn(text string, start bool) []span {
-	return throughColours(text, func(text string) []span { return said(text, start) })
+	find := func(text string) []span { return said(text, start) }
+	var codes []span
+	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
+		codes = append(codes, span{m[0], m[1]})
+	}
+	seen := through(text, codes, find)
+	found := slices.Clone(seen)
+	for _, s := range find(text) { // as it is, too: a cut colour code takes the next letter with it
+		if !slices.ContainsFunc(seen, func(f span) bool { return s[0] < f[1] && f[0] < s[1] }) {
+			found = append(found, s)
+		}
+	}
+	return found
 }
 
-// maySay is a look at a raw line, before it is read as JSON.
-func maySay(raw string) bool {
-	return slices.ContainsFunc([]string{"variable ", "utf8 bytes", "unterminated quoted", "Invalid template", "\x1b", "\\u001b"},
-		func(words string) bool { return strings.Contains(raw, words) })
-}
-
-// HideSaid takes the lines of env files out of a recorded output, line by line:
-// a new file in its place, or nothing is changed. records: the lines are {"at",
-// "line"}; one that is JSON itself is the agent's own event and stays.
-func HideSaid(path string, records bool) error {
-	clean := func(raw string) string {
-		if !maySay(raw) {
-			return raw
-		} else if !records {
-			return without(raw, saidIn(raw, false))
-		}
-		var record M
-		_ = json.Unmarshal([]byte(raw), &record)
-		text := S(record["line"])
-		spans := saidIn(text, false)
-		if len(spans) == 0 || strings.HasPrefix(strings.TrimSpace(text), "{") {
-			return raw
-		}
-		record["line"] = without(text, spans)
-		return Compact(record) + "\n"
-	}
-	old, err := os.Open(path)
-	if err != nil {
-		return nil // nothing was recorded
-	}
-	defer old.Close()
-	each := func(to io.Writer) (changed bool, err error) { // a line at a time
-		_, err = old.Seek(0, io.SeekStart)
-		for in := bufio.NewReader(old); err == nil; {
-			var raw string
-			raw, err = in.ReadString('\n')
-			now := clean(raw)
-			changed = changed || now != raw
-			if _, failed := io.WriteString(to, now); failed != nil {
-				return changed, failed
-			}
-		}
-		if err == io.EOF {
-			err = nil
-		}
-		return changed, err
-	}
-	if changed, err := each(io.Discard); err != nil || !changed {
-		return err
-	}
-	fresh := path + ".new"
-	_ = os.Remove(fresh) // of an ajx that was killed
-	defer os.Remove(fresh)
-	info, err := old.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(fresh, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	to := bufio.NewWriter(out)
-	_, err = each(to)
-	if err = errors.Join(err, to.Flush(), out.Chmod(info.Mode().Perm()), out.Close()); err != nil {
-		return err
-	}
-	return os.Rename(fresh, path)
-}
+// WithoutSaid is text, which the worker printed, without the lines of env files
+// that docker or compose repeats in it.
+func WithoutSaid(text string) string { return without(text, saidIn(text, false)) }
 
 // Hide is text without the noted values and without what said finds.
 func Hide(text string) string { return hide(text, false, false, false) }
@@ -1250,7 +1190,7 @@ func hide(text string, start, end, line bool) string {
 	if text == "" {
 		return text
 	}
-	text = without(text, saidIn(text, false))
+	text = WithoutSaid(text)
 	forms, short, plain := knownSecrets()
 	if len(forms) == 0 && len(short) == 0 {
 		return text

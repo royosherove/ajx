@@ -478,7 +478,8 @@ const plainLines = 2000
 
 // plainTelemetry is the stdout-only telemetry of the declarative and copilot
 // adapters: the last plainLines stdout lines and how many came before them, or
-// all of them when all is set. The capture keeps every line.
+// all of them when all is set. The capture keeps every line, also that of an
+// env file which docker repeats.
 func plainTelemetry(ctx *plugin.Ctx, stage string, overrides M, all bool) M {
 	s := newScope()
 	var lines []string
@@ -490,7 +491,7 @@ func plainTelemetry(ctx *plugin.Ctx, stage string, overrides M, all bool) M {
 		lines = lines[before:]
 		overrides["final_text_lines_before"] = int64(before)
 	}
-	overrides["final_text"] = strings.Join(lines, "\n")
+	overrides["final_text"] = util.WithoutSaid(strings.Join(lines, "\n"))
 	overrides["timestamp_source"] = "ajx process start/stop and stdout arrival"
 	return plugin.EmptyTelemetry(overrides)
 }

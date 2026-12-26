@@ -72,6 +72,177 @@
    "want": "\u001b[31mdocker:\u001b[0m poorly formatted environment: variable '\u001b[1m<redacted>\u001b[0m' contains whitespaces\u001b[0m"
   },
   {
+   "name": "a sign that is no colour",
+   "text": "\u001b]0;build\u0007docker: poorly formatted environment: variable 'P: GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "\u001b]0;build\u0007docker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n"
+  },
+  {
+   "name": "a sign that is no colour",
+   "text": "\u001b(Bdocker: poorly formatted environment: variable 'P: GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "\u001b(Bdocker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n"
+  },
+  {
+   "name": "a sign that is no colour",
+   "text": "\u001bdocker: poorly formatted environment: variable 'P: GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "\u001bdocker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n"
+  },
+  {
+   "name": "a sign that is no colour",
+   "text": "\u001b[1m\u001b]0;t\u0007docker: poorly formatted environment: variable 'P: GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "\u001b[1m\u001b]0;t\u0007docker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n"
+  },
+  {
+   "name": "odd 0 before",
+   "text": "\u001b]0;build\u0007poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u001b]0;build\u0007poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 0 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u001b]0;build\u0007GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 0 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u001b]0;build\u0007next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u001b]0;build\u0007next"
+  },
+  {
+   "name": "odd 1 before",
+   "text": "\u001b]8;;http://x/\u001b\\\\poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u001b]8;;http://x/\u001b\\\\poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 1 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u001b]8;;http://x/\u001b\\\\GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 1 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u001b]8;;http://x/\u001b\\\\next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u001b]8;;http://x/\u001b\\\\next"
+  },
+  {
+   "name": "odd 2 before",
+   "text": "\u001b[1poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u001b[1poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 2 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u001b[1GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 2 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u001b[1next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u001b[1next"
+  },
+  {
+   "name": "odd 3 before",
+   "text": "\u001b[poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u001b[poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 3 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u001b[GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 3 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u001b[next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u001b[next"
+  },
+  {
+   "name": "odd 4 before",
+   "text": "\u001b[38;5;poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u001b[38;5;poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 4 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u001b[38;5;GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 4 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u001b[38;5;next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u001b[38;5;next"
+  },
+  {
+   "name": "odd 5 before",
+   "text": "\u0000poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u0000poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 5 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u0000GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 5 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u0000next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u0000next"
+  },
+  {
+   "name": "odd 6 before",
+   "text": "\ufffdpoorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\ufffdpoorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 6 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\ufffdGSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 6 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\ufffdnext",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\ufffdnext"
+  },
+  {
+   "name": "odd 7 before",
+   "text": "\r\npoorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\r\npoorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 7 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\r\nnext",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\r\nnext"
+  },
+  {
+   "name": "odd 8 before",
+   "text": "\rpoorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\rpoorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 8 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\rnext",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\rnext"
+  },
+  {
+   "name": "odd 9 before",
+   "text": "\u001b[1m\u001b[poorly formatted environment: variable 'P: GSECRET73' contains whitespaces",
+   "want": "\u001b[1m\u001b[poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 9 inside",
+   "text": "poorly formatted environment: variable 'P: GSE\u001b[1m\u001b[GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "odd 9 behind",
+   "text": "poorly formatted environment: variable 'P: GSECRET73' contains whitespaces\u001b[1m\u001b[next",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces\u001b[1m\u001b[next"
+  },
+  {
+   "name": "cut: no name, a terminal's line ends",
+   "text": "GSECRET73'.\r\nSee 'docker run --help'.\r\n",
+   "want": "<redacted>'.\r\nSee 'docker run --help'.\r\n",
+   "cut": true
+  },
+  {
+   "name": "its own words in the line",
+   "text": "docker: poorly formatted environment: variable 'P: x' contains whitespaces GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "docker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n"
+  },
+  {
    "name": "a line that a sign in it broke",
    "text": "poorly formatted environment: variable 'A: GSECRET73\nB' contains whitespaces",
    "want": "poorly formatted environment: variable '<redacted>\nB' contains whitespaces"
@@ -174,8 +345,8 @@
   },
   {
    "name": "cut: bytes",
-   "text": "1 71 233].\nSee",
-   "want": "<redacted>].\nSee",
+   "text": "1 71 233].\nSee 'docker run --help'.",
+   "want": "<redacted>].\nSee 'docker run --help'.",
    "cut": true
   },
   {
@@ -200,6 +371,12 @@
    "name": "cut, a linter",
    "text": "variable 'foo' is not used\n",
    "want": "variable 'foo' is not used\n",
+   "cut": true
+  },
+  {
+   "name": "cut, numbers",
+   "text": "12 34 56]\n [1 2 3]]\n",
+   "want": "12 34 56]\n [1 2 3]]\n",
    "cut": true
   },
   {

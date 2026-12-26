@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -85,45 +84,6 @@ func TestHideALineOfAnEnvFileThatDockerRepeats(t *testing.T) {
 		if got := HideTail(line, keep); strings.Contains(got, "SECRET") {
 			t.Fatalf("%d: %q", keep, got)
 		}
-	}
-}
-
-func TestARecordedOutputLosesSuchALineAndNothingElse(t *testing.T) {
-	const said, clean = "docker: poorly formatted environment: variable 'A: GSECRET73' contains whitespaces.", "docker: poorly formatted environment: variable '<redacted>' contains whitespaces."
-	dir := t.TempDir()
-	file := dir + "/out"
-	record := func(line string) string { return Compact(M{"at": "t", "line": line}) + "\n" }
-	other, event := "\xff\xfe one\r\n\x1b[31m two\n variable x\n", record(Compact(M{"text": said}))
-	for _, c := range []struct {
-		text, want string
-		records    bool
-	}{{other, other, false}, {other + said + "\nend", other + clean + "\nend", false},
-		{record("one") + record(said) + event + `{"at": "t", "line": "variable`, record("one") + record(clean) + event + `{"at": "t", "line": "variable`, true}} {
-		if err := os.WriteFile(file, []byte(c.text), 0o640); err != nil {
-			t.Fatal(err)
-		}
-		before, _ := os.Stat(file)
-		if err := HideSaid(file, c.records); err != nil {
-			t.Fatal(err)
-		}
-		got, _ := os.ReadFile(file)
-		after, _ := os.Stat(file)
-		if string(got) != c.want || after.Mode() != before.Mode() || os.SameFile(before, after) != (c.text == c.want) { // without such a line it is not written
-			t.Errorf("%q: %v", got, after.Mode())
-		}
-		_ = os.Remove(file)
-	}
-	if err := os.Mkdir(file+".new", 0o755); err != nil { // in the way
-		t.Fatal(err)
-	}
-	if err := errors.Join(os.WriteFile(file+".new/x", nil, 0o600), os.WriteFile(file, []byte(said), 0o600)); err != nil {
-		t.Fatal(err)
-	}
-	if got := HideSaid(file, false); got == nil || readText(file) != said {
-		t.Error("whole or not at all", got)
-	}
-	if err := HideSaid(dir+"/none", false); err != nil {
-		t.Error(err)
 	}
 }
 
