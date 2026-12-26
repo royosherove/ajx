@@ -107,7 +107,7 @@ def pays_first(query):
     """A credential that Claude Code takes before the AWS account that an identity_cmd of the trial asks for; "" for none."""
     conf = getattr(query.auth, "conf", None)   # a plugin's own Auth may keep none
     argv = conf.get("identity_cmd") if isinstance(conf, dict) else None
-    if (agent_of(query.auth) != "claude-code" or not query.env.get("CLAUDE_CODE_USE_BEDROCK") or not isinstance(argv, list)
+    if (not isinstance(argv, list) or not query.env.get("CLAUDE_CODE_USE_BEDROCK") or agent_of(query.auth) != "claude-code"
             or not re.search(r"\baws\b", " ".join(map(str, argv)), re.ASCII)):
         return ""
     return next(filter(query.env.get, ("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK")), "")

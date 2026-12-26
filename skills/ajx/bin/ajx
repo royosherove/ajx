@@ -848,7 +848,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         # As a report call: a clean cell on this machine, without the trial's [env].
         bare = {**spec, "env": {}}
         at = envcheck.placeholder_ctx(bare, {"config": "clean"}, reporter_auth, None, tmp / "reporter")
-        held = withheld_from({**at, "auth": reporter_auth}, at["env"])
+        held = withheld_from(at, at.get("env") or {})
         reporter_env, says_where = sign_in.saved_env(reporter_auth, child_env(specmod.auth_env(reporter_auth), (*held, *reporter_auth.unset())))
         if not says_where and envcheck.stages_sign_in(reporter_auth):
             first = COPIES_FIRST
@@ -1000,7 +1000,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
         auth_probe, state, text = unchecked_probe(), "", ""
         query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run,
-                              kept(auth, withheld_from({**ctx, "auth": auth}, ctx["env"])) if here and not profile else ())
+                              kept(auth, withheld_from(ctx, ctx.get("env") or {})) if here and not profile else ())
         if rn.name == "docker":  # the caller's own keys stay here
             query = query._replace(env={"PATH": eff.get("PATH", ""), "HOME": eff.get("HOME", ""), **view["intended"], **view["launch"]})
         if not offline and (here or says_where):  # elsewhere another sign-in answers, but for a copied one
