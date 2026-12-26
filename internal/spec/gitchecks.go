@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -216,23 +217,45 @@ func JudgeNoRepository(sp M, run string, passed bool, names []string) (note stri
 	return "", false
 }
 
-// ChangedByTheCopy are the links that git calls changed in a new workspace: they could not stay as they are. Git only
-// lists them: a command that compares writes the index of a repository, and starts its filters.
+// ChangedByTheCopy are the files and folders that git calls changed in a new workspace: they could not stay as they are, or
+// the copy leaves them out. Git only lists what it tracks: a command that compares writes the index of a repository, and starts its filters.
 func ChangedByTheCopy(sp M, workspace string) []any {
 	out := []any{}
 	fixture := Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
 	if _, own := repositoryAbove(sp); !own || len(AsksWhatChanged(sp)) == 0 {
 		return out
 	}
+	for _, name := range changedIn(fixture, workspace) {
+		out = append(out, name)
+	}
+	return out
+}
+
+func changedIn(fixture, workspace string) (out []string) {
 	inGit, _ := askGit(workspace, soon(), "", "ls-files", "-s", "-z")
 	for _, listed := range strings.Split(inGit, "\x00") {
-		m := linkInGit.FindStringSubmatch(listed)
-		if m == nil {
+		about, name, _ := strings.Cut(listed, "\t")
+		was, err := os.Lstat(filepath.Join(fixture, name))
+		if name == "" || err != nil {
 			continue
 		}
-		was, err := os.Readlink(filepath.Join(fixture, m[2]))
-		if is, _ := os.Readlink(filepath.Join(workspace, m[2])); err == nil && is != was {
-			out = append(out, m[2])
+		is, err := os.Lstat(filepath.Join(workspace, name))
+		if strings.HasPrefix(about, "160000") { // a submodule
+			_, none := os.Lstat(filepath.Join(workspace, name, ".git"))
+			if none != nil || len(changedIn(filepath.Join(fixture, name), filepath.Join(workspace, name))) == 0 {
+				continue
+			}
+		} else if err == nil && was.Mode().Type() == is.Mode().Type() && (was.Mode().IsRegular() && was.Size() == is.Size() && was.ModTime().Equal(is.ModTime()) ||
+			sameThing(filepath.Join(fixture, name), filepath.Join(workspace, name), was, is, time.Time{})) {
+			continue
+		}
+		for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) { // one name for a folder that is not there, or a Python environment
+			if _, err := os.Lstat(filepath.Join(workspace, dir)); err != nil || isVenv(filepath.Join(workspace, dir)) {
+				name = dir
+			}
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
 		}
 	}
 	return out
@@ -248,6 +271,7 @@ func ChangedByTheCopySays(names []string) string {
 		leave += " ..."
 	}
 	return fmt.Sprintf("git calls %s changed in the workspace before the worker starts: a link with a full path, or one that "+
-		"leads out of the project, cannot stay as it is in a copy. A check that asks git what changed sees that too. Commit a relative link to a place in "+
-		"the project instead, or leave it out of the check (`git diff --exit-code -- .%s`)", strings.Join(firstOf(names), ", "), leave)
+		"leads out of the project, cannot stay as it is in a copy, a Python environment gets the paths of the workspace, and reports of ajx and what leads "+
+		"a tool to your own folder are left out. A check that asks git what changed sees that too. Commit a relative link to a place in "+
+		"the project instead, take the rest out of git (`git rm -r --cached`), or leave it out of the check (`git diff --exit-code -- .%s`)", strings.Join(firstOf(names), ", "), leave)
 }

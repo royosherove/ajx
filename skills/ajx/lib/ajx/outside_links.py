@@ -5,11 +5,12 @@ through one is not seen through the other. ajx says so before a worker starts, a
 """
 import os
 import re
+import shlex
 import stat
 import time
 
 from . import spec as specmod
-from .owncopy import IN_SHELL, ask_git, git_dir_of, hooks_in, hooks_path, is_venv
+from .owncopy import IN_SHELL, _git_common, ask_git, git_dir_of, hooks_in, hooks_path, is_venv, small_text
 from .spec import _inside
 from .waysback import PAST_FILES
 
@@ -22,9 +23,9 @@ _NAMED = 3   # so many are named, the rest is counted
 
 class _LinksOut:
     """found: (name, path, real), each has a copy of a place outside. repos: (name, path) of the folders
-    with a repository that the workspace has a copy of."""
+    with a repository that the workspace has a copy of. others: (name, path, ".jj" or ".hg"), those with one of jj or Mercurial."""
     def __init__(self, spec):
-        self.found, self.repos, self.open = [], [], set()
+        self.found, self.repos, self.others, self.open = [], [], [], set()
         if fixture := spec["task"].get("fixture_dir"):
             self.fixture, self.leave_out = os.path.realpath(fixture), specmod.fixture_leaves_out(spec)
             self.look(self.fixture, "", "")
@@ -41,6 +42,8 @@ class _LinksOut:
             path = os.path.join(folder, entry)
             if entry == ".git" and not self.leave_out(folder, [entry]):
                 self.repos.append((rel, folder))
+            if entry in (".jj", ".hg") and os.path.isdir(path):
+                self.others.append((rel, folder, entry))
             if entry == ".git" or env and entry in _PROGRAMS or self.leave_out(folder, [entry]):
                 continue
             if not os.path.islink(path):
@@ -142,6 +145,58 @@ def warnings(spec):
     if hooks:
         out.append(f"starting files: git takes its hooks from {', '.join(_first_of(hooks))} (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "
                    f"and it then runs for you too. {way}")
+    return out + _shared_repositories(spec, links)
+
+
+# A [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
+_MADE_OWN = {".jj": re.compile(r"""\brm\s[^;&|\n]*\.jj(?:/repo)?/?(?:["'\s;&|]|\Z)""", re.A),
+             ".hg": re.compile(r"""\bhg\s[^;&|\n]*\bunshare\b|\brm\s[^;&|\n]*\.hg/?(?:["'\s;&|]|\Z)""", re.A)}
+
+
+def _shared_repositories(spec, links):
+    """Lines for a second jj workspace, a jj repository with its commits in a git repository elsewhere, and `hg share`: only
+    the way to the person's repository is copied. ajx makes no copy of these itself."""
+    def leads(start, file, own):
+        """Where the text of file, seen from its folder, leads to; "" when a copy has that too, for it is in one of own. And
+        whether the worker gets there."""
+        start = os.path.realpath(start)
+        text = small_text(f"{start}/{file}").strip()
+        place = os.path.realpath(os.path.join(start, text)) if text and "\0" not in text else ""
+        in_own = not os.path.isabs(text) and any(_inside(place, folder) for folder in own)
+        if os.path.isfile(place):   # the .git file of a worktree or submodule
+            place = git_dir_of(os.path.dirname(place))
+        if in_own or not place or not os.path.isdir(place):
+            return "", False
+        return _git_common(place), os.path.isabs(text)
+    out, quote = [], shlex.quote
+    for rel, folder, name in links.others:
+        at, own, steps, into = f"{folder}/{name}", (links.fixture, os.path.realpath(folder)), [], f"cd {quote(rel)} && " if rel else ""
+        kind, program = ("Mercurial", "hg") if name == ".hg" else ("jj", "jj")
+        place, full = leads(at, "sharedpath" if name == ".hg" else "repo", own)
+        if name == ".hg":
+            unshare = f"printf %s {quote(place)} > .hg/sharedpath && " * (not full) + "hg --config extensions.share= unshare"
+            if into:   # a subrepository goes with the one around it
+                unshare = f"if [ -e .hg/sharedpath ]; then {unshare}; fi"
+            steps += [unshare, "rm -rf .hg/store", f"cp -a {quote(place + '/store')} .hg/store"]   # unshare makes hard links, and forgets which commits are drafts
+        else:
+            if place:
+                steps += ["rm .jj/repo", f"cp -a {quote(place)} .jj/repo"]
+            git, full_git = leads(f"{place or at + '/repo'}/store", "git_target", (place,) if place else own)
+            if git:
+                steps += [f"cp -a {quote(git)} .jj/repo/store/git", "printf git > .jj/repo/store/git_target"]
+                place, full = (place, full) if place else (git, full_git)
+        cure = " && ".join(steps)
+        settled = False
+        for c in spec["setup"]:
+            run = (c.get("run") or "").strip()
+            made, here = _MADE_OWN[name].search(run), run.removeprefix(into)
+            settled = run.startswith(into) and (here == cure or bool(made) and not here.startswith("cd "))
+            if settled or not made and re.search(rf"\b{program}\s", run, re.A):
+                break   # a cure after a command that uses the person's comes too late
+        if place and not settled:
+            what = f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there." if full else f"In the workspace {program} does not find it."
+            run = (into + cure).replace("\\", "\\\\").replace('"', '\\"')
+            out.append(f'starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} To give each workspace its own, add before any other [[setup]]: run = "{run}"')
     return out
 
 
