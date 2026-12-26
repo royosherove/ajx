@@ -84,9 +84,13 @@
   "That shell would read its commands from standard input": "how the task text is read",
   "can lose that quote, and words of the task text can run as commands": "how the task text is read",
   "names a program that joins its arguments for a shell": "how the task text is read",
-  "keeps the worker's arguments apart": "how the task text is read"
+  "keeps the worker's arguments apart": "how the task text is read",
+  "is taken as written, so the agent and the checks get the text": "a value under [env] is not the one that was meant: a wrong verdict"
  },
  "part": {
+  "a table of its own such as [auth.mine], with type": "cure",
+  "Write the value itself: the place where the agent runs": "cure",
+  "Or leave the line out: on this machine the agent and the checks": "cure",
   "In place of its external: write external": "cure",
   "Effective AWS environment settings": "which account",
   "take as task.fixture_dir a copy of the project without any .git": "cure",
