@@ -518,12 +518,7 @@ func spelled(text string, values []needle, start, end bool) (spans []span) {
 			}
 		}
 		if end {
-			tail := max(len(text)-40, 0)
-			begun := len(text)
-			if m := codeBegun.FindStringIndex(text[tail:]); m != nil {
-				begun = tail + m[0]
-			}
-			if first := cutEnd(told, values, len(text)-begun); first >= 0 {
+			if first := cutEnd(told, values); first >= 0 {
 				hits = append(hits, hit{first, len(bare), nil})
 			}
 		}
@@ -1007,7 +1002,7 @@ func knownSecrets() secretLists {
 			}
 		}
 	}
-	for v := range inner {
+	for _, v := range append(SortedKeys(inner), SortedKeys(plain)...) {
 		if !noSignsIn.MatchString(v) {
 			quoted[v] = true
 		}
@@ -1257,7 +1252,7 @@ var codings = []struct {
 // coded tells where text holds a value in base64 or hex, or in that again. All
 // pieces are decoded as one text, from each place where a group can begin, so it
 // does not matter what stands before them and where the lines break.
-func coded(text string, long map[string][]probe, short []string, quoted []needle, layers int) (spans []span) {
+func coded(text string, long map[string][]probe, short []string, quoted []needle, start, end bool, layers int) (spans []span) {
 	blank, inDump := codeLines.Replace(text), false
 	views := map[string]bool{blank: false} // true: a dump
 	if strings.Contains(text, "\n") {
@@ -1309,10 +1304,10 @@ func coded(text string, long map[string][]probe, short []string, quoted []needle
 					}
 					inside := append(pieces(string(data), long), words(string(data), short, nil)...)
 					if len(quoted) > 0 {
-						inside = append(inside, spelled(string(data), quoted, false, false)...)
+						inside = append(inside, spelled(string(data[:max(len(stream)-skip, 0)*kind.count/kind.size]), quoted, start, end)...)
 					}
 					if layers > 1 {
-						inside = append(inside, coded(string(data), long, short, quoted, layers-1)...)
+						inside = append(inside, coded(string(data), long, short, quoted, start, end, layers-1)...)
 					}
 					place := func(at, end int) int { // end: 0 for the first, 1 for the last character of a value
 						i := sort.SearchInts(starts, at+1) - 1
@@ -1537,7 +1532,7 @@ func hide(text string, start, end, line bool) string {
 		values = append(slices.Clone(values), lists.lines...)
 	}
 	text = hidden(text, func(text string) []span {
-		spans := coded(text, lists.probes, lists.short4, lists.quoted, 2)
+		spans := coded(text, lists.probes, lists.short4, lists.quoted, start, end, 2)
 		if len(lists.keys) > 0 {
 			spans = append(spans, pieces(text, lists.keys)...)
 		}
@@ -1634,8 +1629,12 @@ func cutStart(told string, values []needle) (last int) {
 }
 
 // cutEnd tells where in what spelled reads a value begins that is cut at the
-// end, perhaps in a code, of which begun bytes are there; or -1.
-func cutEnd(told string, values []needle, begun int) int {
+// end, perhaps in a code; or -1.
+func cutEnd(told string, values []needle) int {
+	tail, begun := max(len(told)-40, 0), 0
+	if m := codeBegun.FindStringIndex(told[tail:]); m != nil {
+		begun = len(told) - tail - m[0]
+	}
 	first, last := -1, told[max(len(told)-3, 0):]
 	// bash's \a\b\ goes on with a letter
 	letter := len(last) == 3 && last[0] == '\\' && last[2] == '\\'

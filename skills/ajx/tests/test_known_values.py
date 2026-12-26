@@ -240,7 +240,8 @@ class KnownValuesTest(unittest.TestCase):
     def test_a_cut_at_a_code_leaves_nothing(self):
         for value, text, want in (("Harbor!Copper42", r"'\!'Copper42' z", "<redacted>' z"), ("Harbor!Copper42", r"'Harbor'\!'", "<redacted>"),
                                   ("Winter\u20acHarbor42", r"xe2\x82\xacHarbor42' z", "<redacted>' z"), ("Winter<Harbor42", "amp;amp;lt;Harbor42 z", "<redacted> z"),
-                                  ("Harbor\u00e9Copper42", r"x Harbor\u00e9", "x <redacted>"), ("Harbor\u00e9Copper42", r"x Harbor\u00", "x <redacted>")):
+                                  ("Harbor\u00e9Copper42", r"x Harbor\u00e9", "x <redacted>"), ("Harbor\u00e9Copper42", r"x Harbor\u00", "x <redacted>"),
+                                  ("H5vX%268%26tpKHd%3D", "x H5vX%25268%2526tpKHd%253", "x <redacted>"), ("Garden\\Falcon70", "cmRlblxcRmFsY29uNzAifQ== z", "<redacted>ifQ== z")):
             known_values._values, known_values._ready = set(), None
             known_values.note("DB_PASSWORD", value)
             self.assertEqual(known_values.hide_line(text), want)

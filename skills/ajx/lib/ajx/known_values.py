@@ -212,7 +212,7 @@ def _spelled(raw, needles, start=False, end=False, each=False):
         spans += [(at, at + len(needle[1])) for needle in needles if not needle[0] and not code for at in _places(raw, needle[1])]
         if start and (last := _cut_start(told, needles)):
             hits.append((0, last, None))
-        if end and (first := _cut_end(told, needles, _CODE_BEGUN.search(raw, max(len(raw) - 40, 0)))) is not None:
+        if end and (first := _cut_end(told, needles)) is not None:
             hits.append((first, len(bare), None))
         if not hits:
             continue
@@ -458,7 +458,7 @@ def _compiled():
                       _probes(as_bytes(inner)),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
                       _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}),
-                      _needles(plain), _needles({v for v in inner if re.search(r"(?a)[^\w.-]", v)}))
+                      _needles(plain), _needles({v for v in inner | plain if re.search(r"(?a)[^\w.-]", v)}))
         return _ready
 
 
@@ -583,7 +583,7 @@ def _column(text):
     return "\n".join(out)
 
 
-def _coded(text, probes, short, quoted, layers=2):
+def _coded(text, probes, short, quoted, cut, layers=2):
     """Where `text` holds a value in base64 or hex, or in that again. All pieces are decoded as one text, from each place
     where a group can begin, so it does not matter what stands before them and where the lines break."""
     blank = _NOISE.sub(lambda m: " \n" if m[0] == "\\n" else " " * len(m[0]), text)
@@ -609,7 +609,7 @@ def _coded(text, probes, short, quoted, layers=2):
                     part = stream[skip:] + fill * (-(len(stream) - skip) % size)
                     raw = base64.b64decode(part, "-_") if fill == "A" else bytes.fromhex(part)
                     data = raw.decode("latin-1")
-                    for a, b in (*_pieces(data, probes), *_words(data, short), *(_spelled(raw, quoted) if quoted else ()), *(_coded(data, probes, short, quoted, 1) if layers > 1 else ())):
+                    for a, b in (*_pieces(data, probes), *_words(data, short), *(_spelled(raw[:(len(stream) - skip) * count // size], quoted, *cut) if quoted else ()), *(_coded(data, probes, short, quoted, cut, 1) if layers > 1 else ())):
                         ends = []   # the first and the last character that hold a bit of it
                         for at in (a * size // count + skip, (b * size - 1) // count + skip):
                             i = bisect.bisect_right(starts, at) - 1
@@ -742,7 +742,7 @@ def hide(text, start=False, end=False, line=False):
     found = found + lines if line else found
     whole = lambda text: _spelled_in(text, plain, start, end)  # noqa: E731
     text = _hidden(text, lambda text: [
-        *_coded(text, probes, plain_short, quoted), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
+        *_coded(text, probes, plain_short, quoted, (start, end)), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
         *_through(text, _offsets(text), whole), *_through(text, _line_ends(text), whole)])
     if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
         text = _without(text, _spelled_in(text, found))
@@ -791,8 +791,9 @@ def _cut_start(told, needles):
     return max((mark + k + most for k in skips if (most := _cut(head[k:][::-1], back, k > 0))), default=0)
 
 
-def _cut_end(told, needles, begun):
-    """Where in what _spelled reads a value begins that is cut at the end, perhaps in a code: `begun`."""
+def _cut_end(told, needles):
+    """Where in what _spelled reads a value begins that is cut at the end, perhaps in a code."""
+    begun = _CODE_BEGUN.search(told, max(len(told) - 40, 0))
     firsts, letter = [], told[-1:] == b"\\" == told[-3:-2]   # bash's \a\b\ goes on with a letter
     values = [n[:2] for n in needles if n[5][0]]
     for cut in {0, len(begun[0]) if begun else 0}:
