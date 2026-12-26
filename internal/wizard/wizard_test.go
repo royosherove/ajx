@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,6 +70,58 @@ func TestAccessibleWizardKeepsTaskFileBytesAndBudget(t *testing.T) {
 	}
 	if !strings.Contains(Summary(o, false), "$2.5 per worker") {
 		t.Fatalf("budget missing from review: %s", Summary(o, false))
+	}
+}
+
+// A material that the form asked for reaches the worker with --task too, or the
+// form says that it does not.
+func TestWizardMaterialsReachTheWorker(t *testing.T) {
+	const task, page = "Convert the orders, see https://a.example/docs.", "https://a.example/doc"
+	block := "\n\nMaterials you can use:\n- "
+	for _, c := range []struct {
+		name               string
+		o                  Options
+		typed              string // "" keeps what the flags gave
+		prompt, asks, says string
+	}{
+		{"typed", Options{Task: task}, page, task + block + page + "\n", "AJX adds these to the end of your task, unless it names them already.",
+			"materials    " + page + "\n             added to the end of your task:\n             Materials you can use:\n             - " + page + "\nworker"},
+		{"several, one of them in the task", Options{Task: task}, "https://a.example/docs " + page, task + block + page + "\n", "", "you can use:\n             - " + page + "\nworker"},
+		{"from the flags", Options{Task: task, Materials: []string{"x --help"}}, "", task + block + "x --help\n", "", "you can use:\n             - x --help\nworker"},
+		{"none", Options{Task: task}, "", task, "", "materials    none listed\n"},
+		{"in the task already", Options{Task: task}, "https://a.example/docs", task, "", "materials    https://a.example/docs\nworker"},
+		{"a task file", Options{Task: task, TaskFile: "t.md"}, page, task, "here AJX only records them.",
+			"NOT given to the worker, only recorded. Your task file does not name:\n             - " + page + "\nworker"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("PATH", testenv.SystemPath())
+			o := c.o
+			o.Dir, o.Product, o.TaskVerbatim = filepath.Join(t.TempDir(), "trial"), "demo", true
+			answers := []string{"demo", c.typed, "", "", "", "", "1", "true", "", "", "", "", "1"}
+			if o.TaskFile == "" {
+				answers = slices.Insert(answers, 1, task) // the line-based form asks for it again
+			}
+			var out bytes.Buffer
+			if err := Ask(&o, IO{In: &lineReader{lines: answers}, Out: &out, Accessible: true}); err != nil {
+				t.Fatal(err, out.String())
+			}
+			said := Summary(o, false)
+			res, err := Write(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Task += "\r\n" // as --task "$(...; echo)"
+			if text := renderPrompt(o); c.prompt == task && text != o.Task || c.prompt != task && text != c.prompt {
+				t.Errorf("a new line at the end: %q", text)
+			}
+			if prompt, _ := os.ReadFile(res.PromptFile); string(prompt) != c.prompt {
+				t.Errorf("prompt %q, not %q", prompt, c.prompt)
+			}
+			if !strings.Contains(said, c.says) || !strings.Contains(out.String(), c.asks) {
+				t.Errorf("does not say it: %s\n%s", said, out.String())
+			}
+		})
 	}
 }
 

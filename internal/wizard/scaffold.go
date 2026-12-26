@@ -33,6 +33,7 @@ type Options struct {
 	TaskVerbatim               bool   // an explicit task input is already the complete worker prompt
 	TaskFile                   string // source label; Task holds its bytes read once before the wizard
 	Materials                  []string
+	MaterialsAsked             bool     // the form asked for them: a verbatim --task gets those that it does not name
 	Checks                     []string // shell command, "file:GLOB", "http:URL", "shell:CMD"
 	CheckNames                 []string // optional names paired with Checks in order
 	ProductVersionCmd          string
@@ -530,7 +531,11 @@ func containerProfile(image string, timeout int) string {
 
 func renderPrompt(o Options) string {
 	if o.TaskVerbatim {
-		return o.Task
+		text := o.Task
+		if left := o.materialsLeft(); o.MaterialsAsked && o.TaskFile == "" && len(left) > 0 {
+			text = strings.TrimRight(text, "\r\n") + "\n" + materialsBlock(left)
+		}
+		return text
 	}
 	if tpl, ok := findTemplate(o.Template); ok {
 		return "I want to try " + o.Product + ".\n\n" + strings.ReplaceAll(tpl.Prompt, "{product}", o.Product) +
@@ -543,12 +548,26 @@ func renderPrompt(o Options) string {
 	b.WriteString("I want to try " + o.Product + ".\n\n")
 	b.WriteString(strings.TrimSpace(o.Task) + "\n")
 	if len(o.Materials) > 0 {
-		b.WriteString("\nMaterials you can use:\n")
-		for _, m := range o.Materials {
-			b.WriteString("- " + m + "\n")
-		}
+		b.WriteString(materialsBlock(o.Materials))
 	}
 	return b.String()
+}
+
+func materialsBlock(materials []string) string {
+	return "\n" + materialsHead + "\n- " + strings.Join(materials, "\n- ") + "\n"
+}
+
+const materialsHead = "Materials you can use:"
+
+// materialsLeft are the materials that the task text does not name itself. A
+// longer address that begins with one does not name it.
+func (o Options) materialsLeft() (left []string) {
+	for _, m := range o.Materials {
+		if !regexp.MustCompile("(?:^|[\\s\"'<(\\[`|*])" + regexp.QuoteMeta(m) + "[.,:;!?]*(?:$|[\\s\"'>)\\]`|*])").MatchString(o.Task) {
+			left = append(left, m)
+		}
+	}
+	return left
 }
 
 // fixturePath is the fixture_dir value. A relative path stays relative: it is
