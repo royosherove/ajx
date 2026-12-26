@@ -299,7 +299,7 @@ class _WaysBack:
                 self.add(file, cures, f"leads to {place}{LEADS}", f"Remove what the build made in {at[0]} first ({DISTCLEAN})")
                 continue
             top = source if _inside(self.fixture, source) else self.typed   # a source above the project
-            clone = f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed. Its origin is your repository: what a worker pushes there lands in yours, unless you type git -C <new folder> remote remove origin)" if os.path.exists(f"{top}/.git") else ""
+            clone = f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed. Its origin is your repository, so a push from there goes to it: git -C <new folder> remote remove origin cuts that)" if os.path.exists(f"{top}/.git") else ""
             self.add(file, cures, f"leads to {place}{LEADS}",
                      f"What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. Set task.fixture_dir to a clean copy of {top}, "
                      f"or to your folder in one{clone}, or remove what the build made first ({DISTCLEAN}). "

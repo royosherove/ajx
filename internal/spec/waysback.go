@@ -537,7 +537,7 @@ func (b *waysBack) build(dir, rel string) bool {
 		}
 		clone := ""
 		if _, err := os.Stat(filepath.Join(top, ".git")); err == nil {
-			clone = " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed. Its origin is your repository: what a worker pushes there lands in yours, unless you type git -C <new folder> remote remove origin)"
+			clone = " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed. Its origin is your repository, so a push from there goes to it: git -C <new folder> remote remove origin cuts that)"
 		}
 		b.add(file, cures, "leads to "+place+leadsThere, "What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. "+
 			"Set task.fixture_dir to a clean copy of "+top+", or to your folder in one"+clone+", or remove what the build made first ("+distclean+"). "+
