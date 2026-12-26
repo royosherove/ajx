@@ -763,6 +763,7 @@ One `testsuites` document with two suites:
   and the report's path.
 - `ajx.<trial-id>.acceptance`: one test case per cell's success-rate target, plus
   "verification checks defined", "cleanup confirmed" and "evaluation completed".
+  "cleanup confirmed" is skipped when the evaluation ended before any attempt.
 
 A policy may tolerate some failed attempts. JUnit still reports those individual
 failures, so configure your CI publisher accordingly when the acceptance target

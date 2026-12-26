@@ -368,6 +368,9 @@ func TestNoChecksEndsBeforeDoctorAndWorker(t *testing.T) {
 			if !strings.Contains(junit, `name="evaluation completed" time="0.000">`+"\n      <error type=\"no_checks\"") {
 				t.Fatalf("junit.xml must not show the evaluation as completed:\n%s", junit)
 			}
+			if !strings.Contains(junit, `name="cleanup confirmed" time="0.000">`+"\n      <skipped ") || !strings.Contains(junit, `errors="2" skipped="1"`) {
+				t.Errorf("a cleanup that nobody needed is counted as confirmed:\n%s", junit)
+			}
 			summary, err := os.ReadFile(filepath.Join(o.Output, "ci-summary.md"))
 			if err != nil || !strings.Contains(string(summary), "inconclusive") || !strings.Contains(string(summary), "`no_checks`") ||
 				!strings.Contains(string(summary), "nothing was run") {

@@ -213,6 +213,8 @@ func JUnit(result util.M) string {
 		default:
 			cleanup.out = "not required by the policy:\n" + strings.Join(msgs, "\n")
 		}
+	} else if len(util.Maps(result["runs"])) == 0 {
+		cleanup.skipped = "this result holds no attempt whose cleanup could be confirmed"
 	}
 	acc.cases = append(acc.cases, cleanup)
 	if util.Truthy(util.Get(result, "policy", "require_reports")) {
