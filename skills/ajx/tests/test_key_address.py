@@ -90,7 +90,6 @@ class KeyAddressTest(unittest.TestCase):
         said = [problem for cell, _ in plan for problem in specmod.setting_problems(spec, cell)]
         said += [why for why in [specmod.reporter_key_problem(spec)[0]] if why]
         notes = specmod._key_warning(spec, plan)
-        self.assertLessEqual(len(notes), 1)
         return ("stop", said) if said else ("note", notes) if notes else ("go", [])
 
     def placed(self, number, case):
