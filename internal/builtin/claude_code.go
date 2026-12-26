@@ -359,6 +359,9 @@ func (h *ClaudeCode) ToolShell(env map[string]string) string {
 }
 
 func (h *ClaudeCode) commonArgs(ctx *plugin.Ctx) ([]string, error) {
+	if err := keyStays(ctx, h); err != nil {
+		return nil, err
+	}
 	var args []string
 	if m := cellStr(ctx, "model"); m != "" {
 		args = append(args, "--model", m)

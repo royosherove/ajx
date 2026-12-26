@@ -211,7 +211,7 @@ by its key, not by its random directory name:
 | Key | Role | Usual destination recorded in `archived` |
 |---|---|---|
 | `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`), closed to other users of the machine where they can get to it. No command of the trial runs there: for an owed check or cleanup AJX names the command that puts the files back at `paths.workspace` (`first_place` in `state.json` once it was used), and leaves that folder to you |
-| `workspace_parent` | The folder around `workspace` that lets no other user of the machine in. Missing where nobody else can get to `workspace_root`, with an environment profile, and when an older AJX made the attempt | No archive entry; AJX removes it when it is empty |
+| `workspace_parent` | The folder around `workspace` that lets no other user of the machine in and keeps what a worker makes beside its workspace from other attempts. Missing where nobody else can get to `workspace_root` and you keep files in it, with an environment profile, and when an older AJX made the attempt | No archive entry; AJX removes it when it is empty |
 | `config_dir` | Per-run harness configuration directory; actual use depends on adapter and auth | `<run-dir>/harness-config`, holding only the transcript a report is made from; no entry when there is none |
 | `cache_dir` | Package-cache directory used when isolated caches are selected | No archive entry; AJX attempts to remove it |
 | `home_dir` | Agent home for an explicit environment | No archive entry; AJX removes it (`<run-dir>/agent-home` only when a plugin names a transcript in it) |

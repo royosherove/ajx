@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1699,6 +1699,7 @@ def copied_attempt(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_silent = False  # docker gave no answer about a check
@@ -1725,6 +1726,7 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
+        self._beside_before = None  # what lay in a closed workspace_root before this attempt; None: not known
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2194,7 +2196,7 @@ class Run(held_sign_in.Holder):
         paths = {"config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
         workspace = str((root / _rand()).resolve())
-        if closed_folder.admits(root)[1] and not self.environment_profile:
+        if not self._lies_directly(root):
             paths = {"workspace_parent": workspace, **paths}
             workspace = os.path.join(workspace, _rand())
         paths["workspace"] = workspace
@@ -2254,6 +2256,8 @@ class Run(held_sign_in.Holder):
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
+            if not self.environment_profile:   # else its links come later
+                self._links_changed(paths["workspace"])
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2266,6 +2270,7 @@ class Run(held_sign_in.Holder):
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
             owncopy.own_copy(self.spec, paths["workspace"], rest=False)
+            self._links_changed(paths["workspace"])
             write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})
@@ -2560,12 +2565,25 @@ class Run(held_sign_in.Holder):
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
         self.state.setdefault("still_running", []).append(stray)
+        if not stray["pid"]:   # cut_docker.named
+            self._cut = [*self._cut, stray["name"]]
+            self.log(f"[{self.run_id}] a command was stopped, but this may still run: {stray['name']}. End it yourself")
+            if record := self.state.get("teardown"):   # a stop that cuts the cleanup writes no other record
+                record["still_running"] = [*(record.get("still_running") or ()), stray["name"]]
+                if record.get("status") == "ok":   # a check that ran again after it
+                    record["status"] = "failed"
+            self.save()
+            return
         self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
                  "End it yourself")
 
     def _strays(self):
-        """The names of those of them that run now; the others are forgotten."""
-        kept = [stray for stray in self.state.pop("still_running", ()) if stray_runs(stray)]
+        """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
+        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
+        if self._told is None:
+            before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
+            self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
+        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -2585,13 +2603,13 @@ class Run(held_sign_in.Holder):
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
         first_place.never_in_reports(self, first_place.asks_command(self, self._check_again()[0]) and first_place.saved_there(self))
-        with first_place.for_checks(self), first_place.noted(self):
-            self._ask_checks()
+        with first_place.for_checks(self), first_place.noted(self), git_checks.GitLog() as git_log:
+            self._ask_checks(git_log)
 
-    def _ask_checks(self):
+    def _ask_checks(self, git_log):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
-        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or "", **git_log.env(ctx.get("check_env") or {})}
         if compose_left.older(self, ctx) and not self.state.get("own_compose_worker"):   # what the worker of an older ajx started has the other name
             ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
@@ -2636,6 +2654,7 @@ class Run(held_sign_in.Holder):
             else:
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
+                git_log.read()
                 try:
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
@@ -2647,7 +2666,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"))))
+                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -2841,6 +2860,55 @@ class Run(held_sign_in.Holder):
         os.makedirs(root, exist_ok=True)
         other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
         closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+
+    def _links_changed(self, workspace):
+        """Say which links could not stay as they are in the copy."""
+        self.state["changed_by_the_copy"] = changed = git_checks.changed_by_the_copy(self.spec, workspace)
+        if changed:
+            self.log(f"[{self.run_id}] WARNING {git_checks.changed_says(changed)}")
+
+    def _lies_directly(self, root):
+        """This attempt's workspace is made in root itself. What a worker makes beside its workspace (`git worktree add
+        ../feature`) must not meet another attempt: that one could pass by it, or fail. So each workspace lies in a folder of
+        its own, but where the person keeps files in a workspace_root that nobody else can enter: `../x` leads to these.
+        There attempts do share that folder: closed_folder.deeper says so before the start, and a check carries a note when
+        something lies there that another attempt can have left. (Go: internal/runner/beside.go.)"""
+        self._beside_before = None
+        self.state.pop("met_beside", None)
+        if self.environment_profile:
+            return True   # it closes the workspace itself
+        if closed_folder.admits(root)[1] or closed_folder.temporary(root):
+            return False
+        left = set()   # what came there while attempts ran
+        for path in self.run_dir.parent.glob("*/state.json"):
+            try:
+                state = read_json(path)
+            except (OSError, ValueError, RecursionError):
+                continue
+            left.update((state.get("left_beside") if isinstance(state, dict) else None) or ())
+        self._beside_before = closed_folder.beside(self.spec)
+        met = [name for name in self._beside_before if name in left]
+        if len(met) == len(self._beside_before):
+            return False
+        self.state["met_beside"] = met
+        return True
+
+    def _beside_new(self):
+        """What came into workspace_root since this attempt was prepared.
+        shortcut: another ajx process that goes on with the attempt does not know; keep the names on record when that
+        matters (they can be private)."""
+        return [name for name in closed_folder.beside(self.spec) if name not in self._beside_before] if self._beside_before is not None else []
+
+    def _beside_note(self):
+        """Something lies beside the workspace that another attempt can have left."""
+        trial = self.spec["trial"]
+        if self.environment_profile or (self.state.get("paths") or {}).get("workspace_parent"):
+            return ""
+        names = list(self.state.get("met_beside") or ())
+        if int(trial.get("parallel") or 1) > 1 and len(self.spec["cells"]) * int(trial.get("repetitions") or 1) > 1:
+            names += self._beside_new()
+        return names and (f"{', '.join(names)} came into trial.workspace_root while another attempt ran, and this workspace lies beside it: what this check saw of it "
+                          "can be that attempt's work")
 
     def _drop_workspace_parent(self):
         """Remove that folder once nothing is in it."""
@@ -3380,7 +3448,7 @@ class Run(held_sign_in.Holder):
                 if record.get("status") in (None, "ok", "skipped"):
                     record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
                 self.state["teardown"] = {**record, "still_running": left}
-                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} still runs, a command that ajx stopped, "
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} may still run, of a command that ajx stopped, "
                          "and can still make things. End it, look again at what it made, then repeat this")
                 self.save()
                 return
@@ -3404,7 +3472,8 @@ class Run(held_sign_in.Holder):
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
+                                      **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                     write_record(self.run_dir / "teardown.json", results)
@@ -4320,6 +4389,10 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
+                    if (names := self._beside_new()) or self.state.get("left_beside") and self._beside_before is not None:
+                        self.state["left_beside"] = names
+                        with suppress(OSError):
+                            self.save()
                     if "run_dir_mode" in self.state and not self._checks_owed():   # given up, or refused: nothing runs in the saved folder any more
                         self._close_archived()
                 ended = True
@@ -4952,6 +5025,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
+        found += [why for why in [specmod.reporter_key_problem(spec, stages)[0]] if why]
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
     plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
     inside = [text for text in [root_problem(spec, plan)] if text]
@@ -5149,7 +5223,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")

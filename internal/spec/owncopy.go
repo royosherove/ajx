@@ -45,8 +45,57 @@ func (c ownCopy) of(sp M, workspace string) error {
 	if fixture == "" {
 		return nil
 	}
-	c.fixture, c.workspace, c.typed = Resolve(fixture), Resolve(workspace), filepath.Clean(fixture)
-	return c.walk(c.fixture, c.workspace)
+	c.fixture, c.workspace, c.typed, c.made = Resolve(fixture), Resolve(workspace), filepath.Clean(fixture), &madeInCopy{}
+	if err := c.walk(c.fixture, c.workspace); err != nil {
+		return err
+	}
+	return c.settled()
+}
+
+// soon is when a git command in a workspace is given up.
+func soon() time.Time { return time.Now().Add(20 * time.Second) }
+
+// settled is done when every link is in its place. A link gets the text it has in the
+// starting files where that leads to the same thing, and git's index the times
+// of the copied files: else git calls untouched files changed.
+func (c ownCopy) settled() error {
+	for _, l := range c.made.links {
+		now, err := os.Stat(l.at)
+		if err != nil || filepath.IsAbs(l.text) {
+			continue
+		}
+		if there, err := os.Stat(filepath.Dir(l.at) + "/" + l.text); err == nil && os.SameFile(now, there) {
+			if err := replaceByLink(l.at, l.text); err != nil {
+				return err
+			}
+		}
+	}
+	for _, top := range c.made.repos {
+		if c.links {
+			args := []string{"-c", "core.hooksPath=" + os.DevNull}
+			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
+			for _, name := range strings.Split(askGit(top, soon(), "", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|required)$`), "\x00") {
+				if strings.HasSuffix(name, ".required") {
+					name += "=false"
+				} else if name != "" {
+					name += "="
+				}
+				if name != "" {
+					args = append(args, "-c", name)
+				}
+			}
+			askGit(top, soon(), "", append(args, "update-index", "-q", "--refresh")...)
+			if lock := strings.TrimSpace(askGit(top, soon(), "", "rev-parse", "--git-path", "index.lock")); lock != "" { // it took too long
+				_ = os.Remove(resolveFrom(top, lock))
+			}
+		}
+	}
+	return nil
+}
+
+type madeInCopy struct {
+	links []struct{ at, text string } // with the text of the link that it is a copy of
+	repos []string                    // the folders with a .git
 }
 
 type ownCopy struct {
@@ -54,6 +103,7 @@ type ownCopy struct {
 	typed              string // the fixture as the trial names it
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
 	links, rest        bool   // what to settle: links; repositories and Python environments
+	made               *madeInCopy
 }
 
 // counterpart is the workspace's copy of the resolved path, "" for what was not copied.
@@ -106,6 +156,9 @@ func (c ownCopy) walk(src, dst string) error {
 	}
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if e.Name() == ".git" {
+			c.made.repos = append(c.made.repos, dst)
+		}
 		if e.Name() == ".git" && !e.IsDir() {
 			if !c.rest {
 				continue
@@ -186,6 +239,7 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		c.made.links = append(c.made.links, struct{ at, text string }{to, text})
 		return true, replaceByLink(to, link)
 	}
 	return false, nil
@@ -269,6 +323,7 @@ var (
 	pidFile = regexp.MustCompile(`(?:(?:\A|\.)(?i:pid)(?:\.oldbin|\.\d+)?|\Amongod\.lock|\Apuma\.state|\ARUNNING_PID)\z`)
 	pidLine = regexp.MustCompile(`\A(?:(?:---\n)?pid:)?[ \t]*([0-9]{1,9})[ \t\r]*(?:\n|\z)`)
 )
+
 const noProcess = "999999999" // no system gives such a number
 
 // serverOf is the living process that the file names, 0 for none. at: when the file was written, for the one that wrote it.

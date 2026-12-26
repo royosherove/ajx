@@ -105,7 +105,7 @@ class FirstPlaceTests(unittest.TestCase):
             shutil.copytree(self.saved, self.home)
             os.truncate(self.home / "ids.txt", 1)
 
-        for spoil in (lambda: self.home.mkdir(), cut, lambda: self.home.symlink_to(self.saved), lambda: self.home.write_text("")):
+        for spoil in (lambda: self.home.mkdir(parents=True), cut, lambda: self.home.symlink_to(self.saved), lambda: self.home.write_text("")):
             spoil()
             with self.assertRaises(specmod.SpecError):
                 self.go(["teardown"])

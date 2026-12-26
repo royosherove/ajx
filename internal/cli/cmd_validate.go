@@ -74,7 +74,7 @@ func taskWarnings(sp util.M) []string {
 // trialWarnings are the warnings about the trial as a whole, in the order
 // validate and the dry run print them.
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
-	warnings := append(append(append(taskWarnings(sp), spec.StartingFileWarnings(sp)...), spec.OutsideLinkWarnings(sp)...), runner.PreparedInside(sp, plan)...)
+	warnings := append(append(append(taskWarnings(sp), spec.StartingFileWarnings(sp)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...), runner.PreparedInside(sp, plan)...)
 	warnings = append(append(warnings, spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), append(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan)...)...)
 	warnings = append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
@@ -104,6 +104,9 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 		for _, problem := range spec.SettingProblems(sp, item.Cell) {
 			dropped = append(dropped, "cell "+util.Str(item.Cell["id"])+": "+problem)
 		}
+	}
+	if why, _ := spec.ReporterKeyProblem(sp, nil); why != "" {
+		dropped = append(dropped, why)
 	}
 	if len(dropped) > 0 {
 		return 2, spec.Errorf("%s", strings.Join(util.Uniq(dropped), "; "))

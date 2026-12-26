@@ -139,6 +139,9 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 	if err != nil {
 		return nil, nil, err
 	}
+	if why, _ := spec.ReporterKeyProblem(sp, nil); why != "" {
+		return nil, nil, errors.New(why)
+	}
 	scratch := filepath.Join(runDir, stage+".reporter")
 	PurgeLeft(sp, scratch) // before a new folder is made: it can move the old one away
 	for _, folder := range []string{scratch, filepath.Join(scratch, "config")} {

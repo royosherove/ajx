@@ -58,7 +58,7 @@ class CheckLocationTest(unittest.TestCase):
             self.assertEqual(check["location"], "host")
             self.assertIn(f"pwd={workspace}\n", check["stdout"])
             self.assertIn(f"trial={root}\n", check["stdout"])
-            self.assertEqual(Path(workspace).parent, root / "ws")
+            self.assertEqual(Path(workspace).parent.parent, root / "ws")
 
     def test_checks_that_run_here_while_setup_runs_in_the_container_are_named_in_one_line(self):
         place = lambda location: f"\nlocation = {json.dumps(location)}\n" if location else "\n"  # noqa: E731
