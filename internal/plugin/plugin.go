@@ -31,6 +31,7 @@ var Kinds = []string{"harness", "auth", "runner", "check"}
 
 // Ctx is the run context handed to plugins (Python's ctx dict).
 type Ctx struct {
+	Raw                       bool            // ContextShell leaves secrets in the output: the caller hides them
 	Go                        context.Context // cancellation (SIGINT/SIGTERM/SIGHUP)
 	Spec                      M
 	Cell                      M
@@ -283,7 +284,10 @@ func ContextShell(cmd string, ctx *Ctx, timeout int, location string) M {
 	return res
 }
 
-func hideOutput(res M) {
+func (c *Ctx) hideOutput(res M) {
+	if c.Raw {
+		return
+	}
 	res["stdout"], res["stderr"] = util.HideTail(util.S(res["stdout"]), 8000), util.HideTail(util.S(res["stderr"]), 4000)
 }
 
@@ -308,7 +312,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 			var err error
 			if res, err = checked.ShellChecked(cmd, ctx, float64(timeout), extra); err != nil {
 				if res != nil {
-					hideOutput(res)
+					ctx.hideOutput(res)
 					res["location"] = "environment"
 				}
 				return res, err
@@ -316,7 +320,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 		} else {
 			res = mr.Shell(cmd, ctx, timeout, extra)
 		}
-		hideOutput(res)
+		ctx.hideOutput(res)
 		res["location"] = "environment"
 		return res, nil
 	}
@@ -338,7 +342,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 			return nil, err
 		}
 	}
-	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning, Stray: ctx.Stray})
+	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning, Stray: ctx.Stray, Raw: ctx.Raw})
 	res["location"] = "host"
 	return res, nil
 }

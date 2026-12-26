@@ -99,6 +99,9 @@ func env(extra ...string) []string {
 		// As in testenv.Guard: no upkeep of a repository in the background.
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0"}
+	if image, ok := os.LookupEnv("SHOP_IMAGE"); ok { // TestParityAnotherBuildBehindAHiddenVersion
+		e = append(e, "SHOP_IMAGE="+image)
+	}
 	return append(e, extra...)
 }
 
