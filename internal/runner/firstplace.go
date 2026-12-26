@@ -212,7 +212,7 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	if r.anothers(home) {
 		return why + "The folder at their first place (" + home + ") belongs to another user of this machine, or a container gave it away, so ajx runs nothing there." +
 			orByHand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the files back. "+
-				"If the folder is yours, `sudo chown "+fmt.Sprint(os.Geteuid())+" "+util.ShellQuote(home)+"` is enough."+verdict, byHand), asks, cleans
+				"If the folder is yours, `sudo chown "+r.person()+" "+util.ShellQuote(home)+"` gives it back to you."+verdict, byHand), asks, cleans
 	}
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
@@ -306,13 +306,28 @@ func (r *Run) anothers(home string) bool {
 		return false
 	}
 	own, _ := st.Sys().(*syscall.Stat_t)
-	var reports syscall.Stat_t // the person's, also when ajx runs with sudo
-	if own == nil || own.Uid == 0 || int(own.Uid) == os.Geteuid() || !TheirFolder(r.State) || syscall.Stat(r.RunDir, &reports) == nil && own.Uid == reports.Uid {
+	if own == nil || util.Contains([]string{"0", r.person(), ownerOf(r.RunDir)}, fmt.Sprint(own.Uid)) || !TheirFolder(r.State) {
 		return false
 	}
 	dev, ino := util.FileID(home)
 	known := util.Map(r.State["first_place"])
 	return known["ino"] != ino || known["dev"] != dev
+}
+
+// person is the user number of the person, also when ajx runs with sudo.
+func (r *Run) person() string {
+	if os.Geteuid() != 0 {
+		return fmt.Sprint(os.Geteuid())
+	}
+	return util.OrStr(os.Getenv("SUDO_UID"), ownerOf(r.RunDir))
+}
+
+func ownerOf(folder string) string {
+	var st syscall.Stat_t
+	if syscall.Stat(folder, &st) != nil {
+		return ""
+	}
+	return fmt.Sprint(st.Uid)
 }
 
 func entries(folder string) (n int) {

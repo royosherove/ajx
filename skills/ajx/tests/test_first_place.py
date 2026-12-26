@@ -102,6 +102,10 @@ class FirstPlaceTests(unittest.TestCase):
             self.assertIn("belongs to another user of this machine, or a container gave it away, so ajx runs nothing there", why)
             self.assertIn("--cleaned-by-hand", why)
             self.assertNotIn("mkdir", why)
+            with mock.patch.object(first_place.os, "geteuid", return_value=0), mock.patch.dict(os.environ, {"SUDO_UID": str(os.getuid())}):
+                self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")   # with sudo, and the reports are root's
+            with mock.patch.object(first_place.os, "geteuid", return_value=0), mock.patch.dict(os.environ, {"SUDO_UID": "77777"}):
+                self.assertIn("`sudo chown 77777 ", first_place.must_put_back(run, ["teardown"]))
             for known in ("workspace_left", "first_place"):   # a container gave away the original, or the folder of the last try
                 run.state[known] = first_place._mark(self.home)
                 self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")

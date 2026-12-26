@@ -166,7 +166,7 @@ def put_back(run, stages):
     if _anothers(run, home):
         return (why + f"The folder at their first place ({home}) belongs to another user of this machine, or a container gave it away, so ajx runs nothing there."
                 + _or_by_hand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the "
-                              f"files back. If the folder is yours, `sudo chown {os.geteuid()} {shlex.quote(home)}` is enough." + verdict, by_hand)), asks, cleans
+                              f"files back. If the folder is yours, `sudo chown {_person(run)} {shlex.quote(home)}` gives it back to you." + verdict, by_hand)), asks, cleans
     if files:
         why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
     return (why + _not_used(run, home, saved) + f"Put them back at their first place with this command, then try again:\n  {back_command(saved, home, (run.state.get('paths') or {}).get('workspace_parent') or '')}\n"
@@ -248,13 +248,17 @@ def at_first_place(run):
 
 def _anothers(run, home):
     """The folder at the first place is another user's. A closed folder of ajx around it lets nobody do that. The original,
-    and a folder where commands ran, can have been given away by a container (chown): these are known by their inode.
-    With sudo the person is the owner of the reports."""
+    and a folder where commands ran, can have been given away by a container (chown): these are known by their inode."""
     if run.state["paths"].get("workspace_parent") or os.path.islink(home) or not os.path.isdir(home) \
-            or os.lstat(home).st_uid in (0, os.geteuid(), os.stat(run.run_dir).st_uid) or not their_folder(run.state):
+            or str(os.lstat(home).st_uid) in ("0", _person(run), str(os.stat(run.run_dir).st_uid)) or not their_folder(run.state):
         return False
     known = run.state.get("first_place") or {}
     return _mark(home) != {key: known.get(key) for key in ("dev", "ino")}
+
+
+def _person(run):
+    """The user number of the person, also when ajx runs with sudo."""
+    return str(os.geteuid() or os.environ.get("SUDO_UID") or os.stat(run.run_dir).st_uid)
 
 
 def _entries(folder):
