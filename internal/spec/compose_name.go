@@ -29,7 +29,7 @@ func OwnCompose(sp, cell M, env map[string]string, workspace string) {
 }
 
 // composeWarnings tell what the person's shell and several compose folders do to the trial.
-func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, texts [][2]string)) (out []string) {
+func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, texts [][2]string, users []string)) (out []string) {
 	auth, _ := AuthFor(sp, cell, "")
 	env := WorkerEnv(sp, cell, auth)
 	shell := func(name string) string {
@@ -51,20 +51,24 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
-		if fixes, _, _ := fixedNames(); len(fixes) > 0 {
+		if fixes, _, _, users := fixedNames(); len(fixes) > 0 {
 			gets, needs := "another name", "A command that needs your running stack does not find it: set "+ComposeName+" = \"<its name>\" in [env], and the whole trial works on that stack, its cleanup too. "
 			if set {
 				gets, needs = "the one in [env]", ""
 			}
+			look := ""
+			if len(users) > 0 {
+				look = "Look at " + strings.Join(users[:min(3, len(users))], ", ") + ": docker is used there, or the name is set, and ajx cannot tell whether your stack is reached. A script that reads a .env with the name reaches it too. "
+			}
 			line := "the name of a docker compose project is fixed in " + strings.Join(fixes[:min(3, len(fixes))], ", ") + ". Every command gets " + gets + ". A command that drops that (sudo without -E, " +
-				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. " + needs + "Else all is well"
-			if slices.ContainsFunc(fixes, usesFixedName.MatchString) {
+				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. " + look + needs + "Else all is well"
+			if len(users) > 0 {
 				util.AsksFirst(line)
 			}
 			out = append(out, line)
 		}
 	}
-	_, volumes, texts := fixedNames()
+	_, volumes, texts, _ := fixedNames()
 	if len(volumes) > 0 {
 		out = append(out, util.AsksFirst("a docker volume has a name of its own in "+strings.Join(volumes[2:min(5, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
 			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\""+volumes[1]+". The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well"))
@@ -95,9 +99,22 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 	return out
 }
 
-// usesFixedName: a script, a Makefile or a command of the trial can use the fixed name in place of the one that ajx gives.
-// In a compose file or .env it does nothing in an attempt, so nobody is asked about that.
+// usesFixedName: a script, a Makefile or a command of the trial has the name, and can use it in place of the one that ajx
+// gives. In a compose file or .env alone it does nothing in an attempt. But where the person fixed a name there, whatever works
+// with docker can drop ajx's: it reads the .env, or sudo clears the variables. How has no end of spellings, so ajx does not
+// guess: it asks, except when only compose files and plain commands of the trial are there.
 var usesFixedName = regexp.MustCompile(`(?i)(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|toml)|\.justfile|\.?taskfile[^/]*)$`)
+
+var (
+	worksWithDocker = regexp.MustCompile(`(?i)docker|podman|nerdctl|\bcompose\b|\bsail\b|\bdc\b`)
+	runsNothing     = regexp.MustCompile(`(?i)(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)$`)
+	ofCI            = regexp.MustCompile(`(?i)^\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker)|(?:^|/)(?:azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile)[^/]*$`)
+	sourceScript    = regexp.MustCompile(`\.(?:py|rb|pl|php|ps1|[cm]?[jt]s)$`)
+	// sudoCompose: then also the name that compose takes from a subfolder is the person's.
+	sudoCompose  = regexp.MustCompile(`\bsudo[ \t]+(?:-u[ \t]+\S+[ \t]+|-[nHS]+[ \t]+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|[ \t]+compose\b)`)
+	commandEnd   = regexp.MustCompile(`&&|\|\||[;|\n]`)
+	plainCommand = regexp.MustCompile(`^[ \t]*(?:(?:until|while|do|done|then|if|fi|!|\()[ \t]*)*(?:(?:docker|podman|docker-compose|cd|curl|wget|sleep|echo|true|test|\[|cat|grep|head|tail|wc|ls|mkdir|rm|cp|jq|psql|nc|exit)\b.*|\[.*|\)?[ \t]*)$`)
+)
 
 var (
 	settingFile = regexp.MustCompile(`(?i)^\.?[^.]+$|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)$`)
@@ -121,8 +138,18 @@ var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
 // subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
 // volumes: the name of a volume that is the same for every project, more for an external one, then the compose files with such a one.
 // texts: path and text of the files that localThings looks into.
-// shortcut: three folders down, no source code.
-func fixedNames(sp M) (found, volumes []string, texts [][2]string) {
+// users: what can use the name in an attempt, none when nothing does.
+// shortcut: three folders down; of source code only the first that names docker.
+func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []string) {
+	var asDocker, sources []string // the files that work with docker, and source code
+	named, aside, readsEnv, sudo, local := false, false, false, false, false
+	uses := func(name, text string) {
+		if worksWithDocker.MatchString(text) {
+			asDocker = append(asDocker, name)
+			sudo = sudo || sudoCompose.MatchString(text)
+		}
+		readsEnv = readsEnv || strings.Contains(text, ".env")
+	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	leaveOut := FixtureLeavesOut(sp)
 	var look func(dir, rel string, depth int)
@@ -136,6 +163,8 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string) {
 				if depth < 3 && e.Name() != ".git" && e.Name() != "node_modules" && !leaveOut(path) {
 					look(path, rel+e.Name()+"/", depth+1)
 				}
+			} else if st.Size() <= 1<<18 && sourceScript.MatchString(e.Name()) {
+				sources = append(sources, path)
 			} else if st.Size() <= 1<<18 && settingFile.MatchString(e.Name()) {
 				text := hashLine.ReplaceAllString(smallText(path), "")
 				if canHoldLocal(rel + e.Name()) {
@@ -144,6 +173,17 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string) {
 				services := topServices.MatchString(text) && ofService.MatchString(text)
 				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
 					found = append(found, rel+e.Name())
+					if usesFixedName.MatchString(rel + e.Name()) {
+						users = append(users, rel+e.Name())
+					}
+					// compose reads the .env beside its file, or in the folder where it starts
+					alone := rel != "" && strings.Contains(e.Name(), ".env") && len(ComposeIn(dir)) == 0
+					sets := !ofCI.MatchString(rel+e.Name()) && (fixesName.MatchString(text) || topName.MatchString(text))
+					local = local || !ofCI.MatchString(rel+e.Name())
+					named, aside = named || sets && !alone, aside || sets && alone
+				}
+				if !services && !runsNothing.MatchString(rel+e.Name()) && !ofCI.MatchString(rel+e.Name()) {
+					uses(rel+e.Name(), text)
 				}
 				if topServices.MatchString(text) || strings.Contains(e.Name(), "compose") {
 					block := endComment.ReplaceAllString(topVolumes.FindString(text), "")
@@ -171,13 +211,45 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string) {
 		look(Resolve(fixture), "", 0)
 	}
 	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
-		if fixesName.MatchString(hashLine.ReplaceAllString(util.S(cmd["run"]), "")) {
-			found = append(found, "a command of the trial")
-			break
+		run := hashLine.ReplaceAllString(util.S(cmd["run"]), "")
+		if fixesName.MatchString(run) {
+			found, users, named = append(found, "a command of the trial"), append(users, "a command of the trial"), true
+		}
+		if slices.ContainsFunc(commandEnd.Split(run, -1), func(part string) bool { return !plainCommand.MatchString(part) }) {
+			uses("a command of the trial", run)
+		}
+		folder := filepath.Dir(util.S(sp["path"])) // a script beside the trial file
+		for _, file := range filesRun(cmp.Or(fixture, folder), strings.NewReplacer("$AJX_TRIAL_DIR", folder, "${AJX_TRIAL_DIR}", folder).Replace(run)) {
+			if fixture == "" || !inside(Resolve(file), Resolve(fixture)) {
+				uses(filepath.Base(file), hashLine.ReplaceAllString(smallText(file), ""))
+			}
 		}
 	}
+	if named && len(asDocker) == 0 {
+		for _, path := range sources {
+			if text := smallText(path); strings.Contains(strings.ToLower(text), "docker") {
+				rel, _ := filepath.Rel(Resolve(fixture), path)
+				asDocker = []string{rel}
+				break
+			}
+		}
+	}
+	if named || aside && readsEnv || sudo && local {
+		users = append(users, asDocker...)
+	}
+	found, users = firstOnce(found), firstOnce(users)
 	slices.SortStableFunc(found, func(a, b string) int { // a script that can use the name comes first: three are told
 		return min(1, len(yamlEnd.FindString(a))) - min(1, len(yamlEnd.FindString(b)))
 	})
-	return found, volumes, texts
+	return found, volumes, texts, users
+}
+
+// firstOnce keeps each name once, where it stood first.
+func firstOnce(names []string) (out []string) {
+	for _, name := range names {
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }

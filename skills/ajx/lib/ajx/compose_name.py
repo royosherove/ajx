@@ -6,7 +6,7 @@ import contextlib
 import os
 import re
 
-from . import asks, local_things, ownvars, root_inside
+from . import asks, local_things, ownvars, root_inside, waysback
 from . import spec as specmod
 from .owncopy import small_text
 
@@ -36,10 +36,13 @@ def warnings(spec, cell, fixed):
     if env.get(NAME) != "" and (fixes := fixed()[0]):   # "": the person chose what is fixed
         gets, needs = ("the one in [env]", "") if NAME in env else (
             "another name", f'A command that needs your running stack does not find it: set {NAME} = "<its name>" in [env], and the whole trial works on that stack, its cleanup too. ')
+        users = fixed()[3]
+        look = (f"Look at {', '.join(users[:3])}: docker is used there, or the name is set, and ajx cannot tell whether your stack is reached. "
+                "A script that reads a .env with the name reaches it too. ") if users else ""
         out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets {gets}. A command that drops that (sudo without "
                    "-E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, "
-                   f"and set no name in the script. {needs}Else all is well")
-        if any(map(_USES_FIXED.search, fixes)):
+                   f"and set no name in the script. {look}{needs}Else all is well")
+        if users:
             asks.first(out[-1])
     if volumes := fixed()[1]:
         out.append(asks.first(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
@@ -60,9 +63,18 @@ def warnings(spec, cell, fixed):
     return out
 
 
-# A script, a Makefile or a command of the trial can use the fixed name in place of the one that ajx gives. In a compose file or
-# .env it does nothing in an attempt, so nobody is asked about that.
+# A script, a Makefile or a command of the trial has the name, and can use it in place of the one that ajx gives. In a compose file
+# or .env alone it does nothing in an attempt. But where the person fixed a name there, whatever works with docker can drop ajx's: it
+# reads the .env, or sudo clears the variables. How has no end of spellings, so ajx does not guess: it asks, except when only compose
+# files and plain commands of the trial are there.
 _USES_FIXED = re.compile(r"(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|toml)|\.justfile|\.?taskfile[^/]*)\Z", re.A | re.I)
+_WORKS_WITH_DOCKER = re.compile(r"docker|podman|nerdctl|\bcompose\b|\bsail\b|\bdc\b", re.A | re.I)
+_RUNS_NOTHING = re.compile(r"(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)\Z", re.A | re.I)
+_OF_CI = re.compile(r"^\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker)|(?:^|/)(?:azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile)[^/]*\Z", re.A | re.I)
+_SOURCE_SCRIPT = re.compile(r"\.(?:py|rb|pl|php|ps1|[cm]?[jt]s)\Z")
+_SUDO_COMPOSE = re.compile(r"\bsudo[ \t]+(?:-u[ \t]+\S+[ \t]+|-[nHS]+[ \t]+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|[ \t]+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
+_COMMAND_END = re.compile(r"&&|\|\||[;|\n]")
+_PLAIN_COMMAND = re.compile(r"^[ \t]*(?:(?:until|while|do|done|then|if|fi|!|\()[ \t]*)*(?:(?:docker|podman|docker-compose|cd|curl|wget|sleep|echo|true|test|\[|cat|grep|head|tail|wc|ls|mkdir|rm|cp|jq|psql|nc|exit)\b.*|\[.*|\)?[ \t]*)\Z", re.A)
 _SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)\Z", re.A | re.I)
 _HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
 _FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)
@@ -80,9 +92,17 @@ _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A
 def fixed_names(spec):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
-    spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. shortcut: three folders down, no source code."""
+    spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. And what can use the name in an attempt, none when nothing does.
+    shortcut: three folders down; of source code only the first that names docker."""
     fixture = spec["task"].get("fixture_dir")
     found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
+
+    users, docker, sources, named, aside, texts_of = [], [], [], [], [], []   # docker: the files that work with it; texts_of: what can run a command
+
+    def uses(name, text):
+        texts_of.append(text)
+        if _WORKS_WITH_DOCKER.search(text):
+            docker.append(name)
 
     def look(folder, rel, depth):
         try:
@@ -94,6 +114,8 @@ def fixed_names(spec):
                 if entry.is_dir():   # also through a link, as the copy
                     if depth < 3 and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
                         look(entry.path, f"{rel}{entry.name}/", depth + 1)
+                elif _SOURCE_SCRIPT.search(entry.name) and entry.stat().st_size <= 1 << 18:
+                    sources.append((rel + entry.name, entry.path))
                 elif _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
                     text = _HASH_LINE.sub("", small_text(entry.path))
                     if local_things.can_hold(rel + entry.name):
@@ -102,6 +124,13 @@ def fixed_names(spec):
                     if _FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder)) \
                             or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
                         found.append(rel + entry.name)
+                        if _USES_FIXED.search(rel + entry.name):
+                            users.append(rel + entry.name)
+                        if not _OF_CI.search(rel + entry.name) and (_FIXES.search(text) or _TOP_NAME.search(text)):
+                            # compose reads the .env beside its file, or in the folder where it starts
+                            (aside if rel and ".env" in entry.name and not root_inside.compose_in(folder) else named).append(entry.name)
+                    if not services and not _RUNS_NOTHING.search(rel + entry.name) and not _OF_CI.search(rel + entry.name):
+                        uses(rel + entry.name, text)
                     block = ("compose" in entry.name or _TOP_SERVICES.search(text)) and _TOP_VOLUMES.search(text)
                     block = _END_COMMENT.sub("", block[0]) if block else ""   # the half of the cure without a name is none
                     if own := [own for own in _OWN_VOLUME.findall(block) if NAME not in own and not ("OWN_VOLUME" in own and NAME in block)]:
@@ -114,7 +143,20 @@ def fixed_names(spec):
                         volumes.append(rel + entry.name)
     if fixture:
         look(os.path.realpath(fixture), "", 0)
-    if any(_FIXES.search(_HASH_LINE.sub("", cmd.get("run") or "")) for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
-        found.append("a command of the trial")
+    trial = os.path.dirname(str(spec["path"]))
+    for run in (_HASH_LINE.sub("", cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
+        if _FIXES.search(run):
+            for names in (found, users, named):
+                names.append("a command of the trial")
+        if not all(map(_PLAIN_COMMAND.search, _COMMAND_END.split(run))):
+            uses("a command of the trial", run)
+        for file in waysback._files_run(str(fixture or trial), run.replace("$AJX_TRIAL_DIR", trial).replace("${AJX_TRIAL_DIR}", trial)):   # a script beside the trial file
+            if not fixture or not specmod._inside(os.path.realpath(file), os.path.realpath(fixture)):
+                uses(os.path.basename(file), _HASH_LINE.sub("", small_text(file)))
+    if named and not docker:
+        docker += [rel for rel, path in sources if "docker" in small_text(path).lower()][:1]
+    if named or aside and any(".env" in text for text in texts_of) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
+        users += docker
+    found, users = list(dict.fromkeys(found)), list(dict.fromkeys(users))
     found.sort(key=lambda path: path.endswith((".yml", ".yaml")))   # a script that can use the name comes first: three are told
-    return found, volumes, texts
+    return found, volumes, texts, users
