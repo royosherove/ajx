@@ -16,8 +16,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -121,6 +124,7 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: util.MergeEnv(env, key)})
 	if proc != nil {
 		proc["session_id"] = codexThread(rawPath(ctx.RunDir, "execute"))
+		proc["kept_from_agent"] = anyList(plugin.WithheldFrom(ctx, ctx.Env))
 	}
 	return proc, err
 }
@@ -200,6 +204,7 @@ func (h *Codex) Report(ctx *plugin.Ctx, prompt string, schema M) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	proc["kept_from_agent"] = anyList(plugin.WithheldFrom(ctx, ctx.Env))
 	proc["tools_policy"] = "read-only sandbox; read-only commands may still run"
 	result, err := h.ReportResult(ctx, proc)
 	if err != nil {
@@ -318,7 +323,153 @@ func (a *CodexChatGPT) SavedSignInEnv() map[string]string {
 	return map[string]string{"CODEX_HOME": filepath.Dir(a.SignInSource())}
 }
 
+// elsewhere: the options and the settings that this cell's Codex reads choose a
+// model provider or an address of their own, so its calls are not the account's.
+func (a *CodexChatGPT) elsewhere(cell M) bool {
+	args := slices.Concat(a.ExtraArgs(), util.Strings(cell["args"]), util.Strings(cell["permission_args"]))
+	var conf M
+	home := ""
+	if util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]) && !util.Contains(args, "--ignore-user-config") {
+		home = filepath.Dir(a.SignInSource())
+		text, _ := ownSettings(filepath.Join(home, "config.toml"))
+		_, _ = toml.Decode(util.TOMLText(text), &conf)
+	}
+	conf = codexArgs(conf, args, home)
+	setting, _, _, _ := codexSendsElsewhere(conf)
+	return setting != "" || codexProviderOf(conf) != "openai" || slices.ContainsFunc(args, localProvider.MatchString)
+}
+
+var localProvider = regexp.MustCompile(`^--(oss|local-provider)(=|$)`)
+
+// signedIn: a sign-in is saved there. One that ajx cannot read counts.
+func (a *CodexChatGPT) signedIn() bool {
+	text, unread := ownSettings(a.SignInSource())
+	if unread != "" {
+		return true
+	}
+	v, err := newScope().decode([]byte(text))
+	for name, value := range util.MapOr(v) {
+		if name != "auth_mode" && name != "last_refresh" && util.Truthy(value) {
+			return err == nil
+		}
+	}
+	return false
+}
+
+// named: the sign-in itself names the account's folder. A CODEX_HOME in some env
+// can be there for its settings alone. ajx does not know a folder that only the
+// attempt has.
+func (a *CodexChatGPT) named(sp M) bool {
+	home := util.S(util.Get(sp, "auth", a.Profile, "codex_home"))
+	return home != "" && !strings.Contains(util.EnvRef.ReplaceAllString(home, ""), "{")
+}
+
+// Withhold are the caller's own key and token when there is a ChatGPT account
+// that has to pay: Codex would take them before it. Who names no account and
+// had none saved when the attempt began (an API key is none) goes on with the key.
+func (a *CodexChatGPT) Withhold(sp, cell, state M) []string {
+	key, _ := savedKey(filepath.Dir(a.SignInSource()))
+	if copied, known := state["sign_in_copied"].(bool); !a.named(sp) && (key != "" || !copied && (known || !a.signedIn())) {
+		return nil
+	}
+	if a.elsewhere(cell) {
+		if key != "" { // a ChatGPT token is not for that address, a saved key can be
+			return []string{codexToken}
+		}
+		return nil
+	}
+	return []string{codexKey, codexToken}
+}
+
+// noAccount is why the call of a named account may not start: nobody signed in
+// there, and until now a key of the caller's paid in its place.
+func (a *CodexChatGPT) noAccount(c Call) string {
+	name := withheldKey(c.Env, a.Unset())
+	if name == "" || !util.Contains(c.withheld, name) || a.signedIn() || c.State["sign_in_copied"] == true {
+		return ""
+	}
+	home := filepath.Dir(a.SignInSource())
+	return "the trial names the Codex account in " + home + ", but no sign-in is saved there, and " + name + " in your shell is not that account. Sign in with `mkdir -p " +
+		shellWord(home) + " && " + loginAt(home) + "`, or " + payWith(name)
+}
+
+// PayerChanges begins what payerChanges says.
+const PayerChanges = "from here on the ChatGPT account in "
+
+// payerChanges: an older ajx handed a key of the caller's, which this call does
+// not get, to calls like it in the trial's output folder. What this ajx made
+// says kept_from_agent.
+func (a *CodexChatGPT) payerChanges(c Call) string {
+	name := withheldKey(c.Env, a.Unset())
+	if name == "" || c.Boxed || !util.Contains(c.withheld, name) {
+		return ""
+	}
+	runs, _ := os.ReadDir(filepath.Join(c.output, "runs"))
+	for _, run := range runs {
+		number, mine := strings.CutPrefix(run.Name(), util.Str(c.Cell["id"])+"-r")
+		if _, err := strconv.Atoi(number); !isReporter(c.Cell) && (!mine || err != nil) {
+			continue
+		}
+		folder := filepath.Join(c.output, "runs", run.Name())
+		text, _ := ownSettings(filepath.Join(folder, "state.json"))
+		if text == "" || strings.Contains(text, `"kept_from_agent"`) {
+			continue
+		}
+		v, _ := newScope().decode([]byte(text))
+		paid := util.Contains([]string{"done", "error", "interrupted", "running"}, util.S(util.Get(util.MapOr(v), "stages", "execute", "status")))
+		if isReporter(c.Cell) {
+			paid = util.Get(util.MapOr(v), "extract", "harness") == "codex"
+		}
+		if paid && util.Contains(util.Strings(util.ReadMap(filepath.Join(folder, "environment.json"))["caller_env_names"]), name) {
+			return PayerChanges + filepath.Dir(a.SignInSource()) + " pays. Earlier calls of this trial (" + run.Name() + ") got " + name +
+				" from your shell. To go on with the key, start a new output folder and " + payWith(name)
+		}
+	}
+	return ""
+}
+
+// loginAt is the command that signs in to the account in this folder.
+func loginAt(home string) string {
+	if home == util.OwnCodexHome() {
+		return "codex login"
+	}
+	return "CODEX_HOME=" + shellWord(home) + " codex login"
+}
+
+func shellWord(s string) string {
+	if plainShellWord.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// withheldKey is the caller's key or token that this agent does not get, "" when
+// there is none, or the trial gives one of its own or takes it away.
+func withheldKey(env map[string]string, unset []string) string {
+	if isSet(env, codexKey, codexToken) != "" {
+		return ""
+	}
+	for _, name := range []string{codexKey, codexToken} {
+		if os.Getenv(name) != "" && !util.Dropped(name, unset) {
+			return name
+		}
+	}
+	return ""
+}
+
+func payWith(name string) string {
+	if name == codexToken {
+		return `use the token: auth = "token", and [auth.token] with type = "env" and env = { CODEX_ACCESS_TOKEN = "${CODEX_ACCESS_TOKEN}" }`
+	}
+	return `use the key: auth = "key", and [auth.key] with type = "openai-api" and env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`
+}
+
 func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
+	if ctx.State != nil { // on record, for payerChanges
+		ctx.State["kept_from_agent"] = anyList(plugin.WithheldFrom(ctx, ctx.Env))
+	}
 	src := a.SignInSource()
 	if _, err := os.Stat(src); err != nil || ctx.ConfigDir == "" {
 		return nil

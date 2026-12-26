@@ -11,16 +11,17 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import tempfile
 from pathlib import Path
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event
+from ..base import _ENV_REF, auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event, withheld_from
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from .own_address import call_of, callers_drop, key_stays
+from .own_address import _codex_args, _codex_provider, _codex_setting, _own_settings, _saved_key, _strings, _toml, call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
-                    own_codex_home)
+                    own_codex_home, read_json)
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -76,6 +77,7 @@ class Codex(Harness):
         with _provider_in_folder(ctx) as key:
             proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env={**self.clean_env(ctx), **key})
         proc["session_id"] = self._thread(ctx["run_dir"] / "execute.raw.jsonl")
+        proc["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         return proc
 
     @staticmethod
@@ -115,6 +117,7 @@ class Codex(Harness):
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
             argv += ["--output-schema", str(schema_path)]
         proc = self.run(ctx, argv + ["-"], stage, stdin_data=prompt, extra_env=self.clean_env(ctx))
+        proc["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         proc["tools_policy"] = "read-only sandbox; read-only commands may still run"
         result = self.report_result(ctx, proc)
         if response.exists():
@@ -182,7 +185,76 @@ class CodexChatGPT(Auth):
         agent's folder holds none."""
         return {"CODEX_HOME": str(self.sign_in_source().parent)}
 
+    def _elsewhere(self, cell):
+        """The options and the settings that this cell's Codex reads choose a model provider or an address of their own, so its
+        calls are not the account's."""
+        args, conf, home = [*self.extra_args(), *_strings(cell.get("args")), *_strings(cell.get("permission_args"))], {}, ""
+        if cell.get("config") == "user" and not cell.get("agent_configuration") and "--ignore-user-config" not in args:
+            home = str(self.sign_in_source().parent)
+            conf = _toml(_own_settings(os.path.join(home, "config.toml"))[0]) or {}
+        conf = _codex_args(conf, args, home)
+        return bool(_codex_setting(conf)[0]) or _codex_provider(conf) != "openai" or any(map(_LOCAL_PROVIDER.match, args))
+
+    def _signed_in(self):
+        """A sign-in is saved there. One that ajx cannot read counts."""
+        text, unread = _own_settings(self.sign_in_source())
+        try:
+            found = json.loads(text) if text else {}
+        except (ValueError, RecursionError):
+            found = {}
+        return unread or isinstance(found, dict) and any(value for name, value in found.items() if name not in ("auth_mode", "last_refresh"))
+
+    def withhold(self, spec, cell, state):
+        """The caller's own key and token when there is a ChatGPT account that has to pay: Codex would take them before it.
+        Who names no account and had none saved when the attempt began (an API key is none) goes on with the key."""
+        # A CODEX_HOME in some env can be there for its settings alone. ajx does not know a folder that only the attempt has.
+        home = str(((spec.get("auth") or {}).get(self.profile) or {}).get("codex_home") or "")
+        named, copied = home and "{" not in _ENV_REF.sub("", home), state.get("sign_in_copied")
+        if not self.sign_in_source():   # a plugin's own
+            return ()
+        key = _saved_key(self.sign_in_source().parent)[0]
+        if not named and (key or not copied and (copied is False or not self._signed_in())):
+            return ()
+        if self._elsewhere(cell):   # a ChatGPT token is not for that address, a saved key can be
+            return ("CODEX_ACCESS_TOKEN",) if key else ()
+        return "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"
+
+    def no_account(self, call):
+        """Why the call of a named account may not start: nobody signed in there, and until now a key of the caller's paid in
+        its place."""
+        name = withheld_key(call.env, self.unset())
+        if (not name or name not in call.withheld or self._signed_in() or call.state.get("sign_in_copied")
+                or type(self).prepare is not CodexChatGPT.prepare):   # a plugin's own sign-in
+            return ""
+        home = str(self.sign_in_source().parent)
+        return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
+                f"Sign in with `mkdir -p {shlex.quote(home)} && {login_at(home)}`, or {pay_with(name)}")
+
+    def payer_changes(self, spec, call):
+        """An older ajx handed a key of the caller's, which this call does not get, to calls like it in the trial's output folder.
+        What this ajx made says kept_from_agent."""
+        name, reporter = withheld_key(call.env, self.unset()), call.reporter
+        if not name or name not in call.withheld:
+            return ""
+        runs = os.path.join((spec.get("trial") or {}).get("output_dir") or os.devnull, "runs")
+        for run in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
+            if not reporter and not re.fullmatch(re.escape(f"{call.cell['id']}-r") + "[0-9]+", run):
+                continue
+            text = _own_settings(os.path.join(runs, run, "state.json"))[0]
+            if not text or '"kept_from_agent"' in text:
+                continue
+            with contextlib.suppress(OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):   # a damaged one says nothing
+                state = json.loads(text)
+                paid = (state["extract"]["harness"] == "codex" if reporter else
+                        state["stages"]["execute"]["status"] in ("done", "error", "interrupted", "running"))
+                if paid and name in read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ()):
+                    return (f"{PAYER_CHANGES}{self.sign_in_source().parent} pays. Earlier calls of this trial ({run}) got {name} from your "
+                            f"shell. To go on with the key, start a new output folder and {pay_with(name)}")
+        return ""
+
     def prepare(self, ctx):
+        if isinstance(ctx.get("state"), dict):   # on record, for payer_changes
+            ctx["state"]["kept_from_agent"] = list(withheld_from(ctx, ctx.get("env") or {}))
         src = self.sign_in_source()
         if src.exists() and ctx.get("config_dir"):
             note_original(src)
@@ -206,6 +278,27 @@ class CodexChatGPT(Auth):
     def problems(self):
         src = self.sign_in_source()
         return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
+
+
+PAYER_CHANGES = "from here on the ChatGPT account in "   # begins what payer_changes says
+_LOCAL_PROVIDER = re.compile(r"--(oss|local-provider)(=|\Z)")
+
+
+def login_at(home):
+    """The command that signs in to the account in this folder."""
+    return "codex login" if home == own_codex_home() else f"CODEX_HOME={shlex.quote(home)} codex login"
+
+
+def withheld_key(env, unset):
+    """The caller's key or token that this agent does not get, "" when there is none, or the trial gives one of its own or takes it away."""
+    names = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
+    return "" if any(map(env.get, names)) else next((name for name in names if os.environ.get(name) and not env_name_matches(name, unset)), "")
+
+
+def pay_with(name):
+    if name == "CODEX_ACCESS_TOKEN":
+        return 'use the token: auth = "token", and [auth.token] with type = "env" and env = { CODEX_ACCESS_TOKEN = "${CODEX_ACCESS_TOKEN}" }'
+    return 'use the key: auth = "key", and [auth.key] with type = "openai-api" and env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }'
 
 
 _OPENAI_ITSELF = re.compile(r"(?i:https://api\.openai\.com)(:443)?(/.*)?")

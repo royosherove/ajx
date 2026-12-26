@@ -352,10 +352,17 @@ func codexSignIn(q SignInQuery) SignIn {
 		in.Text += ". This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"
 	case in.State == SignInOut && saved == nil && !openai && q.Env["OPENAI_API_KEY"] != "":
 		in.Text += ". Codex does not read OPENAI_API_KEY by itself: use the auth type openai-api, and ajx gives it that key"
-	case in.State == SignInOut && (saved != nil || q.Clean):
+	case in.State == SignInOut && saved != nil:
+		in.Text += ". Sign in with `" + loginAt(filepath.Dir(saved.SignInSource())) + "`"
+	case in.State == SignInOut && q.Clean:
 		in.Text += ". Sign in with `codex login`"
 	case in.State == SignInGiven && openai && !q.Clean:
 		return SignIn{SignInOpen, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"}
+	}
+	if name := withheldKey(q.Env, q.Auth.Unset()); saved != nil && name != "" { // it paid until now
+		if in.Text += ". " + name + " in your shell is not used"; in.State == SignInOut {
+			in.Text += ": to " + payWith(name)
+		}
 	}
 	if in.State == SignInOut && saved == nil && !q.Clean && !openai {
 		return SignIn{SignInOpen, in.Text + "; a model provider in your Codex configuration may not need it"}

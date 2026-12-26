@@ -389,7 +389,7 @@
  },
  {
   "name": "cx-default-CODEXKEY-corp",
-  "want": "stop",
+  "want": "note",
   "shell": {
    "CODEX_API_KEY": "gwkey-made-up-0001"
   },
@@ -399,8 +399,7 @@
   },
   "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
   "says": [
-   "openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider",
-   "reporter: openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+   "openai_base_url in ~/.codex/config.toml names another address, and this agent does not read that file: it uses the sign-in in ~/.codex/auth.json, at OpenAI. For the other address use the auth type codex-provider"
   ]
  },
  {
@@ -453,7 +452,7 @@
  },
  {
   "name": "cx-worker-gw-reporter-CODEXKEY",
-  "want": "stop",
+  "want": "go",
   "shell": {
    "CODEX_API_KEY": "gwkey-made-up-0001"
   },
@@ -461,9 +460,7 @@
    ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
   },
   "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp.base_url=\"https://gw.example/v1\"','model_providers.corp.env_key=\"CODEX_API_KEY\"']\n",
-  "says": [
-   "reporter: the trial names model_provider in args for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
-  ]
+  "says": []
  },
  {
   "name": "cx-worker-env-gw-reporter-inherit",
@@ -922,7 +919,7 @@
  },
  {
   "name": "cx-provider-inline",
-  "want": "stop",
+  "want": "go",
   "shell": {
    "CODEX_API_KEY": "gwkey-made-up-0001"
   },
@@ -930,9 +927,7 @@
    ".codex/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"made-up\"}}"
   },
   "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp={base_url=\"https://gw.example/v1\",env_key=\"CODEX_API_KEY\"}']\n",
-  "says": [
-   "reporter: the trial names model_provider in args for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
-  ]
+  "says": []
  },
  {
   "name": "vertex",
@@ -2248,5 +2243,451 @@
   "says": [
    "your Claude login would go to the ANTHROPIC_BASE_URL of your shell, which is there for its ANTHROPIC_API_KEY: auth claude-subscription takes only that key away. Write [auth.claude-subscription] with type = \"claude-subscription\" and unset = [\"ANTHROPIC_BASE_URL\"]"
   ]
+ },
+ {
+  "name": "cx-default-CODEXKEY-corp-and-no-saved-sign-in",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": [
+   "openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in [auth.codex-chatgpt] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider",
+   "reporter: openai_base_url in ~/.codex/config.toml sends this key (CODEX_API_KEY) to another address, and this agent does not read that file, so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-worker-gw-reporter-CODEXKEY-and-no-saved-sign-in",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp.base_url=\"https://gw.example/v1\"','model_providers.corp.env_key=\"CODEX_API_KEY\"']\n",
+  "says": [
+   "reporter: the trial names model_provider in args for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "cx-provider-inline-and-no-saved-sign-in",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"o\"\n[auth.o]\ntype=\"codex-provider\"\nprovider=\"corp\"\nconfig=['model_providers.corp={base_url=\"https://gw.example/v1\",env_key=\"CODEX_API_KEY\"}']\n",
+  "says": [
+   "reporter: the trial names model_provider in args for the worker only, and the reporter has the same key (CODEX_API_KEY), so the key of auth codex-chatgpt would go to the provider's own address (https://api.openai.com/v1). Write the right one (that one counts too) as OPENAI_BASE_URL in a sign-in for the reporter alone: auth = \"report\" under [reporter], and [auth.report] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\", OPENAI_BASE_URL = \"...\" }, or use the auth type codex-provider"
+  ]
+ },
+ {
+  "name": "access-token-beside-a-saved-key-and-no-saved-sign-in",
+  "want": "note",
+  "shell": {
+   "CODEX_ACCESS_TOKEN": "login"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"g\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"g\"\n[auth.g]\ntype=\"codex-chatgpt\"\nenv={OPENAI_BASE_URL=\"https://gw.example/v1\"}\n",
+  "says": [
+   "the login in CODEX_ACCESS_TOKEN goes to another address by OPENAI_BASE_URL in [auth.g] when Codex is older than 0.119.0; a newer one does not read it. Leave it as it is when you mean that; else take the address away"
+  ]
+ },
+ {
+  "name": "access-token-and-the-config-file-and-no-saved-sign-in",
+  "want": "go",
+  "shell": {
+   "CODEX_ACCESS_TOKEN": "login"
+  },
+  "files": {
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-work/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in-token",
+  "want": "stop",
+  "shell": {
+   "CODEX_ACCESS_TOKEN": "made-up-token"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_ACCESS_TOKEN in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the token: auth = \"token\", and [auth.token] with type = \"env\" and env = { CODEX_ACCESS_TOKEN = \"${CODEX_ACCESS_TOKEN}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_ACCESS_TOKEN in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the token: auth = \"token\", and [auth.token] with type = \"env\" and env = { CODEX_ACCESS_TOKEN = \"${CODEX_ACCESS_TOKEN}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in-no-key",
+  "want": "go",
+  "shell": {},
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-unset",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\nunset=[\"CODEX_API_KEY\"]\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-own-key",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\nenv={CODEX_API_KEY=\"${CODEX_API_KEY}\"}\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-key-for-the-worker",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[env]\nCODEX_API_KEY=\"${CODEX_API_KEY}\"\n",
+  "says": [
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-local-model",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\nargs=[\"-c\",\"model_provider=\\\"l\\\"\",\"-c\",\"model_providers.l.base_url=\\\"http://127.0.0.1:1/v1\\\"\"]\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-by-the-cell",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nenv={CODEX_HOME=\"~/.codex-work\"}\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-behind-a-prefix-with-a-key",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[runner]\ntype=\"wrapper\"\nprefix=[\"env\",\"CODEX_API_KEY=other-made-up\"]\n",
+  "says": [
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-in-docker",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[runner]\ntype=\"docker\"\nimage=\"i\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-own-account",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-own-account-token",
+  "want": "go",
+  "shell": {
+   "CODEX_ACCESS_TOKEN": "made-up-token"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-only-a-key",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-own-settings-send-the-key",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/config.toml": "model_provider=\"corp\"\n[model_providers.corp]\nbase_url=\"https://gw.example/v1\"\nenv_key=\"CODEX_API_KEY\"\n"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-own-agent-nobody-signed-in",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"x\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[adapters.x]\nexecute=[\"codex\",\"exec\",\"-\"]\nprompt_via=\"stdin\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in-and-setup-signs-in-clean",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nconfig=\"clean\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[[setup]]\nrun=\"printenv CODEX_API_KEY | codex login --with-api-key\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in-and-setup-signs-in-user",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nconfig=\"user\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[[setup]]\nrun=\"printenv CODEX_API_KEY | codex login --with-api-key\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in-and-setup-does-not-clean",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nconfig=\"clean\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[[setup]]\nrun=\"git init -q\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-nobody-signed-in-and-setup-does-not-user",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nconfig=\"user\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[[setup]]\nrun=\"git init -q\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-folder-with-ollama",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-work/config.toml": "model_provider=\"ollama\"\n"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-folder-with-ollama-that-is-not-read",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-work/config.toml": "model_provider=\"ollama\"\n"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-own-settings-name-the-gateway-of-the-key",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "gwkey-made-up-0001"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}",
+   ".codex/config.toml": "openai_base_url=\"https://gw.example/v1\"\n"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-signed-out-file",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-work/auth.json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":null}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-empty-file",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-work/auth.json": ""
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-in-the-workspace",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nenv={CODEX_HOME=\"{workspace}/.codexhome\"}\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-and-a-step-that-only-says-codex",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[[setup]]\nrun=\"npm i -g @openai/codex\"\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-named-account-with-a-space",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/my codex\"\n",
+  "says": [
+   "the trial names the Codex account in ~/my codex, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p '~/my codex' && CODEX_HOME='~/my codex' codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-gateway-in-the-permission-args",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex/auth.json": "{\"tokens\":{\"access_token\":\"made-up\"}}"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\npermission_args=[\"-c\",\"openai_base_url=\\\"https://gw.example/v1\\\"\"]\n",
+  "says": [
+   "the cell's own options choose where Codex sends its calls, and the call in which the agent tells how the work went does not get them: the key of auth codex-chatgpt could go to another address. Move them to args = [...] in [auth.codex-chatgpt] (type = \"codex-chatgpt\")"
+  ]
+ },
+ {
+  "name": "pays-named-account-and-a-step-that-copies-the-sign-in",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\n[[setup]]\nrun=\"cp ../auth.json ~/.codex-work/\"\n",
+  "says": []
+ },
+ {
+  "name": "pays-named-account-unset-key-and-a-token",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002",
+   "CODEX_ACCESS_TOKEN": "made-up-token"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\nconfig=\"user\"\n[auth.work]\ntype=\"codex-chatgpt\"\ncodex_home=\"~/.codex-work\"\nunset=[\"CODEX_API_KEY\"]\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-work, but no sign-in is saved there, and CODEX_ACCESS_TOKEN in your shell is not that account. Sign in with `mkdir -p ~/.codex-work && CODEX_HOME=~/.codex-work codex login`, or use the token: auth = \"token\", and [auth.token] with type = \"env\" and env = { CODEX_ACCESS_TOKEN = \"${CODEX_ACCESS_TOKEN}\" }"
+  ]
+ },
+ {
+  "name": "pays-only-a-key-and-a-folder-for-settings",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-set/config.toml": "model=\"x\"\n"
+  },
+  "trial": "[reporter]\nharness=\"claude-code\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nconfig=\"user\"\nenv={CODEX_HOME=\"~/.codex-set\"}\n",
+  "says": []
  }
 ]

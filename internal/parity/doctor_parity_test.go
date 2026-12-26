@@ -364,7 +364,7 @@ func doctorCases() []doctorCase {
 		{check: "own sign-in", way: "a key is set", cells: ownCells("claude-code", "anthropic-api"), bins: with("claude", claudeSays("", 9)), env: []string{"ANTHROPIC_API_KEY=made-up"},
 			want: "READY", says: "harness auth identity (model credentials): ANTHROPIC_API_KEY is set\n", ends: "accepts the sign-in of claude-code"},
 		{check: "own sign-in", way: "codex is signed out", cells: ownCells("codex", "copied"), bins: with("codex", codexOut),
-			want: "NOT READY", code: 1, says: "FAILED model sign-in: not signed in, says `codex login status`. Sign in with `codex login`\n"},
+			want: "NOT READY", code: 1, says: "FAILED model sign-in: not signed in, says `codex login status`. Sign in with `CODEX_HOME="},
 		{check: "own sign-in", way: "codex is signed in", cells: ownCells("codex", "copied"), bins: codex, want: "READY",
 			says: "harness auth identity (model credentials): signed in, says `codex login status`\n", ends: "accepts the sign-in of claude-code, codex (no model was called)"},
 		{check: "own sign-in", way: "codex is signed in at another place", cells: strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n", "harness = \"claude-code\"\n\n", 1),
@@ -399,11 +399,21 @@ func doctorCases() []doctorCase {
 		{check: "own sign-in", way: "claude's settings get the AWS sign-in", cells: bedrockCells, env: bedrock,
 			files: map[string]string{"home/.claude/settings.json": `{"awsCredentialExport": "/x"}`}, bins: with("aws", standInText("Unable to locate credentials", 253)),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in. `aws sts get-caller-identity` failed, but a command in Claude Code's own settings"},
-		{check: "own sign-in", way: "codex has only a key", cells: strings.Replace(copiedCells, "identity_cmd", "unused", 1) + "\n[[cells]]\nid = \"own\"\nharness = \"codex\"\nauth = \"saved\"\nconfig = \"user\"\n",
+		{check: "own sign-in", way: "codex has only a key", cells: strings.NewReplacer("identity_cmd", "unused", "codex_home", "# codex_home").Replace(copiedCells) + "\n[[cells]]\nid = \"own\"\nharness = \"codex\"\nauth = \"saved\"\nconfig = \"user\"\n",
 			env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "READY", says: "harness auth identity (model credentials): CODEX_API_KEY is set\n"},
-		{check: "own sign-in", way: "codex has only a key and no saved sign-in", cells: codexCells, env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "READY",
+		{check: "own sign-in", way: "codex has only a key and no saved sign-in", cells: strings.Replace(codexCells, "codex_home", "# codex_home", 1), env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "READY",
 			says: "harness auth identity (model credentials): CODEX_API_KEY is set\n"},
-		{check: "own sign-in", way: "a key for the reporter, and a step that may sign it in", cells: strings.Replace(codexCells, "config = \"user\"", "config = \"clean\"", 1), task: setup,
+		{check: "own sign-in", way: "a key, and a named account that nobody signed in", cells: codexCells, env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "NOT READY", code: 1,
+			says: "PROBLEMS: [", ends: "but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p "},
+		{check: "own sign-in", way: "a key beside a named account", cells: ownCells("codex", "copied"), env: []string{"CODEX_API_KEY=made-up"}, bins: codex, want: "READY",
+			says: "harness auth identity (model credentials): signed in, says `codex login status`. CODEX_API_KEY in your shell is not used\n"},
+		{check: "own sign-in", way: "a token beside a named account that is signed out", cells: ownCells("codex", "copied"), env: []string{"CODEX_ACCESS_TOKEN=made-up"}, bins: signedOut, want: "NOT READY", code: 1,
+			says: "FAILED model sign-in: not signed in, says `codex login status`. Sign in with `CODEX_HOME=", ends: "/saved codex login`. CODEX_ACCESS_TOKEN in your shell is not used: to use the token: auth = \"token\", and [auth.token] with type = \"env\" and env = { CODEX_ACCESS_TOKEN = \"${CODEX_ACCESS_TOKEN}\" }\n"},
+		{check: "own sign-in", way: "a key, and a clean worker that has its copy before the step that signs in", cells: strings.Replace(codexCells, "config = \"user\"", "config = \"clean\"", 1), task: setup,
+			env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "NOT READY", code: 1, says: "PROBLEMS: ["},
+		{check: "own sign-in", way: "a key, and a step that signs the named account in", cells: codexCells, task: setup,
+			env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in. It failed here"},
+		{check: "own sign-in", way: "a key for the reporter, and a step that may sign it in", cells: strings.NewReplacer("config = \"user\"", "config = \"clean\"", "codex_home", "# codex_home").Replace(codexCells), task: setup,
 			env: []string{"CODEX_API_KEY=made-up"}, bins: signedOut, want: "READY", says: "harness auth identity (model credentials): CODEX_API_KEY is set\n"},
 		{check: "own sign-in", way: "codex is signed in beside OPENAI_API_KEY", cells: ownCells("codex", "inherit") + "config = \"user\"\n", env: []string{"OPENAI_API_KEY=made-up"}, bins: codex,
 			want: "READY", says: "harness auth identity (model credentials): signed in, says `codex login status`\n"},
@@ -593,7 +603,7 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 		}
 	}
 	trial := strings.ReplaceAll(strings.ReplaceAll(doctorTrial, "@TASK@", c.task)+c.cells, "@DIR@", dir)
-	files := map[string]string{"task-prompt.md": "say hello\n", "saved/auth.json": `{"last_refresh":"` + time.Now().UTC().Format(time.RFC3339) + `"}`}
+	files := map[string]string{"task-prompt.md": "say hello\n", "saved/auth.json": `{"tokens":{"id_token":"x"},"last_refresh":"` + time.Now().UTC().Format(time.RFC3339) + `"}`}
 	if c.breakRoot {
 		files["plain-file"] = "x"
 		trial = strings.Replace(trial, dir+"/ws", dir+"/plain-file/ws", 1)
