@@ -64,7 +64,7 @@ class Own(Auth):
 
 class KnownValuesTest(unittest.TestCase):
     def setUp(self):
-        for name, empty in (("_values", set()), ("_ready", None)):
+        for name, empty in (("_values", set()), ("_sure", set()), ("_ready", None)):
             patch = mock.patch.object(known_values, name, empty)
             patch.start()
             self.addCleanup(patch.stop)
@@ -95,7 +95,7 @@ class KnownValuesTest(unittest.TestCase):
         cases = (Path(__file__).parent / "fixtures" / "secret-parts.json").read_text()   # known_test.go reads it too
         for case in json.loads(cases.replace("{A}", "Zq7made1Up9").replace("{B}", "Kd8made2Up7")):
             known_values._values, known_values._ready = set(), None
-            known_values.note("A_VALUE", case["value"])
+            known_values.note(case.get("variable", "A_VALUE"), case["value"])
             self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
 
     def test_a_private_key_in_json_is_hidden_line_by_line_and_wrapped_anew(self):

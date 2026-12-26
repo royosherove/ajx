@@ -29,10 +29,12 @@ SENSITIVE_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENT
                    "HEADER", "PRIVATE", "CERT")
 
 LONG = 8      # hidden wherever it stands; a shorter value only as a word of its own
-_BEFORE, _AFTER = "\0 \t\r\n\"'`=:,;([{<>&@", "\0 \t\r\n\"'`,:;)]}<>&@\\"
+_BEFORE, _AFTER = "\0 \t\r\n\"'`=:,;([{<>&@", "\0 \t\r\n\"'`,;)]}<>&@\\"
+_WORD_END = ("", ":", ".", ": ", ". ", ":\n", ".\n")
 _COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")   # grep --color puts it into a value
 _lock = threading.Lock()
 _values = set()
+_sure = set()   # those of them whose variable's name says that they are a secret
 _ready = None   # what _compiled answers, made when first needed
 # Everyday words that a variable can hold: hiding them blanks ordinary output and protects nothing.
 _WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
@@ -66,6 +68,9 @@ def note(name, value, least=1):
     # A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
     seen = {value, value.strip(), value.replace("\r\n", "\n"), _COLOUR.sub("", value), value.encode(errors="surrogateescape").decode(errors="replace")}
     with _lock:
+        if typed_secret(name) and not seen <= _sure:
+            _sure.update(seen)
+            _ready = None
         if not seen <= _values:
             _values.update(seen)
             _ready = None
@@ -103,20 +108,24 @@ def forms(value, coded=True):
     return {f for f in out if len(f) >= LONG}
 
 
-# A secret inside a value. The names beside one, but not those of a file, a type or the id of a key; the words before one.
-_NAMED = re.compile(r"([A-Za-z0-9_.-]{2,60})[\"']?[ \t]{0,9}[:=][ \t]{0,9}(\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*')?")
-_SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|COOKIE|AUTH|AUTHORIZATION|SIG|SIGNATURE)$")
-_OTHER_NAME = re.compile(r"(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER)$")
-_WITH_WORD = re.compile(r"(?i)(?:^|[\s:=,;\"'])(?:bearer|basic|token|bot|apikey|password|passwd)[ \t]+[\"']?([^\s\"',;]+)", re.A)
-_ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#@\s\"']*)(:?)", re.A)
-_PAIR = re.compile(r"^[^:/@\s\"'{]{1,64}:([^/\s]\S{7,})$", re.A)
-_ADDRESS_ENDS = (re.compile(r"[\s\"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A), re.compile(r"\s|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A))
-_VALUE_ENDS = (re.compile(r"[\r\n]"), re.compile(r"[ \t\r\n;]"), re.compile(r"[ \t\r\n;&,\"'\\<>)}\]]"))
-_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----([A-Za-z0-9+/=\s\\]+)-----END", re.A)
-_TOKEN = re.compile("[A-Za-z].*[0-9]|[0-9].*[A-Za-z]")
-_QUOTED = re.compile(r'"((?:[^"\\]|\\[\s\S])*)"')
-# A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22.
-_WORD, _NAME = re.compile("[A-Z]?[a-z]+|[A-Z]+"), re.compile("(?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+")
+# A secret inside a value. The names beside one: those that say so, those that often do, and what is none of them.
+_NAMED = re.compile(r"([A-Za-z0-9_.-]{2,60})[\"']?[ \t]{0,9}[:=>]{1,2}[ \t]{0,9}(\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*')?")
+_SECRET_NAME = re.compile(r"PASS|PWD|PSWD|SECRET|CREDENTIAL|(^|_)PW$")
+_MAYBE_NAME = re.compile(r"TOKEN|JWT|KEY([_0-9]|$)|(^|_)(PAT|COOKIE|AUTH|AUTHORIZATION|SIG|SIGNATURE|SID)$")
+_OTHER_NAME = re.compile(r"(NAME|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD)$|PASSIVE|PASSENGER")
+_PUBLIC_NAME = re.compile(r"(^|_)(USER|USERNAME|UID|ID|DB|DBNAME|DATABASE|CATALOG|HOST|SERVER)$")
+_WITH_WORD = re.compile(r"(?i)(?:^|[\s:=,;\"'])(--?[a-z-]*(?:pass|password|passwd|token|secret|key)|-[apu]|--user|bearer|basic|token|bot|apikey|password|passwd)[ \t]+[\"']?([^\s\"',;]+)", re.A)
+_ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}://|^)([^:/?#\s\"']*)(:?)", re.A)
+_PAIR = re.compile(r"^[^:/\s\"'{]{1,64}:([^/\s]\S{3,})$", re.A)
+_ADDRESS_ENDS = (re.compile(r"[\s\"'<>\\]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A), re.compile(r"[\r\n]|[A-Za-z][A-Za-z0-9+.-]{0,20}://", re.A))
+_VALUE_ENDS = (re.compile(r"[ \t\r\n;&,\"'\\<>)}\]]"), re.compile(r"[ \t\r\n;]"), re.compile(r"[\r\n;&]"), re.compile(r"[\r\n]"))
+_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----([^-]+)")
+_QUOTED = re.compile(r"\\[\s\S]|\"((?:[^\"\\]|\\[\s\S])*)\"|'([^']*)'")
+_CAMEL = re.compile("[a-z_.-]*(?:[A-Z][a-z]+[_.-]?)*")
+_MIXED = re.compile("[A-Za-z].*[0-9]|[0-9].*[A-Za-z]")
+# A word, and what looks like the name of something: app-1, 1.25-alpine, hunter22, RSA_2048.
+_WORD, _SLUG = re.compile("[A-Z]?[a-z]+|[A-Z]+"), re.compile("[a-z0-9]+(?:[/._-][a-z0-9]+)+")
+_NAME = re.compile("(?:[A-Z]?[a-z]+|[A-Z]+)[0-9]{0,4}|[a-z0-9]+(?:[._-][a-z0-9]+)+|[A-Z0-9]+(?:[._-][A-Z0-9]+)+")
 
 
 def _unquoted(text):
@@ -127,67 +136,90 @@ def _unquoted(text):
         return text
 
 
-def _decoded(text):
+def _decoded(text, least):
     """The text that `text` holds in base64, or ""."""
     text = "".join(text.split()).rstrip("=").replace("-", "+").replace("_", "/")
     try:
-        out = base64.b64decode(text + "=" * (-len(text) % 4), validate=True).decode() if len(text) >= 16 else ""
+        out = base64.b64decode(text + "=" * (-len(text) % 4), validate=True).decode() if len(text) >= least else ""
     except ValueError:
         return ""
     return out if re.fullmatch(r"[^\x00-\x08\x0b-\x1f\x7f]*", out) else ""
 
 
-def _before(text, at, end):
+def _before(text, at, end, last=None):
     """`text` from `at` to the first match of `end`."""
-    return text[at:m.start()] if (m := end.search(text, at)) else text[at:]
+    m = end.search(text, at) if last is None else end.search(text, at, last)
+    return text[at:m.start() if m else last]
 
 
-def _secrets_in(value):
+def _looks_random(text):
+    """12 or more letters and digits in a row, large and small ones mixed with digits."""
+    return any(re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
+
+
+def _secrets_in(value, sure, deeper=2):
     """(the parts of a value that are a secret of their own, those that are hidden only as a word): the password of an address,
-    of "user:password" or beside a name that says so, and a token behind "Bearer". psql and redis-cli print it alone, or what
-    stands before or behind a raw "/" or "@" in it, when they cannot read an address.
+    of "user:password" or beside a name that says so, a token behind "Bearer", and what looks random. psql and redis-cli print it
+    alone, or what stands before or behind a raw "/" or "@" in it, when they cannot read an address. `sure`: the name of
+    the variable says that the value is a secret.
 
     shortcut: a part that is a short word, or the user, the host or the database too, stays readable: to hide "postgres"
-    would blank ordinary output, and one under 8 characters is not looked for in base64 and hex, which is slow. Upgrade if ajx can tell where in an output a password stands."""
-    parts, public = {p for p in _PAIR.findall(value) if not re.fullmatch("[a-z0-9]+([._-][a-z0-9]+)+", p)}, set()
-    for text in (value, *(_unquoted(t) for t in _QUOTED.findall(value) if "\\" in t)):
+    would blank ordinary output, and one under 8 characters is not looked for in base64 and hex, which is slow. Upgrade if
+    ajx can tell where in an output a password stands."""
+    parts, maybe, public = set(), {t for t in re.findall("[A-Za-z0-9_-]{12,}", value) if _looks_random(t)}, set()
+    inner = [t for both in _QUOTED.findall(value) for t in both if "\\" in t or "://" in t]
+    for text in (value, *map(_unquoted, inner), *([_unquoted(value)] if '\\"' in value else ())):
         for m in _ADDRESS.finditer(text):
             password, at, behind = _before(text, m.end(), _ADDRESS_ENDS[m.start() == 0]).rpartition("@")
-            if not at:
+            user, scheme = m[1], m.start(1) > m.start()
+            if scheme and "@" in user + at and len(first := user.split("@")[0]) >= 16 and _MIXED.search(first):
+                maybe.add(first)   # a token in the place of the user
+            elif scheme or at and m[2]:
+                public.add(user)
+            if not at or not m[2] or "@sha256:" in text or re.match("[0-9]{1,5}/", password) or password.endswith(":"):
                 continue
-            scheme = m.start(1) > m.start()
-            token = scheme and len(m[1]) >= 16 and _TOKEN.search(m[1])   # in the place of the user
-            (parts if token else public if scheme or m[2] else set()).add(m[1])
-            if m[2]:
-                public.update(re.split("[/?:,]", behind) if scheme else ())
-                first, more, _ = re.split("[/?#]", password + at, maxsplit=1)[0].rpartition("@")   # where the standard ends it
-                pieces = re.split("[/?#@:]", password)
-                parts |= {first, password, password[len(pieces[0]) + 1:], password[:-len(pieces[-1]) - 1],
-                          *(p for p in pieces if not more or "." not in p or first == password)}   # one with a dot can be the host
+            if scheme or ")/" in behind:
+                public.update(re.split("[/?:,]", behind))
+            first, more, _ = re.split("[/?#]", password + at, maxsplit=1)[0].rpartition("@")   # where the standard ends it
+            pieces = re.split("[/?#@:]", password, maxsplit=20)
+            parts |= {first, password, password[len(pieces[0]) + 1:], re.split("[/?#@:][^/?#@:]*$", password)[0] if len(pieces) > 1 else "",
+                      *(p for p in pieces if not more or "." not in p or first == password)}   # one with a dot can be the host
         for m in _NAMED.finditer(text):
             name = re.sub("[-.]", "_", re.sub("([a-z])([A-Z])", r"\1_\2", m[1])).upper()
-            if _SECRET_NAME.search(name) and not _OTHER_NAME.search(name):
-                if m[2]:
-                    parts |= {m[2][1:-1], _unquoted(m[2][1:-1])}
-                else:   # one line can have a thousand names
-                    parts |= {p for i, end in enumerate(_VALUE_ENDS) if len((p := _before(text, m.end(), end)).encode(errors="replace")) <= 4096 or i == 2}
-        parts.update(_WITH_WORD.findall(text))
-    anywhere, words = set(), set()
-    for text in filter(None, map(_decoded, (value, *parts))):   # a key file in base64, "Basic", what docker keeps
-        parts.add(text)
-        for all_of_them, found in zip((anywhere, words), _secrets_in(text)):
-            all_of_them |= found
+            says_so = _SECRET_NAME.search(name)
+            if _PUBLIC_NAME.search(name):
+                public.add(m[2][1:-1] if m[2] else _before(text, m.end(), _VALUE_ENDS[0]))
+            elif (says_so or _MAYBE_NAME.search(name)) and not _OTHER_NAME.search(name):
+                found = {m[2][1:-1], _unquoted(m[2][1:-1])} if m[2] else {_before(text, m.end(), _VALUE_ENDS[0]),
+                         *(_before(text, m.end(), end, m.end() + 256) for end in _VALUE_ENDS[1:4 if says_so else 2])}
+                (parts if says_so else maybe).update(p for p in found if says_so or len(p) >= 20 or not _CAMEL.fullmatch(p))
+        maybe.update(re.findall(r"(?a)(?:^|\s)-p(\S+)", text))   # mysql
+        for word, part in _WITH_WORD.findall(text):
+            (parts if "pass" in word.lower() else maybe).add(part)
     # What psql makes of a password that a command puts into an address: of one that looks like no name.
-    halves = {p for part in (value, *parts) if not re.search(r"(?a)[\s{]|://", part) for p in re.split("[/@?#]", part) if not re.search("[():]", p)}
-    for part in {p.strip() for part in parts | halves for p in (part, part.rstrip("="), urllib.parse.unquote(part))} - public:
-        size = len(part)
-        if size < 4 or part.lower() in _WORDS or "://" in part or size < 12 and _WORD.fullmatch(part) or size < LONG and re.fullmatch("[0-9]+", part) \
-                or size < 6 and re.fullmatch("[A-Za-z0-9._-]+", part) or part.startswith("/") and "\0" not in part and os.path.exists(part):
-            continue
-        if size >= LONG and not (size < 20 and _NAME.fullmatch(part)):
-            anywhere.add(part)
-        elif part in parts or not _NAME.fullmatch(part):
-            words.add(part)
+    maybe |= {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part)
+              for p in re.split("[/@?#]", part, maxsplit=20) if not re.search("[():]", p)}
+    if (m := _PAIR.search(value)) and "@sha256:" not in value and (sure or not _SLUG.fullmatch(m[1]) or len(m[1]) >= 20 and "/" not in m[1] and _MIXED.search(m[1])):
+        parts.add(m[1])
+    found = parts | maybe
+    for _ in range(6):   # host:port:database:user:password
+        found = {m[1] for m in map(_PAIR.search, found) if m}
+        maybe |= found
+    anywhere, words = set(), set()
+    for text in {_decoded(value, 16), *(_decoded(p, 8) for p in parts | maybe)} - {""} if deeper else ():   # a key file in base64, "Basic", what docker keeps
+        parts.add(text)
+        for all_of_them, found in zip((anywhere, words), _secrets_in(text, True, deeper - 1)):
+            all_of_them |= found
+    for given in (parts, maybe):
+        for part in {p.strip() for part in given for p in (part, part.rstrip("="), part.strip("{}"), re.sub(r"\\(.)", r"\1", part), urllib.parse.unquote(part))} - public:
+            size = len(part)
+            if size < 4 or part.lower() in _WORDS or "://" in part or size < 12 and _WORD.fullmatch(part) or size < LONG and re.fullmatch("[0-9]+", part) \
+                    or size < 6 and re.fullmatch("[A-Za-z0-9._-]+", part) or part.startswith("/") and "\0" not in part and os.path.exists(part):
+                continue
+            if size >= LONG and not (size < 20 and _NAME.fullmatch(part)):
+                anywhere.add(part)
+            elif given is parts or not _NAME.fullmatch(part):
+                words.add(part)
     return anywhere, words
 
 
@@ -197,9 +229,9 @@ def _compiled():
     global _ready
     with _lock:
         if _ready is None:
-            inside = [_secrets_in(v) for v in _values if len(v) >= LONG]
+            inside = [_secrets_in(v, v in _sure) for v in _values if len(v) >= LONG]
             parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
-            found = {f for v in _values if len(v) >= LONG for f in forms(v)} | {f for v in parts for f in forms(v, coded=False)}
+            found = {f for v in _values if len(v) >= LONG for f in forms(v)} | {f for v in parts for f in forms(v, coded='"' in v and "\n" not in v and len(v) < 200)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
             as_bytes = lambda items: [v.encode("utf-8", "surrogateescape").decode("latin-1") for v in order(items)]  # noqa: E731
             _ready = (order(found), order({v for v in _values if len(v) < LONG} | words),
@@ -207,7 +239,7 @@ def _compiled():
                              if len(part.strip()) >= 4}),
                       _probes(as_bytes({f for v in _values | parts | words if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)})),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
-                      _probes({re.sub(r"\\[nr]|[\s\\]", "", body) for v in _values | parts for body in _KEY_BLOCK.findall(v)}))
+                      _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}))
         return _ready
 
 
@@ -229,7 +261,7 @@ def _words(text, short):
         before = "=" if len(value) < 4 else _BEFORE
         for at in _places(text, value):
             end = at + len(value)
-            if (text[at - 1] in before if at else len(value) >= 4) and (end == len(text) or text[end] in _AFTER):
+            if (text[at - 1] in before if at else len(value) >= 4) and (text[end:end + 2] in _WORD_END or text[end] in _AFTER):
                 yield at, end
 
 
@@ -394,6 +426,8 @@ def hide(text, start=False, end=False, line=False):
     if not isinstance(text, str) or not text or not _values:
         return text
     found, short, lines, probes, plain_short, keys = _compiled()
+    if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
+        text = _without(text, [(at, at + len(form)) for form in found for at in _places(text, form)])
     found = [*found, *lines] if line else found
     text = _hidden(text, lambda text: [
         *_coded(text, probes, plain_short), *(_pieces(text, keys) if keys[0] else ()), *((at, at + len(form)) for form in found for at in _places(text, form)),

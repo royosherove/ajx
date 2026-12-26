@@ -1,6 +1,7 @@
 package util
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +18,7 @@ import (
 func forgetSecrets(t *testing.T) {
 	clear := func() {
 		known.Lock()
-		known.values, known.ready = nil, false
+		known.values, known.sure, known.ready = nil, nil, false
 		known.Unlock()
 	}
 	clear()
@@ -116,13 +117,13 @@ func TestHideTheSecretPartOfAValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []struct{ Name, Value, Text, Want string }
+	var cases []struct{ Name, Variable, Value, Text, Want string }
 	if err := json.Unmarshal([]byte(strings.NewReplacer("{A}", "Zq7made1Up9", "{B}", "Kd8made2Up7").Replace(string(data))), &cases); err != nil || len(cases) == 0 {
 		t.Fatal(err, len(cases))
 	}
 	for _, c := range cases {
 		forgetSecrets(t)
-		NoteSecret("A_VALUE", c.Value, 1)
+		NoteSecret(cmp.Or(c.Variable, "A_VALUE"), c.Value, 1)
 		if got := Hide(c.Text); got != c.Want {
 			t.Errorf("%s: %q, not %q", c.Name, got, c.Want)
 		}
