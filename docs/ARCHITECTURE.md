@@ -31,12 +31,17 @@ returns it; and what the worker itself prints stays in its transcript.
 The same values are hidden in what the trial's own commands print (`[[preflight]]`, `[[setup]]`, `[[verify]]`,
 `[[teardown]]`, the identity and version commands), in the terminal and in every file, also when they are
 printed in a common encoding (base64, percent, JSON, HTML, shell quotes, hex). Base64 and hex are decoded, up to two
-layers deep (base64 in base64), with line breaks, log prefixes and the columns of `xxd`, `od`, `hexdump` and `curl --trace`;
-what is public in a value (`postgres://`, the host of an address, a `BEGIN` line, the header of a JWT, the names in a JSON
-file) can stay there. So are the variables of
+layers deep (base64 in base64), with line breaks, log prefixes and the columns of `xxd`, `od`, `hexdump` and `curl --trace`.
+A value that a program broke over several lines is found too: in the data of `curl --trace-ascii`, with `fold`, and in a column
+with spaces or `│` beside it, as the log handler and the panels of Python's `rich` write it.
+What is public in a value (`postgres://`, the host of an address, a `BEGIN` line, the header of a JWT, the names in a JSON
+file) can stay in base64 and hex. Hidden like this are also the variables of
 `required_env` (in an `[auth]` profile of any type), a `${VAR}` in the `url` of an `http` check, and an `[env]` or cell `env` value of 6 or more
-characters whose name says that it is a secret (`KEY`, `TOKEN`, `PASSWORD` and the like), and what your shell has for a sign-in
-that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like).
+characters that is a secret or holds one: its name says so (`KEY`, `TOKEN`, `PASSWORD`, `GITHUB_PAT`, `JWT`, `DB_CREDS` and the like), or,
+whatever its name, it is an address with a password (`DATABASE_URL`) or with a token as the user (`SENTRY_DSN`), an Oracle address (`scott/...@//db`), has a password or a
+key beside a name or behind `Bearer`, or has letters and digits that look random. Not taken without such a name: a password alone, `user:password`
+without an address, and small letters and digits that look like a commit or an identifier (but for the address of a webhook). So is what
+your shell has for a sign-in that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like).
 
 The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
 or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,
@@ -56,8 +61,11 @@ one under 8 characters not in base64 or hex.
 The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
 variable's name says that it is a secret), a shorter one only after `=` and not in base64 or hex; where a recorded output
-is cut, up to 6 characters of a value in base64 or hex can stay, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters can stay where ajx cannot join the lines; a value
-that a command itself changes otherwise (folds with `fold`, shortens, compresses, writes as `od -c` or as numbers, percent-encodes after base64) can stay; a region, a profile or
+is cut, up to 6 characters of a value in base64 or hex can stay, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters of a value in base64 or hex can stay where ajx cannot join the lines;
+a value broken over lines stays when other text stands between its pieces (a second column of a table, a log's prefix on each line, an offset
+that is not at the start of its line), when it was broken at a space of its own, or when it is hidden only as a word (but in `curl --trace-ascii`); where an output is cut
+inside a value that stands in such a column, the rest of it can stay; the id inside a cookie (`sid=...`) is hidden only with its name; a value
+that a command itself changes otherwise (shortens, as `rich` does in a table and in the values of a traceback, compresses, writes as `od -c` or as numbers, percent-encodes after base64) can stay; a region, a profile or
 project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
 never given, such as one that a command reads from a file.
 
@@ -89,6 +97,8 @@ The `docker` runner reads the left part of a mount as docker compose does. ajx n
 | `a/b:/x`, `$HOME/x:/x`, `~user/x:/x`, `/data` | refused, with the right spelling |
 
 A path that does not exist is refused before anything starts. When the trial has `[[setup]]` or `[[preflight]]`, which may make it, `doctor` says `NOT CHECKED` and ajx looks again right before the worker starts. `doctor` prints what each mount is. The runner's settings are `type`, `image`, `mounts`, `args` and `local_transcripts`. Any other one (`network`, `read_only`, `user`, `memory`, `env`) is refused with the place it belongs to, because docker would never get it. So are a misspelt `environment`, `agent_configuration` or `runner`, a `runner` under `[trial]` (it is a table of its own, or a key of the cell) and a runner without `type`: the worker would run on your machine. An output folder that an older ajx made with a `./` or `../` mount takes no more attempts: its workers did not see that folder. `validate`, `doctor`, `run`, `ci` and the console's Start refuse; `status`, `results` and `report` still read such a trial.
+
+Docker repeats a line of an `--env-file` or `--label-file` that it does not take, value and all. So before the worker starts AJX reads the files that the runner's `args` name by docker's own rules, and stops with the file, the number of the line and what is wrong with it, but not the line. When AJX cannot find the line in docker's own answer (it cannot read the file), it names the file only. Docker's other errors are shown as they are. With a `wrapper` your own command starts docker: what docker says there about a wrong line stays in the record of the worker's output, value and all.
 
 If docker does not confirm that the container is gone (AJX tries for about 20 seconds, once per `ajx run`), AJX says so and names the `docker rm -f` command to run. The stage that hit it is recorded as failed (after a cancel: teardown and archive), verification, task cleanup and archiving are not run against a worker that may still be live, and the next `ajx run` of the same trial tries the removal again. `state.json` keeps the result in `execute.runner_stop`.
 

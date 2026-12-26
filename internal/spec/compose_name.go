@@ -107,6 +107,8 @@ var (
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
 
+var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
+
 // fixedNames are the places that give a compose project a name of their own: files of settings and scripts, a compose file in a
 // subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
 // volumes: the name of a volume that is the same for every project, more for an external one, then the compose files with such a one.
@@ -162,8 +164,12 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string) {
 	}
 	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
 		if fixesName.MatchString(hashLine.ReplaceAllString(util.S(cmd["run"]), "")) {
-			return append(found, "a command of the trial"), volumes, texts
+			found = append(found, "a command of the trial")
+			break
 		}
 	}
+	slices.SortStableFunc(found, func(a, b string) int { // a script that can use the name comes first: three are told
+		return min(1, len(yamlEnd.FindString(a))) - min(1, len(yamlEnd.FindString(b)))
+	})
 	return found, volumes, texts
 }
