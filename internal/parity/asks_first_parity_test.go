@@ -1,0 +1,77 @@
+package parity
+
+import (
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// TestParityLinesThatAskFirst: what an attempt can change or stop of the person's is named to the console that runs the check, by
+// the lines themselves, the same in both CLIs; what is only good to know is not.
+func TestParityLinesThatAskFirst(t *testing.T) {
+	dir := printedTrial(t, "true", "true", "true", "")
+	project := realpath(dir) + "/fixture"
+	put(t, dir+"fixture/compose.yaml", "name: shop\nservices:\n  db:\n    image: pg\nvolumes:\n  d:\n    name: shop_data\n")
+	put(t, dir+"fixture/supabase/config.toml", "project_id = \"shop\"\n")
+	put(t, dir+"fixture/mlflow.db", "SQLite format 3\x00 artifact_location artifact_uri \x00Default"+project+"/mlruns/0active\x01")
+	put(t, dir+"fixture/config.ini", "root = "+project+"/data\n")
+	put(t, dir+"fixture/.env", "DATABASE_URL=postgres://db.shop-prod.io/shop\n")
+	note := ""
+	for range 2 {
+		server := exec.Command("sleep", "120")
+		server.Dir = project
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
+		note += strconv.Itoa(server.Process.Pid) + "\n"
+	}
+	put(t, dir+"fixture/.pids", note)
+	asks := func(which string, on bool) []string {
+		cmd := exec.Command(goBin, "validate", dir+"trial.toml")
+		if which == "py" {
+			cmd = exec.Command(python, "-I", root+"/skills/ajx/bin/ajx", "validate", dir+"trial.toml")
+		}
+		cmd.Dir, cmd.Env = dir, env()
+		if on {
+			cmd.Env = env(util.AsksEnv + "=1")
+		}
+		var out, said strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &said
+		if err := cmd.Run(); err != nil || strings.Contains(out.String(), "ASKS") {
+			t.Fatalf("%s %v\n%s%s", which, err, out.String(), said.String())
+		}
+		_, marked := util.TakeAsks(said.String())
+		for _, line := range marked { // the console finds the printed line by it
+			if !strings.Contains(out.String(), line) {
+				t.Errorf("%s did not print %q", which, line)
+			}
+		}
+		return marked
+	}
+	py, gov := asks("py", true), asks("go", true)
+	if !slices.Equal(py, gov) {
+		t.Errorf("Python %q\nGo     %q", py, gov)
+	}
+	for _, words := range []string{"works on your own data", "empties your own local", "`mlflow gc` deletes them", "may change it there", "real things outside it", "a stop script that reads it"} {
+		if !strings.Contains(strings.Join(gov, "\n"), words) {
+			t.Errorf("no line says %q: %q", words, gov)
+		}
+	}
+	if strings.Contains(strings.Join(gov, "\n"), "project is fixed in") {
+		t.Errorf("the name stands in a compose file only: %q", gov)
+	}
+	put(t, dir+"fixture/Makefile", "up:\n\tCOMPOSE_PROJECT_NAME=shop docker compose up\n")
+	for _, which := range []string{"py", "go"} {
+		if more := asks(which, true); !strings.Contains(strings.Join(more, "\n"), "project is fixed in Makefile") {
+			t.Errorf("%s: a Makefile can use the name: %q", which, more)
+		}
+		if none := asks(which, false); len(none) > 0 {
+			t.Errorf("%s tells it without a console: %q", which, none)
+		}
+	}
+}

@@ -148,7 +148,7 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	}
 	ready := readiness(trial, current)
 	known := knownOwn(ready, o.seen)
-	if !(ready["current"] == true && ready["status"] == "ready" && ready["shell"] == shellID()) {
+	if !(ready["current"] == true && ready["status"] == "ready" && ready["shell"] == shellID() && ready["asks"] != nil) { // an older ajx marked no line
 		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
 			return nil, nil, err
 		}

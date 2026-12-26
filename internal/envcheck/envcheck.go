@@ -1129,8 +1129,8 @@ func Warnings(report M, auth plugin.Auth, view M) []string {
 		out = append(out, OverrideText(f, report["tool_shell"]))
 	}
 	for _, name := range util.Strings(report["shell_leads_back"]) {
-		out = append(out, "the shell of the agent's tool commands sets a path in your own folder of starting files again: "+name+". Commands of the worker "+
-			"that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell")
+		out = append(out, util.AsksFirst("the shell of the agent's tool commands sets a path in your own folder of starting files again: "+name+". Commands of the worker "+
+			"that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell"))
 	}
 	if c := util.Strings(report["collisions"]); len(c) > 0 {
 		out = append(out, CollisionText(c, auth, view))

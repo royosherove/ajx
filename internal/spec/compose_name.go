@@ -46,8 +46,8 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 		files = newPathMap([]string{Resolve(fixture), filepath.Clean(fixture)}, there, FixtureLeavesOut(sp)).value(files)
 	}
 	if slices.ContainsFunc(strings.Split(files, cmp.Or(shell("COMPOSE_PATH_SEPARATOR"), ":")), func(path string) bool { return filepath.IsAbs(path) && !inside(path, there) }) {
-		out = append(out, "COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, not the workspace's. "+
-			"Type `unset COMPOSE_FILE` first, or set it in [env]")
+		out = append(out, util.AsksFirst("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, not the workspace's. "+
+			"Type `unset COMPOSE_FILE` first, or set it in [env]"))
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
@@ -56,14 +56,18 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 			if set {
 				gets, needs = "the one in [env]", ""
 			}
-			out = append(out, "the name of a docker compose project is fixed in "+strings.Join(fixes[:min(3, len(fixes))], ", ")+". Every command gets "+gets+". A command that drops that (sudo without -E, "+
-				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. "+needs+"Else all is well")
+			line := "the name of a docker compose project is fixed in " + strings.Join(fixes[:min(3, len(fixes))], ", ") + ". Every command gets " + gets + ". A command that drops that (sudo without -E, " +
+				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. " + needs + "Else all is well"
+			if slices.ContainsFunc(fixes, usesFixedName.MatchString) {
+				util.AsksFirst(line)
+			}
+			out = append(out, line)
 		}
 	}
 	_, volumes, texts := fixedNames()
 	if len(volumes) > 0 {
-		out = append(out, "a docker volume has a name of its own in "+strings.Join(volumes[2:min(5, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
-			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\""+volumes[1]+". The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well")
+		out = append(out, util.AsksFirst("a docker volume has a name of its own in "+strings.Join(volumes[2:min(5, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
+			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\""+volumes[1]+". The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well"))
 	}
 	if things := localThings(sp, env, texts); things != "" && len(volumes) > 0 {
 		out[len(out)-1] += ". Also, " + things
@@ -90,6 +94,10 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 	}
 	return out
 }
+
+// usesFixedName: a script, a Makefile or a command of the trial can use the fixed name in place of the one that ajx gives.
+// In a compose file or .env it does nothing in an attempt, so nobody is asked about that.
+var usesFixedName = regexp.MustCompile(`(?i)(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|toml)|\.justfile|\.?taskfile[^/]*)$`)
 
 var (
 	settingFile = regexp.MustCompile(`(?i)^\.?[^.]+$|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)$`)

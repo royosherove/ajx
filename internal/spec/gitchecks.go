@@ -189,9 +189,9 @@ func holdsUntil(sp M, path, project string) string {
 	} else {
 		return ""
 	}
-	return "the new name in " + path + " holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). " +
+	return util.AsksFirst("the new name in " + path + " holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). " +
 		"After that a `supabase db reset` empties your own local database, also a stopped one that a `supabase start` there has started again. " +
-		"To be sure, " + way + ". If you go on without that, copy the docker volume supabase_db_" + project + " first"
+		"To be sure, " + way + ". If you go on without that, copy the docker volume supabase_db_" + project + " first")
 }
 
 type ignoreFile struct {
