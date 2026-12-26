@@ -117,6 +117,29 @@ def keeps_gone_folder(run, check, ctx):
     return any(_inside(source.removeprefix("/host_mnt"), home) for source in mounts)
 
 
+def in_docker(run, of):
+    """Whether what a cut docker client may have left (cut_docker.named) runs: a container that compose started in the workspace or
+    under this attempt's project name, or the container of an exec. None: docker does not say.
+    shortcut: a script that sets another docker for its command is not seen."""
+    name = of.removeprefix("exec ")
+    ctx = run.ctx()
+    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    docker = docker_in(env) if name and not run.docker_silent else None
+    if not docker:
+        return None
+    args = ("ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}")
+    if name == "compose":
+        args = ("ps", "-a", *(word for state in ("created", "restarting", "running", "paused") for word in ("--filter", f"status={state}")), *CONTAINERS[2:])
+    lines, answered = ask(docker, env, *args)
+    run.docker_silent = not answered
+    if not answered:
+        return None
+    if name == "compose":
+        home = (run.state.get("paths") or {}).get("workspace") or ""
+        return any(of_home(lines, [home, os.path.realpath(home)]))
+    return any(line.startswith(name) or name in line.partition(" ")[2].split(",") for line in lines)
+
+
 def left(run, ctx):
     """What docker still has of this attempt after a cleanup; "" when it has nothing. It asks for the first folder's project
     when the cleanup ran in the saved one, and for those of the folders that a failed preflight had. It only asks.

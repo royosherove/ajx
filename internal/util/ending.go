@@ -120,8 +120,8 @@ func EndNow() (wait func(limit time.Duration) []string) {
 func noteCut(cut []Stray) {
 	ending.mu.Lock()
 	defer ending.mu.Unlock()
-	if len(cut) > 0 && ending.cut == "" {
-		ending.cut = cut[0].Name
+	for i := 0; i < len(cut) && (i > 0 || ending.cut == ""); i++ {
+		ending.cut = strings.TrimPrefix(ending.cut+", and "+cut[i].Name, ", and ")
 	}
 }
 

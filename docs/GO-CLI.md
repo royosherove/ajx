@@ -603,8 +603,10 @@ with `0` at once:
   `docker run`, `docker compose up` or `docker exec` is a process of a command:
   its container, or the command in it, can stay at work. ajx says so, and to look
   with `docker ps`, because it cannot tell which container it was. After
-  `docker exec` it names the container, and no repeated cleanup confirms that:
-  end the command in there, then add `--cleaned-by-hand`;
+  `docker exec` it names the container, and a repeated cleanup confirms only
+  when docker says that this container does not run any more: else end the
+  command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
+  asks docker the same about the containers of this attempt;
 - the reason `cleanup_not_confirmed` names each attempt whose cleanup did not
   finish. The reason `interrupted` has the command that goes on: this one with
   `--allow-reuse`. It runs such a cleanup from its start, so write `[[teardown]]`

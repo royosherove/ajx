@@ -772,7 +772,7 @@ type ProcessRecord struct {
 	// OwnDocker: a docker client below it is the trial's, not the one through which ajx reaches its own container.
 	OwnDocker bool `json:"own_docker,omitempty"`
 	// Cut is what a docker client that was cut with the worker may have left: CutOf.
-	Cut *CutClient `json:"cut,omitempty"`
+	Cut []CutClient `json:"cut,omitempty"`
 	// By is the ajx that started it: while that one runs, nothing of it is left over.
 	By *LaunchedBy `json:"by,omitempty"`
 	// Task is when the worker itself began and ended, as its owner saw it, when

@@ -608,8 +608,11 @@ harness = "fake"
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             docker = tmp / "docker"
-            docker.write_text("#!/bin/sh\ncase $1 in exec) sleep 60;; esac\nexit 0\n")
+            docker.write_text(f"#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch {tmp}/gone;; ps) test -e {tmp}/gone || echo 1f2e box;; esac\nexit 0\n")
             docker.chmod(0o755)
+            path = mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"})
+            path.start()
+            self.addCleanup(path.stop)
 
             def trial(teardown):
                 self._trial(tmp, setup=f'[runner]\ntype = "wrapper"\nprefix = ["{docker}", "exec", "-i", "box"]\n[[teardown]]\nrun = "{teardown}"\n')
@@ -630,7 +633,7 @@ harness = "fake"
                 self.assertIn("a command inside the container box, whose `docker exec` was cut", state["teardown"]["still_running"][0])
             self.assertEqual(go(spec, ["teardown"], by_hand=True).state["teardown"]["status"], "ok")
             shutil.rmtree(spec["trial"]["output_dir"])
-            state = go(trial(f"{docker} rm -f box"), stages).state   # it plainly ended that container
+            state = go(trial("docker rm -f box"), stages).state   # docker says that it is gone
             self.assertEqual((state["teardown"]["status"], state.get("still_running") or []), ("ok", []))
 
     def test_a_repair_tells_what_the_workers_docker_left(self):
@@ -649,10 +652,10 @@ harness = "fake"
             run.state["execute"] = {"process_record": str(run.process_record), "stop_reason": "running"}
             run.state["stages"]["execute"] = {"status": "interrupted"}
             run._end_worker()
-            self.assertIn("a container of a `docker` command that was cut", run.state["still_running"][0]["name"])
+            self.assertIn("a container of a `docker compose` command that was cut", run.state["still_running"][0]["name"])
             run.state.pop("still_running")   # as after --end-left-worker: only the launch record knows
             run.state.pop("worker_cleanup")
-            self.assertIn("a container of a `docker` command that was cut", leftover.cleanup_owed(run.run_dir, run.state))
+            self.assertIn("a container of a `docker compose` command that was cut", leftover.cleanup_owed(run.run_dir, run.state))
 
     def test_a_stopped_command_that_ends_during_the_teardown_leaves_it_in_doubt(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1699,6 +1699,7 @@ def copied_attempt(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _gone = ()             # those of _cut that docker said do not run
     _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _keeping = False       # the folders stay where they are in this run: see _keeps
@@ -2582,12 +2583,21 @@ class Run(held_sign_in.Holder):
     def _strays(self):
         """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
         when the record of an earlier cleanup named it, because the person was told there to look before they repeat that. A
-        command inside a container is not: a cleanup that ended well says nothing about it, only the person (--cleaned-by-hand)."""
+        command inside a container is not: a cleanup that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
-        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told
-                                                                        or not self.cleaned_by_hand and (stray.get("of") or "").startswith("exec"))]
+        kept = []
+        for stray in self.state.pop("still_running", ()):
+            runs = stray["pid"] and stray_runs(stray)
+            if not stray["pid"]:
+                of = stray.get("of") or ""
+                if (there := compose_left.in_docker(self, of)) is False:
+                    self._gone = [*self._gone, stray["name"]]
+                    continue
+                runs = stray["name"] not in self._told or not self.cleaned_by_hand and (there or of.startswith("exec"))
+            if runs:
+                kept.append(stray)
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -3309,8 +3319,8 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
-    def _teardown_commands(self, ctx, results, beside):
-        """Run each [[teardown]] command. False: no workspace. What one of them plainly ended leaves `beside`."""
+    def _teardown_commands(self, ctx, results):
+        """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
         if self._lost(ctx["workspace"]) and ran:
             self.state["files_gone"] = "for good"  # what is in the folder from now on is not the worker's
@@ -3318,7 +3328,6 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            held = [one for one in self.state.get("still_running") or () if not one["pid"]]
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3346,9 +3355,6 @@ class Run(held_sign_in.Holder):
                     write_record(self.run_dir / "teardown.json", results)  # each finished command is on record
                 except OSError:  # it does not hold up the rest: the write after the last command decides
                     pass
-                for name in [one["name"] for one in held if res["exit_code"] == 0 and cut_docker.ends_with(one, cmd["run"])]:
-                    beside[:] = [told for told in beside if told != name]
-                    self.state["still_running"] = [one for one in self.state["still_running"] if one["name"] != name]
         return ran
 
     def _teardown_settled(self):
@@ -3516,7 +3522,7 @@ class Run(held_sign_in.Holder):
                                        f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
                                        "made, and add --cleaned-by-hand to that command")
                 with self._trial_commands():
-                    ran = self._teardown_commands(ctx, results, beside)
+                    ran = self._teardown_commands(ctx, results)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
                 self._teardown_not_run(exc)
@@ -3544,7 +3550,9 @@ class Run(held_sign_in.Holder):
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
-            more = [name for name in self._strays() if name not in beside]
+            more = self._strays()
+            beside[:] = [name for name in beside if name not in self._gone]
+            more = [name for name in more if name not in beside]
             beside.extend(more)
             if beside:
                 summary["still_running"] = beside
@@ -4291,6 +4299,8 @@ class Run(held_sign_in.Holder):
         self._take_over_older()
         for record in [] if self.copied else self.run_dir.glob("*.process.json"):
             if record != self.process_record:   # a model call that a killed ajx left at work: this one would run beside it
+                for one in cut_docker.of_record(record):
+                    self._note_stray(one)
                 end_call(record, self.ctx())
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was

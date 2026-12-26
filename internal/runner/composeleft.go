@@ -112,6 +112,35 @@ func (r *Run) keepsGoneFolder(check M, ctx *plugin.Ctx) bool {
 	return slices.ContainsFunc(mounts, func(source string) bool { return within(strings.TrimPrefix(source, "/host_mnt"), home) })
 }
 
+// inDocker asks whether what a cut docker client may have left (util.Stray.Of) runs: a container that compose
+// started in the workspace or under this attempt's project name, or the container of an exec. answered: docker knows.
+// shortcut: a script that sets another docker for its command is not seen.
+func (r *Run) inDocker(of string) (there, answered bool) {
+	name := strings.TrimPrefix(of, "exec ")
+	if name == "" || r.dockerSilent {
+		return false, false
+	}
+	docker, env := r.dockerOf(r.Ctx())
+	if docker == "" {
+		return false, false
+	}
+	args := []string{"ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}
+	if name == "compose" {
+		args = append([]string{"ps", "-a", "--filter", "status=created", "--filter", "status=restarting", "--filter", "status=running", "--filter", "status=paused"}, composeContainers[2:]...)
+	}
+	lines, answered := askDocker(docker, env, args...)
+	r.dockerSilent = !answered
+	if name == "compose" {
+		home := util.S(r.paths()["workspace"])
+		own, others := ofHome(lines, []string{home, resolvePath(home)}, "")
+		return own+len(others) > 0, answered
+	}
+	return slices.ContainsFunc(lines, func(line string) bool {
+		id, names, _ := strings.Cut(line, " ")
+		return strings.HasPrefix(id, name) || slices.Contains(strings.Split(names, ","), name)
+	}), answered
+}
+
 func within(path, folder string) bool {
 	return path == folder || strings.HasPrefix(path, folder+"/")
 }

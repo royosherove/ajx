@@ -133,13 +133,14 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 	}
 }
 
-// A cleanup that ended well says nothing about a command inside a container: only one that plainly ends that container, or the person.
+// A cleanup that ended well says nothing about a command inside a container: only docker does, or the person.
 func TestAWorkerBehindDockerExecIsToldUntilItsContainerWasEnded(t *testing.T) {
 	tmp := t.TempDir()
 	docker := filepath.Join(tmp, "docker")
-	if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in exec) sleep 60;; esac\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in exec) sleep 60;; rm) touch "+tmp+"/gone;; ps) test -e "+tmp+"/gone || echo 1f2e box;; esac\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
 	trial := func(teardown string) M {
 		path := writeTrial(t, tmp, fmt.Sprintf("[runner]\ntype = \"wrapper\"\nprefix = [%q, \"exec\", \"-i\", \"box\"]\n[[teardown]]\nrun = %q\n", docker, teardown), "")
 		text, _ := os.ReadFile(path)
@@ -174,7 +175,7 @@ func TestAWorkerBehindDockerExecIsToldUntilItsContainerWasEnded(t *testing.T) {
 	if err := os.RemoveAll(filepath.Dir(filepath.Dir(r.RunDir))); err != nil {
 		t.Fatal(err)
 	}
-	r = newRun(t, trial(docker+" rm -f box"), nil)
+	r = newRun(t, trial("docker rm -f box"), nil)
 	if _, err := r.Go(context.Background(), stages, true); err != nil || util.Get(r.State, "teardown", "status") != "ok" || r.State["still_running"] != nil {
 		t.Errorf("a cleanup that ends the container: %v %v", r.State["teardown"], err)
 	}
@@ -206,7 +207,7 @@ func TestARepairTellsWhatTheWorkersDockerLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-ended
-	if owed := CleanupOwed(r.RunDir, r.State); !strings.Contains(owed, "a container of a `docker` command that was cut") {
+	if owed := CleanupOwed(r.RunDir, r.State); !strings.Contains(owed, "a container of a `docker compose` command that was cut") {
 		t.Errorf("status: %q", owed)
 	}
 	r.State["execute"] = M{"process_record": "execute.process.json", "stop_reason": "running"}

@@ -23,19 +23,21 @@ import (
 const dockerOptions = `(?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|` +
 	`parallel|ansi|progress|url|connection|root|runroot))\x00[^\x00]*\x00|-[^\x00]*\x00)*`
 
-// dockerWords is a client with what it was asked (4) and what is behind that (5), each word with a \0 behind it.
+// dockerWords is a client with its options (3, 4), what it was asked (5) and what is behind that (6), each word with a \0 behind it.
 // sudo can stand before it, or the shell of a script of that name.
-const dockerWords = `(?:[^\x00]*/)?(docker|podman|nerdctl|com\.docker\.cli)(-compose)?\x00` + dockerOptions +
-	`((?:(?:container|compose)\x00` + dockerOptions + `)*)([^\x00]+)\x00((?s:.*))`
+const dockerWords = `(?:[^\x00]*/)?(docker|podman|nerdctl|com\.docker\.cli)(-compose)?\x00(` + dockerOptions +
+	`)((?:(?:container|compose)\x00` + dockerOptions + `)*)([^\x00]+)\x00((?s:.*))`
 
 var (
 	dockerClient = regexp.MustCompile(`^(?:(?:[^\x00]*/)?(?:sudo\x00(?:-[ug]\x00[^\x00]*\x00|-[^\x00]*\x00)*|(?:env|sh|bash|dash|zsh|python[\d.]*)\x00))?` + dockerWords)
 	dockerInside = regexp.MustCompile(`(?:^|\x00)` + dockerWords)
+	// elsewhere: another docker or another compose project than the trial's commands get.
+	elsewhere = regexp.MustCompile(`(?:^|\x00)(?:-[^-\x00]*[Hcp]|--(?:host|context|config|project-name))`)
 	// leavesNothing: nothing runs on after these. Any other word is told, one that ajx does not know too.
 	leavesNothing = regexp.MustCompile(`^(?:-.*|build|buildx|builder|pull|push|images?|search|login|logout|version|info|ps|ls|inspect|history|config|cp|diff|save|load|` +
 		`export|import|commit|tag|manifest|context|volumes?|network|system|plugin|scout|help|compose|container)$`)
 	onlyLooks     = regexp.MustCompile(`^(?:logs|events|stats|top|port|wait|attach)$`) // at a container that runs without it
-	execContainer = regexp.MustCompile(`^(?:-\w*[euw]\x00[^\x00]*\x00|--(?:env|env-file|user|workdir|detach-keys)\x00[^\x00]*\x00|-[^\x00]*\x00)*([A-Za-z0-9][\w.-]*)\x00`)
+	execContainer = regexp.MustCompile(`^(?:-[dit]*[euw]\x00[^\x00]*\x00|-[dit]*[euw][^\x00]+\x00|-[dit]+\x00|--(?:env|env-file|user|workdir|detach-keys)\x00[^\x00]*\x00|--[a-z-]+=[^\x00]*\x00|--(?:detach|interactive|tty|privileged)\x00)*([A-Za-z0-9][\w.-]*)\x00`)
 )
 
 var wordsOf = processWords // tests give their own
@@ -66,73 +68,79 @@ func processWords(pids []int) (words []string) {
 	return words
 }
 
-// cutDocker says what may still run once these processes of a command have ended, in one Stray
-// for all of them. It repeats nothing of their words but the container of an exec: an address can hold a
+// cutDocker says what may still run once these processes of a command have ended: one Stray for each
+// thing to look for. It repeats nothing of their words but the container of an exec: an address can hold a
 // password. ended: the command itself had ended, and this is what it left in the background.
 func cutDocker(pids []int, ended bool) (cut []Stray) {
+	at := Now()
 	for _, words := range wordsOf(pids) {
 		found := dockerClient.FindStringSubmatch(words)
-		if found == nil || leavesNothing.MatchString(found[4]) || ended && onlyLooks.MatchString(found[4]) {
+		if found == nil || leavesNothing.MatchString(found[5]) || ended && onlyLooks.MatchString(found[5]) {
 			continue
 		}
-		tool, of := strings.Replace(found[1], "com.docker.cli", "docker", 1), ""
-		if found[2] != "" || strings.Contains(found[3], "compose\x00") {
-			of = "compose"
-		}
-		if found[4] != "exec" {
-			if cut == nil {
-				cut = []Stray{{Of: of, Name: "a container of a `" + tool + "` command that was cut at " + Now() + " (ajx cannot tell which one: look with `" + tool +
-					" ps` at the docker that the command used)"}}
+		tool, of, box := strings.Replace(found[1], "com.docker.cli", "docker", 1), "", "CONTAINER"
+		here, client := tool == "docker" && !elsewhere.MatchString(found[3]+found[4]), tool
+		if found[2] != "" || strings.Contains(found[4], "compose\x00") {
+			client += " compose"
+			if here {
+				of = "compose"
 			}
-			continue
 		}
-		where, box := "a container (`"+tool+" ps` shows which there are)", "CONTAINER"
-		if name := execContainer.FindStringSubmatch(found[5]); name != nil && of == "" {
-			where, box = "the container "+name[1], name[1]
-			of = name[1]
+		s := Stray{Of: of, Name: "a container of a `" + client + "` command that was cut at " + at + " (ajx cannot tell which one: look with `" + tool + " ps` at the docker that the command used)"}
+		if found[5] == "exec" {
+			where := "a container (`" + tool + " ps` shows which there are)"
+			if name := execContainer.FindStringSubmatch(found[6]); name != nil && client == tool {
+				where, box = "the container "+name[1], name[1]
+				if here {
+					of = box
+				}
+			}
+			s = Stray{Of: "exec " + of, Name: "a command inside " + where + ", whose `" + client + " exec` was cut at " + at + " (an agent there can go on working and spending: `" +
+				tool + " top " + box + "` shows it, `" + tool + " restart " + box + "` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)"}
 		}
-		return []Stray{{Of: "exec " + of, Name: "a command inside " + where + ", whose `" + tool + " exec` was cut at " + Now() + " (an agent there can go on working and spending: `" +
-			tool + " top " + box + "` shows it, `" + tool + " restart " + box + "` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)"}}
+		if !slices.Contains(cut, s) {
+			cut = append(cut, s)
+		}
 	}
 	return cut
 }
 
-// EndsWith reports whether a cleanup with this command, which ended well, plainly ended what s names:
-// `docker compose down` for what compose started, `docker rm -f NAME` for a command in that container.
-func (s Stray) EndsWith(command string) bool {
-	if name, exec := strings.CutPrefix(s.Of, "exec "); exec && name != "" && name != "compose" {
-		return regexp.MustCompile(`\b(?:docker|podman|nerdctl)\s+(?:container\s+)?(?:rm|stop|kill|restart)\s(?:[^\n;&|]*\s)?["']?` + regexp.QuoteMeta(name) + `["']?(?:[\s;&|]|$)`).MatchString(command)
-	}
-	return strings.HasSuffix(s.Of, "compose") && composeDown.MatchString(command)
-}
-
-var composeDown = regexp.MustCompile(`\bcompose\b[^\n;&|]*\sdown\b`)
-
 // DockerWorker says before the start what a stop does not end when these words start the worker through docker; else "".
 func DockerWorker(words []string) string {
 	found := dockerInside.FindStringSubmatch(strings.Join(strings.Fields(strings.Join(words, " ")), "\x00") + "\x00")
-	if found == nil || leavesNothing.MatchString(found[4]) {
+	if found == nil || !slices.Contains([]string{"exec", "run", "start"}, found[5]) { // `ssh docker cd x`: a host
 		return ""
 	}
 	return "starts the worker through " + found[1] + ", so a stop or a time limit ends only the client here, and the agent in the container can go on working and " +
 		"spending until you end it there (`" + found[1] + " restart CONTAINER`)"
 }
 
-// CutOnRecord is what CutOf kept.
-func CutOnRecord(path string) []Stray {
-	if rec, err := readLaunch(path); err == nil && rec.Cut != nil {
-		return []Stray{{Name: rec.Cut.Name, Of: rec.Cut.Of}}
+// atWork: the worker itself has not ended. Its owner's last word stays unread here: the stop that follows needs it.
+func (rec ProcessRecord) atWork() bool {
+	reply, err := processCall(rec, "status")
+	if err != nil {
+		return lineTo(rec) != nil // an owner of this ajx that is slow to answer
 	}
-	return nil
+	return !reply.Ended && len(reply.Result) == 0
+}
+
+// CutOnRecord is what CutOf kept.
+func CutOnRecord(path string) (cut []Stray) {
+	if rec, err := readLaunch(path); err == nil {
+		for _, c := range rec.Cut {
+			cut = append(cut, Stray{Name: c.Name, Of: c.Of})
+		}
+	}
+	return cut
 }
 
 // CutOf is what cutDocker says of the worker of a launch record, asked once, before its first stop, and kept there.
 func CutOf(path string) []Stray {
 	defer lockRecord(path)()
 	rec, err := readLaunch(path)
-	if err == nil && rec.Cut == nil && rec.OwnDocker && !rec.Stopped && rec.PID > 1 && RecordedWorker(path) == WorkerRuns {
+	if err == nil && rec.Cut == nil && rec.OwnDocker && !rec.Stopped && rec.PID > 1 && rec.atWork() {
 		for _, s := range cutDocker(below(rec.PID), false) {
-			rec.Cut = &CutClient{Name: s.Name, Of: s.Of}
+			rec.Cut = append(rec.Cut, CutClient{Name: s.Name, Of: s.Of})
 			_ = writeLaunch(path, rec) // a full disk does not stop a stop
 		}
 	}

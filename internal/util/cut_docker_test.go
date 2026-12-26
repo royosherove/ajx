@@ -30,19 +30,33 @@ func TestWhichWordsStartAContainer(t *testing.T) {
 	wordsOf = processWords
 }
 
-func TestWhichCleanupPlainlyEndsIt(t *testing.T) {
-	for command, of := range map[string]string{"docker compose down -v": "compose|exec compose", "docker-compose -f a.yml down": "compose|exec compose", "docker compose logs; docker rm -f x": "",
-		"docker rm -f box": "exec box", "true && docker stop -t 1 'box'": "exec box", "docker rm -f box2": "", "echo cleaned": "", "docker exec box rm -rf /x": "", "docker logs box": ""} {
-		for _, one := range []string{"", "compose", "exec compose", "exec box", "exec "} {
-			if got, want := (Stray{Of: one}).EndsWith(command), one != "" && strings.Contains("|"+of+"|", "|"+one+"|"); got != want {
-				t.Errorf("%s ends %q: %v", command, one, got)
+func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
+	t.Cleanup(func() { wordsOf = processWords })
+	for lines, want := range map[string]string{
+		"docker compose up|docker-compose compose up":                                         "compose",
+		"docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": "compose||exec box|exec b2",
+		"docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x":         "exec box|exec b2",
+		"docker -H tcp://h exec box x":                                                        "exec ", "docker compose -p other up": "", "docker --context=a run x": "", "podman exec box x": "exec ",
+		"docker exec --new-option v box x": "exec ", "docker compose exec db sh": "exec compose",
+	} {
+		wordsOf = func([]int) (words []string) {
+			for _, line := range strings.Split(lines, "|") {
+				words = append(words, strings.ReplaceAll(line, " ", "\x00")+"\x00")
 			}
+			return words
+		}
+		var got []string
+		for _, s := range cutDocker(nil, false) {
+			got = append(got, s.Of)
+		}
+		if strings.Join(got, "|") != want {
+			t.Errorf("%s: %q, not %q", lines, got, want)
 		}
 	}
 }
 
 func TestWhichWorkerStartsThroughDocker(t *testing.T) {
-	for words, said := range map[string]bool{"docker exec -i c": true, "sudo docker exec c": true, `ssh h docker exec c "$@"`: true, "docker run --rm x": true, "nice": false, "ssh docker": false, "docker build .": false} {
+	for words, said := range map[string]bool{"docker exec -i c": true, "sudo docker exec c": true, `ssh h docker exec c "$@"`: true, "docker run --rm x": true, "nice": false, "ssh docker": false, "ssh docker cd /x": false, "sudo -u docker env A=b": false, "docker build .": false} {
 		if got := DockerWorker(strings.Fields(words)); (got != "") != said {
 			t.Errorf("%s: %q", words, got)
 		}

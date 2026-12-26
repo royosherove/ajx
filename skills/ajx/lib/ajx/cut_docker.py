@@ -14,17 +14,18 @@ from . import worker_owner
 
 _OPTIONS = (r"(?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|"
             r"parallel|ansi|progress|url|connection|root|runroot))\0[^\0]*\0|-[^\0]*\0)*")
-# A client with what it was asked (4) and what is behind that (5), each word with a \0 behind it. sudo can stand before it, or the
+# A client with its options (3, 4), what it was asked (5) and what is behind that (6), each word with a \0 behind it. sudo can stand before it, or the
 # shell of a script of that name.
-_WORDS = (r"(?:[^\0]*/)?(docker|podman|nerdctl|com\.docker\.cli)(-compose)?\0" + _OPTIONS + r"((?:(?:container|compose)\0" + _OPTIONS + r")*)([^\0]+)\0((?s:.*))")
+_WORDS = (r"(?:[^\0]*/)?(docker|podman|nerdctl|com\.docker\.cli)(-compose)?\0(" + _OPTIONS + r")((?:(?:container|compose)\0" + _OPTIONS + r")*)([^\0]+)\0((?s:.*))")
 _CLIENT = re.compile(r"(?:(?:[^\0]*/)?(?:sudo\0(?:-[ug]\0[^\0]*\0|-[^\0]*\0)*|(?:env|sh|bash|dash|zsh|python[0-9.]*)\0))?" + _WORDS)
 _INSIDE = re.compile(r"(?:^|\0)" + _WORDS)
+_ELSEWHERE = re.compile(r"(?:^|\0)(?:-[^-\0]*[Hcp]|--(?:host|context|config|project-name))")   # another docker or compose project than the trial's commands get
 # Nothing runs on after these. Any other word is told, one that ajx does not know too.
 _LEAVES_NOTHING = re.compile(r"-.*|build|buildx|builder|pull|push|images?|search|login|logout|version|info|ps|ls|inspect|history|config|cp|diff|save|load|"
                              r"export|import|commit|tag|manifest|context|volumes?|network|system|plugin|scout|help|compose|container", re.S)
 _ONLY_LOOKS = re.compile("logs|events|stats|top|port|wait|attach")   # at a container that runs without it
-_CONTAINER = re.compile(r"(?a)(?:-\w*[euw]\0[^\0]*\0|--(?:env|env-file|user|workdir|detach-keys)\0[^\0]*\0|-[^\0]*\0)*([A-Za-z0-9][\w.-]*)\0")
-_COMPOSE_DOWN = re.compile(r"(?a)\bcompose\b[^\n;&|]*\sdown\b")
+_CONTAINER = re.compile(r"(?a)(?:-[dit]*[euw]\0[^\0]*\0|-[dit]*[euw][^\0]+\0|-[dit]+\0|--(?:env|env-file|user|workdir|detach-keys)\0[^\0]*\0|--[a-z-]+=[^\0]*\0|"
+                        r"--(?:detach|interactive|tty|privileged)\0)*([A-Za-z0-9][\w.-]*)\0")
 
 
 def _words(pids):
@@ -45,41 +46,39 @@ def _words(pids):
 
 
 def named(pids, ended=False):
-    """What may still run once these processes of a command have ended, as strays of util.end_session, one for all of them. It
-    repeats nothing of their words but the container of an exec: an address can hold a password. `ended`: the command itself
-    had ended, and this is what it left in the background. `of`: "compose", "exec CONTAINER", "exec compose" or ""."""
+    """What may still run once these processes of a command have ended, as strays of util.end_session, one for each thing to look
+    for. It repeats nothing of their words but the container of an exec: an address can hold a password. `ended`: the command
+    itself had ended, and this is what it left in the background. `of`: "compose", "exec CONTAINER", "exec compose": what docker
+    can be asked about (compose_left.in_docker). Else "exec " or ""."""
     cut, at = [], worker_owner._stamp()
     for words in _words(list(pids)):
         found = _CLIENT.match(words)
-        if not found or _LEAVES_NOTHING.fullmatch(found[4]) or ended and _ONLY_LOOKS.fullmatch(found[4]):
+        if not found or _LEAVES_NOTHING.fullmatch(found[5]) or ended and _ONLY_LOOKS.fullmatch(found[5]):
             continue
-        tool, of = found[1].replace("com.docker.cli", "docker"), "compose" if found[2] or "compose\0" in found[3] else ""
-        if found[4] == "exec":
-            where, box = f"a container (`{tool} ps` shows which there are)", "CONTAINER"
-            if not of and (name := _CONTAINER.match(found[5])):
-                where, box, of = f"the container {name[1]}", name[1], name[1]
-            return [{"pid": 0, "id": "", "of": f"exec {of}",
-                     "name": f"a command inside {where}, whose `{tool} exec` was cut at {at} (an agent there can go on working and spending: `{tool} top {box}` "
-                             f"shows it, `{tool} restart {box}` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)"}]
-        cut = cut or [{"pid": 0, "id": "", "of": of,
-                       "name": f"a container of a `{tool}` command that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` "
-                               "at the docker that the command used)"}]
+        tool, of, box = found[1].replace("com.docker.cli", "docker"), "", "CONTAINER"
+        here, compose = tool == "docker" and not _ELSEWHERE.search(found[3] + found[4]), bool(found[2] or "compose\0" in found[4])
+        client = f"{tool} compose" if compose else tool
+        if compose and here:
+            of = "compose"
+        text = f"a container of a `{client}` command that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` at the docker that the command used)"
+        if found[5] == "exec":
+            where = f"a container (`{tool} ps` shows which there are)"
+            if not compose and (name := _CONTAINER.match(found[6])):
+                where, box = f"the container {name[1]}", name[1]
+                of = box if here else ""
+            of = f"exec {of}"
+            text = (f"a command inside {where}, whose `{client} exec` was cut at {at} (an agent there can go on working and spending: `{tool} top {box}` "
+                    f"shows it, `{tool} restart {box}` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)")
+        one = {"pid": 0, "id": "", "of": of, "name": text}
+        if one not in cut:
+            cut.append(one)
     return cut
-
-
-def ends_with(stray, command):
-    """Whether a cleanup with this command, which ended well, plainly ended what the stray names: `docker compose down` for what
-    compose started, `docker rm -f NAME` for a command in that container."""
-    kind, _, name = (stray.get("of") or "").rpartition(" ")
-    if kind == "exec" and name and name != "compose":
-        return bool(re.search(rf"(?a)\b(?:docker|podman|nerdctl)\s+(?:container\s+)?(?:rm|stop|kill|restart)\s(?:[^\n;&|]*\s)?[\"']?{re.escape(name)}[\"']?(?:[\s;&|]|$)", command))
-    return name == "compose" and bool(_COMPOSE_DOWN.search(command))
 
 
 def worker(words):
     """What a stop does not end when these words start the worker through docker, for before the start; else ""."""
     found = isinstance(words, (list, str)) and _INSIDE.search("\0".join((words if isinstance(words, str) else " ".join(map(str, words))).split()) + "\0")
-    if not found or _LEAVES_NOTHING.fullmatch(found[4]):
+    if not found or found[5] not in ("exec", "run", "start"):   # `ssh docker cd x`: a host
         return ""
     return (f"starts the worker through {found[1]}, so a stop or a time limit ends only the client here, and the agent in the container can go on working and "
             f"spending until you end it there (`{found[1]} restart CONTAINER`)")
@@ -91,7 +90,7 @@ def on_record(path):
         cut = worker_owner._load_record(path).get("cut")
     except (OSError, ValueError, AttributeError):
         cut = None
-    return [{"pid": 0, "id": "", "name": cut["name"], "of": cut.get("of") or ""}] if isinstance(cut, dict) and isinstance(cut.get("name"), str) else []
+    return [{"pid": 0, "id": "", "name": one["name"], "of": one.get("of") or ""} for one in cut or () if isinstance(one, dict) and isinstance(one.get("name"), str)]
 
 
 def of_record(path):
@@ -100,8 +99,8 @@ def of_record(path):
         record = worker_owner._read_record(path)
         if not record.get("cut") and record.get("own_docker") and record.get("stopped") is not True and record["pid"] > 1 \
                 and worker_owner.recorded_worker(path) == worker_owner.RUNS:
-            for one in named(below(record["pid"])):
-                record["cut"] = {"name": one["name"], "of": one["of"]}
+            if cut := named(below(record["pid"])):
+                record["cut"] = [{"name": one["name"], "of": one["of"]} for one in cut]
                 worker_owner._save_record(path, record)
     except (OSError, worker_owner.WorkerStopError):
         pass   # the stop says it; a full disk does not stop a stop

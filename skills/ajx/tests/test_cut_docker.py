@@ -44,16 +44,19 @@ class CutDockerTest(unittest.TestCase):
             self.assertEqual((len(said), f"`{look}`" in "".join(said)), (bool(look), bool(look)), line)
         self.assertEqual(self._named("docker logs -f x", ended=True), [])   # a log that a command left open
 
-    def test_which_cleanup_plainly_ends_it(self):
-        for command, of in {"docker compose down -v": ("compose", "exec compose"), "docker-compose -f a.yml down": ("compose", "exec compose"),
-                            "docker compose logs; docker rm -f x": (), "docker rm -f box": ("exec box",), "true && docker stop -t 1 'box'": ("exec box",),
-                            "docker rm -f box2": (), "echo cleaned": (), "docker exec box rm -rf /x": (), "docker logs box": ()}.items():
-            for one in ("", "compose", "exec compose", "exec box", "exec "):
-                self.assertEqual(cut_docker.ends_with({"of": one}, command), one in of, (command, one))
+    def test_each_cut_client_is_told_and_what_docker_can_be_asked(self):
+        for lines, want in {
+                "docker compose up|docker-compose compose up": ["compose"],
+                "docker compose run --rm t|docker run x|docker exec -it box sh -c x|docker exec b2 x": ["compose", "", "exec box", "exec b2"],
+                "docker exec -unode box sleep 9|docker exec -itw /x --env A=b --user=me b2 x": ["exec box", "exec b2"],
+                "docker -H tcp://h exec box x": ["exec "], "docker compose -p other up": [""], "docker --context=a run x": [""], "podman exec box x": ["exec "],
+                "docker exec --new-option v box x": ["exec "], "docker compose exec db sh": ["exec compose"]}.items():
+            with mock.patch.object(cut_docker, "_words", lambda pids: [line.replace(" ", "\0") + "\0" for line in lines.split("|")]):
+                self.assertEqual([one["of"] for one in cut_docker.named([])], want, lines)
 
     def test_which_worker_starts_through_docker(self):
         for words, said in {"docker exec -i c": True, "sudo docker exec c": True, 'ssh h docker exec c "$@"': True, "docker run --rm x": True,
-                            "nice": False, "ssh docker": False, "docker build .": False}.items():
+                            "nice": False, "ssh docker": False, "ssh docker cd /x": False, "sudo -u docker env A=b": False, "docker build .": False}.items():
             self.assertEqual(bool(cut_docker.worker(words.split())), said, words)
 
     def test_a_cut_docker_run_is_named(self):
