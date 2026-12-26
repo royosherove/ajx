@@ -338,11 +338,10 @@ func serverOf(path, at string) int {
 	return 0
 }
 
-// inGit reports whether git has the file just as it is. From "/", for askGit looks for no repository above its folder.
+// inGit reports whether the last commit has the file just as it is: the index can hide a change. From "/", for askGit looks for no repository above its folder.
 func inGit(path string) bool {
 	path = Resolve(path)
-	said := askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "ls-files", "-z", "-c", "-m", "--", ":(literal)"+filepath.Base(path))
-	return strings.Count(said, "\x00") == 1 // one that was changed is there twice
+	return askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "cat-file", "blob", "HEAD:./"+filepath.Base(path)) == smallText(path)
 }
 
 // sameVenv is the name in folder of the Python environment env, or of the copy
