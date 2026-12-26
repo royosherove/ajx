@@ -98,8 +98,8 @@ var (
 	madeBy     = []string{"dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml"}
 	keepsIt    = regexp.MustCompile(`(?:^|/)\.(?:gitignore|gitkeep|keep)$`) // so that git has the empty folder
 	hivePlace  = regexp.MustCompile(`(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|$)`)
-	// usesNothing are commands before a removal that do not work with what it removes.
-	usesNothing = regexp.MustCompile(`^(?:[ \t]*(?:(?:rm|cp|mv|ln|mkdir|touch|chmod|echo|printf|cat|ls|test|cd|set|export|sed|find|git|pip3?|uv|poetry|pdm|conda|npm|pnpm|yarn|bun|bundle|source|\.|python3?[ \t]+-m[ \t]+(?:pip|venv))(?:[ \t][^;&|\n]*)?)?(?:[;&|\n]+|$))*$`)
+	// usesNothing is a command before a removal that does not work with what it removes.
+	usesNothing = regexp.MustCompile(`^(?:(?:\w+=\S*[ \t]+)*(?:rm|cp|mv|ln|mkdir|rmdir|touch|chmod|echo|printf|cat|ls|test|\[|set|export|true|find|git|pip3? install|python3? -m pip install|uv (?:sync|pip install|venv)|npm (?:ci|i|install)|(?:pnpm|yarn|bun) install)(?:[ \t][^\x60]*)?)?$`)
 	inName      = regexp.MustCompile(`^[\w.-]`)
 	longerPath  = regexp.MustCompile(`[\w./-][\w.-]$`) // com/app is not /app. One such byte can be the length of the path
 	// quietStores are databases of tools that only read a path in them.
@@ -124,7 +124,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, sp: sp, caches: map[string]string{}, room: 256 << 20}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: earlySetup(sp), sp: sp, caches: map[string]string{}, room: 256 << 20}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -156,6 +156,23 @@ func startingFiles(sp M, texts bool) []StartingFile {
 		b.pythons(sp)
 	}
 	return b.found
+}
+
+// earlySetup are the commands of [[setup]] that work in the workspace itself, each on a line, up to the first one that can use the files there.
+func earlySetup(sp M) (early string) {
+	for _, cmd := range util.Maps(sp["setup"]) {
+		elsewhere := ""
+		for _, part := range strings.FieldsFunc(redirect.ReplaceAllString(util.S(cmd["run"]), " "), func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
+			if part = strings.TrimSpace(part); strings.HasPrefix(part, "cd ") || strings.HasPrefix(part, "pushd ") {
+				elsewhere = "cd "
+			} else if !strings.HasPrefix(part, "#") && !usesNothing.MatchString(part) || strings.Contains(part, "$(") {
+				return early
+			} else {
+				early += elsewhere + part + "\n"
+			}
+		}
+	}
+	return early
 }
 
 // StartingFileWarnings are the texts that validate and a run print as warnings.
@@ -246,6 +263,7 @@ type waysBack struct {
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
 	sp             M
+	early          string            // see earlySetup
 	spelled        [][2]string       // the person's folder as a tool can write it (a\/b in JSON, a%20b in an address), and as it is
 	caches         map[string]string // see cacheOf
 	room           int64             // how many bytes of large files are still looked into
@@ -682,7 +700,7 @@ func (b *waysBack) names(path, rel, own string) {
 		b.notebook = rel
 	}
 	if text == "" || strings.Contains(text, "\x00") {
-		if _, remove := b.cacheOf(rel); b.texts && remove != "" { // nobody can write another path into it
+		if _, remove := b.cacheOf(rel); b.texts && own == "" && remove != "" { // nobody can write another path into it
 			if text == "" {
 				text = b.head(path)
 			}
@@ -845,7 +863,7 @@ func (b *waysBack) head(path string) (data string) {
 
 // derby: this database of Derby is the metastore of Spark or Hive, not one of a program. It has the full path of each table, in binary files.
 func (b *waysBack) derby(dir, rel string) (hive bool) {
-	home, others := "", []string{}
+	home, all, other := "", []string{}, ""
 	defer func(room int64) { b.room = room }(b.room)
 	b.room = 256 << 20 // a large cache on the way here has used the other
 	_ = filepath.WalkDir(dir, func(path string, _ os.DirEntry, _ error) error {
@@ -853,32 +871,35 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 			data := b.head(path)
 			hive = hive || strings.Contains(data, "Default Hive database")
 			for _, m := range hivePlace.FindAllStringSubmatch(data, -1) {
-				if plain, err := url.PathUnescape(m[2]); err == nil && !isDir(m[2]) {
-					m[2] = plain
-				}
-				if m[1] != "" { // of the default database, where each table without a place of its own lies
-					home = Resolve(m[2])
-				} else if place := Resolve(m[2]); isDir(place) && inside(place, b.fixture) {
-					others = append(others, place)
+				if all = append(all, m[2]); m[1] != "" { // of the default database, where each table without a place of its own lies
+					home = m[2]
 				}
 			}
 		}
 		return nil
 	})
-	others = slices.DeleteFunc(others, func(place string) bool { return home != "" && inside(place, home) })
-	paths, own, there := []string{rel}, inside(home, b.fixture), isDir(home)
-	if own && home != b.fixture && there {
-		paths = append(paths, home[len(b.fixture)+1:])
+	for _, place := range util.Uniq(all) {
+		if !inside(place, home) && other == "" && isDir(place) && inside(Resolve(place), b.fixture) {
+			other = Resolve(place)[len(b.fixture)+1:]
+		}
+	}
+	paths, own, there := []string{rel}, false, isDir(home)
+	for _, name := range b.spelled { // Spark makes the folder my%20app beside "my app"
+		if in, ok := strings.CutPrefix(home, name[0]+"/"); ok && !own {
+			if own = true; isDir(filepath.Join(b.fixture, in)) {
+				paths = append(paths, filepath.Clean(in))
+			}
+		}
 	}
 	cure := "That lies outside your project, so no removal helps: let the task use another spark.sql.warehouse.dir with a new metastore (ajx says this all the same)"
-	if !hive || !own && !there && len(others) == 0 || (own || !there) && b.gone("-rf", paths...) {
+	if !hive || !own && !there && other == "" || (own || !there) && b.gone("-rf", paths...) {
 		return hive
 	} else if own || !there {
 		cure = "Add a first [[setup]] of its own with " + b.removal("-rf", paths...) + ": Spark then makes new ones in the workspace, without your tables. If the task needs those, load them again in a [[setup]] after it"
 	}
-	if len(others) > 0 && (own || !there) {
-		home = cmp.Or(home, others[0])
-		cure += ". " + others[0][len(b.fixture)+1:] + " has a place of its own: remove it there too if Spark made it, else a new table of that name fails"
+	if other != "" && (own || !there) {
+		home = cmp.Or(home, filepath.Join(b.fixture, other))
+		cure += ". " + other + " has a place of its own: remove it there too if Spark made it, else a new table of that name fails"
 	}
 	b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s, a metastore of Spark or Hive, has its tables in %s by the full path, and so does each copy: a worker or a check that writes a table works in your folder and may change it there "+
 		"(an overwrite and `drop table` delete your files), so right work can fail and broken work can pass. %s", rel, home, cure))})
@@ -936,15 +957,12 @@ func (b *waysBack) tracks(paths ...string) bool {
 
 // gone: a [[setup]] removes them all. When git counts that as work and a check asks git what changed, that is said.
 func (b *waysBack) gone(how string, paths ...string) bool {
-	if slices.ContainsFunc(paths, func(path string) bool { return !b.removed(path) }) {
+	if slices.ContainsFunc(paths, func(path string) bool { return !removedBy(b.early, path) }) {
 		return false
 	}
 	before, lines := "", strings.SplitAfter(b.setup, "\n")
 	for i := 0; i < len(lines) && !removedBy(lines[i], paths[0]); i++ {
 		before += lines[i]
-	}
-	if !usesNothing.MatchString(before) {
-		return false
 	}
 	ignored := strings.Split(strings.ReplaceAll(smallText(filepath.Join(b.fixture, ".gitignore")), "/", ""), "\n")
 	for _, path := range paths {
@@ -1059,7 +1077,7 @@ func (b *waysBack) sayNames() {
 	asked := map[string]bool{}
 	b.naming = slices.DeleteFunc(b.naming, func(n [2]string) bool {
 		thing := n[0]
-		if dir, _ := b.cacheOf(thing); dir != "" && b.removed(dir) {
+		if dir, _ := b.cacheOf(thing); dir != "" && removedBy(b.early, dir) {
 			thing = dir
 		}
 		if _, had := asked[thing]; !had {

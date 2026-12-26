@@ -56,8 +56,8 @@ PAST_FILES = re.compile(
 KNOWN_CACHE = re.compile(r"(?:^|/)(?:\.(?:cp|parcel-|sass-|babel-|webpack-|rpt2_|phpunit\.|php-cs-fixer\.)cache|(?:var|bootstrap|framework)/cache|target)\Z", re.A)
 MADE_BY = ("dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml")
 HIVE_PLACE = re.compile(rb'(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|\Z)')
-# Commands before a removal that do not work with what it removes.
-USES_NOTHING = re.compile(r"(?:[ \t]*(?:(?:rm|cp|mv|ln|mkdir|touch|chmod|echo|printf|cat|ls|test|cd|set|export|sed|find|git|pip3?|uv|poetry|pdm|conda|npm|pnpm|yarn|bun|bundle|source|\.|python3?[ \t]+-m[ \t]+(?:pip|venv))(?:[ \t][^;&|\n]*)?)?(?:[;&|\n]+|\Z))*", re.A)
+# A command before a removal that does not work with what it removes.
+USES_NOTHING = re.compile(r"(?:(?:\w+=\S*[ \t]+)*(?:rm|cp|mv|ln|mkdir|rmdir|touch|chmod|echo|printf|cat|ls|test|\[|set|export|true|find|git|pip3? install|python3? -m pip install|uv (?:sync|pip install|venv)|npm (?:ci|i|install)|(?:pnpm|yarn|bun) install)(?:[ \t][^`]*)?)?", re.A)
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
@@ -160,6 +160,7 @@ class _WaysBack:
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.spec = spec
+        self.early = _early_setup(spec) if spec else ""
         # The person's folder as a tool can write it (a\\/b in JSON, a%20b in an address), and as it is.
         self.spelled = {name: person for person in (self.fixture, self.typed) if texts and person != "/" for plain in [json.dumps(person)[1:-1] if person.isprintable() and max(person) < "\U00010000" else person]
                         for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"))}
@@ -375,7 +376,7 @@ class _WaysBack:
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
         if not text or "\0" in text:
-            if self.texts and self.cache_of(rel)[1]:   # nobody can write another path into it
+            if self.texts and not own and self.cache_of(rel)[1]:   # nobody can write another path into it
                 self.holds(rel, os.fsencode(text) or self.head(path), True)
             return
         for name, person in () if source else self.spelled.items():
@@ -449,12 +450,10 @@ class _WaysBack:
     def gone(self, how, *paths):
         """A [[setup]] removes them all. When git counts that as work and a check asks git what changed, that is said."""
         from . import git_checks  # it imports this module
-        if not all(map(self.removed, paths)):
+        if not all(self.removed(path, self.early) for path in paths):
             return False
         lines = self.setup.splitlines(keepends=True)
         before = "".join(itertools.takewhile(lambda line: not self.removed(paths[0], line), lines))
-        if not USES_NOTHING.fullmatch(before):
-            return False
         made, settles = git_checks._MADE.search(before), git_checks._SETTLES
         ignored = small_text(f"{self.fixture}/.gitignore").replace("/", "").split("\n")
         for path in paths:
@@ -505,30 +504,29 @@ class _WaysBack:
 
     def derby(self, folder, rel):
         """This database of Derby is the metastore of Spark or Hive, not one of a program. It has the full path of each table, in binary files."""
-        home, others, hive, room = "", [], False, self.room
+        home, places, hive, room = "", {}, False, self.room
         self.room = 256 << 20   # a large cache on the way here has used the other
         for path in (path for part in ("log", "seg0") for path in paths_in(f"{folder}/{part}")):
             data = self.head(path)
             hive = hive or b"Default Hive database" in data
             for default, place in HIVE_PLACE.findall(data):
-                place = os.fsdecode(place)
-                place = os.path.realpath(place if os.path.isdir(place) else urllib.parse.unquote(place, errors="surrogateescape"))
+                places[place] = None
                 if default:   # of the default database, where each table without a place of its own lies
-                    home = place
-                elif os.path.isdir(place) and _inside(place, self.fixture):
-                    others.append(place)
+                    home = os.fsdecode(place)
         self.room = room
-        others = [place for place in others if not home or not _inside(place, home)]
-        own, there = bool(home) and _inside(home, self.fixture), bool(home) and os.path.isdir(home)
-        paths = [rel, home[len(self.fixture) + 1:]] if own and there and home != self.fixture else [rel]
-        if not hive or not (own or there or others) or (own or not there) and self.gone("-rf", *paths):
+        inner = (os.path.realpath(place) for place in map(os.fsdecode, sorted(places)) if not (home and _inside(place, home)) and os.path.isdir(place))
+        other = next((place[len(self.fixture) + 1:] for place in inner if _inside(place, self.fixture)), "")
+        own = next((home[len(name) + 1:] for name in self.spelled if home.startswith(f"{name}/")), "")   # Spark makes the folder my%20app beside "my app"
+        there = bool(home) and os.path.isdir(home)
+        paths = [rel, os.path.normpath(own)] if own and os.path.isdir(f"{self.fixture}/{own}") else [rel]
+        if not hive or not (own or there or other) or (own or not there) and self.gone("-rf", *paths):
             return hive
         cure = "That lies outside your project, so no removal helps: let the task use another spark.sql.warehouse.dir with a new metastore (ajx says this all the same)"
         if own or not there:
             cure = f"Add a first [[setup]] of its own with {self.removal('-rf', *paths)}: Spark then makes new ones in the workspace, without your tables. If the task needs those, load them again in a [[setup]] after it"
-            if others:
-                home = home or others[0]
-                cure += f". {others[0][len(self.fixture) + 1:]} has a place of its own: remove it there too if Spark made it, else a new table of that name fails"
+            if other:
+                home = home or f"{self.fixture}/{other}"
+                cure += f". {other} has a place of its own: remove it there too if Spark made it, else a new table of that name fails"
         self.found.append(StartingFile(rel, asks.first(
             f"starting files: {rel}, a metastore of Spark or Hive, has its tables in {home} by the full path, and so does each copy: a worker or a check that writes a table works in your folder and may change it there "
             f"(an overwrite and `drop table` delete your files), so right work can fail and broken work can pass. {cure}")))
@@ -601,7 +599,7 @@ class _WaysBack:
         asked = {}
         for rel, _ in self.naming if self.setup else ():
             folder = self.cache_of(rel)[0]
-            asked[rel] = folder if folder and self.removed(folder) else rel
+            asked[rel] = folder if folder and self.removed(folder, self.early) else rel
         gone = {thing: self.gone("-rf", thing) for thing in dict.fromkeys(asked.values())}
         self.naming = [n for n in self.naming if not gone.get(asked.get(n[0]))]
         if not self.naming:
@@ -960,6 +958,23 @@ def _database_head(path):
 def _shell_path(rel):
     """A relative path as a command takes it: not as an option, and quoted."""
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
+
+
+def _early_setup(spec):
+    """The commands of [[setup]] that work in the workspace itself, each on a line, up to the first one that can use the files there."""
+    from .git_checks import _REDIRECT  # it imports this module
+    early = ""
+    for cmd in spec["setup"]:
+        elsewhere = ""
+        for part in filter(None, re.split(r"[;&|\n]+", _REDIRECT.sub(" ", cmd.get("run") or ""))):
+            part = part.strip()
+            if part.startswith(("cd ", "pushd ")):
+                elsewhere = "cd "
+            elif not part.startswith("#") and not USES_NOTHING.fullmatch(part) or "$(" in part:
+                return early
+            else:
+                early += f"{elsewhere}{part}\n"
+    return early
 
 
 def _empty_folder(folder):
