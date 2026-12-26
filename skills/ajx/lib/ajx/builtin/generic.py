@@ -485,6 +485,8 @@ class DockerRunner(Runner):
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
         options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
+        files = _option_files(_list_of(self.conf.get("args")))[0]
+        unread = _refuse_wrong_line(files, "")   # before the pull, and before docker can repeat the line
         if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
@@ -504,6 +506,8 @@ class DockerRunner(Runner):
             if code is None and "did not finish" in err:
                 err += (". If docker still makes the container, nothing starts it: look for one with status "
                         "Created in `docker ps -a` and remove it")
+            if code != 0 and files and (_REPEATS_LINE.search(err) or unread and len(err) >= 600):
+                err = f"a line of {' or '.join(files)} may be wrong: docker's answer can repeat it, so ajx does not show it. {_RIGHT_LINE}"
             if code != 0 or not _DOCKER_ID.fullmatch(cid):
                 raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
             self._launch_env = env
@@ -668,6 +672,73 @@ def _without_removal(argv, args, image):
     return argv
 
 
+# Docker's words for a line of an --env-file or --label-file that it does not take. They repeat the line, value and all.
+_REPEATS_LINE = re.compile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
+_RIGHT_LINE = "Each line must read NAME=VALUE, with no space in or behind the name, and a value ends with its line"
+_DOCKER_SWITCH = re.compile(r"-[ditqDP]+|--(?:|detach|interactive|tty|rm|init|privileged|publish-all|read-only|no-healthcheck|oom-kill-disable|"
+                            r"sig-proxy|quiet|disable-content-trust|use-api-socket|debug|tls|tlsverify)")
+
+
+def _option_files(words):
+    """(the files that these options of docker name, in the order in which docker reads them; the words behind the options)"""
+    env, labels, i = [], [], 0
+    while i < len(words) and words[i].startswith("-"):
+        option, one, value = words[i].partition("=")
+        if (not one and i + 1 < len(words) and re.fullmatch("--.*|-[ditqDP]*[^ditqDP]", option, re.S) and not _DOCKER_SWITCH.fullmatch(option)
+                and not words[i + 1].startswith(("--env-file", "--label-file"))):   # then it is a switch that ajx does not know
+            i += 1
+            value = words[i]
+        if option in ("--env-file", "--label-file"):
+            (env if option == "--env-file" else labels).append(value)
+        i += 1
+    return env + labels, words[i:]
+
+
+def _wrapper_files(argv):
+    """The same for `docker run`, `docker create` and `docker exec` as a wrapper's prefix, also behind sudo.
+    shortcut: not in a shell's text (`sh -c "docker run ..."`), and not for another machine (ssh)."""
+    i = next((i for i, word in enumerate(argv) if word != "sudo" and not word.startswith("-") and argv[i - 1:i] not in (["-u"], ["-g"])), 0)
+    if argv[i].rpartition("/")[2] != "docker":
+        return []
+    rest = _option_files(argv[i + 1:])[1]
+    rest = rest[1:] if rest[:1] == ["container"] else rest
+    return _option_files(rest[1:])[0] if rest[:1] in (["run"], ["create"], ["exec"]) else []
+
+
+def _refuse_wrong_line(files, base):
+    """Raise for the first line that docker does not take, by docker's own rules (opts/file.go, pkg/kvfile of its client), and
+    without a word of the line. True: ajx cannot read one of the files; docker stops there too, or reads it as another user."""
+    for name in files:
+        path = os.path.join(base, name)
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):   # a pipe can be read once, and that is docker's
+                return True
+            lines = Path(path).read_bytes().split(b"\n")
+        except (OSError, ValueError):
+            return True
+        for number, line in enumerate(lines, 1):
+            wrong = ""
+            try:
+                text = line.decode()
+            except UnicodeDecodeError:
+                text, wrong = "", "it is not UTF-8 text"
+            text = re.sub(r"\A[^\S\x1c-\x1f]+", "", text.removeprefix("\ufeff") if number == 1 else text)   # what is a space to docker
+            key, equals, _ = text.partition("=")
+            if len(line) >= 65536:
+                wrong = "it is longer than 65535 bytes"
+            elif text and text[0] != "#":
+                if not key:
+                    wrong = "it has no name before the `=`"
+                elif equals and "\0" in key:
+                    wrong = "it has a zero byte in the name (is the file UTF-16?)"
+                elif " " in key or "\t" in key:
+                    wrong = "it has a space or a tab before the first `=`" if equals else "it has a space or a tab, and no `=`"
+            if wrong:
+                raise RuntimeError(f"docker does not take line {number} of {name}: {wrong}. {_RIGHT_LINE}. "
+                                   "ajx does not show the line, because it can hold a secret")
+    return False
+
+
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")
 
 
@@ -734,7 +805,9 @@ class WrapperRunner(Runner):
         return Prefix(self.conf)
 
     def wrap(self, argv, ctx, env):
-        return self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})
+        words = self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})
+        _refuse_wrong_line(_wrapper_files(words), str(ctx["workspace"]))   # docker would repeat the line in the worker's output
+        return words
 
 
 # ----------------------------------------------------------------------------- checks

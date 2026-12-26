@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -160,6 +162,111 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
 }
 
+// repeatsLine are docker's words for a line of an --env-file or --label-file
+// that it does not take. They repeat the line, value and all.
+var repeatsLine = regexp.MustCompile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
+
+const rightLine = "Each line must read NAME=VALUE, with no space in or behind the name, and a value ends with its line"
+
+var (
+	dockerSwitch = regexp.MustCompile(`^(?:-[ditqDP]+|--(?:|detach|interactive|tty|rm|init|privileged|publish-all|read-only|no-healthcheck|oom-kill-disable|` +
+		`sig-proxy|quiet|disable-content-trust|use-api-socket|debug|tls|tlsverify))$`)
+	dockerTakesNext = regexp.MustCompile(`^(?s:--.*|-[ditqDP]*[^ditqDP])$`)
+)
+
+// optionFiles are the files that these options of docker name, in the order in
+// which docker reads them, and the words behind the options.
+func optionFiles(words []string) (files, rest []string) {
+	var labels []string
+	i := 0
+	for ; i < len(words) && strings.HasPrefix(words[i], "-"); i++ {
+		option, value, one := strings.Cut(words[i], "=")
+		if !one && i+1 < len(words) && dockerTakesNext.MatchString(option) && !dockerSwitch.MatchString(option) &&
+			!strings.HasPrefix(words[i+1], "--env-file") && !strings.HasPrefix(words[i+1], "--label-file") { // then it is a switch that ajx does not know
+			i++
+			value = words[i]
+		}
+		if option == "--env-file" {
+			files = append(files, value)
+		} else if option == "--label-file" {
+			labels = append(labels, value)
+		}
+	}
+	return append(files, labels...), words[i:]
+}
+
+// wrapperFiles is the same for `docker run`, `docker create` and `docker exec`
+// as a wrapper's prefix, also behind sudo.
+// shortcut: not in a shell's text (`sh -c "docker run ..."`), and not for
+// another machine (ssh).
+func wrapperFiles(argv []string) []string {
+	i := 0
+	for i < len(argv) && (argv[i] == "sudo" || strings.HasPrefix(argv[i], "-") || i > 0 && (argv[i-1] == "-u" || argv[i-1] == "-g")) {
+		i++
+	}
+	if i == len(argv) || argv[i][strings.LastIndex(argv[i], "/")+1:] != "docker" {
+		return nil
+	}
+	_, rest := optionFiles(argv[i+1:])
+	if len(rest) > 0 && rest[0] == "container" {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 || !util.Contains([]string{"run", "create", "exec"}, rest[0]) {
+		return nil
+	}
+	files, _ := optionFiles(rest[1:])
+	return files
+}
+
+// refuseWrongLine is an error for the first line that docker does not take, by
+// docker's own rules (opts/file.go, pkg/kvfile of its client), and without a
+// word of the line. unread: ajx cannot read one of the files; docker stops
+// there too, or reads it as another user.
+func refuseWrongLine(files []string, base string) (unread bool, err error) {
+	for _, name := range files {
+		path := name
+		if base != "" && !filepath.IsAbs(name) {
+			path = filepath.Join(base, name)
+		}
+		if at, err := os.Stat(path); err != nil || !at.Mode().IsRegular() { // a pipe can be read once, and that is docker's
+			return true, nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return true, nil
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			text := line
+			if i == 0 {
+				text = strings.TrimPrefix(text, "\ufeff")
+			}
+			text = strings.TrimLeftFunc(text, unicode.IsSpace)
+			key, _, equals := strings.Cut(text, "=")
+			wrong := ""
+			switch {
+			case len(line) >= 65536:
+				wrong = "it is longer than 65535 bytes"
+			case !utf8.ValidString(line):
+				wrong = "it is not UTF-8 text"
+			case text == "" || text[0] == '#':
+			case key == "":
+				wrong = "it has no name before the `=`"
+			case equals && strings.Contains(key, "\x00"):
+				wrong = "it has a zero byte in the name (is the file UTF-16?)"
+			case strings.ContainsAny(key, " \t") && equals:
+				wrong = "it has a space or a tab before the first `=`"
+			case strings.ContainsAny(key, " \t"):
+				wrong = "it has a space or a tab, and no `=`"
+			}
+			if wrong != "" {
+				return false, fmt.Errorf("docker does not take line %d of %s: %s. %s. ajx does not show the line, because it can hold a secret",
+					i+1, name, wrong, rightLine)
+			}
+		}
+	}
+	return false, nil
+}
+
 // ImageRecord is the file in the run folder that names the worker's image.
 const ImageRecord = "runner.image.json"
 
@@ -192,6 +299,11 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	}
 	image := util.Str(r.Conf["image"])
 	options, err := withoutRemoval(argv[2:], util.Strings(r.Conf["args"]), image)
+	if err != nil {
+		return nil, err
+	}
+	files, _ := optionFiles(util.Strings(r.Conf["args"]))
+	unread, err := refuseWrongLine(files, "") // before the pull, and before docker can repeat the line
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +343,8 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		if err != nil && time.Since(began) >= dockerCreateWait {
 			why = fmt.Sprintf("docker create did not finish in %s. If docker still makes the container, nothing "+
 				"starts it: look for one with status Created in `docker ps -a` and remove it", dockerCreateWait)
+		} else if err != nil && len(files) > 0 && (repeatsLine.MatchString(why) || unread && util.RuneLen(why) >= 600) {
+			why = "a line of " + strings.Join(files, " or ") + " may be wrong: docker's answer can repeat it, so ajx does not show it. " + rightLine
 		} else if err != nil && !strings.Contains(why, err.Error()) {
 			why += " (" + err.Error() + ")"
 		}
@@ -329,7 +443,11 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 }
 
 func (r *WrapperRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {
-	return r.prefix().Command(argv, map[string]string{"workspace": ctx.Workspace, "run_token": ctx.RunToken})
+	words, err := r.prefix().Command(argv, map[string]string{"workspace": ctx.Workspace, "run_token": ctx.RunToken})
+	if err == nil { // docker would repeat the line in the worker's output
+		_, err = refuseWrongLine(wrapperFiles(words), ctx.Workspace)
+	}
+	return words, err
 }
 
 // expandUser is Path.expanduser for "~" and "~/...".

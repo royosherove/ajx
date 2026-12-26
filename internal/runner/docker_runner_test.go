@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,6 +303,53 @@ func TestDockerRunnerReportsAFailedCreateInDockersWords(t *testing.T) {
 	}
 	if strings.Contains(dockerCalls(t, dir), "\nrm ") {
 		t.Fatal("nothing was created, so nothing may be removed")
+	}
+}
+
+// Docker repeats a line of an --env-file that it does not take, value and all.
+func TestDockerRunnerShowsNoLineOfAnEnvFile(t *testing.T) {
+	for _, c := range []struct{ name, file, says, want string }{
+		{"a wrong line", "A=1\nPASSWORD: GSECRET73\n", "", "docker does not take line 2 of FILE: it has a space or a tab, and no `=`"},
+		{"a right file", "PASSWORD=GSECRET73 and more\n", "", ""},
+		// docker is a script with other rights, or the file was changed since
+		{"docker's answer", "A=1\n", "docker: poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces.",
+			"a line of FILE may be wrong: docker's answer can repeat it"},
+		{"a cut answer about a file that ajx cannot read", "", strings.Repeat("x", 700) + "GSECRET73'.", "a line of FILE may be wrong: docker's answer can repeat it"},
+		{"no file", "", "docker: open box.env: no such file or directory.", "docker: open box.env: no such file or directory."},
+		{"no image", "A=1\n", "Error response from daemon: No such image: img:1", "Error response from daemon: No such image: img:1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, tmp := fakeDocker(t), resolvePath(t.TempDir())
+			file := filepath.Join(tmp, "box.env")
+			if c.file != "" {
+				if err := os.WriteFile(file, []byte(c.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.says != "" {
+				if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n[ \"$1\" = create ] && echo '"+strings.ReplaceAll(c.says, "'", `'\''`)+"' >&2\nexit 125\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sp := dockerTrial(t, tmp, "fake", "")
+			util.Map(sp["runner"])["args"] = []any{"--env-file=" + file}
+			r := newRun(t, sp, nil)
+			if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+				t.Fatal(err)
+			}
+			got := util.S(util.Get(r.State, "stages", "execute", "error"))
+			if want := strings.ReplaceAll(c.want, "FILE", file); !strings.Contains(got, want) || want == "" && got != "" {
+				t.Errorf("execute: %s", got)
+			}
+			if err := filepath.WalkDir(r.RunDir, func(path string, e fs.DirEntry, err error) error {
+				if err == nil && e.Type().IsRegular() && strings.Contains(readFile(t, path), "GSECRET73") {
+					t.Errorf("%s shows the value", path)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
