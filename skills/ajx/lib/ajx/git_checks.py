@@ -84,7 +84,7 @@ def where_run(spec):
 def counts(spec, path):
     """The first check in whose answer git counts a change of the file at path that the worker did not make, or None."""
     for check in _asks_change(spec):
-        run = re.sub("\\\\\n|[\"']", "", check["run"])
+        run = re.sub("\\\\\n|[\\\\\"']", "", check["run"])
         folder = found[1] if (found := _GOES_TO.search(run)) else ""
         for asked in _COMPARE.findall(run):
             left = named = whole = False
