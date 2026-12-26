@@ -65,27 +65,30 @@ func CutAsked(name string) []AskedOfDocker {
 	return slices.Clone(askedOfDocker.of[name])
 }
 
-const cannotTell, fitsIt = " (ajx cannot tell which one", " (docker shows what fits it: "
+const cannotTell = " (ajx cannot tell which one"
 
-// CutShown is the text of a Stray once docker showed what fits it.
-func CutShown(name string, ids []string) string {
+// CutShown is the text of a Stray once docker was asked. ids: what fits it; none: docker did not answer. sure: it is this
+// attempt's own. Else it can be the person's or another attempt's, so no command that ends one is printed.
+func CutShown(name string, ids []string, sure bool) string {
 	var short []string
 	for _, id := range ids {
 		short = append(short, id[:min(12, len(id))])
 	}
-	end := "ID"
-	if len(short) == 1 {
-		end = short[0]
-	}
 	what, _, _ := strings.Cut(name, cannotTell)
-	return what + fitsIt + "`" + strings.Join(short, "`, `") + "`. When it is yours, end it with `docker rm -f " + end +
-		"`. When not, look for yours with `docker ps`, then repeat the cleanup with --cleaned-by-hand)"
+	if len(ids) == 0 {
+		return what + " (docker could not be asked, so ajx cannot tell whether it still runs: look with `docker ps`)"
+	}
+	if sure {
+		return what + " (docker shows it as `" + short[0] + "`: `docker rm -f " + short[0] + "` ends it)"
+	}
+	return what + " (docker shows what fits the command: `" + strings.Join(short, "`, `") + "`. ajx cannot tell whether that is this one or another one of yours: look with `docker ps` " +
+		"before you end any. When none of them is this one, repeat the cleanup with --cleaned-by-hand)"
 }
 
-// SameCut: the row of a run that has this text is about that Stray, also since docker showed it.
+// SameCut: the row of a run that has this text is about that Stray, also since docker was asked.
 func SameCut(row, name string) bool {
 	what, _, found := strings.Cut(name, cannotTell)
-	return row == name || found && strings.HasPrefix(row, what+fitsIt)
+	return row == name || found && strings.HasPrefix(row, what+" (docker ")
 }
 
 // DockerBoxFormat makes `docker inspect` give each container as one DockerBox.
@@ -136,6 +139,24 @@ func (a AskedOfDocker) Fits(c DockerBox) (how int) {
 		}
 	}
 	return how
+}
+
+// Owns: no other container can be this one. It holds a mark of the attempt (its run token, its workspace), or it was made since
+// the client began, with the name that the client gave.
+func (a AskedOfDocker) Owns(c DockerBox, marks ...string) bool {
+	name := strings.TrimPrefix(c.Name, "/")
+	holds := slices.Concat(c.Env, c.Binds, c.Cmd, []string{name})
+	for k, v := range c.Labels {
+		holds = append(holds, k+"="+v)
+	}
+	if slices.ContainsFunc(holds, func(text string) bool {
+		return slices.ContainsFunc(marks, func(mark string) bool { return mark != "" && strings.Contains(text, mark) })
+	}) {
+		return true
+	}
+	at := slices.Index(a.Words, "--name")
+	named := slices.Contains(a.Words, "--name="+name) || at >= 0 && at+1 < len(a.Words) && a.Words[at+1] == name
+	return (a.Verb == "run" || a.Verb == "create") && named && !a.Since.IsZero() && !c.Created.Before(a.Since)
 }
 
 func processWords(pids []int) (words []string) {

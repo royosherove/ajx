@@ -155,8 +155,9 @@ func (r *Run) inDocker(lines []string, of, seen string) string {
 
 // runLeft gives the ids of the containers that a cut `docker run` can have left, with a space between; "" for none.
 // seen: what it gave before. Else they are found by what the client was asked: see Fits.
+// sure: it is one, and this attempt's own.
 // shortcut: one that a repair or another docker client left is not found, then only the person knows.
-func (r *Run) runLeft(lines []string, name, seen string) string {
+func (r *Run) runLeft(lines []string, name, seen string) (fits string, sure bool) {
 	var ids, found []string
 	for _, line := range lines {
 		id, _, _ := strings.Cut(line, " ")
@@ -166,7 +167,7 @@ func (r *Run) runLeft(lines []string, name, seen string) string {
 	}
 	asked, left := util.CutAsked(name), 10*time.Second-r.dockerTook
 	if seen != "" || len(ids) == 0 || len(asked) == 0 || left <= 0 {
-		return strings.Join(found, " ")
+		return strings.Join(found, " "), false
 	}
 	docker, env := r.dockerOf(r.Ctx())
 	began := time.Now()
@@ -187,10 +188,11 @@ func (r *Run) runLeft(lines []string, name, seen string) string {
 		for _, box := range boxes {
 			if client.Fits(box) == best && !slices.Contains(found, box.ID) {
 				found = append(found, box.ID)
+				sure = sure || client.Owns(box, util.S(r.State["run_token"]), util.S(r.paths()["workspace"]))
 			}
 		}
 	}
-	return strings.Join(found, " ")
+	return strings.Join(found, " "), sure && len(found) == 1
 }
 
 func within(path, folder string) bool {

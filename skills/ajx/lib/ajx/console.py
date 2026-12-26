@@ -1515,6 +1515,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
+        "teardown_unasked": bool((st.get("teardown") or {}).get("unasked")),
     }
     return view
 

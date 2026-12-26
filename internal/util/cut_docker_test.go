@@ -161,9 +161,27 @@ func TestTheContainerOfACutDockerRunIsFound(t *testing.T) {
 		}
 	}
 	name := cutDockerName(t)
-	shown := CutShown(name, []string{"0123456789abcdef"})
+	shown := CutShown(name, []string{"0123456789abcdef"}, true)
 	if !strings.Contains(shown, "`docker rm -f 0123456789ab`") || !SameCut(shown, name) || !SameCut(name, name) || SameCut(shown, strings.Replace(name, "cut at 2", "cut at 3", 1)) {
 		t.Errorf("%s\n%s", name, shown)
+	}
+	for _, unsure := range []string{CutShown(name, []string{"0123456789abcdef"}, false), CutShown(name, []string{"0123456789abcdef", "fedcba9876543210"}, false), CutShown(name, nil, false)} {
+		if strings.Contains(unsure, "rm -f") || !strings.Contains(unsure, "cannot tell") || !SameCut(unsure, name) {
+			t.Error(unsure)
+		}
+	}
+	for _, c := range []struct {
+		asked string
+		after time.Duration
+		mark  string
+		own   bool
+	}{{"run web a", 1, "", false}, {"run web a", 1, "tok", true}, {"run web a", -5, "/a", true}, {"run --name box web a", 1, "", true}, {"run --name=box web a", 1, "", true},
+		{"run --name box web a", -5, "", false}, {"run --name other web a", 1, "", false}, {"start -a box", 1, "", false}, {"run web a", 1, "other", false}} {
+		words := strings.Fields(c.asked)
+		box := DockerBox{Name: "/box", Created: began.Add(c.after * time.Second), Binds: []string{"/a:/w"}, Labels: map[string]string{"t": "tok"}}
+		if (AskedOfDocker{words[0], words[1:], began}).Owns(box, "", c.mark) != c.own {
+			t.Errorf("own: %+v", c)
+		}
 	}
 	if asked := CutAsked(name); len(asked) == 0 || asked[len(asked)-1].Verb != "run" {
 		t.Errorf("asked %v", asked)

@@ -33,20 +33,25 @@ _EXACT = sys.platform.startswith("linux")   # else ps gives one line, and a valu
 asked = {}   # name: what the clients of such a stray were asked (verb, words, when they began or 0). In this process only: the words can hold a password
 
 
-_CANNOT_TELL, _FITS_IT = " (ajx cannot tell which one", " (docker shows what fits it: "
+_CANNOT_TELL = " (ajx cannot tell which one"
 
 
-def shown(name, ids):
-    """The text of a stray once docker showed what fits it."""
-    short = [one[:12] for one in ids]
-    return (f"{name.split(_CANNOT_TELL)[0]}{_FITS_IT}`{'`, `'.join(short)}`. When it is yours, end it with `docker rm -f "
-            f"{short[0] if len(short) == 1 else 'ID'}`. When not, look for yours with `docker ps`, then repeat the cleanup with --cleaned-by-hand)")
+def shown(name, ids, sure):
+    """The text of a stray once docker was asked. ids: what fits it; none: docker did not answer. sure: it is this attempt's
+    own. Else it can be the person's or another attempt's, so no command that ends one is printed."""
+    what, short = name.split(_CANNOT_TELL)[0], [one[:12] for one in ids]
+    if not ids:
+        return f"{what} (docker could not be asked, so ajx cannot tell whether it still runs: look with `docker ps`)"
+    if sure:
+        return f"{what} (docker shows it as `{short[0]}`: `docker rm -f {short[0]}` ends it)"
+    return (f"{what} (docker shows what fits the command: `{'`, `'.join(short)}`. ajx cannot tell whether that is this one or another one of yours: look with `docker ps` "
+            "before you end any. When none of them is this one, repeat the cleanup with --cleaned-by-hand)")
 
 
 def same(row, name):
-    """The row of a run that has this text is about that stray, also since docker showed it."""
+    """The row of a run that has this text is about that stray, also since docker was asked."""
     what, found, _ = name.partition(_CANNOT_TELL)
-    return row == name or bool(found) and row.startswith(what + _FITS_IT)
+    return row == name or bool(found) and row.startswith(what + " (docker ")
 
 
 BOX = ('{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"image":{{json .Config.Image}},"cmd":{{json .Config.Cmd}},'
@@ -67,6 +72,17 @@ def fits(client, box):
     own = {*(box["env"] or ()), *(box["binds"] or ()), f"--name={name}", *(f"{k}={v}" for k, v in (box["labels"] or {}).items())}
     words = [f"--name={word}" if before == "--name" else word for before, word in zip(["", *words], words)]
     return 1 + sum(word in own or word.startswith("--") and word.partition("=")[2] in own for word in words)   # --label=a=b
+
+
+def owns(client, box, *marks):
+    """No other container can be this one. It holds a mark of the attempt (its run token, its workspace), or it was made since
+    the client began, with the name that the client gave."""
+    (verb, words, since), name = client, box["name"].removeprefix("/")
+    holds = [*(box["env"] or ()), *(box["binds"] or ()), *(box["cmd"] or ()), name, *(f"{k}={v}" for k, v in (box["labels"] or {}).items())]
+    if any(mark and mark in text for text in holds for mark in marks):
+        return True
+    named = f"--name={name}" in words or "--name" in words and words[words.index("--name") + 1:][:1] == [name]
+    return bool(verb in ("run", "create") and named and since and datetime.fromisoformat(box["created"].replace("Z", "+00:00")).timestamp() >= since)
 
 
 def _words(pids):

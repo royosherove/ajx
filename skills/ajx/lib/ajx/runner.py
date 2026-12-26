@@ -2643,13 +2643,15 @@ class Run(held_sign_in.Holder):
                 seen = stray.get("seen") or ""
                 if of not in ("", "exec ") or not of and (seen or stray["name"] in cut_docker.asked):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
                     lines = compose_left.containers(self) if lines == "" else lines
-                    there = compose_left.in_docker(self, lines, of, seen) if of else compose_left.run_left(self, lines, stray["name"], seen)
+                    there = compose_left.in_docker(self, lines, of, seen) if of else ""
+                    if not of:
+                        there, sure = compose_left.run_left(self, lines, stray["name"], seen)
                     if lines is not None and seen and not there:
                         self._gone = [*self._gone, stray["name"]]
                         continue
-                    if there and not of and not seen:   # it has another text from now on
+                    if not of and not seen and (there or lines is None):   # it has another text from now on
                         self._gone, before = [*self._gone, stray["name"]], stray["name"]
-                        stray["name"] = cut_docker.shown(before, there.split())
+                        stray["name"] = cut_docker.shown(before, there.split(), sure)
                         self._told += [stray["name"]] * (before in self._told)
                     if there:
                         stray["seen"] = there
@@ -3684,6 +3686,9 @@ class Run(held_sign_in.Holder):
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
             more = self._strays()
+            for stray in (one for one in self._forgets if not one.get("of")):   # docker compose: it was asked
+                summary["unasked"] = True
+                self.log(f"[{self.run_id}] ajx could not ask docker whether this is gone. It counts as gone because you repeat the cleanup by its name: {stray['name']}")
             beside[:] = [name for name in beside if name not in self._gone]
             more = [name for name in more if name not in beside]
             beside.extend(more)

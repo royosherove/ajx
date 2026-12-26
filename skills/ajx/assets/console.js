@@ -3377,7 +3377,8 @@
       const n = "teardown_commands" in r && tds === "done" ? r.teardown_commands.length : ((s.plan_model.account || {}).teardown || []).length;
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
-        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : (n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+          + (r.teardown_unasked ? ". Docker could not be asked whether the container of a stopped command is gone: look with `docker ps`" : ""))
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")

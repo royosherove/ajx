@@ -78,7 +78,18 @@ class CutDockerTest(unittest.TestCase):
             self.assertEqual(cut_docker.fits((verb, words, began), box), want, asked)
         with mock.patch.object(cut_docker, "_words", lambda pids: ["docker\0run\0web\0"]):
             [one] = cut_docker.named([])
-        shown = cut_docker.shown(one["name"], ["0123456789abcdef"])
+        for ids in (["0123456789abcdef"], ["0123456789abcdef", "fedcba9876543210"], []):   # not sure: no line that ends one
+            unsure = cut_docker.shown(one["name"], ids, False)
+            self.assertNotIn("rm -f", unsure)
+            self.assertIn("cannot tell", unsure)
+            self.assertTrue(cut_docker.same(unsure, one["name"]))
+        for asked, created, mark, own in (("run web a", "08:00:01", "", False), ("run web a", "08:00:01", "tok", True), ("run web a", "07:59:55", "/a", True), ("run --name box web a", "08:00:01", "", True),
+                                          ("run --name=box web a", "08:00:01", "", True), ("run --name box web a", "07:59:55", "", False), ("run --name other web a", "08:00:01", "", False),
+                                          ("start -a box", "08:00:01", "", False), ("run web a", "08:00:01", "other", False)):
+            verb, *words = asked.split()
+            box = {"name": "/box", "created": f"2026-12-26T{created}Z", "cmd": None, "env": None, "binds": ["/a:/w"], "labels": {"t": "tok"}}
+            self.assertEqual(cut_docker.owns((verb, words, began), box, "", mark), own, asked)
+        shown = cut_docker.shown(one["name"], ["0123456789abcdef"], True)
         self.assertIn("`docker rm -f 0123456789ab`", shown)
         self.assertTrue(cut_docker.same(shown, one["name"]))
         self.assertFalse(cut_docker.same(shown, one["name"].replace("cut at 2", "cut at 3")))

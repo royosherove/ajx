@@ -1533,13 +1533,13 @@ func (r *Run) strays() []any {
 					list, answered = r.dockerList()
 					asked = true
 				}
-				there := ""
+				there, sure := "", false
 				if of != "" {
 					there = r.inDocker(list, of, seen)
-				} else if there = r.runLeft(list, name, seen); there != "" && seen == "" {
+				} else if there, sure = r.runLeft(list, name, seen); seen == "" && (there != "" || !answered) {
 					r.gone = append(r.gone, name) // it has another text from now on
 					told := slices.Contains(r.told, name)
-					if name = util.CutShown(name, strings.Fields(there)); told {
+					if name = util.CutShown(name, strings.Fields(there), sure); told {
 						r.told = append(r.told, name)
 					}
 					s["name"] = name
@@ -2105,6 +2105,13 @@ func (r *Run) stageTeardown() error {
 	r.State["teardown"] = summary
 	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile
 		now := r.strays()
+		for _, s := range util.Maps(r.forgets) {
+			if util.S(s["of"]) != "" {
+				continue // docker compose: it was asked
+			}
+			summary["unasked"] = true
+			r.Log(fmt.Sprintf("[%s] ajx could not ask docker whether this is gone. It counts as gone because you repeat the cleanup by its name: %s", r.RunID, util.S(s["name"])))
+		}
 		beside = slices.DeleteFunc(beside, func(name any) bool { return util.Contains(r.gone, util.S(name)) })
 		for _, name := range now {
 			if !util.Contains(util.Strings(beside), util.S(name)) {
