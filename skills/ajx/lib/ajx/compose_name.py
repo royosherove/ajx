@@ -6,7 +6,7 @@ import contextlib
 import os
 import re
 
-from . import ownvars, root_inside
+from . import local_things, ownvars, root_inside
 from . import spec as specmod
 from .owncopy import small_text
 
@@ -43,6 +43,8 @@ def warnings(spec, cell, fixed):
         out.append(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
                    f'attempt another one, and keep yours: write name: "${{AJX_RUN_TOKEN:+${{COMPOSE_PROJECT_NAME}}_}}{volumes[0]}"{volumes[1]}. '
                    "The same for each such volume; one without a name: has its key as name. If a variable in the name gets another value than yours in [env], all is well")
+    if things := local_things.warning(spec, env, fixed()[2]):
+        out[-1:] = [f"{out[-1]}. Also, {things}"] if fixed()[1] else [*out[-1:], things]
     if NAME in env or not fixture:
         return out
     folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []
@@ -73,9 +75,9 @@ _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A
 def fixed_names(spec):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
-    spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. shortcut: three folders down, no source code."""
+    spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. shortcut: three folders down, no source code."""
     fixture = spec["task"].get("fixture_dir")
-    found, volumes, leave_out = [], [], specmod.fixture_leaves_out(spec) if fixture else None
+    found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
 
     def look(folder, rel, depth):
         try:
@@ -89,6 +91,8 @@ def fixed_names(spec):
                         look(entry.path, f"{rel}{entry.name}/", depth + 1)
                 elif _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
                     text = _HASH_LINE.sub("", small_text(entry.path))
+                    if local_things.can_hold(rel + entry.name):
+                        texts.append((rel + entry.name, text))
                     services = _TOP_SERVICES.search(text) and _OF_SERVICE.search(text)
                     if _FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder)) \
                             or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
@@ -107,4 +111,4 @@ def fixed_names(spec):
         look(os.path.realpath(fixture), "", 0)
     if any(_FIXES.search(_HASH_LINE.sub("", cmd.get("run") or "")) for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
         found.append("a command of the trial")
-    return found, volumes
+    return found, volumes, texts
