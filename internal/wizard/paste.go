@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -14,12 +16,19 @@ import (
 const checkField = "check"
 
 // tabSign stands for a tab in that field, which would make four spaces of it.
-// shortcut: a check that itself holds this sign gets a tab when it is edited
-// here; ask for another sign when somebody meets that.
-const tabSign = "⇥"
+// oddSign stands for what the field cannot hold and would drop: it is refused.
+const tabSign, oddSign = "⇥", "␦"
 
 func showTabs(s string) string {
-	return strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", tabSign).Replace(s)
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return '⇥'
+		case r == '⇥' || r == utf8.RuneError || r != '\n' && unicode.IsControl(r):
+			return '␦'
+		}
+		return r
+	}, strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s))
 }
 
 // pasteGap: keys that come faster than this after an Enter or a Tab were
@@ -70,9 +79,14 @@ func (c *checkInput) filter(m tea.Msg) tea.Msg {
 			c.held += map[string]string{"enter": "\n", "tab": "\t"}[k]
 			n := c.n
 			return tea.BatchMsg{func() tea.Msg { time.Sleep(pasteGap); return nothingFollowed(n) }}
+		case k == "ctrl+j": // as text: the key itself does nothing after 99 lines
+			if strings.HasSuffix(c.held, "\n") && c.key.String() == "enter" {
+				return text("") // CR LF
+			}
+			return text("\n")
 		case c.held == "" || k == "ctrl+c":
 			return m
-		case m.Text != "" || k == "ctrl+j" || c.several:
+		case m.Text != "" || c.several:
 			c.several = true
 			return text(m.Text)
 		}

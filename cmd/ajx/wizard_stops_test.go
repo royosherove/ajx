@@ -119,6 +119,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		"a pasted check":                  {act: "stop TERM", at: next, code: "130", written: true, pasted: "\x1b[200~\rgrep\tx¤\x1b[201~"},
 		"pasted without brackets":         {act: "stop TERM", at: next, code: "130", written: true, pasted: "\rgrep\tx¤"},
 		"lines: Enter keeps two lines":    {lineBased: true, act: "eof", at: next, code: "130", written: true, manyLines: true},
+		"lines: a paste is no answer":     {lineBased: true, act: "eof", at: "or press Enter to go on", code: "130", pasted: "echo a\r\r\r\r\r\r\r\r\r"},
 		"Ctrl-C in the editor":            {act: "stop TERM", at: review, code: "130", editor: "is open"},
 		"Ctrl-C as the editor opens":      {act: "stop TERM", at: review, code: "130", editor: "opens"},
 		"kill at the last menu":           {act: "stop TERM", at: next, code: "130", written: true},
@@ -162,7 +163,10 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 					{"What should the user", "stop INT"}, {"", "\t"}, {"", "\t"}}, steps[3:])
 			}
 			for i, s := range steps {
-				if s[0] == "Command to run" && c.pasted != "" {
+				if s[0] == "Command to run" && c.pasted != "" && c.lineBased {
+					steps = append(steps[:i:i], [2]string{s[0], c.pasted}, [2]string{c.at, c.act})
+					break
+				} else if s[0] == "Command to run" && c.pasted != "" {
 					steps = slices.Concat(steps[:i], [][2]string{{s[0], c.pasted}, {"¤", "\r"}}, steps[i+1:])
 					break
 				} else if s[0] == "Command to run" && c.manyLines {
@@ -195,7 +199,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 			if c.code != "" && !strings.Contains(out, "ended with "+c.code+"\n") || strings.Contains(out, "ended with 0") || strings.Contains(out, "ended with None") {
 				t.Errorf("want exit %s\n%s", c.code, out)
 			}
-			if c.at != "Product" && c.at != "New AJX trial" {
+			if c.at == review || c.at == next {
 				first := "test -s a_1.csv (first one)"
 				if c.pasted != "" {
 					first = "grep⇥x¤ (first one) (⇥ is a tab)"

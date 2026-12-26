@@ -44,12 +44,15 @@ type IO struct {
 	In         io.Reader
 	Out        io.Writer
 	Accessible bool
+	dropPaste  bool // the next lines of a paste are no answers to this form
 }
 
 // lineBased: huh asks line by line in a dumb terminal too.
 func (x IO) lineBased() bool {
 	return x.Accessible || os.Getenv("ACCESSIBLE") != "" || os.Getenv("TERM") == "dumb"
 }
+
+const onlyFirstLine = "only the first line of the check was taken. Press Ctrl-C and give the check with --check"
 
 // apply sets the theme and IO. huh v2 (Bubble Tea v2) asks the terminal for
 // its background only while a form runs and never blocks on the answer; the
@@ -87,11 +90,21 @@ func (x IO) apply(f *huh.Form) *huh.Form {
 // line-based form would take the end for Enter.
 type answers struct {
 	io.Reader
-	ended chan struct{}
+	ended     chan struct{}
+	dropPaste *bool
+	out       io.Writer
 }
 
 func (a answers) Read(p []byte) (int, error) {
+	asked := time.Now()
 	n, err := a.Reader.Read(p)
+	for said := false; *a.dropPaste && n > 0 && time.Since(asked) < pasteGap; n, err = a.Reader.Read(p) { // no person is so fast
+		if !said {
+			fmt.Fprint(a.out, "\nSeveral lines were pasted: "+onlyFirstLine+", or press Enter to go on without the rest.\n")
+		}
+		said, asked = true, time.Now()
+	}
+	*a.dropPaste = false
 	if n == 0 && err != nil {
 		close(a.ended)
 		select {} // run returns without the form
@@ -105,7 +118,8 @@ func (x IO) run(f *huh.Form) error {
 	ended := make(chan struct{})
 	lineBased := x.lineBased()
 	if lineBased {
-		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended}
+		x.dropPaste = x.dropPaste && x.In == nil // a terminal
+		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended, &x.dropPaste, cmp.Or[io.Writer](x.Out, os.Stdout)}
 	}
 	stops := make(chan os.Signal, 4)
 	if !lineBased { // there a signal ends ajx by itself: no terminal to put back
@@ -438,9 +452,15 @@ func Ask(o *Options, x IO) error {
 				title = strings.TrimSuffix(title, ".") + ". Enter keeps what you gave with --check."
 			}
 		}
+		given := strings.TrimSpace(checkValue)
+		shown := showTabs(given)
+		checkValue = shown
 		valid := func(s string) error {
 			if s == "" && x.lineBased() {
-				s = checkValue
+				s = shown
+			}
+			if s != shown && strings.Contains(s, oddSign) {
+				return errors.New(oddSign + " stands for a character that this field cannot take; give the check with --check, or write it into trial.toml later")
 			}
 			if checkKind != "shell" && strings.Contains(strings.TrimSpace(s), "\n") {
 				return errors.New("only one line fits here; give more checks with --check, or write them into trial.toml later")
@@ -451,8 +471,6 @@ func Ask(o *Options, x IO) error {
 			_, err := ParseCheck(checkPrefix(checkKind) + s)
 			return err
 		}
-		given, shown := checkValue, showTabs(checkValue)
-		checkValue = shown
 		if err := run(huh.NewText().Key(checkField).Title(title).Description(description).
 			Lines(5).ExternalEditor(false).Value(&checkValue).Validate(valid)); err != nil {
 			return err
@@ -468,7 +486,7 @@ func Ask(o *Options, x IO) error {
 		number = func(label string, allowEmpty bool) func(string) error { // the next lines of a pasted check land here
 			return func(s string) error {
 				if err := intValidator(label, allowEmpty)(s); err != nil {
-					return fmt.Errorf("%w. If you pasted a check of several lines: only its first line was taken. Press Ctrl-C and give the check with --check", err)
+					return fmt.Errorf("%w. If you pasted a check of several lines: %s", err, onlyFirstLine)
 				}
 				return nil
 			}
@@ -522,7 +540,10 @@ func Ask(o *Options, x IO) error {
 			huh.NewOption("A container (a prepared local Docker image)", "container"),
 		).Value(&env),
 	)
-	if err := run(limits...); err != nil {
+	x.dropPaste = checkKind != "none"
+	err := run(limits...)
+	x.dropPaste = false
+	if err != nil {
 		return err
 	}
 	if EnforcesBudget(o.Harness) {

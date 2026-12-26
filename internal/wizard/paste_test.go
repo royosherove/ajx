@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ func TestCheckFieldTakesAPasteAsItIs(t *testing.T) {
 		"plain keys, CR LF":   {[]string{"a\r\nb", "\r"}, "a\nb"},
 		"plain keys, an end":  {[]string{"a\rb\r", "\r"}, "a\nb\n"},
 		"plain keys, in bits": {[]string{"a\rb\r", "c", "\r"}, "a\nb\nc"},
+		"plain keys, LF":      {[]string{"a &&\t\nb" + strings.Repeat("\n", 120) + "c", "\r"}, "a &&" + tabSign + "\nb" + strings.Repeat("\n", 120) + "c"},
+		"no such character":   {[]string{bracket("a\x0b⇥b"), "\r"}, "a" + oddSign + oddSign + "b"},
 		"typed new line":      {[]string{"a", "\n", "b", "\r"}, "a\nb"},
 	} {
 		t.Run(name, func(t *testing.T) {
