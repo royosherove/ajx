@@ -19,13 +19,13 @@ import (
 // the stop of "Restart here" its worker runs, beside the new one. The page counts it (after_stop), and a press that names
 // others is refused before anything is stopped. In its [[setup]] the attempt never runs, and is not counted.
 func TestParityRestartStartsTheAgentsThePageNamed(t *testing.T) {
-	const slow = "cd \"$AJX_TRIAL_DIR/..\"; if mkdir checked; then true; elif mkdir began; then sleep 60; fi" // doctor runs a preflight first
+	const slow = "cd \"$AJX_TRIAL_DIR/..\"; if mkdir checked; then true; elif mkdir began; then sleep 60; fi" // doctor runs a preflight first, but not one with the token
 	for name, c := range map[string]struct {
 		table string
 		again bool
 	}{
 		"preflight":                 {"[[preflight]]\nname = \"slow\"\nrun = '" + slow + "'\n", true},
-		"preflight that is cleaned": {"[[preflight]]\nname = \"slow\"\nrun = 'echo $AJX_RUN_TOKEN; " + slow + "'\n\n[[teardown]]\nrun = \"true\"\n", true},
+		"preflight that is cleaned": {"[[preflight]]\nname = \"slow\"\nrun = 'echo $AJX_RUN_TOKEN; cd \"$AJX_TRIAL_DIR/..\"; if mkdir began; then sleep 60; fi'\n\n[[teardown]]\nrun = \"true\"\n", true},
 		"preflight and setup":       {"[[preflight]]\nname = \"slow\"\nrun = '" + slow + "'\n\n[[setup]]\nrun = \"true\"\n", true},
 		"setup":                     {"[[setup]]\nrun = 'cd \"$AJX_TRIAL_DIR/..\"; if mkdir began; then sleep 60; fi'\n", false},
 	} {
@@ -66,7 +66,7 @@ func TestParityRestartStartsTheAgentsThePageNamed(t *testing.T) {
 				}
 				press := func(path string, starts ...string) (int, string) {
 					_, state := call("/api/state", nil)
-					code, answer := call(path, util.M{"mode": "same-folder", "plan": util.Get(state, "plan", "sha"), "starts": starts})
+					code, answer := call(path, util.M{"mode": "same-folder", "plan": util.Get(state, "plan", "sha"), "starts": starts, "accept_warnings": true})
 					return code, util.S(answer["error"])
 				}
 				if code, why := press("/api/start", "demo-r9"); code != 409 || !strings.Contains(why, "Nothing was started: ") || !strings.Contains(why, "It is now 1 agent (demo-r1)") {

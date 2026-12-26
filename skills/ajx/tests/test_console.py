@@ -1518,16 +1518,16 @@ class RunAgainTest(ServerCase):
         # While its [[preflight]] works, no [[setup]] of an attempt began: after a stop a start prepares it again. The page
         # counts it, and a press that names others is refused before anything is stopped.
         text, began = self.trial.read_text(), self.trial.parent / "../began"
-        for uses in ("", "echo $AJX_RUN_TOKEN; "):   # only looks; its own cleanup comes first
+        for uses, first in (("", "if mkdir checked; then true; el"), ("echo $AJX_RUN_TOKEN; ", "")):   # only looks; its own cleanup comes first
             with self.subTest(uses=uses):
-                for made in (began, began.with_name("checked")):   # doctor runs the preflight first
+                for made in (began, began.with_name("checked")):   # doctor runs the preflight first, but not one with the token
                     shutil.rmtree(made, ignore_errors=True)
                 shutil.rmtree(self.out(), ignore_errors=True)
-                self.trial.write_text(text + f"""\n[[preflight]]\nname = "slow in the first run"\nrun = '{uses}cd "$AJX_TRIAL_DIR/.."; if mkdir checked; then true; elif mkdir began; then sleep 60; fi'\n\n[[teardown]]\nrun = "true"\n""")
-                self.assertEqual(self.request("/api/start", {"plan": self.plan(), "starts": ["demo-r1"]})[0], 202)
+                self.trial.write_text(text + f"""\n[[preflight]]\nname = "slow in the first run"\nrun = '{uses}cd "$AJX_TRIAL_DIR/.."; {first}if mkdir began; then sleep 60; fi'\n\n[[teardown]]\nrun = "true"\n""")
+                self.assertEqual(self.request("/api/start", {"plan": self.plan(), "starts": ["demo-r1"], "accept_warnings": True})[0], 202)
                 _until(began.is_dir, 60)
                 stops = self.kinds().count("stop_requested")
-                press = lambda *ids: self.request("/api/restart", {"mode": "same-folder", "plan": self.plan(), "starts": ids})  # noqa: E731
+                press = lambda *ids: self.request("/api/restart", {"mode": "same-folder", "plan": self.plan(), "starts": ids, "accept_warnings": True})  # noqa: E731
                 self.assertTrue(self.state()["runs"][0]["after_stop"])
                 status, _, raw = press("demo-r2")
                 self.assertEqual((status, self.kinds().count("stop_requested")), (409, stops))
