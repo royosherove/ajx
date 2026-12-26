@@ -83,6 +83,7 @@ func Programs() []string {
 // code into a failing one when a test reached an agent's stand-in: a test
 // that needs such a program brings a fake of its own, ahead on PATH.
 func Guard() func(code int) int {
+	noUpkeep()
 	if dir := os.Getenv(guardEnv); dir != "" && standIns(dir) && ownedBy(dir, os.Getppid()) {
 		_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		return func(code int) int { return code } // the parent test binary checks
@@ -117,6 +118,19 @@ func Guard() func(code int) int {
 		}
 		return code
 	}
+}
+
+// noUpkeep: git cleans a repository up in the background after a commit. A test
+// that compares or removes the folder then meets files that come and go, such
+// as .git/objects/maintenance.lock. As variables, for a test can set GIT_CONFIG_GLOBAL.
+func noUpkeep() {
+	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	for _, setting := range [][2]string{{"maintenance.auto", "false"}, {"gc.auto", "0"}} {
+		_ = os.Setenv("GIT_CONFIG_KEY_"+strconv.Itoa(n), setting[0])
+		_ = os.Setenv("GIT_CONFIG_VALUE_"+strconv.Itoa(n), setting[1])
+		n++
+	}
+	_ = os.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(n))
 }
 
 var systemPath struct {
