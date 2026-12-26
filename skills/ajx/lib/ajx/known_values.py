@@ -115,7 +115,7 @@ _MAYBE_NAME = re.compile(r"TOKEN|JWT|KEY([_0-9]|$)|(^|_)(PAT|COOKIE|AUTH|AUTHORI
 _OTHER_NAME = re.compile(r"(NAMES?|HOSTS?|SCOPES?|CMD|COMMAND|FROM|HINT|PROMPT|POLICY|FILE|PATH|TYPE|URL|URI|ENDPOINT|KEY_?ID|USER|TOKENIZER|PREFIX|ALGORITHM|METHOD|ARN)$|PASSIVE|PASSENGER|BYPASS|COMPASS|TOKENIZER_")
 _SIGN_IN_NAME = re.compile("(AUTH|LOGIN|CREDS?)$")
 _NO_PASSWORD = re.compile(r"^[{\[]\s*[\"{\[]|://|\n|^[A-Za-z0-9_.-]+=[^;, ]*[;, ][A-Za-z0-9_.-]+=", re.A)   # JSON, an address, settings
-_PLACE = re.compile(r"^(~?/|[a-z0-9_-]+:/[^/@]+/|\.\.?/|file:|vault:|arn:|projects/)[^@]*$|^[^@]*\.(json|ya?ml|sh|txt|pem|key|env|ini|conf|py|js)$")   # where a secret is kept
+_PLACE = re.compile(r"^(~?/|[a-z_-]+:/[^/@]+/|\.\.?/|file:|vault:|arn:|projects/)[^@]*$|^([^@/#]*[^@/#0-9][/#][^@]*|[^@/#]*)\.(json|ya?ml|sh|txt|pem|key|env|ini|conf|py|js)$")   # where a secret is kept
 _PGPASS = re.compile(r"(?m)^[^:\s]+:(?:[0-9]+|\*):[^:\s]*:[^:\s]*:(\S+)$", re.A)
 _PUBLIC_NAME = re.compile(r"(^|_)(USER|USERNAME|UID|ID|DB|DBNAME|DATABASE|CATALOG|HOST|SERVER)$")
 _WITH_WORD = re.compile(r"(?i)(?:^|[\s:=,;\"'])(--?[a-z-]*(?:pass|password|passwd|token|secret|key)|-[apu]|--user|bearer|basic|token|bot|apikey|password|passwd)[ \t]+[\"']?([^\s\"',;]+)", re.A)
@@ -207,6 +207,8 @@ def _secrets_in(value, sure, deeper=2):
             pieces = re.split(r"(?a)[/?#@:,'\s]", password, maxsplit=20)
             parts |= {first, password, password[len(pieces[0]) + 1:], re.split("[/?#@:,][^/?#@:,]*$", password)[0] if len(pieces) > 1 else "",
                       *(p for p in pieces if not more or "." not in p or first == password)}   # one with a dot can be the host
+            if not more or "." not in password or first == password:
+                parts |= _halves(password)
         for m in _NAMED.finditer(text):
             name = re.sub("[-.]", "_", re.sub("([a-z])([A-Z])", r"\1_\2", m[1])).upper()
             says_so = _SECRET_NAME.search(name)
@@ -234,7 +236,7 @@ def _secrets_in(value, sure, deeper=2):
     halves = {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part) and not _names(part)
               for signs in ("[/@?#:]", r"%[0-9A-Fa-f]{2}|[^\w.-]") for p in re.split(signs, part, maxsplit=20, flags=re.A)}
     if (m := _PAIR.search(value)) and "@sha256:" not in value and not value.startswith("arn:") and (sure or not _names(m[1]) and not m[1].startswith("sha-") or re.fullmatch("[a-z]+[0-9]{2,4}", m[1])):
-        parts |= {m[1], *(p for p in _halves(value) if "://" not in value and not _names(p))}
+        parts |= {m[1], *(_halves(m[1]) if sure and not place else ()), *(p for p in _halves(value) if "://" not in value and not _names(p))}
     found = parts | maybe
     for _ in range(6):   # host:port:database:user:password
         found = {m[1] for m in map(_PAIR.search, found) if m}

@@ -258,7 +258,7 @@ var (
 	portFirst    = regexp.MustCompile(`^[0-9]{1,5}/`)
 	passwordSign = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[^A-Za-z0-9_.-]`)
 	signInName   = regexp.MustCompile(`(AUTH|LOGIN|CREDS?)$`)
-	secretPlace  = regexp.MustCompile(`^(~?/|[a-z0-9_-]+:/[^/@]+/|\.\.?/|file:|vault:|arn:|projects/)[^@]*$|^[^@]*\.(json|ya?ml|sh|txt|pem|key|env|ini|conf|py|js)$`) // where a secret is kept
+	secretPlace  = regexp.MustCompile(`^(~?/|[a-z_-]+:/[^/@]+/|\.\.?/|file:|vault:|arn:|projects/)[^@]*$|^([^@/#]*[^@/#0-9][/#][^@]*|[^@/#]*)\.(json|ya?ml|sh|txt|pem|key|env|ini|conf|py|js)$`) // where a secret is kept
 	nextName     = regexp.MustCompile(`[ \t][^\s\v=;]+=`)
 	noHalf       = regexp.MustCompile(`[(]|=[^=]`)
 	notOne       = regexp.MustCompile(`^[{\[][\s\v]*["{\[]|://|\n|^[A-Za-z0-9_.-]+=[^;, ]*[;, ][A-Za-z0-9_.-]+=`)
@@ -384,6 +384,9 @@ func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]b
 					parts[piece] = true
 				}
 			}
+			if i < 0 || !strings.Contains(password, ".") || first == password {
+				maps.Copy(parts, halvesOf(password))
+			}
 		}
 		for _, m := range named.FindAllStringSubmatchIndex(text, -1) {
 			if strings.HasPrefix(text, "arn:") {
@@ -471,6 +474,9 @@ func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]b
 	if m := pair.FindStringSubmatch(value); m != nil && !strings.Contains(value, "@sha256:") && !strings.HasPrefix(value, "arn:") &&
 		(sure > 0 || !nameLike.MatchString(m[1]) && !strings.HasPrefix(m[1], "sha-") || wordNumber.MatchString(m[1])) {
 		parts[m[1]] = true
+		if sure > 0 && !place {
+			maps.Copy(parts, halvesOf(m[1]))
+		}
 		for half := range halvesOf(value) {
 			if !strings.Contains(value, "://") && !nameLike.MatchString(half) {
 				parts[half] = true
