@@ -19,17 +19,14 @@ var tellsAsks = func() bool { // no command that ajx starts gets the variable
 // skills/ajx/tests/fixtures/asks_first.json.
 func AsksFirst(line string) string {
 	if tellsAsks && line != "" {
-		_, _ = os.Stderr.WriteString(asksMark + firstLine(line) + "\n")
+		_, _ = os.Stderr.WriteString(asksMark + oneLine(line) + "\n")
 	}
 	return line
 }
 
-// firstLine: a name in it can hold a line end.
-func firstLine(s string) string {
-	if at := strings.IndexAny(s, "\r\n"); at >= 0 {
-		s = s[:at]
-	}
-	return strings.TrimSpace(s)
+// oneLine: a name in it can hold a line end. The console then finds no such line in the output, and shows this one.
+func oneLine(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(s))
 }
 
 // TakeAsks parts what a check wrote to standard error from the lines that it marked.

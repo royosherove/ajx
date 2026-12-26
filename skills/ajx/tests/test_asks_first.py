@@ -73,6 +73,8 @@ class AsksFirstTest(unittest.TestCase):
             for line, marked, named, text in sentences(ast.parse(file.read_text(encoding="utf-8"))):
                 found = {(group, words) for group, of in GROUPS.items() for words in of if words in text}
                 met |= found
+                if HARM.search(text) and {group for group, _ in found} == {"part"}:
+                    found = set()   # a known cure excuses no harm
                 counts = len(text) >= 60 and SENTENCE.search(text) and (named or file.stem in MAKERS or "WARNING " in text) or HARM.search(text)
                 of = {group for group, _ in found}
                 if "asks" in of and not marked or marked and "asks" not in of and (counts and not of or "does_not_ask" in of):
@@ -102,7 +104,7 @@ class AsksFirstTest(unittest.TestCase):
 
     def test_only_a_console_is_told_and_no_command_of_the_check_gets_the_variable(self):
         code = "from ajx import asks; import os; asks.first('a\\rb'); asks.first(''); print(asks.ENV in os.environ)"
-        for set_, told in (({asks.ENV: "1"}, "AJX-ASKS a\n"), ({}, "")):
+        for set_, told in (({asks.ENV: "1"}, "AJX-ASKS a b\n"), ({}, "")):
             ran = subprocess.run([sys.executable, "-c", code], env={"PATH": os.environ["PATH"], "PYTHONPATH": str(LIB), **set_}, capture_output=True, text=True)
             self.assertEqual((ran.stdout, ran.stderr), ("False\n", told))
         self.assertEqual(asks.take("one\nAJX-ASKS b \nAJX-ASKS a\nAJX-ASKS a\ntwo\n"), ("one\ntwo\n", ["a", "b"]))

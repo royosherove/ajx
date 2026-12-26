@@ -41,15 +41,17 @@ func TestEachLineIsInOneGroupAndHasTheMarkWhenItAsks(t *testing.T) {
 	}
 	met := map[string]bool{}
 	see := func(file string, at token.Position, named, marked bool, text string) {
-		asks, other, found := false, false, false
+		asks, other, found, cure := false, false, false, false
 		for group, of := range groups {
 			for words := range of {
 				if strings.Contains(text, words) {
-					found, asks, other, met[words] = true, asks || group == "asks", other || group == "does_not_ask", true
+					found, asks, other, met[words] = found || group != "part", asks || group == "asks", other || group == "does_not_ask", true
+					cure = cure || group == "part"
 				}
 			}
 		}
 		where := fmt.Sprintf("%s:%d", file, at.Line)
+		found = found || cure && !aHarm.MatchString(text) // a known cure excuses no harm
 		counts := len(text) >= 60 && aSentence.MatchString(text) && (named || lineMakers.MatchString(file) || strings.Contains(text, "WARNING ")) || aHarm.MatchString(text)
 		if asks && !marked || marked && !asks && (counts && !found || other) {
 			t.Errorf("%s the mark and the group differ: %q", where, text)

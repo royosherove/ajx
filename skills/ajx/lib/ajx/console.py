@@ -1035,7 +1035,7 @@ def _check(trial, actor, plan, env, stop):
     accept = bool(warnings)
     open_ = [w for w in warnings if w.startswith("NOT CHECKED ")]  # these come first: a start hangs on them
     own = [w for w in warnings if w not in open_ and any(line in w for line in marked)]  # then these: none is left out
-    own += [line for line in marked if not any(line in w for w in own)]   # marked, and cut from a long output
+    own += [line for line in marked if not any(line in w for w in own)]   # marked, and cut from a long output, or by a line end in a name
     first = open_[:12] + own
     warnings = first + [w for w in warnings if w not in open_ and w not in own][:max(12 - len(first), 0)]
     notes = [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept

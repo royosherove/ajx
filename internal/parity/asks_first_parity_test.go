@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -65,13 +66,34 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 	if strings.Contains(strings.Join(gov, "\n"), "project is fixed in") {
 		t.Errorf("the name stands in a compose file only: %q", gov)
 	}
-	put(t, dir+"fixture/Makefile", "up:\n\tCOMPOSE_PROJECT_NAME=shop docker compose up\n")
-	for _, which := range []string{"py", "go"} {
-		if more := asks(which, true); !strings.Contains(strings.Join(more, "\n"), "project is fixed in Makefile") {
-			t.Errorf("%s: a Makefile can use the name: %q", which, more)
+	// A compose project with a fixed name asks when something can use that name in place of the one that ajx gives.
+	const env = "COMPOSE_PROJECT_NAME=shop\n"
+	for _, c := range []struct {
+		files map[string]string
+		used  bool
+	}{
+		{map[string]string{"Makefile": "up:\n\tCOMPOSE_PROJECT_NAME=shop docker compose up\n"}, true},
+		{map[string]string{"lefthook.yml": "pre-push:\n  run: docker compose -p shop down -v\n"}, true},
+		{map[string]string{".github/workflows/ci.yml": "x:\n  run: docker compose -p shop down -v\n"}, false},
+		{map[string]string{".env": env}, false}, {map[string]string{".env": env, "reset.sh": "docker compose --env-file .env down\n"}, false},
+		{map[string]string{".env": env, "reset.sh": "set -a; . ./.env\ndocker compose down -v\n"}, true},
+		{map[string]string{"docker/.env.local": env, "reset.sh": "source \"docker/.env.local\"\n"}, true},
+		{map[string]string{".env": env, "Makefile": "-include .env\nexport\n"}, true},
+		{map[string]string{".env": "PORT=1\n", "reset.sh": ". ./.env\n"}, false},
+	} {
+		for file, text := range c.files {
+			put(t, dir+"fixture/"+file, text)
 		}
-		if none := asks(which, false); len(none) > 0 {
-			t.Errorf("%s tells it without a console: %q", which, none)
+		for _, which := range []string{"py", "go"} {
+			if more := asks(which, true); strings.Contains(strings.Join(more, "\n"), "project is fixed in") != c.used {
+				t.Errorf("%s %v: asks %q", which, c.files, more)
+			}
+			if none := asks(which, false); len(none) > 0 {
+				t.Errorf("%s tells it without a console: %q", which, none)
+			}
+		}
+		for file := range c.files {
+			_ = os.Remove(dir + "fixture/" + file)
 		}
 	}
 }

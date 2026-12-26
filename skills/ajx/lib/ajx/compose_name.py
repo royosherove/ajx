@@ -39,7 +39,7 @@ def warnings(spec, cell, fixed):
         out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets {gets}. A command that drops that (sudo without "
                    "-E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, "
                    f"and set no name in the script. {needs}Else all is well")
-        if any(map(_USES_FIXED.search, fixes)):
+        if fixed()[3]:
             asks.first(out[-1])
     if volumes := fixed()[1]:
         out.append(asks.first(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
@@ -60,12 +60,15 @@ def warnings(spec, cell, fixed):
     return out
 
 
-# A script, a Makefile or a command of the trial can use the fixed name in place of the one that ajx gives. In a compose file or
-# .env it does nothing in an attempt, so nobody is asked about that.
+# A script, a Makefile or a command of the trial can use the fixed name in place of the one that ajx gives. So can
+# `docker compose -p` in any file, and a .env that a script reads. Else it does nothing in a compose file or .env, so nobody is asked.
+_GIVES = r"""(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)"""   # docker compose -p
+_GIVES_TO, _OF_CI = re.compile(_GIVES, re.A), re.compile(r"\.(?:github|gitlab|circleci)")
+_READS_ENV = re.compile(r"""(?:(?:^|[\s;&|("'])(?:\.|source)|^-?s?include)[ \t]+["']?[^\s;&|"']*\.env""", re.A | re.M)   # it then wins over ajx's
 _USES_FIXED = re.compile(r"(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|toml)|\.justfile|\.?taskfile[^/]*)\Z", re.A | re.I)
 _SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)\Z", re.A | re.I)
 _HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
-_FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)
+_FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|""" + _GIVES, re.A | re.M)
 _TOP_NAME, _TOP_INCLUDE = (re.compile(rf"""^["']?{key}["']?[ \t]*:""", re.M) for key in ("name", "include"))
 _TOP_SERVICES = re.compile(r"""^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])""", re.M)   # a list of services is of another tool
 _TOP_VOLUMES = re.compile(r"""^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*""", re.M)
@@ -80,9 +83,10 @@ _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A
 def fixed_names(spec):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
-    spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. shortcut: three folders down, no source code."""
+    spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things, and whether something can use the name (_USES_FIXED). shortcut: three folders down, no source code."""
     fixture = spec["task"].get("fixture_dir")
     found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
+    uses, names_it, reads_it = [], [], []   # each true when it is not empty; the last two: a .env, and who reads one
 
     def look(folder, rel, depth):
         try:
@@ -96,12 +100,17 @@ def fixed_names(spec):
                         look(entry.path, f"{rel}{entry.name}/", depth + 1)
                 elif _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
                     text = _HASH_LINE.sub("", small_text(entry.path))
+                    reads_it.extend(_READS_ENV.findall(text))
                     if local_things.can_hold(rel + entry.name):
                         texts.append((rel + entry.name, text))
                     services = _TOP_SERVICES.search(text) and _OF_SERVICE.search(text)
                     if _FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder)) \
                             or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
                         found.append(rel + entry.name)
+                        if _USES_FIXED.search(rel + entry.name) or _GIVES_TO.search(text) and not _OF_CI.match(rel + entry.name):
+                            uses.append(entry.name)
+                        if ".env" in entry.name:
+                            names_it.append(entry.name)
                     block = ("compose" in entry.name or _TOP_SERVICES.search(text)) and _TOP_VOLUMES.search(text)
                     block = _END_COMMENT.sub("", block[0]) if block else ""   # the half of the cure without a name is none
                     if own := [own for own in _OWN_VOLUME.findall(block) if NAME not in own and not ("OWN_VOLUME" in own and NAME in block)]:
@@ -114,7 +123,9 @@ def fixed_names(spec):
                         volumes.append(rel + entry.name)
     if fixture:
         look(os.path.realpath(fixture), "", 0)
-    if any(_FIXES.search(_HASH_LINE.sub("", cmd.get("run") or "")) for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
+    runs = [_HASH_LINE.sub("", cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]]
+    if any(map(_FIXES.search, runs)):
         found.append("a command of the trial")
+        uses.append("")
     found.sort(key=lambda path: path.endswith((".yml", ".yaml")))   # a script that can use the name comes first: three are told
-    return found, volumes, texts
+    return found, volumes, texts, bool(uses or names_it and (reads_it or any(map(_READS_ENV.search, runs))))

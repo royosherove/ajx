@@ -12,7 +12,7 @@ def first(line):
     console starts nothing before the person accepts it. The line itself stays as it is. A line about doubt or quality gets
     no mark. Each line that validate and doctor print is of one kind or the other: tests/fixtures/asks_first.json."""
     if _TELLS and line:
-        os.write(2, os.fsencode(_MARK + re.split("[\r\n]", line)[0].strip() + "\n"))   # a name in it can hold a line end
+        os.write(2, os.fsencode(_MARK + re.sub("[\r\n]", " ", line).strip() + "\n"))   # a name can hold a line end: the console finds no such line in the output, and shows this one
     return line
 
 

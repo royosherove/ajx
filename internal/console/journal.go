@@ -686,7 +686,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			own = append(own, w)
 		}
 	}
-	for _, line := range util.Uniq(asks) { // marked, and cut from a long output
+	for _, line := range util.Uniq(asks) { // marked, and cut from a long output, or by a line end in a name
 		if !slices.ContainsFunc(own, func(w any) bool { return strings.Contains(util.S(w), line) }) {
 			own = append(own, line)
 		}
