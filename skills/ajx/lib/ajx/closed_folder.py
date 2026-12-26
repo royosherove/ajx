@@ -222,13 +222,13 @@ def deeper(spec):
 
 
 def group_warning(spec):
-    """The person gave the output folder to a group that they are not in, and only a member can give it a saved workspace."""
+    """The person let a group into the output folder, but a saved workspace is for the caller only."""
     output = spec["trial"].get("output_dir")
-    group = chosen_group(output) if output and os.geteuid() else -1
-    if group in (-1, os.getegid(), *os.getgroups()):
+    group = chosen_group(output) if output else -1
+    if group in (-1, os.geteuid()):   # the caller's own group, as Linux makes for each user
         return ""
-    return (f"the output folder ({output}) is open to the group with the number {group}, and you are not in it, so ajx cannot give it the saved "
-            "workspaces: that group can read the reports, but not the files of the worker. Join the group first when it needs them")
+    return (f"the output folder ({output}) is open to the group with the number {group}: that group can read the reports, but not the saved "
+            "workspaces in them, which ajx closes to everybody but you. To let it into one after the run: `chgrp {group} <run folder>/workspace && chmod 750 <run folder>/workspace`")
 
 
 def warning(spec, cell, profile):

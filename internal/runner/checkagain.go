@@ -95,44 +95,25 @@ func (r *Run) dropWorkspaceParent() {
 	}
 }
 
-// savedGroup is the group that a person gave the output folder to, which can read the saved
-// workspace too; -1: nobody but the caller does.
-func (r *Run) savedGroup() int { return util.ChosenGroup(filepath.Dir(r.RunDir)) }
-
 // closeWorkspace closes the folder of a workspace that goes into the reports, also where a
 // folder above is closed now: a person can open or copy that later. openWorkspace gives it
 // its mode back.
 func (r *Run) closeWorkspace(path string) {
 	var st syscall.Stat_t // the setgid bit is part of the mode
-	if syscall.Lstat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+	if syscall.Lstat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Mode&0o077 == 0 {
 		return
 	}
-	mode, group := uint32(st.Mode)&0o7700, r.savedGroup()
-	if group == int(st.Gid) {
-		mode |= uint32(st.Mode) & 0o070
-	} else if group >= 0 { // it was one of the others until now
-		mode |= uint32(st.Mode) & 0o007 << 3
+	home := path == util.S(r.paths()["workspace"])
+	closed, known := r.State["home_closed"]
+	known = home && known && util.Int(closed, 0) == int(st.Mode&0o777) || util.S(r.archived()["workspace"]) == path
+	if !known || r.State["workspace_mode"] == nil { // else ajx gave it this mode, or a command did since the archive
+		r.State["workspace_mode"] = int64(st.Mode & 0o7777)
 	}
-	if mode == uint32(st.Mode)&0o7777 {
-		return
-	}
-	open := uint32(st.Mode) & 0o7777
-	if known := util.Int(r.State["workspace_mode"], 0); known != 0 && util.S(r.archived()["workspace"]) == path {
-		open = uint32(known) // since the archive
-	}
-	if group >= 0 && group != int(st.Gid) {
-		if os.Lchown(path, -1, group) != nil {
-			mode &^= 0o070 // not a group of the caller: spec.groupWarning
-		} else {
-			open = open&^0o070 | open&0o007<<3 // else the group could do more once it is opened again
-		}
-	}
-	r.State["workspace_mode"] = int64(open)
-	if path == util.S(r.paths()["workspace"]) { // see openHome
+	if home { // see openHome
 		r.State["home_closed"] = int64(st.Mode & 0o700)
 	}
 	_ = r.save() // first: a cut in between must not lose it
-	if syscall.Chmod(path, mode) != nil && strings.HasPrefix(path, r.RunDir) {
+	if syscall.Chmod(path, uint32(st.Mode)&0o7700) != nil && strings.HasPrefix(path, r.RunDir) {
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
 			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
 	}
@@ -185,7 +166,7 @@ func (r *Run) checksOwed() bool { return util.Contains(r.stillNeeded(), "verify"
 // opens it: who holds a closed folder can read it as soon as it is open.
 func (r *Run) holdRunDir() {
 	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.checksOwed() && r.closeRunDir() == nil {
-		if _, more := util.Admits(filepath.Dir(r.RunDir)); !more && slices.Contains([]int{-1, os.Geteuid()}, r.savedGroup()) {
+		if _, more := util.Admits(filepath.Dir(r.RunDir)); !more && slices.Contains([]int{-1, os.Geteuid()}, util.ChosenGroup(filepath.Dir(r.RunDir))) {
 			return // they cannot now either
 		}
 		r.Log(fmt.Sprintf("[%s] other users of this machine cannot open %s until the checks of this attempt are made", r.RunID, r.RunDir))

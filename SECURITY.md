@@ -63,15 +63,13 @@ It stays open, or open to some, in these cases:
   then can too, if they know the random path, or while owed checks or a cleanup run
   in the saved workspace. `validate`, `doctor` and `run` say so before a worker
   starts.
-- A `workspace_root` or an output folder that you gave to a group, and that others
-  cannot enter: your choice counts, for that group and nobody else. AJX gives the
-  saved workspace to the group, so others stay out when you open the output folder later.
-  Give the folder to the group before the run: a workspace saved earlier stays yours alone.
-  When you are not in that group yourself, AJX cannot do that: the group can read the
-  reports, but not the saved workspaces. `validate`, `doctor` and `run` say so.
-  AJX reads the modes, not access lists (`setfacl`). When others can enter it too, the group can
-  still enter the workspaces of a `workspace_root` with the setgid bit
-  (`chmod g+s`), but not the saved workspaces in the output folder.
+- A `workspace_root` that you gave to a group, and that others cannot enter: your
+  choice counts, for that group and nobody else. An output folder that you gave to a
+  group lets it read the reports, but not the saved workspaces: `validate`, `doctor`
+  and `run` say so, with the command that lets the group into one.
+  AJX reads the modes, not access lists (`setfacl`). When others can enter a
+  `workspace_root` too, the group can still enter the workspaces in it when it has the
+  setgid bit (`chmod g+s`).
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
 - An attempt that an older AJX made: a workspace of it that stays under

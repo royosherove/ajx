@@ -299,7 +299,7 @@ func TestParityFilesBesideTheWorkspace(t *testing.T) {
 }
 
 // TestParitySavedWorkspaceIsClosedUnderAClosedFolder: a person can open, move or copy the
-// reports later. A group that they gave the output folder to still gets in, and nobody else.
+// reports later. A group that they let into the output folder is told first that it does not get in.
 func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
 	groups, _ := os.Getgroups()
 	groups = slices.DeleteFunc(groups, func(gid int) bool { return gid == os.Getegid() })
@@ -322,7 +322,7 @@ func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
 					data, _ := os.ReadFile(dir + "trial.toml")
 					put(t, dir+"trial.toml", strings.Replace(string(data), open+"ws", other, 1))
 				}
-				closed, mode, want := open+"own", fs.FileMode(0o700), fs.FileMode(0o700)
+				closed, mode := open+"own", fs.FileMode(0o700)
 				if how == "closed above" {
 					closed = open
 				}
@@ -336,7 +336,7 @@ func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
 					if err := os.Chown(closed, -1, groups[0]); err != nil {
 						t.Skip(err)
 					}
-					mode, want = 0o750, 0o750
+					mode = 0o750
 				}
 				if err := os.Chmod(closed, mode); err != nil {
 					t.Fatal(err)
@@ -346,14 +346,11 @@ func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
 					saved, args = open+"own/out/runs/a-r1/workspace", []string{"ci", "trial.toml", "--output", open + "own/out"}
 				}
 				r := runCLI(t, which, dir, args...)
-				if got := modeOf(t, saved); got != want {
+				if got := modeOf(t, saved); got != 0o700 {
 					t.Errorf("saved with %o\n%s%s", got, r.stdout, r.stderr)
 				}
-				if st, _ := os.Stat(saved); want == 0o750 && int(st.Sys().(*syscall.Stat_t).Gid) != groups[0] {
-					t.Error("not of the group")
-				}
-				if strings.Contains(r.stdout+r.stderr, "other users of this machine") || strings.Contains(r.stdout+r.stderr, "you are not in it") {
-					t.Errorf("a line for nothing:\n%s%s", r.stdout, r.stderr)
+				if strings.Contains(r.stdout+r.stderr, "other users of this machine") || strings.Contains(r.stdout+r.stderr, "is open to the group") != (mode == 0o750) {
+					t.Errorf("a line for nothing, or none for the group:\n%s%s", r.stdout, r.stderr)
 				}
 			})
 		}
@@ -363,7 +360,7 @@ func TestParitySavedWorkspaceIsClosedUnderAClosedFolder(t *testing.T) {
 // TestParityOwedCommandUnderClosedReports: nobody else gets to the reports, so a container of
 // another user that no command names finds the saved workspace open while owed commands run,
 // as it did when ajx never closed it there. Before and after it is closed, and the first modes
-// stay known when the person closes the reports to their group in between.
+// stay known when the person takes the reports from a group in between.
 func TestParityOwedCommandUnderClosedReports(t *testing.T) {
 	groups, _ := os.Getgroups()
 	groups = slices.DeleteFunc(groups, func(gid int) bool { return gid == os.Getegid() })
@@ -376,7 +373,6 @@ func TestParityOwedCommandUnderClosedReports(t *testing.T) {
 		if err := os.Mkdir(open+"own", 0o700); err != nil {
 			t.Fatal(err)
 		}
-		first := fs.FileMode(0o700)
 		if order[2] != "" {
 			if len(groups) == 0 || os.Chown(open+"own", -1, groups[0]) != nil {
 				continue // the caller is in one group only
@@ -384,11 +380,10 @@ func TestParityOwedCommandUnderClosedReports(t *testing.T) {
 			if err := os.Chmod(open+"own", 0o750); err != nil {
 				t.Fatal(err)
 			}
-			first = 0o750
 		}
 		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 		saved := open + "own/runs/a-r1/workspace"
-		if modeOf(t, saved) != first {
+		if modeOf(t, saved) != 0o700 {
 			t.Errorf("%v: saved with %o", order, modeOf(t, saved))
 		}
 		put(t, dir+"where", saved+" "+filepath.Dir(saved)+"\n")
@@ -402,8 +397,7 @@ func TestParityOwedCommandUnderClosedReports(t *testing.T) {
 		}
 		runDir := modeOf(t, filepath.Dir(saved))
 		r := runCLI(t, order[1], dir, args...)
-		opened := map[bool]string{false: "drwxrwxr-x", true: "drwxr-xr-x"}[order[2] != ""] // the group gets what others had
-		if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwx------\n"+opened+"\n" || modeOf(t, saved) != 0o700 || modeOf(t, filepath.Dir(saved)) != runDir {
+		if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwx------\ndrwxrwxr-x\n" || modeOf(t, saved) != 0o700 || modeOf(t, filepath.Dir(saved)) != runDir {
 			t.Errorf("%v: saw %q, now %o\n%s%s", order, seen, modeOf(t, saved), r.stdout, r.stderr)
 		}
 	}

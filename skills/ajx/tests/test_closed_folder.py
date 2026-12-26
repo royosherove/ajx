@@ -75,15 +75,13 @@ class ClosedFolderTests(unittest.TestCase):
             os.chmod(tmp, 0o750)
             self.assertEqual(closed_folder.warning(spec, {}, None), "")
 
-    def test_a_group_that_the_caller_is_not_in_is_said(self):
+    def test_a_group_that_reads_the_reports_only_is_told(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
             spec = {"trial": {"workspace_root": tmp, "output_dir": tmp}}
-            with mock.patch.object(closed_folder, "chosen_group", lambda folder: 4321), mock.patch.object(os, "geteuid", lambda: 1000):
-                self.assertIn("the group with the number 4321, and you are not in it", closed_folder.warning(spec, {}, None))
-                self.assertEqual(closed_folder.warning(spec, {}, {"backend": "local"}), "")
-                with mock.patch.object(os, "getgroups", lambda: [4321]):
-                    self.assertEqual(closed_folder.warning(spec, {}, None), "")
-            self.assertEqual(closed_folder.warning(spec, {}, None), "")
+            for group, said in ((4321, True), (os.geteuid(), False), (-1, False)):
+                with mock.patch.object(closed_folder, "chosen_group", lambda folder: group):
+                    self.assertEqual("is open to the group with the number 4321" in closed_folder.warning(spec, {}, None), said)
+                    self.assertEqual(closed_folder.warning(spec, {}, {"backend": "local"}), "")
 
     def test_a_full_disk_does_not_keep_the_saved_workspace_open(self):
         def full():
@@ -92,7 +90,7 @@ class ClosedFolderTests(unittest.TestCase):
             saved = os.path.join(tmp, "workspace")
             os.mkdir(saved)
             os.chmod(saved, 0o755)
-            run = SimpleNamespace(state={}, run_dir=Path(tmp), save=full, _saved_group=lambda: -1)
+            run = SimpleNamespace(state={}, run_dir=Path(tmp), save=full)
             runner.Run._close_workspace(run, saved)
             self.assertEqual((os.stat(saved).st_mode & 0o777, run.state), (0o700, {"workspace_mode": 0o755}))
 
