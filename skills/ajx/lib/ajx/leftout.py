@@ -323,10 +323,11 @@ def _own_closed(folder):
 
 def changed_folders(state):
     """The folders that hold what was changed in this attempt."""
-    if used := state.get("workspace_changed_in"):
-        return [at for at in used if os.path.isdir(at)]
-    at = f"{(state.get('paths') or {}).get('workspace')}-changed"   # an older ajx did not note it
-    return [at] if closed_folder.own(at) else []
+    used = state.get("workspace_changed_in")
+    if not used:   # an older ajx did not note it, and used any folder of that name
+        at = f"{(state.get('paths') or {}).get('workspace')}-changed"
+        used = [at] if state.get("workspace_changed") or closed_folder.own(at) else []
+    return [at for at in used if os.path.isdir(at)]
 
 
 def make_changed_folder(workspace, state):
@@ -338,8 +339,9 @@ def make_changed_folder(workspace, state):
         if not _own_closed(at):
             raise
     used, first = state.get("workspace_changed_in") or [], f"{workspace}-changed"
-    if not used and first != at and closed_folder.own(first) and os.listdir(first):
-        used = [first]   # an older ajx that was killed can have begun there
+    if not used and first != at and os.path.isdir(first) and not os.path.islink(first) \
+            and os.access(first, os.R_OK) and os.listdir(first):
+        used = [first]   # an older ajx that was killed can have begun there, whoever owns it
     if at not in used:
         state["workspace_changed_in"] = [*used, at]
     return at

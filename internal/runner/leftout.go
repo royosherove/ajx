@@ -673,11 +673,6 @@ func ChangedFolder(workspace string) string {
 	return at
 }
 
-func dirHolds(folder string) bool {
-	names, _ := os.ReadDir(folder)
-	return len(names) > 0
-}
-
 func ownClosed(folder string) bool {
 	st, err := os.Lstat(folder)
 	return err == nil && util.CallersFolder(folder) && st.Mode().Perm()&0o077 == 0
@@ -686,9 +681,12 @@ func ownClosed(folder string) bool {
 // ChangedFolders are the folders that hold what was changed in this attempt.
 func ChangedFolders(state M) []string {
 	used := util.Strings(state["workspace_changed_in"])
-	if len(used) == 0 { // an older ajx did not note it
-		used = []string{util.S(util.Get(state, "paths", "workspace")) + "-changed"}
-		return slices.DeleteFunc(used, func(at string) bool { return !util.CallersFolder(at) })
+	if len(used) == 0 { // an older ajx did not note it, and used any folder of that name
+		at := util.S(util.Get(state, "paths", "workspace")) + "-changed"
+		if state["workspace_changed"] == nil && !util.CallersFolder(at) {
+			return nil
+		}
+		used = []string{at}
 	}
 	return slices.DeleteFunc(used, func(at string) bool { return !isDir(at) })
 }
@@ -700,8 +698,11 @@ func (r *Run) changedFolder(workspace string) (string, error) {
 		return "", err
 	}
 	used := util.Strings(r.State["workspace_changed_in"])
-	if first := workspace + "-changed"; len(used) == 0 && first != at && util.CallersFolder(first) && dirHolds(first) {
-		used = []string{first} // an older ajx that was killed can have begun there
+	first := workspace + "-changed"
+	if st, err := os.Lstat(first); len(used) == 0 && first != at && err == nil && st.IsDir() {
+		if there, _ := os.ReadDir(first); len(there) > 0 {
+			used = []string{first} // an older ajx that was killed can have begun there, whoever owns it
+		}
 	}
 	if !util.Contains(used, at) {
 		r.State["workspace_changed_in"] = anyList(append(used, at))

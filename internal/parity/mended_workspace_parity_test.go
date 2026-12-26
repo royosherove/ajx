@@ -197,19 +197,21 @@ func TestParityWhatThePersonChangedGoesOnlyIntoAFolderOfTheirs(t *testing.T) {
 	for name, c := range map[string]struct {
 		make func(at string) error
 		end  string
+		also string // an older ajx that was killed put a file there
 	}{
-		"open to others":    {func(at string) error { return errors.Join(os.Mkdir(at, 0o700), os.Chmod(at, 0o755)) }, "-changed-1"},
-		"open to a group":   {func(at string) error { return errors.Join(os.Mkdir(at, 0o700), os.Chmod(at, 0o710)) }, "-changed-1"},
-		"a link":            {func(at string) error { return errors.Join(os.Mkdir(at+"-other", 0o700), os.Symlink(at+"-other", at)) }, "-changed-1"},
-		"a link to nothing": {func(at string) error { return os.Symlink(at+"-other", at) }, "-changed-1"},
-		"two":               {func(at string) error { return errors.Join(os.WriteFile(at, nil, 0o600), os.Symlink("/", at+"-1")) }, "-changed-2"},
+		"open to others":                 {func(at string) error { return errors.Join(os.Mkdir(at, 0o700), os.Chmod(at, 0o755)) }, "-changed-1", ""},
+		"open, an older ajx began there": {func(at string) error { return errors.Join(os.Mkdir(at, 0o700), os.Chmod(at, 0o755)) }, "-changed-1", "-changed"},
+		"open to a group":                {func(at string) error { return errors.Join(os.Mkdir(at, 0o700), os.Chmod(at, 0o710)) }, "-changed-1", ""},
+		"a link":                         {func(at string) error { return errors.Join(os.Mkdir(at+"-other", 0o700), os.Symlink(at+"-other", at)) }, "-changed-1", ""},
+		"a link to nothing":              {func(at string) error { return os.Symlink(at+"-other", at) }, "-changed-1", ""},
+		"two":                            {func(at string) error { return errors.Join(os.WriteFile(at, nil, 0o600), os.Symlink("/", at+"-1")) }, "-changed-2", ""},
 		"closed": {func(at string) error {
 			return errors.Join(os.Mkdir(at, 0o700), os.WriteFile(at+"/earlier", nil, 0o600))
-		}, "-changed"},
+		}, "-changed", ""},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			dir := printedTrial(t, "echo W=1 > .env; mkdir .git", "true", "test -e HERE/online'''\nlocation = '''host", inEnvironment)
-			put(t, dir+"fixture/.gitignore", ".env\n")
+			put(t, dir+"fixture/.gitignore", "*.env\n")
 			runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 			home := workspaceOf(dir)
 			put(t, home+"/.env", "KEY=mine\n")
@@ -217,6 +219,15 @@ func TestParityWhatThePersonChangedGoesOnlyIntoAFolderOfTheirs(t *testing.T) {
 			put(t, dir+"online", "")
 			if err := c.make(home + "-changed"); err != nil {
 				t.Fatal(err)
+			}
+			named := home + c.end
+			if c.also != "" {
+				put(t, home+"/gone.env", "KEY=mine\n")
+				runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--runs", "a-r1", "--stages", "normalize") // notes what changed
+				if err := os.Rename(home+"/gone.env", home+c.also+"/gone.env"); err != nil {
+					t.Fatal(err)
+				}
+				named = home + c.also + " and " + named
 			}
 			last := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--runs", "a-r1", "--stages", "teardown,release,render,archive")
 			if got := filesBelow(home + c.end); !strings.HasPrefix(got, ".env .git/mine") || here(home) {
@@ -230,7 +241,7 @@ func TestParityWhatThePersonChangedGoesOnlyIntoAFolderOfTheirs(t *testing.T) {
 			}
 			py, goes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
 			diff(t, name+", status", py.stdout, goes.stdout)
-			if !strings.Contains(goes.stdout, "is in "+home+c.end+"; keep") || !strings.Contains(last.stdout+last.stderr, "It is now in "+home+c.end+" and") {
+			if !strings.Contains(goes.stdout, "is in "+named+"; keep") || !strings.Contains(last.stdout+last.stderr, "It is now in "+home+c.end+" and") {
 				t.Errorf("%s %v: another folder is named\n%s\n%s", name, order, goes.stdout, last.stdout+last.stderr)
 			}
 		}
