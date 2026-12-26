@@ -1,10 +1,8 @@
 package runner
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -66,16 +64,7 @@ var composeContainers = []string{"ps", "-a", "--filter", "label=" + composeProje
 
 // askDocker gives the lines of docker's answer; false when it gives none.
 func askDocker(docker string, env []string, args ...string) ([]string, bool) {
-	return askDockerFor(10*time.Second, docker, env, args...)
-}
-
-func askDockerFor(most time.Duration, docker string, env []string, args ...string) ([]string, bool) {
-	limit, stop := context.WithTimeout(context.Background(), most)
-	defer stop()
-	cmd := exec.CommandContext(limit, docker, args...)
-	cmd.Env, cmd.WaitDelay = env, time.Second // a wrapper can leave its child behind
-	out, err := cmd.Output()
-	return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), err == nil
+	return util.AskDocker(10*time.Second, docker, env, args...)
 }
 
 // ofHome sorts the lines of composeContainers: how many containers are of a project that
@@ -122,7 +111,7 @@ func (r *Run) dockerList() (lines []string, answered bool) {
 	docker, env := r.dockerOf(r.Ctx())
 	if left := 10*time.Second - r.dockerTook; docker != "" && !r.dockerSilent && left > 0 {
 		began := time.Now()
-		lines, answered = askDockerFor(left, docker, env, "ps", "-a", "--no-trunc", "--filter", "status=created", "--filter", "status=restarting", "--filter", "status=running",
+		lines, answered = util.AskDocker(left, docker, env, "ps", "-a", "--no-trunc", "--filter", "status=created", "--filter", "status=restarting", "--filter", "status=running",
 			"--filter", "status=paused", "--format", `{{.ID}} {{.Names}} {{.Label "`+composeProject+`"}} {{.Label "`+composeProject+`.working_dir"}}`)
 		r.dockerTook += time.Since(began)
 		r.dockerSilent = !answered
