@@ -236,7 +236,7 @@ def _secrets_in(value, sure, deeper=2):
     halves = {p for part in (*parts, *maybe, *([value] if sure else ())) if not re.search(r"(?a)[\s{]|://", part) and not _names(part)
               for signs in ("[/@?#:]", r"%[0-9A-Fa-f]{2}|[^\w.-]") for p in re.split(signs, part, maxsplit=20, flags=re.A)}
     if (m := _PAIR.search(value)) and "@sha256:" not in value and not value.startswith("arn:") and (sure or not _names(m[1]) and not m[1].startswith("sha-") or re.fullmatch("[a-z]+[0-9]{2,4}", m[1])):
-        parts |= {m[1], *(_halves(m[1]) if sure and not place else ()), *(p for p in _halves(value) if "://" not in value and not _names(p))}
+        parts |= {m[1], *(_halves(m[1]) if sure == 2 and "://" not in value else ()), *(p for p in _halves(value) if "://" not in value and not _names(p))}
     found = parts | maybe
     for _ in range(6):   # host:port:database:user:password
         found = {m[1] for m in map(_PAIR.search, found) if m}

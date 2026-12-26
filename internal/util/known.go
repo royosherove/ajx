@@ -369,10 +369,7 @@ func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]b
 			if scheme || strings.Contains(behind, ")/") {
 				mark(public, splitAny(behind, "/?:,")...)
 			}
-			first = password + "@" // where the standard ends it
-			if i := strings.IndexAny(first, "/?#"); i >= 0 {
-				first = first[:i]
-			}
+			first = splitAny(password+"@", "/?#")[0] // where the standard ends it
 			i := strings.LastIndex(first, "@")
 			first = first[:max(i, 0)]
 			mark(parts, first, password)
@@ -446,10 +443,8 @@ func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]b
 			} else {
 				maybe[m[2]] = true
 			}
-			if m[1] == "-u" || m[1] == "--user" {
-				if m := pair.FindStringSubmatch(m[2]); m != nil {
-					parts[m[1]] = true
-				}
+			if user := pair.FindStringSubmatch(m[2]); user != nil && (m[1] == "-u" || m[1] == "--user") {
+				parts[user[1]] = true
 			}
 		}
 	}
@@ -474,7 +469,7 @@ func secretsIn(value string, sure int, deeper int) (anywhere, words map[string]b
 	if m := pair.FindStringSubmatch(value); m != nil && !strings.Contains(value, "@sha256:") && !strings.HasPrefix(value, "arn:") &&
 		(sure > 0 || !nameLike.MatchString(m[1]) && !strings.HasPrefix(m[1], "sha-") || wordNumber.MatchString(m[1])) {
 		parts[m[1]] = true
-		if sure > 0 && !place {
+		if sure == 2 && !strings.Contains(value, "://") {
 			maps.Copy(parts, halvesOf(m[1]))
 		}
 		for half := range halvesOf(value) {
