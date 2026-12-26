@@ -423,6 +423,7 @@ func writeAgain(trial, mode string, sp M, baseSha, actor string) (M, error) {
 	}
 	if edit.kind == "fresh_output" {
 		releaseAbandoned(outputDir(trial, sp))
+		tellOldLogs(trial, outputDir(trial, sp))
 	}
 	return M{"sha256": sha, "output_dir": edit.fields["output_dir"], "attempts": edit.fields["attempts"]}, nil
 }
