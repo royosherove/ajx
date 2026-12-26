@@ -2,6 +2,7 @@
 tests)"` passes whatever the worker did. The workspace has none when the starting files are one folder of a larger
 repository. What git itself answered counts, not how the check is written: git tells it in its own event log, also when
 the check hides the error. Go: internal/spec/gitchecks.go."""
+import fnmatch
 import json
 import os
 import re
@@ -26,6 +27,17 @@ _DECIDES = re.compile(r"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit
                       r"|\bgit\s+grep\b|\bgit\s[^;\n&|]*\|\s*(?:grep|awk|cmp|diff)\b", re.A)
 _KEEPS = re.compile(r"""\b(\w+)=["']?\$\([^;\n)]*\bgit\s""", re.A)
 _A_COMMIT = re.compile(r"(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?", re.A)
+# A [[setup]] as ajx printed it once, or like it: one that git then sees, and one without what the project ignores.
+_CHANGED_ID = re.compile(r"""\bsed\s+(?:-[A-Za-z]+\s+)*(?:-\w*i|--in-place)[^\n]*?project_id[^\n]*?[\s"']((?:[\w.-]+/)*supabase/config\.(?:toml|jsonc?))\b""", re.A)
+_SETTLES = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|update-index)\b", re.A)
+_BARE_INIT = re.compile(r"\bgit(?:\s+-c\s+\S+)*\s+init(?:\s+(?:(?:-b|--initial-branch)\s+[^\s-]\S*|-\S+|\.)|\s*[\d&]*>+\s*[^\s;&|<>]+)*\s*(?:&&|;|\n)[\s\S]*?\bgit\s+(?:-[cC]\s+\S+\s+)*add\s", re.A)
+_BRINGS_IGNORED = re.compile(r"\.gitignore|info/exclude")
+_PLAIN_PATH = re.compile(r"[\w./@ +-]+", re.A)   # fits between the quotes of a printed line
+_PLAIN_NAME = re.compile(r"[\w.*?@+\[\]-]+", re.A)
+_COMMIT = "git -c core.hooksPath=/dev/null -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start"
+_COMPARE = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*(?:status|diff|diff-index|diff-files|ls-files\s+(?:-\S+\s+)*(?:-[a-z]*[mo]|--modified|--others))\b((?:\([a-z,]+\)|[^|;&()\n`])*)", re.A)
+_REDIRECT = re.compile(r"\d*[<>]+\s*\S*", re.A)
+_MAGIC = re.compile(r":(?:([!^/]+)|\(([a-z,]+)\))(.*)", re.S)   # of a path that git gets
 _LONG_CHECK = 10000   # a longer command is not looked at for what decides it
 # Where git's answer is only shown, or may be none.
 _ONLY_SHOWN = re.compile(r"""(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|\Z)""", re.A)
@@ -64,6 +76,107 @@ def _repository_above(spec):
         folder = os.path.dirname(folder)
 
 
+def where_run(spec):
+    """How the inside of a printed [[setup]] begins. A container may have no git, and does not have the person's folders."""
+    return ('location = "host", ' if any(p.get("backend") == "container" for p in spec["environments"].values()) else "") + "run = "
+
+
+def counts(spec, path):
+    """The first check in whose answer git counts a change of the file at path that the worker did not make, or None."""
+    for check in _asks_change(spec):
+        run = re.sub("\\\\\n|[\\\\\"']", "", check["run"])
+        folder = found[1] if (found := _GOES_TO.search(run)) else ""
+        for asked in _COMPARE.findall(run):
+            left = named = whole = False
+            for word in _REDIRECT.sub(" ", asked.partition(" #")[0]).split():
+                magic = _MAGIC.match(word)
+                kind, name = ((magic[1] or "") + (magic[2] or ""), magic[3]) if magic else ("", word)
+                there = os.path.normpath(os.path.join("" if "/" in kind or "top" in kind else folder, name))
+                if "!" in kind or "^" in kind or "exclude" in kind:
+                    left = left or f"{path}/".startswith(there + "/") or there.endswith("*") and path.startswith(there.rstrip("*"))
+                    continue
+                for name in (there, os.path.normpath(name)):   # a `cd` before it may not hold there
+                    start = re.split(r"[*?\[]", name)[0]
+                    if start != name or os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/", name)):
+                        named, whole = True, whole or name == "." or f"{path}/".startswith(name + "/") or start != name and path.startswith(start)
+            if not left and (whole or not named):
+                return check
+    return None
+
+
+def leave_out(path):
+    return (f"Leave that file out of each such check: `git diff --exit-code -- . ':!/{path}*'`, `git status --porcelain -- . ':!/{path}*'`. "
+            "They then do not see what the worker changes in it: test that by the text of the file")
+
+
+def holds_until(spec, path, project):
+    """What brings the person's own project_id back into the file at path after a [[setup]] changed it, and what does not; "" where git never saw it."""
+    setup = "\n".join(c["run"] for c in spec["setup"])
+    changed = _CHANGED_ID.search(setup)
+    folders = path.split("/")[:-1]   # a repository can also begin in a folder on the way to the file
+    if any(os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/nowhere", *folders[:i], ".git")) for i in range(len(folders) + 1)):
+        way = "take as task.fixture_dir a copy of the project without any .git in it and with another project_id in that file"
+    elif changed and _MADE.search(setup, 0, changed.start()):
+        way = "write that [[setup]] before the one with `git init`"
+    else:
+        return ""
+    return (f"the new name in {path} holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch). "
+            "After that a `supabase db reset` empties your own local database, also a stopped one that a `supabase start` there has started again. "
+            f"To be sure, {way}. If you go on without that, copy the docker volume supabase_db_{project} first")
+
+
+def _ignored_above(spec, above):
+    """The .gitignore files between the top of the repository and the starting files: [(file, the folders from there)]."""
+    out, folder, parts = [], above, os.path.relpath(os.path.realpath(spec["task"]["fixture_dir"]), above).split(os.sep) if above else []
+    for i, part in enumerate(parts):
+        if os.path.isfile(os.path.join(folder, ".gitignore")):
+            out.append((os.path.join(folder, ".gitignore"), parts[i:]))
+        folder = os.path.join(folder, part)
+    return out
+
+
+def _names_of(path, i, folder):
+    """What a line of the .gitignore file at path can call this folder with, i folders down: its name, * and the like of a* and [Aa]pi."""
+    names = [folder, "*"]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read(1 << 20).splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        part = (line.removeprefix("!").removeprefix("/").split("/") + [""] * (i + 1))[i]
+        if re.search(r"[*?\[]", part) and "**" not in part and _PLAIN_NAME.fullmatch(part) and fnmatch.fnmatchcase(folder, part) and part not in names:
+            names.append(part)
+    return names
+
+
+def _make_one(spec, above):
+    """(the command that makes a repository of the workspace, what to know about it)."""
+    files, fixture, brings, more = _ignored_above(spec, above), os.path.realpath(spec["task"].get("fixture_dir") or "/"), "", ""
+    if files and _PLAIN_PATH.fullmatch(fixture) and len(files[0][1]) < 8:   # sed counts to nine
+        reads = []
+        trial = os.path.dirname(os.path.realpath(spec["path"]))
+        moves = (trial + "/").startswith(above + "/")   # a trial in the same repository, which another person has elsewhere
+        at = lambda path: "$AJX_TRIAL_DIR/" + os.path.relpath(path, trial) if moves else path  # noqa: E731
+        for path, parts in files:   # a line without a path means every folder; one with a path means this one, or goes
+            here, deep, last = "", "", ""
+            for i in reversed(range(len(parts))):
+                name = "(" + "|".join(re.sub(r"[.+*?\[]", lambda m: f"[{m[0]}]", one) for one in _names_of(path, i, parts[i])) + ")/"
+                here, deep = name + here, f"({name}{deep})?"
+            for part in parts:
+                last = (f"({last})?" if last else "") + re.sub(r"[.+]", lambda m: f"[{m[0]}]", part) + "/"
+            reads.append(rf'''sed -E -e "s,^(!?)/?\*\*/{last}([^[:space:]]),\1/\{len(parts) + 1}," -e t -e "s,^(!?)/?{here}([^[:space:]]),\1/\{len(parts) + 2}," -e t -e "s,^(!?)/?{deep}\*\*,\1**," -e t -e "/\/[^[:space:]]/d" "{at(path)}"''')
+        # What is ignored and tracked all the same stays tracked.
+        brings = (f"mkdir -p .git/info && {{ {' && echo && '.join(reads)}; }} > .git/info/exclude && "
+                  f'git -C "{at(fixture)}" -c core.fsmonitor=false ls-files -z | git check-ignore -z --stdin | git update-index --add --remove -z --stdin && ')
+    elif files:
+        more = f" Before its `git add`, write what {', '.join(path for path, _ in files)} ignores there into .git/info/exclude: else git counts what the tests leave as work."
+    elif not os.path.isfile(os.path.join(fixture, ".gitignore")):
+        more = " Nothing is ignored there: name what the tests leave (`__pycache__`, `coverage`) in a .gitignore, else git counts it as work."
+    return (f"git init -q && {brings}git add -A && {_COMMIT}",
+            f" It holds one commit: a check against another one (`git diff origin/main`) finds none there, so ask for HEAD.{more}")
+
+
 def _cure(spec):
     """Why there is none, and the way out."""
     above, own = _repository_above(spec)
@@ -76,16 +189,26 @@ def _cure(spec):
         why, make = f"{why}, they are a part of the one in {above}", "Make one"
         other = (f", or set task.fixture_dir to {above} and let the task and the checks work in "
                  + os.path.relpath(os.path.realpath(spec["task"]["fixture_dir"]), above))
-    return (f"{why}. {make} before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost "
-            f"commit -q --no-verify --no-gpg-sign -m start'{other}")
+    command, know = _make_one(spec, above)
+    return f"{why}. {make} before the worker starts, with [[setup]] {where_run(spec)}'{command}'{other}.{know}"
 
 
 def warnings(spec):
     """For validate, doctor and a run before its worker starts."""
-    fixture = spec["task"].get("fixture_dir")
-    if not fixture or _repository_above(spec)[1] or _MADE.search(spec["task"].get("prompt_text") or "") or any(_MADE.search(c["run"]) for c in spec["setup"]):
+    fixture, (above, own), checks, setup = spec["task"].get("fixture_dir"), _repository_above(spec), _asks_change(spec), "\n".join(c["run"] for c in spec["setup"])
+    if not fixture or not checks:
         return []
-    for check in _asks_change(spec):
+    out = []
+    for changed in _CHANGED_ID.finditer(setup):
+        if (own or _MADE.search(setup, 0, changed.start())) and not _SETTLES.search(setup, changed.start()) and (check := counts(spec, changed[1])):
+            out.append(f"the check {check['name']!r} asks git what changed, and git counts what a [[setup]] changes in {changed[1]} as work: right work can fail, and no work can pass. {leave_out(changed[1])}")
+    if above and _BARE_INIT.search(setup) and not _BRINGS_IGNORED.search(setup) and (files := _ignored_above(spec, above)):
+        command, know = _make_one(spec, above)
+        out.append(f"the check {checks[0]['name']!r} asks git about the files, and the [[setup]] that makes a repository does not know {', '.join(path for path, _ in files)}: what the tests leave and what you have built count as work, "
+                   f"so right work can fail, and no work can pass. Write it as [[setup]] {where_run(spec)}'{command}'.{know}")
+    if own or _MADE.search(spec["task"].get("prompt_text") or "") or _MADE.search(setup):
+        return out
+    for check in checks:
         if not any(os.path.lexists(os.path.join(fixture, to, ".git")) for to in _GOES_TO.findall(check["run"])):   # one in a folder of the starting files
             return [f"the check {check['name']!r} asks git about the files, but the workspace has no git repository, so its answer says nothing about the work: {_cure(spec)}"]
     return []

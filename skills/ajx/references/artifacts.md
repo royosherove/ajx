@@ -72,7 +72,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run (the verdict is not about today's), or that this is not known because an older ajx made the attempt |
 | `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
-| `verify.json` | `check_notes` | What makes a check's answer say something else than it seems to: another attempt's server answered (the check then fails), it can have answered, ajx cannot tell whose server it was, a program that was there before the attempt began can have answered, git could not read the repository (the check then fails), a filter of the repository was switched off, files that belong to the container's user. Each place that shows the verdict then says "N check(s) in doubt" beside it; the verdict stands. The same words stand in the check's `note` and `detail`; how many checks have one stands beside the verdict |
+| `verify.json` | `check_notes` | What makes a check's answer say something else than it seems to: another attempt's server answered (the check then fails), it can have answered, ajx cannot tell whose server it was, a program that was there before the attempt began can have answered, a server of yours in the starting files' folder listened and a test can have asked it, git could not read the repository (the check then fails), a filter of the repository was switched off, files that belong to the container's user. Each place that shows the verdict then says "N check(s) in doubt" beside it; the verdict stands. The same words stand in the check's `note` and `detail`; how many checks have one stands beside the verdict |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
 | `verify.json` | `checks_without_program` | Checks that did not find a program they need. Their verdict stands, and may say nothing about the work; `check_notes` has the shell's words |
 | `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |
@@ -210,7 +210,7 @@ by its key, not by its random directory name:
 
 | Key | Role | Usual destination recorded in `archived` |
 |---|---|---|
-| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`), closed to other users of the machine where they can get to it. No command of the trial runs there: for an owed check or cleanup AJX names the command that puts the files back at `paths.workspace` (`first_place` in `state.json` once it was used), and leaves that folder to you: no later command takes or removes it. (`workspace_left` in `state.json` names an original that AJX could not remove; `first_place_mode` is the mode that your folder gets back when the commands in it ended) |
+| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`), closed to other users of the machine. No command of the trial runs there: for an owed check or cleanup AJX names the command that puts the files back at `paths.workspace` (`first_place` in `state.json` once it was used), and leaves that folder to you: no later command takes or removes it. (`workspace_left` in `state.json` names an original that AJX could not remove; `first_place_mode` is the mode that your folder gets back when the commands in it ended) |
 | `workspace_parent` | The folder around `workspace` that lets no other user of the machine in and keeps what a worker makes beside its workspace from other attempts. Missing where nobody else can get to `workspace_root` and you keep files in it, with an environment profile, and when an older AJX made the attempt | No archive entry; AJX removes it when it is empty |
 | `config_dir` | Per-run harness configuration directory; actual use depends on adapter and auth | `<run-dir>/harness-config`, holding only the transcript a report is made from; no entry when there is none |
 | `cache_dir` | Package-cache directory used when isolated caches are selected | No archive entry; AJX attempts to remove it |
@@ -307,13 +307,23 @@ One line of the run names what was left out, and `left_out` in `state.json` hold
 the whole list. To keep everything, outside the reports, use `--keep-workspace`.
 Such a workspace, and one of which an older AJX did not note whether you asked for it, stays where it is
 in every later run of that attempt, which names it. Only an archive without a cleanup,
-`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted.
+`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted, but for what you changed (see below).
 
 - `--stages verify` is then refused for that attempt: without those files a check could
   give another answer. A teardown that is confirmed is not repeated either.
 - While a check or the teardown has not finished well, the workspace stays under
   `workspace_root`, because they may need those files. The archive stage says so
   as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.
+- What you change or add in a workspace that waits, among the files listed above (a mended
+  `.env`, a commit in `.git`), is not deleted then. AJX moves it to `<workspace>-changed`, closed
+  to others, and `status` names that folder until you delete it. An ignored folder goes there
+  whole when one file in it changed. AJX compares names, sizes and times (`workspace_seen` in
+  `state.json`), which it noted when its last command ended, so what the teardown itself
+  writes does not count, nor does what you change while a command of AJX runs. A program that still runs there between two commands does. Of a workspace that an older AJX or a killed one left,
+  all of these files are moved: AJX cannot tell.
+- When the container of an environment profile is gone before its teardown ended well, a retry
+  fails and the workspace stays. `status` prints the command for after you cleaned up by
+  hand; `--stages release,render,archive` gives the teardown up.
 - When git cannot be asked, for example because it is not installed, the whole
   workspace stays there, and a line says so.
 
@@ -437,7 +447,7 @@ doctor names the folder, which can hold copies of your starting files, and print
 
   | What | Write |
   |---|---|
-  | Supabase | in `trial.toml`: a first `[[setup]]` with `run = 'sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml'`, and `[[teardown]]` with `run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'`. `git diff` in the workspace shows that change. `SUPABASE_PROJECT_ID` in `[env]` is no cure: older versions of the Supabase CLI ignore it |
+  | Supabase | in `trial.toml`: a first `[[setup]]` with `run = 'sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml'`, and `[[teardown]]` with `run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'`. Git counts that change and the `.bak` as work, so a check that asks git what changed must leave the file out: `git diff --exit-code -- . ':!/supabase/config.toml*'`, `git status --porcelain -- . ':!/supabase/config.toml*'` (without it right work can fail and no work can pass; `validate`, `doctor` and `run` say so). Test what the worker changes in that file by its text. The new name holds only until something takes the file back from git (`git checkout`, `git restore`, `git stash`, `git reset --hard`, another branch): a `supabase db reset` after that empties your own local database. To be sure, take as `task.fixture_dir` a copy of the project without any `.git` in it and with another `project_id`, or copy the docker volume `supabase_db_<project_id>` first. `SUPABASE_PROJECT_ID` in `[env]` is no cure: older versions of the Supabase CLI ignore it |
   | `docker run` in a script | `${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db` in place of `shop-db`, at each place in every file, never in single quotes (`$${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}shop-db` in a Makefile), and `[[teardown]]` with `run = 'docker rm -f $AJX_RUN_TOKEN-shop-db; docker volume rm $AJX_RUN_TOKEN-shop_data'` |
 
   Stop your own before the run (`supabase stop`, `docker stop shop-db`: both keep the data). Else it keeps its port: the attempt's cannot start, and a command that asks the port reaches yours.
