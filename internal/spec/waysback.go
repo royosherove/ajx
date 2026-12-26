@@ -1315,7 +1315,7 @@ func UsesRunToken(sp M, command, workspace string) bool {
 	return false
 }
 
-const look = "\\s*(?:true|(?:test|\\[|command -v) (?:[^;&|<`(\\\\\\n]|>&)*)\\s*"
+const look = "\\s*(?:true|(?:test|\\[|command -v|cd) (?:[^;&|<`(\\\\\\n]|>&)*)\\s*"
 
 // OnlyLooks: commands that start no program and no file of the trial.
 var OnlyLooks = regexp.MustCompile("^" + look + "(?:&&" + look + ")*$")

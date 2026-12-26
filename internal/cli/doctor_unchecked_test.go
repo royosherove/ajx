@@ -217,7 +217,7 @@ func TestDoctorLeavesAPreflightThatUsesTheRunTokenToTheRun(t *testing.T) {
 	}
 	pre := func(name, run string) string { return "[[preflight]]\nname='" + name + "'\nrun='" + run + "'\n" }
 	rewrite(t, path, func(text string) string {
-		return text + pre("early", "exit 0") + pre("looks", `test -f "$AJX_TRIAL_DIR/pre.sh"`) + pre("makes", `mkdir "`+made+`/$AJX_RUN_TOKEN"`) + pre("script", `sh "$AJX_TRIAL_DIR/pre.sh" "`+made+`"`) +
+		return text + pre("early", "exit 0") + pre("looks", `cd "$AJX_TRIAL_DIR" && test -f pre.sh`) + pre("makes", `mkdir "`+made+`/$AJX_RUN_TOKEN"`) + pre("script", `sh "$AJX_TRIAL_DIR/pre.sh" "`+made+`"`) +
 			pre("home", `sh ~/pre.sh "`+made+`"`) + pre("folder", `cd "$HOME" && sh pre.sh "`+made+`"`) + pre("program", `cd ~ && cd tools && nice sh pre.sh "`+made+`"`) + pre("needs", `test -n "$(ls "`+made+`")"`) + pre("plain", "true") + "[[teardown]]\nrun='touch \"" + made + "/teardown\"'\n"
 	})
 	check := func(late bool) {

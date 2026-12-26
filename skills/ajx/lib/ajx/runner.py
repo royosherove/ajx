@@ -102,10 +102,8 @@ def _older_preflight_owes(state, spec, run_dir):
     commands = [cmd["run"] for cmd in spec["preflight"]]
     if status == "error":   # what ran is on record, also when the trial file has another command by now
         try:
-            recorded = [inputfiles._dict(cmd) for cmd in read_json(Path(run_dir) / "preflight.json", []) or []]
-            if "preflight " not in str(prepare.get("error") or "") and not all(cmd.get("passed") is True for cmd in recorded):
-                return False   # of a try before: this one came to no preflight
-            commands = [str(cmd.get("cmd") or "") for cmd in recorded]
+            # It can be of a try before, whose token is still the one on record when the last try stopped early. ajx cannot tell, so it is owed.
+            commands = [str(inputfiles._dict(cmd).get("cmd") or "") for cmd in read_json(Path(run_dir) / "preflight.json", []) or []]
         except (OSError, ValueError, RecursionError, TypeError):
             commands = []
     elif state.get("owned_paths") is None:

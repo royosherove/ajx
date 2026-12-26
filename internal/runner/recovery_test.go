@@ -478,14 +478,14 @@ func TestWhatAFailedPreflightOfAnOlderAjxMadeIsCleanedUpFirst(t *testing.T) {
 	}{
 		"preflight a failed":                         {"error", makes, makes, 0, true},
 		"preflight a failed, another command by now": {"error", makes, looks, 0, true},
-		"cut":                                   {"interrupted", "", makes, 0, true},
-		"killed":                                {"running", "", makes, 0, true},
-		"preflight a failed, cleaned up before": {"error", makes, makes, 1, true},
-		"preflight a failed, cleaned up since":  {"error", makes, makes, 9, false},
-		"it only looks":                         {"error", looks, looks, 0, false},
-		"it failed before any [[preflight]]":    {"error", "", makes, 0, false},
-		"no room, after a try that failed":      {"error", makes, makes, 0, false},
-		"prepared":                              {"done", makes, makes, 0, false},
+		"cut":                                       {"interrupted", "", makes, 0, true},
+		"killed":                                    {"running", "", makes, 0, true},
+		"preflight a failed, cleaned up before":     {"error", makes, makes, 1, true},
+		"preflight a failed, cleaned up since":      {"error", makes, makes, 9, false},
+		"it only looks":                             {"error", looks, looks, 0, false},
+		"it failed before any [[preflight]]":        {"error", "", makes, 0, false},
+		"no agent program, after a try that failed": {"error", makes, makes, 0, true},
+		"prepared":                                  {"done", makes, makes, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp := loadSpec(t, writeTrial(t, resolvePath(t.TempDir()), "[[preflight]]\nrun = '"+c.now+"'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n", ""))

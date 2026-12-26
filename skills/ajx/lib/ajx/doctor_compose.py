@@ -39,7 +39,7 @@ ask && exit 0
 
 # Commands that start no program of the trial, so no stack: only then docker is not asked. Any other one can start compose
 # without a word of it: a script, a Makefile, a tool of the person's.
-_LOOK = r"\s*(?:true|(?:test|\[|command -v) (?:[^;&|<`(\\\n]|>&)*)\s*"
+_LOOK = r"\s*(?:true|(?:test|\[|command -v|cd) (?:[^;&|<`(\\\n]|>&)*)\s*"
 LOOKS = re.compile(f"{_LOOK}(?:&&{_LOOK})*", re.A)
 
 

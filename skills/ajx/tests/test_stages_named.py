@@ -116,7 +116,7 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                 "cut": ("interrupted", "", makes, 0, True),
                 "preflight a failed, cleaned up before": ("error", makes, makes, 1, True), "preflight a failed, cleaned up since": ("error", makes, makes, 9, False),
                 "it only looks": ("error", looks, looks, 0, False), "it failed before any [[preflight]]": ("error", "", makes, 0, False),
-                "no room, after a try that failed": ("error", makes, makes, 0, False),
+                "no agent program, after a try that failed": ("error", makes, makes, 0, True),
                 "prepared": ("done", makes, makes, 0, False)}.items():
             with self.subTest(name):
                 self.trial.write_text(text[:start] + f"[[preflight]]\nrun = '{now}'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n" + text[end:])
