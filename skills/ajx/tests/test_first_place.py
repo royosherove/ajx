@@ -93,9 +93,13 @@ class FirstPlaceTests(unittest.TestCase):
         run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
         shutil.copytree(self.saved, self.home)
         run.state["paths"].pop("workspace_parent", None)   # that one lets nobody in
+        stat, reports = os.stat, mock.Mock(st_uid=os.geteuid() + 1)
         with mock.patch.object(first_place.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertEqual(first_place.must_put_back(run, ["teardown"]), "")   # with sudo: the reports have the same owner
+        with mock.patch.object(first_place.os, "geteuid", return_value=os.geteuid() + 1), \
+                mock.patch.object(first_place.os, "stat", side_effect=lambda path, **kw: reports if path == run.run_dir else stat(path, **kw)):
             why = first_place.must_put_back(run, ["teardown"])
-            self.assertIn("belongs to another user of this machine, so ajx runs nothing there", why)
+            self.assertIn("belongs to another user of this machine, or a container gave it away, so ajx runs nothing there", why)
             self.assertIn("--cleaned-by-hand", why)
             self.assertNotIn("mkdir", why)
             for known in ("workspace_left", "first_place"):   # a container gave away the original, or the folder of the last try

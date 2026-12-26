@@ -210,8 +210,9 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 			orByHand(r.move()+verdict, byHand), asks, cleans
 	}
 	if r.anothers(home) {
-		return why + "The folder at their first place (" + home + ") belongs to another user of this machine, so ajx runs nothing there." +
-			orByHand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the files back."+verdict, byHand), asks, cleans
+		return why + "The folder at their first place (" + home + ") belongs to another user of this machine, or a container gave it away, so ajx runs nothing there." +
+			orByHand(" When its owner or root has removed it, run the same command again: ajx then names the command that puts the files back. "+
+				"If the folder is yours, `sudo chown "+fmt.Sprint(os.Geteuid())+" "+util.ShellQuote(home)+"` is enough."+verdict, byHand), asks, cleans
 	}
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
@@ -305,7 +306,8 @@ func (r *Run) anothers(home string) bool {
 		return false
 	}
 	own, _ := st.Sys().(*syscall.Stat_t)
-	if own == nil || own.Uid == 0 || int(own.Uid) == os.Geteuid() || !TheirFolder(r.State) {
+	var reports syscall.Stat_t // the person's, also when ajx runs with sudo
+	if own == nil || own.Uid == 0 || int(own.Uid) == os.Geteuid() || !TheirFolder(r.State) || syscall.Stat(r.RunDir, &reports) == nil && own.Uid == reports.Uid {
 		return false
 	}
 	dev, ino := util.FileID(home)
@@ -385,10 +387,6 @@ func (r *Run) useFirstPlace(stages []string) error {
 		slices.Sort(owned)
 	}
 	r.State["owned_paths"] = anyList(without(owned, home))
-	delete(r.State, "workspace_left")                                                  // also when it is the original: it is the person's now
-	if dev, ino := util.FileID(home); util.Get(r.State, "first_place", "ino") != ino { // a stop can come before the first command
-		r.State["first_place"] = M{"dev": dev, "ino": ino}
-	}
 	if err := r.openFirstPlace(home); err != nil {
 		return err
 	}
@@ -422,6 +420,7 @@ func (r *Run) inFirstPlace() (ended func()) {
 	}
 	dev, ino := util.FileID(r.firstPlace)
 	r.State["first_place"] = M{"dev": dev, "ino": ino} // no number: it can be cut
+	delete(r.State, "workspace_left")                  // also when it is the original: it is the person's now
 	_ = r.save()
 	return func() {
 		if isDir(r.firstPlace) {

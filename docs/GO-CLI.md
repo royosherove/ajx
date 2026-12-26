@@ -1164,7 +1164,8 @@ you need it no more. No later command of ajx takes, changes or removes anything 
 says so.) A folder there that lacks files of the saved one, or has one of another size, or has fewer than the last command left, is
 not used. ajx then says why, and its command renames that folder to `<first place>.old-1` first, with all that is in it.
 In a folder there that belongs to another user of the machine, and that no container took over from you, ajx runs nothing.
-It names no command for it: let its owner or root remove it, or clean up yourself and say so with `--cleaned-by-hand`.
+Let its owner or root remove it, or clean up yourself and say so with `--cleaned-by-hand`. When it is yours and a container took it
+over before ajx knew it, give it back to yourself: ajx names the `chown`.
 A cleanup that is confirmed is not run again from the reports, unless the trial has a command now that this attempt never ran, or a
 `[[preflight]]` ran again since.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
