@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -160,6 +162,84 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
 }
 
+// repeatsLine are docker's words for a line of an --env-file or --label-file
+// that it does not take. They repeat the line, value and all.
+var repeatsLine = regexp.MustCompile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
+
+const rightLine = "A line reads NAME=VALUE or NAME, with no space in or behind the name, and a value ends with its line"
+
+// lineFiles are the files that --env-file and --label-file name in these words
+// of a docker command.
+func lineFiles(words []string) (files []string) {
+	for i, word := range words {
+		option, value, one := strings.Cut(word, "=")
+		if option != "--env-file" && option != "--label-file" {
+			continue
+		}
+		if one {
+			files = append(files, value)
+		} else if i+1 < len(words) {
+			files = append(files, words[i+1])
+		}
+	}
+	return files
+}
+
+func hiddenAnswer(files []string) string {
+	return "docker may not take a line of " + strings.Join(files, " or ") + ": its answer can repeat the line, so ajx does not show it. " + rightLine
+}
+
+// refuseWrongLine is an error for the first line that docker does not take, by
+// docker's own rules (opts/file.go, pkg/kvfile of its client), and without a
+// word of the line. unread: ajx cannot read one of the files, which docker may
+// (a pipe, or docker is a script with other rights).
+func refuseWrongLine(files []string) (unread bool, err error) {
+	for _, name := range files {
+		at, err := os.Stat(name)
+		if errors.Is(err, fs.ErrNotExist) { // docker says so, and reads no further
+			return true, nil
+		}
+		if err != nil || !at.Mode().IsRegular() { // a pipe can be read once, and that is docker's
+			unread = true
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			unread = true
+			continue
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			text := line
+			if i == 0 {
+				text = strings.TrimPrefix(text, "\ufeff")
+			}
+			text = strings.TrimLeftFunc(text, unicode.IsSpace)
+			key, _, equals := strings.Cut(text, "=")
+			wrong := ""
+			switch {
+			case len(line) >= 65536:
+				wrong = "it is longer than 65535 bytes"
+			case !utf8.ValidString(line):
+				wrong = "it is not UTF-8 text"
+			case text == "" || text[0] == '#':
+			case key == "":
+				wrong = "it has no name before the `=`"
+			case equals && strings.Contains(key, "\x00"):
+				wrong = "it has a zero byte in the name (is the file UTF-16?)"
+			case strings.ContainsAny(key, " \t") && equals:
+				wrong = "it has a space or a tab before the first `=`"
+			case strings.ContainsAny(key, " \t"):
+				wrong = "it has a space or a tab, and no `=`"
+			}
+			if wrong != "" {
+				return false, fmt.Errorf("docker does not take line %d of %s: %s. %s. ajx does not show the line, because it can hold a secret",
+					i+1, name, wrong, rightLine)
+			}
+		}
+	}
+	return unread, nil
+}
+
 // ImageRecord is the file in the run folder that names the worker's image.
 const ImageRecord = "runner.image.json"
 
@@ -193,6 +273,10 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	image := util.Str(r.Conf["image"])
 	options, err := withoutRemoval(argv[2:], util.Strings(r.Conf["args"]), image)
 	if err != nil {
+		return nil, err
+	}
+	files := lineFiles(util.Strings(r.Conf["args"]))
+	if _, err := refuseWrongLine(files); err != nil { // before the pull, and before docker can repeat the line
 		return nil, err
 	}
 	if id, _ := ImageID(nil, env, image); id == "" {
@@ -231,6 +315,10 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		if err != nil && time.Since(began) >= dockerCreateWait {
 			why = fmt.Sprintf("docker create did not finish in %s. If docker still makes the container, nothing "+
 				"starts it: look for one with status Created in `docker ps -a` and remove it", dockerCreateWait)
+		} else if unread, wrong := refuseWrongLine(files); err != nil && wrong != nil { // a file that was changed since
+			return nil, wrong
+		} else if err != nil && len(files) > 0 && (repeatsLine.MatchString(why) || unread && util.RuneLen(why) >= 600) { // the end of a longer answer
+			why = hiddenAnswer(files)
 		} else if err != nil && !strings.Contains(why, err.Error()) {
 			why += " (" + err.Error() + ")"
 		}

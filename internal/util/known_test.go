@@ -70,6 +70,24 @@ func TestHideTailOfAValueCutAtTheFront(t *testing.T) {
 	}
 }
 
+func TestHideTailOfACurlTraceCutInsideAValue(t *testing.T) {
+	forgetSecrets(t)
+	long := "CANARY"
+	for i := range 40 {
+		long += fmt.Sprintf("%04x", i)
+	}
+	NoteSecret("K", long, 1)
+	body, trace := "Authorization: Bearer "+long+" x", ""
+	for i := 0; i < len(body); i += 64 {
+		trace += fmt.Sprintf("%04x: %s\n", i, body[i:min(i+64, len(body))])
+	}
+	for cut := 30; cut < len(trace)-12; cut++ {
+		if got := HideTail(trace[cut:], len(trace)-cut); !regexp.MustCompile(`^\n?[0-9a-f]{0,4}:? ?<redacted> x\n$`).MatchString(got) {
+			t.Errorf("cut %d: %q", cut, got)
+		}
+	}
+}
+
 func TestNoteSecretLeavesRegionsAndPaths(t *testing.T) {
 	forgetSecrets(t)
 	dir := t.TempDir()
