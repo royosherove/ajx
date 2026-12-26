@@ -23,7 +23,8 @@ human = "unavailable"
 
 # [env]                           # extra worker env. Not for credentials the model also reads (Bedrock
 # MY_FLAG = "1"                   # reads AWS_*): doctor warns on such collisions and on values that the
-#                                 # harness settings or ~/.zshenv replace before the agent sees them
+#                                 # harness settings or ~/.zshenv replace before the agent sees them.
+#                                 # Taken as written: "${VAR}" is filled in only under [auth.*]
 
 # [[preflight]]                   # must pass before each worker starts, in the verify/teardown env;
 # name = "task credentials work"  # a task whose cleanup cannot authenticate never starts
