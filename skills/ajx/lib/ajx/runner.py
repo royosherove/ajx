@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2719,6 +2719,7 @@ class Run(held_sign_in.Holder):
             else:
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
+                own = own_server.before(self, check)
                 git_log.read()
                 try:
                     res = plugin.run(check, ctx)
@@ -2731,7 +2732,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
+                note = "; ".join(filter(None, (said := self._judge(check, res, before, ctx), own_server.note(self, check, res, own, said), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -5370,7 +5371,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")
