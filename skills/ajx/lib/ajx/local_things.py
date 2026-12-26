@@ -30,8 +30,9 @@ _HAS_CURE = re.compile(r"""\$AJX-\}?["']?(\w[\w.-]+)""", re.A)
 _VOLUME = re.compile(r"""(?:\B-[dit]*v|--volume)[= \t]+["']?(?:\$\{[^{}]*\}|\$AJX-)?["']?\w[\w.-]+["']?:/?[^/\s]""", re.A)
 _DONE = re.compile(_DOCKER + r"""(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*)["']?:|(?:ps|ls)[ \t][^\n;|&]*?name=["'\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))""", re.A)
 _EACH_OF = re.compile(r"""\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;\n()`]+?)[ \t]*(;|\n)""", re.A)
-_LIST = re.compile(r"""^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)|\[[@*]\]""", re.A | re.M)
-_FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+)?([\w-]+)[ \t]*\(\)[ \t]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$""", re.A | re.M)
+_LIST = re.compile(r"""^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()""", re.A | re.M)
+_FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$""", re.A | re.M)
+_ARGUMENT = re.compile(r"\s\$\{?[@*1-9]", re.A)
 _NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 
@@ -54,12 +55,12 @@ def _runs(name, text, chosen):
     ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm) and has no volume, not a cache."""
     if not _SAYS_DOCKER.search(text):
         return set(), ""
-    if re.search(r"^\.?taskfile", name, re.I):
+    if "taskfile" in name.lower():
         text = _TASK_VALUE.sub(r"\1=\2", text)
     text = _BRACES.sub(r"${\1}", text)   # of just and Task
     make, text = bool(_MAKE.search(name)) or "just" in name.lower(), re.sub(r"\\\r?\n", " ", text).replace("\r\n", "\n").replace('\\"', '"')
-    text = _LIST.sub(lambda m: f' {m[1]}="{waysback._unquoted(m[2])}"' if m[1] else "", text)   # V=(a b) and for x in a b: x="a b"
-    text = _EACH_OF.sub(lambda m: f' {m[1]}="{waysback._unquoted(m[2])}"{m[3]}', text)
+    for a_list in (_LIST, _EACH_OF):   # V=(a b) and for x in a b: x="a b"
+        text = a_list.sub(lambda m: f' {m[1]}="{re.sub("[\"\']", "", m[2]).replace(chr(10), " ")}"{m[3]}', text.replace("[@]}", "}").replace("[*]}", "}"))
     if _MAKE.search(name):   # make takes a single $ for its own: the cure is not there then
         text = _NO_CURE.sub(r"\1", text)
     text = _HERE_TEXT.sub(r"\1\2\n", text.replace("$$", "$") if make else text)   # text for a person, or for another machine
@@ -70,9 +71,10 @@ def _runs(name, text, chosen):
         return text[max(0, at - 1000):at].rpartition("\n")[2]
     done = "".join(f"{'~' if at == 2 else ' '}{waysback._unquoted(said)}\n" for found in _DONE.finditer(text) if not _NOT_RUN.search(line_to(found.start()))
                    for at, said in enumerate(found.groups()) if said is not None)   # the container of an exec or cp, not what is done in it; ~: docker looks for a part of a name
-    for own, body in _FUNCTION.findall(text):   # what a function of the script does to its arguments
-        if _DONE.search(body):
-            done += "".join(f" {waysback._unquoted(said)}\n" for said in re.findall(rf"(?:^|[;&|{{(]|\b(?:then|do|else))[ \t]*{re.escape(own)}[ \t]+([^\n;|&(]+)", text, re.A | re.M))
+    own = sorted({re.escape(name or other) for name, other, body in _FUNCTION.findall(text)   # functions of the script that hand their arguments to docker
+                  if any(_ARGUMENT.search(" " + waysback._unquoted(f"{said[0]} {said[3]}")) for said in _DONE.findall(body))})
+    if own:
+        done += "".join(f" {waysback._unquoted(said)}\n" for said in re.findall(rf"(?:^|[;&|{{(]|\b(?:then|do|else|if))[ \t!]*(?:{'|'.join(own)})[ \t]+([^\n;|&(]+)", text, re.A | re.M))
     for run in _RUN.finditer(text):
         before = line_to(run.start())
         if _NOT_RUN.search(before) or not _LEADS_IN.search(_BREAK.split(before)[-1]):
@@ -117,5 +119,5 @@ def warning(spec, env, texts):
                     "with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data")
     if things:
         says.append(f"docker commands in {', '.join(sorted(scripts)[:6])} use one name in every folder ({', '.join(things[:4])}), so an attempt that runs them stops, replaces or changes your own. "
-                    f"Give each attempt another one, and keep yours: write ${{AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}} (in a Makefile $${{AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there")
+                    f"Give each attempt another one, and keep yours: write ${{AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}} (in a Makefile $${{AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there. If each docker command there gets the name with that text, all is well")
     return ". Also, ".join(says)

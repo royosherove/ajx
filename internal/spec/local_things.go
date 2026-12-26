@@ -26,7 +26,6 @@ var (
 	stackFile   = regexp.MustCompile(`(?:^|/)supabase/config\.(?:toml|jsonc?)$`)
 
 	scriptFile = regexp.MustCompile(`(?i)^(?-i:[^.A-Z]+)$|(?:^|\.|gnu)(?:make|just)file|\.(?:(?:ba|z|k|fi)?sh|mk|mak|just)$|^\.?(?:package|composer|deno|taskfile|mise)[^/]*\.(?:jsonc?|ya?ml|toml)$`)
-	taskFile   = regexp.MustCompile(`(?i)^\.?taskfile`)
 	taskValue  = regexp.MustCompile(`(?m)^[ \t]+(\w+):[ \t]+([\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*$`)
 	braces     = regexp.MustCompile(`\{\{[ \t]*\.?(\w+)[ \t]*\}\}`)
 	makeFile   = regexp.MustCompile(`(?i)makefile|\.(?:mk|mak)$`)
@@ -42,8 +41,10 @@ var (
 	aVolume    = regexp.MustCompile(`(?:\B-[dit]*v|--volume)[= \t]+["']?(?:\$\{[^{}]*\}|\$AJX-)?["']?\w[\w.-]+["']?:/?[^/\s]`)
 	doneTo     = regexp.MustCompile(aDocker + `(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*)["']?:|(?:ps|ls)[ \t][^\n;|&]*?name=["'\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))`)
 	eachOf     = regexp.MustCompile(`\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;\n()` + "`" + `]+?)[ \t]*(;|\n)`)
-	aList      = regexp.MustCompile(`(?m)^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)|\[[@*]\]`)
-	aFunction  = regexp.MustCompile(`(?m)^[ \t]*(?:function[ \t]+)?([\w-]+)[ \t]*\(\)[ \t]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$`)
+	aList      = regexp.MustCompile(`(?m)^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()`)
+	aFunction  = regexp.MustCompile(`(?m)^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$`)
+	argument   = regexp.MustCompile(`\s\$\{?[@*1-9]`)
+	oneLine    = strings.NewReplacer(`"`, "", "'", "", "\n", " ")
 	noCure     = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
 	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
 )
@@ -71,19 +72,17 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 	if !saysDocker.MatchString(text) {
 		return nil, ""
 	}
-	if taskFile.MatchString(name) {
+	if strings.Contains(strings.ToLower(name), "taskfile") {
 		text = taskValue.ReplaceAllString(text, "$1=$2")
 	}
 	text = braces.ReplaceAllString(text, "$${$1}") // of just and Task
-	make, text := makeFile.MatchString(name) || strings.Contains(strings.ToLower(name), "just"), strings.NewReplacer("\r\n", "\n", "\\\r\n", " ", "\\\n", " ", `\"`, `"`).Replace(text)
-	inOne := func(m []string) string { return ` ` + m[1] + `="` + unquoted.Replace(m[2]) + `"` }
-	text = aList.ReplaceAllStringFunc(text, func(all string) string { // V=(a b) and for x in a b: x="a b"
-		if m := aList.FindStringSubmatch(all); m[1] != "" {
-			return inOne(m)
-		}
-		return ""
-	})
-	text = eachOf.ReplaceAllStringFunc(text, func(all string) string { m := eachOf.FindStringSubmatch(all); return inOne(m) + m[3] })
+	make, text := makeFile.MatchString(name) || strings.Contains(strings.ToLower(name), "just"), strings.NewReplacer("\r\n", "\n", "\\\r\n", " ", "\\\n", " ", `\"`, `"`, "[@]}", "}", "[*]}", "}").Replace(text)
+	for _, list := range []*regexp.Regexp{aList, eachOf} { // V=(a b) and for x in a b: x="a b"
+		text = list.ReplaceAllStringFunc(text, func(all string) string {
+			m := list.FindStringSubmatch(all)
+			return " " + m[1] + `="` + oneLine.Replace(m[2]) + `"` + m[3]
+		})
+	}
 	if makeFile.MatchString(name) { // make takes a single $ for its own: the cure is not there then
 		text = noCure.ReplaceAllString(text, "$1")
 	}
@@ -113,12 +112,15 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 			}
 		}
 	}
-	for _, m := range aFunction.FindAllStringSubmatch(text, -1) { // what a function of the script does to its arguments
-		if doneTo.MatchString(m[2]) {
-			for _, call := range regexp.MustCompile(`(?m)(?:^|[;&|{(]|\b(?:then|do|else))[ \t]*`+regexp.QuoteMeta(m[1])+`[ \t]+([^\n;|&(]+)`).FindAllStringSubmatch(text, -1) {
-				done += " " + unquoted.Replace(call[1]) + "\n"
-			}
+	own := []string{"\x00"} // functions of the script that hand their arguments to docker
+	for _, m := range aFunction.FindAllStringSubmatch(text, -1) {
+		if slices.ContainsFunc(doneTo.FindAllStringSubmatch(m[3], -1), func(in []string) bool { return argument.MatchString(" " + unquoted.Replace(in[1]+" "+in[4])) }) {
+			own = append(own, regexp.QuoteMeta(m[1]+m[2]))
 		}
+	}
+	calls := regexp.MustCompile(`(?m)(?:^|[;&|{(]|\b(?:then|do|else|if))[ \t!]*(?:` + strings.Join(util.Uniq(own), "|") + `)[ \t]+([^\n;|&(]+)`)
+	for _, call := range calls.FindAllStringSubmatch(text, -1) {
+		done += " " + unquoted.Replace(call[1]) + "\n"
 	}
 	for _, at := range dockerRun.FindAllStringIndex(text, -1) {
 		if before := lineTo(at[0]); notRun.MatchString(before) || !leadsIn.MatchString(before[strings.LastIndexAny(before, "|;&(){`\"'=")+1:]) {
@@ -191,7 +193,7 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 	}
 	if scripts = util.Uniq(scripts); len(things) > 0 {
 		says = append(says, fmt.Sprintf("docker commands in %s use one name in every folder (%s), so an attempt that runs them stops, replaces or changes your own. "+
-			"Give each attempt another one, and keep yours: write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} (in a Makefile $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there",
+			"Give each attempt another one, and keep yours: write ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-} (in a Makefile $${AJX_RUN_TOKEN:+$$AJX_RUN_TOKEN-}) in front of the name, never in single quotes, in every file that has it, and remove what an attempt starts in a [[teardown]]. If yours runs, type `docker stop` for it before the run: else it keeps the port, and an attempt can reach it there. If each docker command there gets the name with that text, all is well",
 			strings.Join(scripts[:min(6, len(scripts))], ", "), strings.Join(things[:min(4, len(things))], ", ")))
 	}
 	return strings.Join(says, ". Also, ")
