@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -1633,20 +1633,30 @@ def cmd_status(args):
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             elsewhere = elsewhere or bool(copied)
             if not copied:
-                needs = st.get("workspace_waits")
+                needs, then = st.get("workspace_waits"), (". What git ignores there and .git are deleted then, but what you change or add of them "
+                                                          f"first goes to {leftout.changed_folder(files)}")
                 if held := held_sign_in.note_of(d):   # no command comes before that
                     print(f"  {d.name}: the worker's files are held: your sign-in was moved or changed. First do what {held} says")
                 elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
                     print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
-                                f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
+                                f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`{then}"))
                 elif st.get("workspace_kept") is True:
                     print(f"  {d.name}: the worker's files stay in {files}, as asked with --keep-workspace")
+                elif needs and render.teardown_gone(st):
+                    print(named(f"  {d.name}: the worker's files stay in {files}: its teardown did not end well, and its container is gone. Once you removed "
+                                f"yourself what it made: `ajx run <trial> --runs {d.name} --stages {leftout.BY_HAND}`{then}"))
                 elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
                     needs = needs if isinstance(needs, list) else ["teardown"]
                     print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
-                                f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`"))
+                                f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`{then}"))
                 else:
                     print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`", d.name))
+        elif files and not copied and not older_worker:
+            stayed = Path(files).is_dir() and st.get("workspace_changed") and files == (st.get("archived") or {}).get("workspace")   # it could not be moved
+            if places := [files] * bool(stayed) + [at for at in (leftout.changed_folder(files),) if Path(at).is_dir()]:
+                what = f"its workspace is not in the reports. To try that again: `ajx run <trial> --runs {d.name} --stages archive,render`. All that is left of it" if stayed else "what changed, or may have changed, in its workspace after ajx had worked there"
+                print(named(f"  {d.name}: {what} is in {' and '.join(places)}; "
+                      "keep what you need of it, then delete that folder"))
         if trial and not left and not older_worker and stopped:
             for cell, rep in specmod.run_plan(trial):
                 if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused()))):

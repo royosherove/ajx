@@ -307,13 +307,23 @@ One line of the run names what was left out, and `left_out` in `state.json` hold
 the whole list. To keep everything, outside the reports, use `--keep-workspace`.
 Such a workspace, and one of which an older AJX did not note whether you asked for it, stays where it is
 in every later run of that attempt, which names it. Only an archive without a cleanup,
-`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted.
+`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted, but for what you changed (see below).
 
 - `--stages verify` is then refused for that attempt: without those files a check could
   give another answer. A teardown that is confirmed is not repeated either.
 - While a check or the teardown has not finished well, the workspace stays under
   `workspace_root`, because they may need those files. The archive stage says so
   as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.
+- What you change or add in a workspace that waits, among the files listed above (a mended
+  `.env`, a commit in `.git`), is not deleted then. AJX moves it to `<workspace>-changed`, closed
+  to others, and `status` names that folder until you delete it. An ignored folder goes there
+  whole when one file in it changed. AJX compares names, sizes and times (`workspace_seen` in
+  `state.json`), which it noted when its last command ended, so what the teardown itself
+  writes does not count, nor does what you change while a command of AJX runs. A program that still runs there between two commands does. Of a workspace that an older AJX or a killed one left,
+  all of these files are moved: AJX cannot tell.
+- When the container of an environment profile is gone before its teardown ended well, a retry
+  fails and the workspace stays. `status` prints the command for after you cleaned up by
+  hand; `--stages release,render,archive` gives the teardown up.
 - When git cannot be asked, for example because it is not installed, the whole
   workspace stays there, and a line says so.
 

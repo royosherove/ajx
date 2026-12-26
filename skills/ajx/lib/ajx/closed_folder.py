@@ -189,7 +189,7 @@ def beside(spec):
         return []
     if spec["trial"].get("output_dir") and (root + os.sep).startswith(output):
         return []   # all of it is ajx's
-    return [name for name in names if name not in (".git", ".gitignore", ".DS_Store") and not re.fullmatch("[0-9a-f]{10}", name)
+    return [name for name in names if name not in (".git", ".gitignore", ".DS_Store") and not re.fullmatch("[0-9a-f]{10}(-changed)?", name)
             and (not output.startswith(at := os.path.join(root, name) + os.sep) or trial.startswith(at))]
 
 

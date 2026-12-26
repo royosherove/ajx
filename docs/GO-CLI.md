@@ -1339,6 +1339,10 @@ not confirmed. Put it back and retry, or remove the resources by hand and say so
 `ajx run <trial> --runs <attempt> --stages teardown,render --cleaned-by-hand`. That
 runs no command and records `teardown.by_hand` in `state.json`.
 
+Meanwhile the workspace stays where it is. What you mend there and the reports leave out
+(`.env`, a commit) is not deleted when the cleanup ends well: ajx moves it to
+`<workspace>-changed` and names that folder.
+
 An owed cleanup runs with the `[env]` and `[auth]` values that the attempt ran with, or
 not at all: with another value the same command could remove another resource. When one
 changed since, or ajx cannot tell, the command is refused (exit 2) and nothing is removed
