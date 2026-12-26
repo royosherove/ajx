@@ -77,7 +77,7 @@ func signInOf(dir string) M {
 	if auth := util.Map(util.ReadMap(filepath.Join(dir, "environment.json"))["auth"]); auth != nil {
 		return auth
 	}
-	return util.MapOr(util.ReadMap(filepath.Join(dir, "run.json"))["auth"]) // ajx export leaves the other file out
+	return util.MapOr(util.ReadMap(filepath.Join(dir, "run.json"))["auth"])
 }
 
 // signInOnly: all that these variables do is to choose the account. false when they are not recorded.
@@ -192,6 +192,9 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		})
 		add(setting[1], known, same)
 	}
+	contract := func(i int, attempt string) any {
+		return util.ReadMap(filepath.Join(sides[i].Out, "runs", attempt, "state.json"))["cell_contract"]
+	}
 	reporter := func(i int, _ string) M { return util.Map(settings[i]["reporter"]) }
 	sameTrial := util.S(settings[0]["trial_sha256"]) != "" && util.S(settings[0]["trial_sha256"]) == util.S(settings[1]["trial_sha256"])
 	for _, who := range []struct {
@@ -206,7 +209,7 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 			for _, attempt := range side.Attempts {
 				_, ok := who.tags(i, attempt)["auth"] // the mark of an ajx that records them
 				if ok {                               // the folder's record can be newer than this attempt
-					ok = util.ReadMap(filepath.Join(side.Out, "runs", attempt, "state.json"))["cell_contract"] != nil
+					ok = contract(i, attempt) != nil
 				}
 				recorded = recorded && ok
 				for name := range who.tags(i, attempt) {
@@ -218,20 +221,25 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 			d.Unknown = append(d.Unknown, who.unknown)
 			continue
 		}
-		noNames := false // of the reporter's sign-in only digests are recorded; its cell can have the same variables
+		// Of the reporter's sign-in only digests are recorded, but its cell can have the same variables. An attempt that was cut early recorded no names.
+		noNames := false
 		read := func(name, list string) func(i int, attempt string) any {
 			return func(i int, attempt string) any {
 				value := util.S(who.tags(i, attempt)[name])
-				if value == "" || list == "" {
-					return value
-				} else if who.name != "" && (value == "set" || list == "isolates_config" || value != util.S(tags(i, attempt)[name])) {
+				variables := util.Strings(signInOf(filepath.Join(sides[i].Out, "runs", attempt))[list])
+				switch {
+				case value == "" || list == "":
+				case list == "codex_home" && (who.name != "" || util.MapOr(contract(i, attempt))["config"] != "user"):
+					return "" // only the account is taken from it
+				case len(variables) == 0 || who.name != "" && (value == "set" || value != util.S(tags(i, attempt)[name])):
 					noNames = true
-				} else if signInOnly(util.Strings(signInOf(filepath.Join(sides[i].Out, "runs", attempt))[list])) {
+				case signInOnly(variables):
 					return ""
 				}
 				return value
 			}
 		}
+		_, sameType, _ := digests(who.sameFile, who.of, read("auth type", ""))
 		for _, name := range util.SortedKeys(names) {
 			what, list := "", ""
 			switch key, cell := strings.CutPrefix(name, "cell "); {
@@ -243,12 +251,7 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 				what, list = "[auth] env values", "env_names"
 			case name == "auth unset":
 				what, list = "[auth] unset", "unset"
-			case name == "auth isolates_config" && who.name != "":
-				if _, sameType, _ := digests(who.sameFile, who.of, read("auth type", "")); !sameType {
-					continue
-				}
-				what, list = "[auth] isolates_config", "isolates_config"
-			case name == "auth isolates_config":
+			case name == "auth isolates_config" && who.name == "":
 				isolates := func(field string) (known, same bool) { // as it was, also when that is the default
 					return compared(func(i int, attempt string) any {
 						return util.Get(signInOf(filepath.Join(sides[i].Out, "runs", attempt)), field)
@@ -259,8 +262,13 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 					add("[auth] isolates_config", known, same)
 				}
 				continue
-			default: // the sign-in itself, which no compare looks at, or no setting of the agent
+			case !strings.HasPrefix(name, "auth ") || util.Contains([]string{"auth type", "auth region", "auth provider", "auth required_env"}, name):
+				continue // the sign-in itself, which no compare looks at, or no setting of the agent
+			case name == "auth isolates_config" && !sameType:
 				continue
+			default: // codex_home, or a plugin's own key: ajx cannot know what is in it
+				list = strings.TrimPrefix(name, "auth ")
+				what = "[auth] " + list
 			}
 			noNames = false
 			known, same, set := digests(who.sameFile, who.of, read(name, list))

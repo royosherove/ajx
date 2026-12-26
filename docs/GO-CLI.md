@@ -515,9 +515,11 @@ inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only 
 differ. So they do for the `[auth.NAME]` table of the worker and of the reporter: `[auth] args`, `[auth] env values`,
 `[auth] unset` and `[auth] isolates_config` (`reporter's [auth] args`), and for a key of the cell that a plugin reads (`cell key speed`).
 A pair that differs there is not fair, and its agent settings are not called the same. The sign-in itself is never compared: its `type`,
-`region` and other keys, `isolates_config` when the types differ or when it only says what holds without it, and `env` or `unset` when each variable in it is one that chooses the account
-or the provider (`ANTHROPIC_API_KEY`, `AWS_PROFILE`, `*_BASE_URL`). ajx keeps no value, so `args` that only choose an account count as different.
-Of a reporter's sign-in it knows less: its own `env`, `unset` or `isolates_config` that differs is `not_checked[]`. For attempts of an ajx that did not record these keys,
+`region`, `provider` and `required_env`, `isolates_config` when the types differ or when it only says what holds without it, and `env` or `unset`
+when each variable in it is one that chooses the account or the provider (`ANTHROPIC_API_KEY`, `AWS_PROFILE`, `*_BASE_URL`). ajx keeps no value,
+so `args` that only choose an account count as different. What it cannot judge is `not_checked[]` when it differs: a `codex_home` whose settings the
+worker loads too (`config = "user"`), a key that a plugin's sign-in reads, the `env`, `unset` or `isolates_config` of the reporter's own sign-in, and
+those of an attempt that was cut before they were recorded. For attempts of an ajx that did not record these keys,
 `not_checked[]` holds `[auth] and other cell settings` and `reporter's [auth] settings`.
 A runner's other settings (its `args`, for example) are `runner settings`: the setting
 is named, never its value. A `[runner]` image given by a name is compared by

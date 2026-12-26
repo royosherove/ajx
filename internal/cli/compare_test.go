@@ -954,6 +954,12 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 			cell(r)["auth type"], cell(r)["auth isolates_config"], run["auth"] = "t2", "i", util.M{"type": "inherit", "isolates_config": true}
 		}, "", "[env] values+[auth] args+cell key speed+reporter's [auth] args"},
 		"the reporter's own settings": {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth isolates_config"] = "i" }, "", "reporter's [auth] isolates_config"},
+		"another codex_home":          {func(_, _, r util.M) { cell(r)["auth codex_home"] = "h2" }, "", ""},
+		"another codex_home with its settings": {func(_, _, r util.M) {
+			cell(r)["auth codex_home"], r["test_contract"] = "h2", util.M{"config": "user"}
+		}, "", "[auth] codex_home"},
+		"a plugin's own key":            {func(_, _, r util.M) { cell(r)["auth style"] = "s2" }, "", "[auth] style"},
+		"an attempt that never started": {func(run, _, r util.M) { cell(r)["auth env"], run["auth"] = "v2", nil }, "", "[auth] env values"},
 		"an output setting of AWS": {func(run, _, r util.M) {
 			cell(r)["auth env"], run["auth"] = "v2", util.M{"env_names": []any{"AWS_DEFAULT_OUTPUT", "AWS_PROFILE"}}
 		}, "[auth] env values", ""},
