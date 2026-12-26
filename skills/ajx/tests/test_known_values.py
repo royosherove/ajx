@@ -64,7 +64,7 @@ class Own(Auth):
 
 class KnownValuesTest(unittest.TestCase):
     def setUp(self):
-        for name, empty in (("_values", set()), ("_ready", None)):
+        for name, empty in (("_values", set()), ("_sure", set()), ("_ready", None)):
             patch = mock.patch.object(known_values, name, empty)
             patch.start()
             self.addCleanup(patch.stop)
@@ -90,6 +90,30 @@ class KnownValuesTest(unittest.TestCase):
             known_values.note("B_KEY", value)
         for case in table["cases"]:
             self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
+
+    def test_the_secret_part_of_a_value_is_hidden_alone_too(self):
+        cases = (Path(__file__).parent / "fixtures" / "secret-parts.json").read_text()   # known_test.go reads it too
+        for case in json.loads(cases.replace("{A}", "Zq7made1Up9").replace("{B}", "Kd8made2Up7")):
+            known_values._values, known_values._ready = set(), None
+            known_values.note(case.get("variable", "A_VALUE"), case["value"])
+            self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
+
+    def test_a_private_key_in_json_is_hidden_line_by_line_and_wrapped_anew(self):
+        body = "".join(f"M{i:03x}" for i in range(90))   # 360 characters
+        lines = "\n".join(body[i:i + 64] for i in range(0, 360, 64))
+        key = "-----BEGIN PRIVATE" + f" KEY-----\n{lines}\n-----END PRIVATE" + " KEY-----\n"
+        doc = json.dumps({"type": "service_account", "private_key": key})
+        for value in (doc, doc.replace("/", "\\/"), base64.b64encode(doc.encode()).decode(), f"A=b\nTLS_KEY=\"{key}\"\n"):
+            known_values._values, known_values._ready = set(), None
+            known_values.note("A_VALUE", value)
+            for text in (key, key.replace("\n", "\\n"), lines[65:129], body, *("\n".join(body[i:i + n] for i in range(0, 360, n)) for n in (40, 76))):
+                self.assertNotRegex(known_values.hide(text), "M[0-9a-f]{3}", value[:20])
+
+    def test_a_line_that_begins_with_one_value_and_with_the_end_of_another(self):
+        known_values.note("DB_URL", "postgres://db.example.test/shop")
+        known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")
+        self.assertEqual(known_values.hide_line("shop-Zq7made1Up9: 401 Unauthorized"), "<redacted>: 401 Unauthorized")
+        self.assertEqual(known_values.hide_cut("it was shop-Zq7made1Up9 of shop-Zq7m"), "it was <redacted> of <redacted>")
 
     def test_a_password_with_an_at_sign_is_no_host_and_the_rest_of_the_address_stays(self):
         password, rest = "P@" + "made0004.Up-of-no-use", "db.example" + ".org/acme/list.git"
