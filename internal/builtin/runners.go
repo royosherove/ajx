@@ -166,6 +166,10 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 // that it does not take. They repeat the line, value and all.
 var repeatsLine = regexp.MustCompile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
 
+// dockerAnswer is the whole sentence, of docker's client 20 to 29. A worker can
+// print the words above for reasons of its own.
+var dockerAnswer = regexp.MustCompile(`(?m)^.*(?:poorly formatted environment: |env file .* contains invalid utf8 bytes at line |invalid env file \().*$`)
+
 const rightLine = "A line reads NAME=VALUE or NAME, with no space in or behind the name, and a value ends with its line"
 
 // lineFiles are the files that --env-file and --label-file name in these words
@@ -424,38 +428,31 @@ func (r *WrapperRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]stri
 	return r.prefix().Command(argv, map[string]string{"workspace": ctx.Workspace, "run_token": ctx.RunToken})
 }
 
-var optionInText = regexp.MustCompile(`\s--(?:env|label)-file`)
-
 // SettleWorker is for a prefix that starts docker with an --env-file: docker's
 // answer about a line that it does not take leaves the record.
+// shortcut: only an option that is a word of the prefix, not one in the text of
+// `sh -c`, until a shell's text is read here.
 func (r *WrapperRunner) SettleWorker(ctx *plugin.Ctx, _ []string, errPath string, proc M, _ time.Time) (string, error) {
-	var words []string
-	for _, word := range util.Strings(r.Conf["prefix"]) {
-		word = strings.ReplaceAll(word, "{workspace}", ctx.Workspace)
-		if !optionInText.MatchString(word) {
-			words = append(words, word)
-			continue
-		}
-		for _, w := range strings.Fields(word) { // a shell's text
-			words = append(words, strings.Trim(w, "\"'"))
-		}
+	words := util.Strings(r.Conf["prefix"])
+	for i := range words {
+		words[i] = strings.ReplaceAll(words[i], "{workspace}", ctx.Workspace)
 	}
 	files := lineFiles(words)
 	if len(files) == 0 || util.Int(proc["exit_code"], -1) == 0 {
 		return "", nil
 	}
-	// A worker that started and says this itself has most often printed more.
 	if out, err := os.Stat(strings.TrimSuffix(errPath, ".stderr.txt") + ".raw.jsonl"); err == nil && out.Size() > 0 {
-		return "", nil
+		return "", nil // a worker started
 	}
-	if said, err := os.ReadFile(errPath); err != nil || !repeatsLine.Match(said) {
+	said, err := os.ReadFile(errPath)
+	if err != nil || !dockerAnswer.Match(said) {
 		return "", nil
 	}
 	problem := hiddenAnswer(files)
 	if _, err := refuseWrongLine(files, ctx.Workspace); err != nil {
 		problem = err.Error()
 	}
-	return problem, os.WriteFile(errPath, []byte(problem+"\n"), 0o600)
+	return problem, os.WriteFile(errPath, dockerAnswer.ReplaceAllLiteral(said, []byte(problem)), 0o600)
 }
 
 // expandUser is Path.expanduser for "~" and "~/...".

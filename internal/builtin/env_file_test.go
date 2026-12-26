@@ -56,11 +56,11 @@ func TestAWrongLineOfAnEnvFileIsNamedAndNotShown(t *testing.T) {
 			t.Errorf("%s behind a device: %v %v", c.Name, unread, err)
 		}
 		prefix := []any{"docker", "run", "--env-file", "{workspace}/box.env", "img"}
-		problem, kept := settled(t, prefix, dir, "docker: variable 'x: GSECRET73' contains whitespaces.", "", 125)
+		problem, kept := settled(t, prefix, dir, "note\ndocker: poorly formatted environment: variable 'x: GSECRET73' contains whitespaces.\nSee help", "", 125)
 		if want = strings.ReplaceAll(want, "box.env", dir+"/box.env"); want == "" { // docker had another one
 			want = hiddenAnswer([]string{dir + "/box.env"})
 		}
-		if problem != want || kept != want+"\n" {
+		if problem != want || kept != "note\n"+want+"\nSee help" {
 			t.Errorf("%s in a wrapper: %s\n%s", c.Name, problem, kept)
 		}
 	}
@@ -100,7 +100,8 @@ func TestAWrongLineOfAnEnvFileIsNamedAndNotShown(t *testing.T) {
 	for _, c := range []struct {
 		said, out string
 		code      int
-	}{{docker, "", 0}, {docker, "{}", 1}, {"docker: open none.env: no such file or directory.", "", 125}, {"", "", 1}} { // not docker's words about a line
+	}{{docker, "", 0}, {docker, "{}", 1}, {"docker: open none.env: no such file or directory.", "", 125}, {"", "", 1},
+		{"config.yaml is poorly formatted: a name contains whitespaces", "", 3}} { // not docker's words about a line
 		if problem, kept := settled(t, prefix, "/ws", c.said, c.out, c.code); problem != "" || kept != c.said {
 			t.Errorf("%+v: %s\n%s", c, problem, kept)
 		}

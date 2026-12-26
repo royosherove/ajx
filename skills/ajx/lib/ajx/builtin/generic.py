@@ -676,6 +676,8 @@ def _without_removal(argv, args, image):
 
 # Docker's words for a line of an --env-file or --label-file that it does not take. They repeat the line, value and all.
 _REPEATS_LINE = re.compile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
+# The whole sentence, of docker's client 20 to 29. A worker can print the words above for reasons of its own.
+_ANSWER = re.compile(r"^.*(?:poorly formatted environment: |env file .* contains invalid utf8 bytes at line |invalid env file \().*$", re.M)
 _RIGHT_LINE = "A line reads NAME=VALUE or NAME, with no space in or behind the name, and a value ends with its line"
 
 
@@ -801,23 +803,22 @@ class WrapperRunner(Runner):
         return self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})
 
     def settle_worker(self, ctx, argv, err_path, proc, until):
-        """A prefix that starts docker with an --env-file: docker's answer about a line that it does not take leaves the record."""
-        words = []
-        for word in _list_of(self.conf.get("prefix")):
-            word = word.replace("{workspace}", str(ctx["workspace"]))
-            words += [w.strip("\"'") for w in word.split()] if re.search(r"\s--(?:env|label)-file", word) else [word]   # a shell's text
-        files, err_path = _line_files(words), Path(err_path)
+        """A prefix that starts docker with an --env-file: docker's answer about a line that it does not take leaves the record.
+        shortcut: only an option that is a word of the prefix, not one in the text of `sh -c`, until a shell's text is read here."""
+        files = _line_files([word.replace("{workspace}", str(ctx["workspace"])) for word in _list_of(self.conf.get("prefix"))])
+        err_path = Path(err_path)
         out = err_path.with_name(err_path.name.replace(".stderr.txt", ".raw.jsonl"))
-        # A worker that started and says this itself has most often printed more.
-        if (not files or proc["exit_code"] == 0 or out.is_file() and out.stat().st_size or not err_path.is_file()
-                or not _REPEATS_LINE.search(err_path.read_text(encoding="utf-8", errors="replace"))):
+        if not files or proc["exit_code"] == 0 or out.is_file() and out.stat().st_size or not err_path.is_file():
+            return ""   # a worker started
+        said = err_path.read_bytes().decode("utf-8", "surrogateescape")
+        if not _ANSWER.search(said):
             return ""
         try:
             _refuse_wrong_line(files, str(ctx["workspace"]))
             problem = _hidden_answer(files)
         except RuntimeError as exc:
             problem = str(exc)
-        err_path.write_text(problem + "\n", encoding="utf-8")
+        err_path.write_bytes(_ANSWER.sub(lambda _: problem, said).encode("utf-8", "surrogateescape"))
         return problem
 
 

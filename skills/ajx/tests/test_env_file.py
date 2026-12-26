@@ -38,7 +38,8 @@ class WrongLineTest(unittest.TestCase):
                 prefix = ["docker", "run", "--env-file", "{workspace}/box.env", "img"]
                 # where the file is right, docker had another one
                 want = want.replace("box.env", f"{tmp}/box.env") if want else generic._hidden_answer([f"{tmp}/box.env"])
-                self.assertEqual(self.settled(prefix, "docker: variable 'x: GSECRET73' contains whitespaces.", workspace=tmp), (want, want + "\n"))
+                said = "note\ndocker: poorly formatted environment: variable 'x: GSECRET73' contains whitespaces.\nSee help"
+                self.assertEqual(self.settled(prefix, said, workspace=tmp), (want, f"note\n{want}\nSee help"))
 
     def settled(self, prefix, said, out="", code=125, workspace="/ws"):
         """What a wrapper says after its command, and what is left of the command's errors."""
@@ -70,7 +71,8 @@ class WrongLineTest(unittest.TestCase):
             want = generic._hidden_answer(case["files"]) if case["files"] else ""
             self.assertEqual(self.settled(case["prefix"], docker), (want, want + "\n" if want else docker), case["prefix"])
         prefix = ["docker", "run", "--env-file", "none.env", "img"]
-        for said, out, code in ((docker, "", 0), (docker, "{}", 1), ("docker: open none.env: no such file or directory.", "", 125), ("", "", 1)):
+        for said, out, code in ((docker, "", 0), (docker, "{}", 1), ("docker: open none.env: no such file or directory.", "", 125), ("", "", 1),
+                                ("config.yaml is poorly formatted: a name contains whitespaces", "", 3)):
             self.assertEqual(self.settled(prefix, said, out, code), ("", said))   # not docker's words about a line
 
 
