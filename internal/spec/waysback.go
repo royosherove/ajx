@@ -312,6 +312,24 @@ func (b *waysBack) packages(dir, rel string) {
 	}
 }
 
+var placeEnds = regexp.MustCompile(`^[^\x00-*,:-?\[-^\x60{-\x7f]*`)
+
+// toldPlace is a place for a sentence: it ends where a file's name seldom goes
+// on, for a password can stand behind it (/home/me/app/shop.db?key=...). What is
+// there stays whole, and so does the name of the person's own folder.
+func (b *waysBack) toldPlace(place string, folders ...string) string {
+	if _, err := os.Stat(place); err == nil {
+		return place
+	}
+	own := ""
+	for _, folder := range append(folders, b.fixture, filepath.Clean(b.typed)) {
+		if strings.HasPrefix(place, folder) && len(folder) > len(own) {
+			own = folder
+		}
+	}
+	return own + placeEnds.FindString(place[len(own):])
+}
+
 // persons reports whether place is in the person's own folder. made: the
 // folder that the build was in when the tool ran: another one when a link leads
 // there, or when it was copied by hand since.
@@ -468,7 +486,7 @@ func (b *waysBack) build(dir, rel string) bool {
 		}
 		place, file := places[n], filepath.ToSlash(filepath.Join(rel, tool.file))
 		if tool.file == ".ninja_deps" {
-			b.own(file, file, place+leadsThere, "", "")
+			b.own(file, file, b.toldPlace(place)+leadsThere, "", "")
 			continue
 		}
 		if preset || tool.file == "build.ninja" {
@@ -477,7 +495,7 @@ func (b *waysBack) build(dir, rel string) bool {
 			if preset {
 				includes, how = "or a file that it includes ", " (${sourceDir}/...)"
 			}
-			b.add(file, nil, includes+"names "+place+" in full: what is built or installed with it uses your folder",
+			b.add(file, nil, includes+"names "+b.toldPlace(place)+" in full: what is built or installed with it uses your folder",
 				"Write the path as seen from the project"+how)
 			continue
 		}
@@ -590,7 +608,7 @@ func (b *waysBack) cargo(dir, rel string) {
 			its := inside(Resolve(m[3]), Resolve(filepath.Join(b.fixture, rel))) || made != "" && inside(Resolve(m[3]), Resolve(filepath.Join(made, rel)))
 			if m[2] != "warning" && b.persons(m[3], made) && (m[1] != "" || !its) {
 				b.naming = b.naming[:had]
-				b.own(rel, rel, m[3]+leadsThere, dir, "")
+				b.own(rel, rel, b.toldPlace(m[3])+leadsThere, dir, "")
 				return filepath.SkipAll
 			}
 		}
@@ -678,12 +696,12 @@ func (b *waysBack) names(path, rel, own string) {
 			}
 			if !source || m[1] != "" || !filepath.IsAbs(folder) {
 				if b.texts && !b.toolMade(path, rel, text) {
-					b.naming = append(b.naming, [2]string{rel, strings.ReplaceAll(m[2], `"`, "")})
+					b.naming = append(b.naming, [2]string{rel, strings.ReplaceAll(b.toldPlace(m[2], folder), `"`, "")})
 				}
 				return
 			}
 			b.add(rel, regexp.MustCompile(literal(filepath.Base(rel))), fmt.Sprintf("names %s in full: the tool takes its source from there, so a check "+
-				"would judge your source, not the worker's", m[2]),
+				"would judge your source, not the worker's", b.toldPlace(m[2], folder)),
 				"Write the path as seen from "+rel+", or change it in the copy with [[setup]]")
 			return
 		}

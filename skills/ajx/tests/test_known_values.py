@@ -25,6 +25,9 @@ from ajx.builtin.generic import HttpCheck  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 VALUE = "CANARY.pa's/w#rd &7+\"z"
+SIGN_INS = ("ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY AZURE_CLIENT_SECRET CODEX_API_KEY "
+            "CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY CURSOR_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN KIRO_API_KEY "
+            "AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK").split()   # internal/spec/typed_values_test.go has the same
 TRIAL = '''[trial]
 id = "t"
 product = "p"
@@ -220,6 +223,31 @@ class KnownValuesTest(unittest.TestCase):
         self.assertIn("exit 3: <redacted> <redacted>", text)
         self.assertNotIn("CANARY", text)
         self.assertEqual((code, self.held(root)), (1, []))
+
+    def test_every_sign_in_that_ajx_names_is_hidden_when_the_shell_has_it(self):
+        for name in SIGN_INS:
+            known_values._values, known_values._ready = set(), None
+            with mock.patch.dict(os.environ, {name: "CANARY-shell-1"}):
+                specmod.note_secrets({"env": {}, "cells": [], "reporter": {}})
+            self.assertEqual(known_values.hide("it is CANARY-shell-1"), "it is <redacted>", name)
+
+    def test_a_quote_ends_a_word_that_a_value_begins_with(self):
+        known_values.note("DB_PASSWORD", "test-key-CANARY")
+        for text, want in (('auth = "test"', 'auth = "test"'), ("auth = test", "auth = <redacted>"), (r"[[ x == \t\e\s\t\-\k", r"[[ x == \<redacted>"),
+                           (r"[[ x == \t\e\s\t\-\k\\"[:-1], r"[[ x == \<redacted>"), ("C:\\src\\test\\", "C:\\src\\test\\"), ("GET /?q=test&page", "GET /?q=test&page")):
+            self.assertEqual(known_values.hide_line(text), want)
+
+    def test_a_cut_at_a_code_leaves_nothing(self):
+        for value, text, want in (("Harbor!Copper42", r"'\!'Copper42' z", "<redacted>' z"), ("Harbor!Copper42", r"'Harbor'\!'", "<redacted>"),
+                                  ("Winter\u20acHarbor42", r"xe2\x82\xacHarbor42' z", "<redacted>' z"), ("Winter<Harbor42", "amp;amp;lt;Harbor42 z", "<redacted> z"),
+                                  ("Harbor\u00e9Copper42", r"x Harbor\u00e9", "x <redacted>"), ("Harbor\u00e9Copper42", r"x Harbor\u00", "x <redacted>")):
+            known_values._values, known_values._ready = set(), None
+            known_values.note("DB_PASSWORD", value)
+            self.assertEqual(known_values.hide_line(text), want)
+
+    def test_a_blank_line_in_a_value_is_no_fault(self):
+        known_values.note("A_KEY", "first-line-CANARY-1\n\nlast-line-CANARY-2\n")
+        self.assertEqual(known_values.hide_line("x last-line-CANARY-2"), "x <redacted>")
 
     def test_an_http_check_names_its_url_as_written(self):
         def request(url, value):

@@ -1577,7 +1577,7 @@ func noteProxy(name, address string) {
 // another cell or the reporter signs in with, and what the caller's shell has
 // for the sign-ins that ajx knows.
 func NoteSecrets(spec M) {
-	var known []string
+	known := slices.Clone(builtin.NoCallersKey)
 	for _, name := range plugin.Names("auth") {
 		if auth, err := plugin.NewAuth(name, M{}); err == nil {
 			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)

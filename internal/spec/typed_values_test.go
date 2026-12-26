@@ -2,6 +2,7 @@ package spec
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -40,6 +41,21 @@ func TestTypedValuesAreHiddenWhateverTheirName(t *testing.T) {
 			if got := cmd.ProcessState.ExitCode(); got != code {
 				t.Errorf("%s: exit %d, not %d", pair[0], got, code)
 			}
+		}
+	}
+}
+
+// The names of skills/ajx/tests/test_known_values.py.
+func TestEverySignInThatAjxNamesIsHiddenWhenTheShellHasIt(t *testing.T) {
+	names := strings.Fields(`ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY AZURE_CLIENT_SECRET CODEX_API_KEY
+		CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY CURSOR_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN KIRO_API_KEY
+		AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK`)
+	for i, name := range names {
+		value := fmt.Sprintf("CANARY-shell-%03d", i)
+		t.Setenv(name, value)
+		NoteSecrets(M{"env": M{}, "cells": []any{}, "reporter": M{}})
+		if got := util.Hide("it is " + value); got != "it is <redacted>" {
+			t.Errorf("%s: %q", name, got)
 		}
 	}
 }

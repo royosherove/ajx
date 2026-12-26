@@ -242,3 +242,26 @@ func TestAuthScanLooksOnceAtALine(t *testing.T) {
 		t.Error(scan.seen, scan.Lines())
 	}
 }
+
+func TestAQuoteEndsAWordThatAValueBeginsWith(t *testing.T) {
+	forgetSecrets(t)
+	NoteSecret("DB_PASSWORD", "test-key-CANARY", 1)
+	for text, want := range map[string]string{`auth = "test"`: `auth = "test"`, "auth = test": "auth = <redacted>", `[[ x == \t\e\s\t\-\k`: `[[ x == \<redacted>`,
+		`[[ x == \t\e\s\t\-\k\`: `[[ x == \<redacted>`, `C:\src\test\`: `C:\src\test\`, "GET /?q=test&page": "GET /?q=test&page"} {
+		if got := HideLine(text); got != want {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}
+
+func TestACutAtACodeLeavesNothing(t *testing.T) {
+	for _, c := range [][3]string{{"Harbor!Copper42", `'\!'Copper42' z`, "<redacted>' z"}, {"Harbor!Copper42", `'Harbor'\!'`, "<redacted>"},
+		{"Winter\u20acHarbor42", `xe2\x82\xacHarbor42' z`, "<redacted>' z"}, {"Winter<Harbor42", "amp;amp;lt;Harbor42 z", "<redacted> z"},
+		{"Harbor\u00e9Copper42", `x Harbor\u00e9`, "x <redacted>"}, {"Harbor\u00e9Copper42", `x Harbor\u00`, "x <redacted>"}} {
+		forgetSecrets(t)
+		NoteSecret("DB_PASSWORD", c[0], 1)
+		if got := HideLine(c[1]); got != c[2] {
+			t.Errorf("%q: %q", c[1], got)
+		}
+	}
+}

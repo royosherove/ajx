@@ -617,8 +617,9 @@ def note_secrets(spec):
     """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
     what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
     and this command may not need that cell."""
-    known = [n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
-             for n in (*cls.required_env, *cls.model_env)]
+    from .builtin.own_address import NO_CALLERS_KEY   # it imports this module
+    known = [*NO_CALLERS_KEY, *(n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
+             for n in (*cls.required_env, *cls.model_env))]
     for name, value in os.environ.items():
         if known_values.names_a_secret(name) and env_name_matches(name, known):
             known_values.note(name, value, known_values.LONG)
