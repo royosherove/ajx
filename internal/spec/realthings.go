@@ -142,6 +142,6 @@ func RealThings(sp M, plan []PlanItem) []string {
 	if len(files) == 0 {
 		return nil
 	}
-	return []string{fmt.Sprintf("commands in the workspace can reach real things outside it through %s: what they change or delete there is changed for real, "+
-		"and ajx does not stop them. To avoid that, %s", strings.Join(files, ", "), strings.Join(cures, ", and "))}
+	return []string{util.AsksFirst(fmt.Sprintf("commands in the workspace can reach real things outside it through %s: what they change or delete there is changed for real, "+
+		"and ajx does not stop them. To avoid that, %s", strings.Join(files, ", "), strings.Join(cures, ", and ")))}
 }
