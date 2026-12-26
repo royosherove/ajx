@@ -97,10 +97,11 @@ var (
 	knownCache = regexp.MustCompile(`(?:^|/)(?:\.(?:cp|parcel-|sass-|babel-|webpack-|rpt2_|phpunit\.|php-cs-fixer\.)cache|(?:var|bootstrap|framework)/cache|target)$`)
 	madeBy     = []string{"dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml"}
 	keepsIt    = regexp.MustCompile(`(?:^|/)\.(?:gitignore|gitkeep|keep)$`) // so that git has the empty folder
-	hivePlace  = regexp.MustCompile(`(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|$)`)
-	// usesNothing is a command before a removal that does not work with what it removes.
-	usesNothing = regexp.MustCompile(`^(?:(?:\w+=\S*[ \t]+)*(?:rm|cp|mv|ln|mkdir|rmdir|touch|chmod|echo|printf|cat|ls|test|\[|set|export|true|find|git|pip3? install|python3? -m pip install|uv (?:sync|pip install|venv)|npm (?:ci|i|install)|(?:pnpm|yarn|bun) install)(?:[ \t][^\x60]*)?)?$`)
-	toFile      = regexp.MustCompile(`[\d&]*[<>]+&?[ \t]*[^\s;&|<>(]*`)
+	comment    = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+	hivePlace  = regexp.MustCompile(`(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]{1,1000}?) ?(?:[\x00-\x1f]|$)`)
+	// onlyRemoves is a command that only takes things out of the workspace, or a cure that ajx prints beside those. onlyLooks is one of a [[preflight]].
+	onlyRemoves = regexp.MustCompile(`^(?:(?:rm|sed -i\S*|git ls-files|git update-index)[ \t](?:[^\x60$]|\$[^(])*|find[ \t].* -delete)$`)
+	onlyLooks   = regexp.MustCompile(`^(?:(?:command -v|which|test|\[|\S+ (?:-v|-V|--?version|version|info))(?:[ \t].*)?|true)$`)
 	inName      = regexp.MustCompile(`^[\w.-]`)
 	longerPath  = regexp.MustCompile(`[\w./-][\w.-]$`) // com/app is not /app. One such byte can be the length of the path
 	// quietStores are databases of tools that only read a path in them.
@@ -125,7 +126,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: earlySetup(sp), sp: sp, caches: map[string]string{}, room: 256 << 20}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, room: 256 << 20}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -137,14 +138,15 @@ func startingFiles(sp M, texts bool) []StartingFile {
 				}
 			}
 		}
-	}
-	for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(fixture)}) {
 		plain := strings.Trim(strconv.QuoteToASCII(person), `"`) // as JSON has it, but for what is beyond \uffff
-		for _, name := range util.Uniq([]string{person, plain, strings.ReplaceAll(person, "/", `\/`), strings.ReplaceAll(plain, "/", `\/`), (&url.URL{Path: person}).EscapedPath()}) {
+		for _, name := range util.Uniq([]string{person, plain, strings.ReplaceAll(person, "/", `\/`), strings.ReplaceAll(plain, "/", `\/`), (&url.URL{Path: person}).EscapedPath(), strings.NewReplacer("%", "%25", " ", "%20").Replace(person)}) {
 			if texts && person != "/" {
 				b.spelled = append(b.spelled, [2]string{name, person})
 			}
 		}
+	}
+	if len(b.early) > 1 {
+		b.also = " and begin your first [[preflight]] with the same command, for that runs earlier"
 	}
 	if texts {
 		b.working, b.process = workingIn(b.fixture), map[string]int{}
@@ -159,21 +161,25 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	return b.found
 }
 
-// earlySetup are the commands of [[setup]] that work in the workspace itself, each on a line, up to the first one that can use the files there.
-func earlySetup(sp M) (early string) {
-	for _, cmd := range util.Maps(sp["setup"]) {
-		elsewhere := ""
-		for _, part := range strings.FieldsFunc(toFile.ReplaceAllString(util.S(cmd["run"]), " "), func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
-			if part = strings.TrimSpace(part); strings.HasPrefix(part, "cd ") || strings.HasPrefix(part, "pushd ") {
-				elsewhere = "cd "
-			} else if !strings.HasPrefix(part, "#") && (!usesNothing.MatchString(part) || strings.Contains(part, "(") || strings.Contains(part, " -exec")) {
-				return early
-			} else {
-				early += elsewhere + part + "\n"
+// firstCommands are those that only remove, above every other one in [[setup]]: after another one it can be too late. And those of [[preflight]],
+// which runs before, when one there does more than look. A removal counts only when it stands in each.
+func firstCommands(sp M) (texts []string) {
+	for _, stage := range []string{"setup", "preflight"} {
+		first, others, looks := "", false, true
+		for _, cmd := range util.Maps(sp[stage]) {
+			for _, part := range strings.FieldsFunc(comment.ReplaceAllString(util.S(cmd["run"]), ""), func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
+				part = strings.TrimSpace(part)
+				if others = others || part != "" && !onlyRemoves.MatchString(part); !others {
+					first += part + "\n"
+				}
+				looks = looks && (part == "" || onlyLooks.MatchString(part))
 			}
 		}
+		if stage == "setup" || !looks {
+			texts = append(texts, first)
+		}
 	}
-	return early
+	return texts
 }
 
 // StartingFileWarnings are the texts that validate and a run print as warnings.
@@ -264,7 +270,8 @@ type waysBack struct {
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
 	sp             M
-	early          string            // see earlySetup
+	early          []string          // see firstCommands
+	also           string            // what to do beside a [[setup]]
 	spelled        [][2]string       // the person's folder as a tool can write it (a\/b in JSON, a%20b in an address), and as it is
 	caches         map[string]string // see cacheOf
 	room           int64             // how many bytes of large files are still looked into
@@ -886,8 +893,8 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 	}
 	paths, own, there := []string{rel}, false, isDir(home)
 	for _, name := range b.spelled { // Spark makes the folder my%20app beside "my app"
-		if in, ok := strings.CutPrefix(home, name[0]+"/"); ok && !own {
-			if own = true; isDir(filepath.Join(b.fixture, in)) {
+		if in, ok := strings.CutPrefix(home+"/", name[0]+"/"); ok && !own {
+			if own = true; filepath.Clean(in) != "." && isDir(filepath.Join(b.fixture, in)) {
 				paths = append(paths, filepath.Clean(in))
 			}
 		}
@@ -913,8 +920,6 @@ func removedBy(commands, rel string) bool {
 	for at := rel; strings.Contains(at, "/"); at = filepath.Dir(at) {
 		if strings.Contains(setup, emptyFolder(filepath.Dir(at))) {
 			return true
-		} else if !strings.Contains(setup, "*") {
-			continue
 		}
 		end := ""
 		if at == rel {
@@ -935,11 +940,16 @@ func emptyFolder(dir string) string {
 
 func (b *waysBack) removed(rel string) bool { return removedBy(b.setup, rel) }
 
+// cured: the removal of path stands before everything else.
+func (b *waysBack) cured(path string) bool {
+	return removedBy(b.early[0], path) && removedBy(b.early[len(b.early)-1], path)
+}
+
 // removal is the inside of the [[setup]] that takes these out of the workspace. What git tracks there it marks first: then git does not count that as work.
 func (b *waysBack) removal(how string, paths ...string) string {
 	names, first, where := "", "", "run = "
 	if cache := b.caches[paths[0]]; cache != "" {
-		return where + tomlText(cache)
+		return where + tomlText(cache) + b.also
 	}
 	for _, path := range paths {
 		names += " " + shellPath(path)
@@ -947,7 +957,7 @@ func (b *waysBack) removal(how string, paths ...string) string {
 	if b.tracks(paths...) {
 		first, where = "git ls-files -z --"+names+" | git update-index -z --skip-worktree --stdin && ", whereRun(b.sp)
 	}
-	return where + tomlText(first+"rm "+how+names)
+	return where + tomlText(first+"rm "+how+names) + b.also
 }
 
 // tracks: the project's own repository tracks one of these. shortcut: a repository in a folder of the project is not asked.
@@ -958,16 +968,11 @@ func (b *waysBack) tracks(paths ...string) bool {
 
 // gone: a [[setup]] removes them all. When git counts that as work and a check asks git what changed, that is said.
 func (b *waysBack) gone(how string, paths ...string) bool {
-	if slices.ContainsFunc(paths, func(path string) bool { return !removedBy(b.early, path) }) {
+	if slices.ContainsFunc(paths, func(path string) bool { return !b.cured(path) }) {
 		return false
 	}
-	before, lines := "", strings.SplitAfter(b.setup, "\n")
-	for i := 0; i < len(lines) && !removedBy(lines[i], paths[0]); i++ {
-		before += lines[i]
-	}
-	ignored := strings.Split(strings.ReplaceAll(smallText(filepath.Join(b.fixture, ".gitignore")), "/", ""), "\n")
 	for _, path := range paths {
-		if check := counts(b.sp, path); check != nil && (gitMade.MatchString(before) && !slices.Contains(ignored, strings.ReplaceAll(path, "/", "")) && !settles.MatchString(b.setup[len(before):]) || !settles.MatchString(b.setup) && b.tracks(path)) {
+		if check := counts(b.sp, path); check != nil && !settles.MatchString(b.setup) && b.tracks(path) {
 			b.found = append(b.found, StartingFile{File: path, Text: fmt.Sprintf("starting files: a [[setup]] removes %s, and the check %s asks git what changed: git counts that as work, so right work can fail, and no work can pass. "+
 				"Write it as a first [[setup]] of its own with %s", path, Repr(util.Str(check["name"])), b.removal(how, paths...))})
 			break
@@ -1078,7 +1083,7 @@ func (b *waysBack) sayNames() {
 	asked := map[string]bool{}
 	b.naming = slices.DeleteFunc(b.naming, func(n [2]string) bool {
 		thing := n[0]
-		if dir, _ := b.cacheOf(thing); dir != "" && removedBy(b.early, dir) {
+		if dir, _ := b.cacheOf(thing); dir != "" && b.cured(dir) {
 			thing = dir
 		}
 		if _, had := asked[thing]; !had {
@@ -1106,7 +1111,7 @@ func (b *waysBack) sayNames() {
 	}
 	cure := "Write"
 	if len(caches) > 0 {
-		cure = "Add a first [[setup]] of its own with run = " + tomlText(strings.Join(util.Uniq(caches), " && ")) + ": the tool then makes that anew (build again what a check takes from there)"
+		cure = "Add a first [[setup]] of its own with run = " + tomlText(strings.Join(util.Uniq(caches), " && ")) + b.also + ": the tool then makes that anew (build again what a check takes from there)"
 	}
 	if len(caches) > 0 && len(caches) < len(files) {
 		cure += ". For the other files: write"

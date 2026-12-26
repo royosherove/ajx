@@ -55,10 +55,10 @@ PAST_FILES = re.compile(
 # A folder that a tool makes anew, and so is target beside a MADE_BY. A folder that is only called cache can hold source.
 KNOWN_CACHE = re.compile(r"(?:^|/)(?:\.(?:cp|parcel-|sass-|babel-|webpack-|rpt2_|phpunit\.|php-cs-fixer\.)cache|(?:var|bootstrap|framework)/cache|target)\Z", re.A)
 MADE_BY = ("dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml")
-HIVE_PLACE = re.compile(rb'(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|\Z)')
-# A command before a removal that does not work with what it removes.
-USES_NOTHING = re.compile(r"(?:(?:\w+=\S*[ \t]+)*(?:rm|cp|mv|ln|mkdir|rmdir|touch|chmod|echo|printf|cat|ls|test|\[|set|export|true|find|git|pip3? install|python3? -m pip install|uv (?:sync|pip install|venv)|npm (?:ci|i|install)|(?:pnpm|yarn|bun) install)(?:[ \t][^`]*)?)?", re.A)
-_TO_FILE = re.compile(r"[\d&]*[<>]+&?[ \t]*[^\s;&|<>(]*", re.A)
+HIVE_PLACE = re.compile(rb'(Default Hive database[\s\S]{1,8}?)?file:(/[^\x00-\x1f"]{1,1000}?) ?(?:[\x00-\x1f]|\Z)')
+# A command that only takes things out of the workspace, or a cure that ajx prints beside those. And one of a [[preflight]] that only looks.
+_ONLY_REMOVES = re.compile(r"(?:rm|sed -i\S*|git ls-files|git update-index)[ \t](?:[^\x60$]|\$[^(])*|find[ \t].* -delete", re.A)
+_ONLY_LOOKS = re.compile(r"(?:command -v|which|test|\[|\S+ (?:-v|-V|--?version|version|info))(?:[ \t].*)?|true", re.A)
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
@@ -161,10 +161,10 @@ class _WaysBack:
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.spec = spec
-        self.early = _early_setup(spec) if spec else ""
+        self.early = _first_commands(spec) if spec else []
         # The person's folder as a tool can write it (a\\/b in JSON, a%20b in an address), and as it is.
         self.spelled = {name: person for person in (self.fixture, self.typed) if texts and person != "/" for plain in [json.dumps(person)[1:-1] if person.isprintable() and max(person) < "\U00010000" else person]
-                        for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"))}
+                        for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"), person.replace("%", "%25").replace(" ", "%20"))}
         self.caches = {}   # see cache_of
         self.room = 256 << 20   # how many bytes of large files are still looked into
         self.seen = lambda path, rel: None  # gets each file, for real_things
@@ -436,13 +436,21 @@ class _WaysBack:
             at = folder
         return "rm" in setup and _settled(setup, rel)
 
+    def cured(self, path):
+        """The removal of path stands before everything else."""
+        return all(self.removed(path, first) for first in self.early)
+
+    def first(self, command):
+        """The command as the inside of a [[setup]]."""
+        return json.dumps(command, ensure_ascii=False) + " and begin your first [[preflight]] with the same command, for that runs earlier" * (len(self.early) > 1)
+
     def removal(self, how, *paths):
         """The inside of the [[setup]] that takes these out of the workspace. What git tracks there it marks first: then git does not count that as work."""
         from .git_checks import where_run  # it imports this module
         names, first, where = " ".join(map(_shell_path, paths)), "", "run = "
         if self.tracks(*paths):
             first, where = f"git ls-files -z -- {names} | git update-index -z --skip-worktree --stdin && ", where_run(self.spec)
-        return where + json.dumps(f"{first}rm {how} {names}", ensure_ascii=False)
+        return where + self.first(f"{first}rm {how} {names}")
 
     def tracks(self, *paths):
         """The project's own repository tracks one of these. shortcut: a repository in a folder of the project is not asked."""
@@ -451,16 +459,12 @@ class _WaysBack:
     def gone(self, how, *paths):
         """A [[setup]] removes them all. When git counts that as work and a check asks git what changed, that is said."""
         from . import git_checks  # it imports this module
-        if not all(self.removed(path, self.early) for path in paths):
+        if not all(map(self.cured, paths)):
             return False
-        lines = self.setup.splitlines(keepends=True)
-        before = "".join(itertools.takewhile(lambda line: not self.removed(paths[0], line), lines))
-        made, settles = git_checks._MADE.search(before), git_checks._SETTLES
-        ignored = small_text(f"{self.fixture}/.gitignore").replace("/", "").split("\n")
         for path in paths:
             check = git_checks.counts(self.spec, path)
-            if check and (made and path.replace("/", "") not in ignored and not settles.search(self.setup, len(before)) or not settles.search(self.setup) and self.tracks(path)):
-                cure = f"run = {json.dumps(self.caches[path], ensure_ascii=False)}" if self.caches.get(path) else self.removal(how, *paths)
+            if check and not git_checks._SETTLES.search(self.setup) and self.tracks(path):
+                cure = f"run = {self.first(self.caches[path])}" if self.caches.get(path) else self.removal(how, *paths)
                 self.found.append(StartingFile(path, (
                     f"starting files: a [[setup]] removes {path}, and the check {check['name']!r} asks git what changed: git counts that as work, so right work can fail, and no work can pass. "
                     f"Write it as a first [[setup]] of its own with {cure}")))
@@ -517,9 +521,9 @@ class _WaysBack:
         self.room = room
         inner = (os.path.realpath(place) for place in map(os.fsdecode, sorted(places)) if not (home and _inside(place, home)) and os.path.isdir(place))
         other = next((place[len(self.fixture) + 1:] for place in inner if _inside(place, self.fixture)), "")
-        own = next((home[len(name) + 1:] for name in self.spelled if home.startswith(f"{name}/")), "")   # Spark makes the folder my%20app beside "my app"
+        own = next((home[len(name) + 1:] for name in self.spelled if f"{home}/".startswith(f"{name}/")), None)   # Spark makes the folder my%20app beside "my app"
         there = bool(home) and os.path.isdir(home)
-        paths = [rel, os.path.normpath(own)] if own and os.path.isdir(f"{self.fixture}/{own}") else [rel]
+        paths = [rel, os.path.normpath(own)] if own and os.path.normpath(own) != "." and os.path.isdir(f"{self.fixture}/{own}") else [rel]
         if not hive or not (own or there or other) or (own or not there) and self.gone("-rf", *paths):
             return hive
         cure = "That lies outside your project, so no removal helps: let the task use another spark.sql.warehouse.dir with a new metastore (ajx says this all the same)"
@@ -600,7 +604,7 @@ class _WaysBack:
         asked = {}
         for rel, _ in self.naming if self.setup else ():
             folder = self.cache_of(rel)[0]
-            asked[rel] = folder if folder and self.removed(folder, self.early) else rel
+            asked[rel] = folder if folder and self.cured(folder) else rel
         gone = {thing: self.gone("-rf", thing) for thing in dict.fromkeys(asked.values())}
         self.naming = [n for n in self.naming if not gone.get(asked.get(n[0]))]
         if not self.naming:
@@ -610,7 +614,7 @@ class _WaysBack:
         if len(files) > 1:
             who = f"{_some_of(files)} name {self.fixture}"
         caches = [remove for rel in files if (remove := self.cache_of(rel)[1])]
-        cure = f"Add a first [[setup]] of its own with run = {json.dumps(' && '.join(sorted(set(caches), key=os.fsencode)), ensure_ascii=False)}: the tool then makes that anew (build again what a check takes from there)" if caches else ""
+        cure = f"Add a first [[setup]] of its own with run = {self.first(' && '.join(sorted(set(caches), key=os.fsencode)))}: the tool then makes that anew (build again what a check takes from there)" if caches else ""
         if len(caches) < len(files):
             cure += ". For the other files: write" if caches else "Write"
             cure += " the path as seen from the project, change it in the copy with [[setup]] (this line then stays), or remove there what a tool makes anew"
@@ -961,20 +965,16 @@ def _shell_path(rel):
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
 
 
-def _early_setup(spec):
-    """The commands of [[setup]] that work in the workspace itself, each on a line, up to the first one that can use the files there."""
-    early = ""
-    for cmd in spec["setup"]:
-        elsewhere = ""
-        for part in filter(None, re.split(r"[;&|\n]+", _TO_FILE.sub(" ", cmd.get("run") or ""))):
-            part = part.strip()
-            if part.startswith(("cd ", "pushd ")):
-                elsewhere = "cd "
-            elif not part.startswith("#") and (not USES_NOTHING.fullmatch(part) or "(" in part or " -exec" in part):
-                return early
-            else:
-                early += f"{elsewhere}{part}\n"
-    return early
+def _first_commands(spec):
+    """Those that only remove, above every other one in [[setup]]: after another one it can be too late. And those of [[preflight]], which
+    runs before, when one there does more than look. A removal counts only when it stands in each."""
+    texts = []
+    for stage in ("setup", "preflight"):
+        runs = (re.sub(r"(?m)^[ \t]*#.*$", "", cmd.get("run") or "") for cmd in spec.get(stage) or ())
+        parts = [part.strip() for run in runs for part in re.split(r"[;&|\n]+", run) if part.strip()]
+        if stage == "setup" or not all(map(_ONLY_LOOKS.fullmatch, parts)):
+            texts.append("".join(f"{part}\n" for part in itertools.takewhile(_ONLY_REMOVES.fullmatch, parts)))
+    return texts
 
 
 def _empty_folder(folder):

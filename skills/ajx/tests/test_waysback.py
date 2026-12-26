@@ -76,7 +76,7 @@ class WaysBackTests(unittest.TestCase):
                     self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")
                     env["VIRTUAL_ENV"] = str(self.root / "far/venv")
                 spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
-                        **{key: [{"name": "c", "type": "shell", "run": self.fill(run)} for run in case.get(key, [])] for key in ("setup", "verify")},
+                        **{key: [{"name": "c", "type": "shell", "run": self.fill(run)} for run in case.get(key, [])] for key in ("setup", "verify", "preflight")},
                         "cells": json.loads(self.fill(json.dumps(case.get("cells", [])))),
                         "environments": {"box": {"backend": "container"}, "here": {"backend": "local"}},
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}

@@ -26,19 +26,20 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 	var shared struct {
 		Cases []struct {
-			Name   string
-			Files  map[string]string
-			Aged   []string
-			Setup  []string
-			Old    []string
-			Links  map[string]string
-			Active bool
-			Around map[string]string
-			Env    map[string]string
-			Verify []string
-			Git    []string // what git tracks
-			Cells  json.RawMessage
-			Expect []struct {
+			Name      string
+			Files     map[string]string
+			Aged      []string
+			Setup     []string
+			Old       []string
+			Links     map[string]string
+			Active    bool
+			Around    map[string]string
+			Env       map[string]string
+			Verify    []string
+			Preflight []string
+			Git       []string // what git tracks
+			Cells     json.RawMessage
+			Expect    []struct {
 				File         string
 				Own, Note    string
 				Stops, Cured bool
@@ -119,13 +120,17 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for _, run := range c.Verify {
 				verify = append(verify, M{"name": "c", "type": "shell", "run": fill(run)})
 			}
+			preflight := []any{}
+			for _, run := range c.Preflight {
+				preflight = append(preflight, M{"run": fill(run)})
+			}
 			cells := []any{}
 			if c.Cells != nil {
 				if err := json.Unmarshal([]byte(fill(string(c.Cells))), &cells); err != nil {
 					t.Fatal(err)
 				}
 			}
-			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup, "verify": verify, "cells": cells,
+			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup, "verify": verify, "preflight": preflight, "cells": cells,
 				"environments": M{"box": M{"backend": "container"}, "here": M{"backend": "local"}},
 				"trial":        M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 			found := StartingFiles(sp)
