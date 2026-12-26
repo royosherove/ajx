@@ -90,7 +90,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	full := [][2]string{{"New AJX trial", "\r"}, {"What should the user", "\t"}, {"Materials", "\t"}, {"Worker agent", "\r"}, {"Worker model", "\r"},
-		{"Reporter", "\r"}, {"Reporter model", "\r"}, {"How does AJX check", "\r"}, {"Command to run", "\t\r"},
+		{"Reporter", "\r"}, {"Reporter model", "\r"}, {"How does AJX check", "\r"}, {"Command to run", "\r"},
 		{"Time limit", "\r"}, {"", "\r"}, {"", "\r"}, {"", "\r"}}
 	lines := [][2]string{{"Product", "p\r"}, {"What should the user", "T\r"}, {"Materials", "\r"}, {"Worker agent", "\r"}, {"Worker model", "\r"},
 		{"Reporter", "\r"}, {"Reporter model", "\r"}, {"How does AJX check", "\r"}, {"Command to run", "test -s a_1.csv\r"},
@@ -104,6 +104,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		written   bool
 		editor    string // when a Ctrl-C comes: it "opens" or "is open"
 		manyLines bool   // the first check has two lines
+		pasted    string // these keys come at once behind the first check
 	}{
 		"kill at Replace":                 {act: "stop TERM", at: review, code: "130"},
 		"kill -INT at Replace":            {act: "stop INT", at: review, code: "-2"},
@@ -115,6 +116,9 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		"Ctrl-C at Replace":               {act: "\x03", at: review, code: "1"},
 		"kill at the first question":      {act: "stop TERM", at: "New AJX trial", code: "130"},
 		"a check of two lines":            {act: "stop TERM", at: next, code: "130", written: true, manyLines: true},
+		"a pasted check":                  {act: "stop TERM", at: next, code: "130", written: true, pasted: "\x1b[200~\rgrep\tx¤\x1b[201~"},
+		"pasted without brackets":         {act: "stop TERM", at: next, code: "130", written: true, pasted: "\rgrep\tx¤"},
+		"lines: Enter keeps two lines":    {lineBased: true, act: "eof", at: next, code: "130", written: true, manyLines: true},
 		"Ctrl-C in the editor":            {act: "stop TERM", at: review, code: "130", editor: "is open"},
 		"Ctrl-C as the editor opens":      {act: "stop TERM", at: review, code: "130", editor: "opens"},
 		"kill at the last menu":           {act: "stop TERM", at: next, code: "130", written: true},
@@ -157,6 +161,14 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 				steps = slices.Concat(steps[:1], [][2]string{{"What should the user", "\x05"}, {"in the editor", "\x03"},
 					{"What should the user", "stop INT"}, {"", "\t"}, {"", "\t"}}, steps[3:])
 			}
+			for i, s := range steps {
+				if s[0] == "Command to run" && c.pasted != "" {
+					steps = slices.Concat(steps[:i], [][2]string{{s[0], c.pasted}, {"¤", "\r"}}, steps[i+1:])
+					break
+				} else if s[0] == "Command to run" && c.manyLines {
+					steps[i][1] = "\r"
+				}
+			}
 			os.WriteFile(editor, []byte("#!/bin/sh\ntrap 'exit 0' INT\necho in the editor\nsleep "+ends+" & wait\n"), 0o755)
 			plan, _ := json.Marshal(steps)
 			first := "test -s a_1.csv"
@@ -184,7 +196,11 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 				t.Errorf("want exit %s\n%s", c.code, out)
 			}
 			if c.at != "Product" && c.at != "New AJX trial" {
-				for _, want := range []string{"test -s a_1.csv (first one)", "file_exists: b.csv (second one)", "The others stay as they are."} {
+				first := "test -s a_1.csv (first one)"
+				if c.pasted != "" {
+					first = "grep⇥x¤ (first one) (⇥ is a tab)"
+				}
+				for _, want := range []string{first, "file_exists: b.csv (second one)", "The others stay as they are."} {
 					if !strings.Contains(out, want) {
 						t.Errorf("the review does not show %q\n%s", want, out)
 					}
@@ -200,6 +216,9 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 			}
 			if c.manyLines != strings.Contains(string(a), `run = "true\t\ntest -s a_1.csv"`) {
 				t.Errorf("the first check changed\n%s", a)
+			}
+			if c.pasted != "" && !strings.Contains(string(a), `run = "test -s a_1.csv\ngrep\tx¤"`) {
+				t.Errorf("the pasted check changed\n%s", a)
 			}
 			if n := len(regexp.MustCompile(`(?m)^\[\[verify\]\]`).FindAll(a, -1)); n != 2 || !strings.Contains(string(a), `"second one"`) {
 				t.Errorf("%d checks in trial.toml, want 2 with their names\n%s", n, a)

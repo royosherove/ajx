@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -64,6 +63,13 @@ func (x IO) apply(f *huh.Form) *huh.Form {
 	keys.Text.Next.SetHelp("tab", "next")
 	keys.Text.Submit.SetKeys("tab")
 	keys.Text.Submit.SetHelp("tab", "continue")
+	if inCheck(f) { // mostly one line: Enter goes on, a paste may bring more lines
+		keys.Text.NewLine.SetKeys("alt+enter", "ctrl+j")
+		keys.Text.NewLine.SetHelp("ctrl+j", "new line")
+		keys.Text.Submit.SetKeys("enter", "tab")
+		keys.Text.Submit.SetHelp("enter", "continue")
+		keys.Text.Editor.SetEnabled(false) // it would turn tabs into spaces
+	}
 	f = f.WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithKeyMap(keys)
 	if x.lineBased() {
 		f = f.WithAccessible(true)
@@ -115,7 +121,11 @@ func (x IO) run(f *huh.Form) error {
 	// form after it: it counts again half a second after the editor's text came.
 	var editor atomic.Bool
 	var deaf time.Time
+	var check checkInput
 	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler(), tea.WithFilter(func(_ tea.Model, m tea.Msg) tea.Msg {
+		if inCheck(f) {
+			return check.filter(m)
+		}
 		if fmt.Sprintf("%T", m) == "huh.updateValueMsg" { // sent also when no editor could start
 			deaf = time.Now().Add(500 * time.Millisecond)
 		}
@@ -421,32 +431,54 @@ func Ask(o *Options, x IO) error {
 		if x.lineBased() {
 			// The line-based form prints titles only: say it all there.
 			title += ". " + strings.ReplaceAll(description, "\n", " ")
+			if checkKind == "shell" {
+				title += ". Only one line can be typed here. Give a check of several lines with --check, or write it into trial.toml later."
+			}
+			if checkValue != "" {
+				title = strings.TrimSuffix(title, ".") + ". Enter keeps what you gave with --check."
+			}
 		}
 		valid := func(s string) error {
+			if s == "" && x.lineBased() {
+				s = checkValue
+			}
+			if checkKind != "shell" && strings.Contains(strings.TrimSpace(s), "\n") {
+				return errors.New("only one line fits here; give more checks with --check, or write them into trial.toml later")
+			}
 			if strings.TrimSpace(s) == "" {
 				return errors.New("enter the check (or Esc and start again to choose no check)")
 			}
 			_, err := ParseCheck(checkPrefix(checkKind) + s)
 			return err
 		}
-		var field huh.Field = huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(valid)
-		if strings.Contains(checkValue, "\n") { // a one-line field would join the lines into another command
-			field = huh.NewText().Title(title).Description(description + "\nEnter: new line · Tab: continue").Lines(4).Value(&checkValue).Validate(valid)
-		}
-		given := checkValue
-		if err := run(field); err != nil {
+		given, shown := checkValue, showTabs(checkValue)
+		checkValue = shown
+		if err := run(huh.NewText().Key(checkField).Title(title).Description(description).
+			Lines(5).ExternalEditor(false).Value(&checkValue).Validate(valid)); err != nil {
 			return err
 		}
-		// The fields turn a tab into spaces: a check that nobody edited stays as it was.
-		if strings.ContainsAny(given, "\t\r") && slices.Equal(strings.Fields(given), strings.Fields(checkValue)) {
-			checkValue = given
+		if checkValue == shown {
+			checkValue = given // nobody edited it
+		} else if !x.lineBased() {
+			checkValue = strings.ReplaceAll(checkValue, tabSign, "\t")
+		}
+	}
+	number := intValidator
+	if x.lineBased() && checkKind == "shell" {
+		number = func(label string, allowEmpty bool) func(string) error { // the next lines of a pasted check land here
+			return func(s string) error {
+				if err := intValidator(label, allowEmpty)(s); err != nil {
+					return fmt.Errorf("%w. If you pasted a check of several lines: only its first line was taken. Press Ctrl-C and give the check with --check", err)
+				}
+				return nil
+			}
 		}
 	}
 	limits := []huh.Field{
 		huh.NewInput().Title("Time limit for the worker (seconds)").Description(timeLimitHelp).Placeholder(strconv.Itoa(DefaultTimeout)).
-			Value(&timeout).Validate(intValidator("the time limit", true)),
+			Value(&timeout).Validate(number("the time limit", true)),
 		huh.NewInput().Title("Attempts per worker").Description(attemptsHelp).Placeholder("1").
-			Value(&reps).Validate(intValidator("attempts", true)),
+			Value(&reps).Validate(number("attempts", true)),
 	}
 	budget := ""
 	if o.MaxBudgetUSD != nil {
@@ -678,9 +710,12 @@ func Summary(o Options, color bool) string {
 		for i, raw := range o.Checks {
 			c, err := ParseCheck(raw)
 			if err == nil {
-				part := c.Type + ": " + c.Value
+				part := c.Type + ": " + strings.ReplaceAll(showTabs(c.Value), "\n", "\n"+strings.Repeat(" ", 13))
 				if i < len(o.CheckNames) {
 					part += " (" + o.CheckNames[i] + ")"
+				}
+				if strings.Contains(c.Value, "\t") {
+					part += " (" + tabSign + " is a tab)"
 				}
 				parts = append(parts, part)
 			}
