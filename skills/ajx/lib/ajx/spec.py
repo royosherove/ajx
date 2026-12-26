@@ -11,7 +11,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
+from . import asks, closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -959,7 +959,7 @@ def _workspace_in_repository(spec):
     root = Path(spec["trial"]["workspace_root"]).resolve()
     for folder in (root, *root.parents):
         if os.path.lexists(folder / ".git"):
-            return (f"trial.workspace_root ({root}) is inside the git repository {folder}. If the runner's prefix does not "
+            return asks.first(f"trial.workspace_root ({root}) is inside the git repository {folder}. If the runner's prefix does not "
                     "pass variables on (sudo and ssh do not), git commands of the worker change that repository: set "
                     "trial.workspace_root to a folder outside it")
     return ""
