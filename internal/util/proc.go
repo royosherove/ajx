@@ -412,6 +412,7 @@ func (t *tailWriter) String() string {
 type Leftover struct {
 	pid   int
 	cut   []Stray // what killSession says of a container
+	trial bool    // a command of the trial, so a docker client in it is not ajx's own
 	mu    sync.Mutex
 	empty bool
 	over  bool
@@ -432,7 +433,7 @@ func (l *Leftover) alive() bool {
 // kill ends all of it at once.
 func (l *Leftover) kill() []Stray {
 	if l.alive() {
-		return EndCommand(l.pid)
+		return endCommand(l.pid, true)
 	}
 	return nil
 }
@@ -534,7 +535,11 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	}
 	if err == nil {
 		cmd.Stdout, cmd.Stderr = writes[0], writes[1]
-		rest, err = StartGroup(cmd)
+		if rest, err = StartGroup(cmd); err == nil {
+			rest.mu.Lock()
+			rest.trial = true
+			rest.mu.Unlock()
+		}
 	}
 	closeAll(writes)
 	if err != nil {
@@ -764,11 +769,20 @@ type ProcessRecord struct {
 	Left []string `json:"left,omitempty"`
 	// LeftAt is when that was (Unix time).
 	LeftAt int64 `json:"left_at,omitempty"`
+	// OwnDocker: a docker client below it is the trial's, not the one through which ajx reaches its own container.
+	OwnDocker bool `json:"own_docker,omitempty"`
+	// Cut is what a docker client that was cut with the worker may have left: CutOf.
+	Cut []CutClient `json:"cut,omitempty"`
 	// By is the ajx that started it: while that one runs, nothing of it is left over.
 	By *LaunchedBy `json:"by,omitempty"`
 	// Task is when the worker itself began and ended, as its owner saw it, when
 	// no ajx was there to note it.
 	Task *TaskSpan `json:"task,omitempty"`
+}
+
+type CutClient struct {
+	Name string `json:"name"`
+	Of   string `json:"of,omitempty"`
 }
 
 // LaunchedBy names a process so that a later one with its number is another (SameProcess).
@@ -1122,7 +1136,10 @@ func RecordedWorker(path string) string {
 // process it started, and waits until no live group member remains.
 // RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live
 // descendants fails closed, without signaling any potentially reused PID.
-func StopRecordedProcess(path string) error { return stopRecordedProcess(path, familyAsk) }
+func StopRecordedProcess(path string) error {
+	CutOf(path)
+	return stopRecordedProcess(path, familyAsk)
+}
 
 // stopRecordedProcess: ask is the time from TERM to KILL.
 func stopRecordedProcess(path string, ask time.Duration) error {
@@ -1535,7 +1552,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return nil, errors.New("cannot identify worker launch host")
 	}
 	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock"), Record: realPath(path),
-		By: &LaunchedBy{PID: os.Getpid(), At: Now()}}
+		By: &LaunchedBy{PID: os.Getpid(), At: Now()}, OwnDocker: o.Stray != nil}
 	rec.By.Started, _ = ProcessStart(os.Getpid())
 	if err := writeProcessJSON(path, rec); err != nil {
 		os.Remove(dir)
@@ -1732,7 +1749,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			ask = familyAskAtLimit
 		}
 		if o.Stray != nil && (interrupted || timedOut) {
-			for _, s := range cutDocker(below(rec.PID)) {
+			for _, s := range CutOf(path) {
 				o.Stray(s)
 			}
 		}

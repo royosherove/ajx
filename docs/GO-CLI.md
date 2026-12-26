@@ -614,9 +614,14 @@ with `0` at once:
   writes its result first and then waits until the agent has ended, 6 seconds at
   most. An agent that obeys `TERM` ends in a moment;
 - what `ajx ci` could not see end is named (reason `still_running`), with its
-  number or its container and the command that ends it. A command that is itself
-  `docker run` or `docker compose run` can leave its container at work: ajx says
-  so, and to look with `docker ps`, because it cannot tell which one it was;
+  number or its container and the command that ends it. Only the client of
+  `docker run`, `docker compose up` or `docker exec` is a process of a command:
+  its container, or the command in it, can stay at work. ajx says so, and to look
+  with `docker ps`, because it cannot tell which container it was. After
+  `docker exec` it names the container, and a repeated cleanup confirms only
+  when docker says that this container does not run any more: else end the
+  command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
+  asks docker the same about the containers of this attempt;
 - the reason `cleanup_not_confirmed` names each attempt whose cleanup did not
   finish. The reason `interrupted` has the command that goes on: this one with
   `--allow-reuse`. It runs such a cleanup from its start, so write `[[teardown]]`

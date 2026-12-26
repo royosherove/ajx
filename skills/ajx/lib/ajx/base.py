@@ -358,11 +358,13 @@ class Harness:
             if prepare:
                 full_argv = prepare(ctx, full_argv, full_env)
             began = time.monotonic()
+            # Else the runner ends what its docker client leaves.
+            own_docker = getattr(type(ctx["runner"]), "stop_worker", Runner.stop_worker) is Runner.stop_worker and (not environment or ctx["environment_profile"].get("backend") == "local")
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
                                  record=record, container=_container_of(ctx["runner"], full_argv, full_env),
-                                 stray=ctx.get("stray"))
+                                 stray=ctx.get("stray") if own_docker else None)
             if call:
                 end_call(call, ctx)
                 if proc.pop("process_record", None):   # of the owner, which is over

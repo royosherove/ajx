@@ -257,6 +257,13 @@ func tokenWarning(sp, cell util.M) string {
 		`the prefix, as in ["ssh", "me@host", "cd {workspace} && env ` + name + `={run_token}"] or ["sudo", "-u", "agent", "env", "` + name + `={run_token}"]`
 }
 
+func dockerWorker(where string, words any) string {
+	if said := util.DockerWorker(util.Strings(words)); said != "" {
+		return where + " " + said
+	}
+	return ""
+}
+
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
 // worker's command on in a way ajx cannot tell, or may let git leave the workspace,
 // those with an adapter in which a shell may read the task text,
@@ -288,7 +295,12 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 			texts = append(texts, deeperWorkspace(sp))
 		}
 		if prefix != nil {
-			texts = append([]string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)}, texts...)
+			conf := util.Or(c["runner"], sp["runner"])
+			texts = append([]string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp), dockerWorker("runner.prefix", util.Get(conf, "prefix"))}, texts...)
+		}
+		if profile := EnvironmentFor(sp, c); profile == nil || util.S(profile["backend"]) == "local" {
+			key := util.S(c["harness"])
+			texts = append(texts, dockerWorker("[adapters."+key+"] execute", util.Get(sp, "adapters", key, "execute")))
 		}
 		for _, text := range texts {
 			if text == "" {
