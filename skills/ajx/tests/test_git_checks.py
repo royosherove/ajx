@@ -45,7 +45,7 @@ class GitChecksTests(unittest.TestCase):
             + "".join(f'[[verify]]\nname = {json.dumps(one["name"])}\nrun = {json.dumps(one["check"])}\n' for one in group))
         spec = specmod.load(root / "trial/trial.toml")
         if case["setup"] == "as printed":   # each printed line, word for word, in the printed order
-            printed = re.findall(r"\[\[setup\]\] (?:with )?run = ('[^'\n]+')", "\n".join([*git_checks.warnings(spec), *specmod.runner_warnings(spec, specmod.run_plan(spec, None))]))
+            printed = re.findall(r"\[\[setup\]\] (?:of its own )?(?:with )?run = ('[^'\n]+')", "\n".join([*git_checks.warnings(spec), *specmod.runner_warnings(spec, specmod.run_plan(spec, None))]))
             self.assertTrue(printed)
             trial = root / "trial/trial.toml"
             trial.write_text(trial.read_text().replace('[[setup]]\nrun = "as printed"\n', "".join(f"[[setup]]\nrun = {line}\n" for line in printed)))

@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -3516,6 +3516,23 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
+    def _protect(self, ctx):
+        """Why no [[teardown]] command may run, "" when they may: the attempt ended before a [[setup]] that takes the way to the
+        person's own things out of the workspace, and it still leads there. ajx runs no [[setup]] in a cleanup."""
+        if self.done("prepare"):
+            return ""
+        done = [rec.get("cmd") for rec in read_json(self.run_dir / "setup.json", None) or () if rec.get("exit_code") == 0]
+        began = self.state["stages"].get("prepare", {}).get("started_at")
+        undone = unrun_setup.still_leads(self.spec, self.cell, str(ctx["workspace"]), util.parse_ts(began).timestamp() if began else 0, done)
+        if not undone:
+            return ""
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        stays = (f"{undone[0][0]} in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. "
+                 f"{unrun_setup.step_for(undone, str(ctx['workspace']), ctx['run_token'] or '')}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. "
+                 "Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
+        self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
+        return f"ajx did not run this command: {stays}"
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -3525,13 +3542,17 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
+            stays = self._protect(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
+                        why = "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag"
+                    else:
+                        why = stays
+                    if why:
                         at = now()
                         res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
-                               "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
-                               "so it could only delete by a wrong tag", "location": cmd["location"]}
+                               "stdout": "", "stderr": why, "location": cmd["location"]}
                     else:
                         res = self._command(cmd, ctx)
                 except (ValueError, environments.EnvironmentError) as exc:

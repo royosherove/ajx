@@ -272,6 +272,7 @@ type waysBack struct {
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
+	inner          func(rel string) bool  // with copied: also what a link in the workspace leads to in it, by the link's name; behind other links where this says so
 	sp             M
 	early          []string          // see firstCommands
 	also           string            // what to do beside a [[setup]]
@@ -306,19 +307,27 @@ func (b *waysBack) look(dir string) {
 				b.trackedGradle(rel)
 				return filepath.SkipDir
 			}
-			if isVenv(path) {
+			if isVenv(path) && !(b.inner != nil && !isVenv(filepath.Join(b.fixture, rel))) { // `python3 -m venv .` in a folder of the project
 				if !b.copied && len(b.links) == 0 {
 					b.environment(path, rel)
 				}
 				return filepath.SkipDir
 			}
-			if b.build(path, rel) {
+			if b.inner == nil && b.build(path, rel) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
+		} else if to := Resolve(path); b.inner != nil && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && (len(b.links) == 0 || len(b.links) < 3 && b.inner(rel)) {
+			if isDir(path) {
+				b.links = append(b.links, to)
+				b.look(path)
+				b.links = b.links[:len(b.links)-1]
+			} else if isFile(path) {
+				b.seen(path, rel)
+			}
 		} else if d.Type()&os.ModeSymlink != 0 && !b.copied && !b.leaveOut(path) {
 			if b.texts && gradleCache(path) {
 				b.trackedGradle(rel)
@@ -799,6 +808,9 @@ func (b *waysBack) runs(how int, path, rel string, pid int) {
 	}
 	if pid > 0 && (how == 0 || !b.removed(rel)) {
 		b.running[how] = append(b.running[how], rel)
+		if b.process == nil {
+			b.process = map[string]int{}
+		}
 		b.process[rel] = pid
 	}
 }
@@ -823,7 +835,7 @@ func (b *waysBack) sayRunning() {
 		for _, file := range kept {
 			remove += " " + shellPath(file)
 		}
-		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "+tomlText(remove)+", or stop them before you start ajx"))
+		say(kept, util.AsksFirst("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] of its own with run = "+tomlText(remove)+", or stop them before you start ajx"))
 	}
 }
 
@@ -964,16 +976,16 @@ func removedBy(commands, rel string) bool {
 		if strings.Contains(setup, emptyFolder(filepath.Dir(at))) {
 			return true
 		}
-		end := ""
+		end, flag := "", `(?:-\w*[rR]|--recursive)(?:[^;&|\n]*[ \t])?` // else a folder in it stays
 		if at == rel {
-			end = "(?:" + literal(filepath.Ext(rel)) + ")?"
+			end, flag = "(?:"+literal(filepath.Ext(rel))+")?", ""
 		}
-		all := `(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?["']?(?:\./)?` + literal(filepath.Dir(at)) + `["']?/\*` + end + `(?:[\s;&|]|$)`
-		if !strings.HasPrefix(filepath.Base(at), ".") && regexp.MustCompile(all).MatchString(setup) { // * leaves a hidden one
+		all := `(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?` + flag + `["']?(?:\./)?` + literal(filepath.Dir(at)) + `["']?/\*` + end + `(?:[\s;&|]|$)`
+		if strings.Contains(setup, "*") && !strings.HasPrefix(filepath.Base(at), ".") && regexp.MustCompile(all).MatchString(setup) { // * leaves a hidden one
 			return true
 		}
 	}
-	return strings.Contains(setup, "rm") && settledIn(setup, rel)
+	return (strings.Contains(setup, "rm") || strings.Contains(setup, "backend")) && settledIn(setup, rel)
 }
 
 // emptyFolder is the command that leaves the folders, and what git keeps them with.
@@ -981,7 +993,19 @@ func emptyFolder(dir string) string {
 	return "find " + shellPath(dir) + " ! -type d ! -name .gitignore ! -name .gitkeep ! -name .keep -delete"
 }
 
-func (b *waysBack) removed(rel string) bool { return removedBy(b.setup, rel) }
+// removed: a [[setup]] removes the file.
+func (b *waysBack) removed(rel string) bool {
+	setup := ""
+	for _, line := range strings.Split(b.setup, "\n") {
+		if otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
+			continue
+		} else if stopsServers.MatchString(line) && !removedBy(setup+line, rel) {
+			break // it reads the note before that is gone
+		}
+		setup += line + "\n"
+	}
+	return removedBy(setup, rel)
+}
 
 // cured: the removal of path stands before everything else.
 func (b *waysBack) cured(path string) bool {
@@ -1087,8 +1111,9 @@ func (b *waysBack) artifacts(text string) string {
 }
 
 var (
-	lifecycle  = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`) // and the end of the row, or of its value: a path can have the word too
-	experiment = regexp.MustCompile(`/[0-9]+$`)
+	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
+	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                                                                                                                   // and the end of the row, or of its value: a path can have the word too
+	experiment   = regexp.MustCompile(`/[0-9]+$`)
 )
 
 // database: a copy of the files that a database writes to is no good one.

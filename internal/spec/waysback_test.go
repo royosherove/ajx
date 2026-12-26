@@ -356,13 +356,23 @@ func TestANoteOfAServerThatRunsIsNamed(t *testing.T) {
 	want := []string{start + "tests/status.json (" + pid + "). The copy starts without that, so that a stop in a workspace does not end yours. " +
 		"If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours",
 		start + "run/api, run/state and run/web (" + pid + " in the first). The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: " +
-			`add a [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx`}
+			`add a first [[setup]] of its own with run = "rm -f run/api run/state run/web", or stop them before you start ajx`}
 	if said := StartingFileWarnings(sp); !slices.Equal(said, want) {
 		t.Fatalf("%q", said)
 	}
 	sp["setup"] = []any{M{"run": "rm -f run/api run/state run/web"}}
 	if said := StartingFileWarnings(sp); len(said) != 1 {
 		t.Fatalf("%q", said)
+	}
+	for run, want := range map[string]int{"./stop.sh && npm ci": 2, "make stop": 2, "npm ci": 1, "echo no stop": 1, "docker compose stop": 1, "docker stop db": 1, "cat stopwords.txt > w": 1, "npm run stop": 2, "bash -e bin/stop": 2} {
+		sp["setup"] = []any{M{"run": run}, M{"run": "rm -f run/api run/state run/web"}}
+		if said := StartingFileWarnings(sp); len(said) != want {
+			t.Errorf("%s first: %q", run, said)
+		}
+	}
+	sp["setup"] = []any{M{"run": "rm -f run/api run/state run/web"}, M{"run": "./stop.sh"}}
+	if said := StartingFileWarnings(sp); len(said) != 1 {
+		t.Errorf("%q", said)
 	}
 	// Nothing but the word tells in the first; a repository's own folder stays as it is.
 	many := strings.Repeat("1 ", 41)

@@ -32,16 +32,24 @@ var realThings = sync.OnceValue(func() (list struct {
 })
 
 var (
-	otherFolder = regexp.MustCompile(`\b(?:cd|pushd)\b`)
-	otherPlace  = regexp.MustCompile(`\b(?:ssh|sudo|su|doas|docker|podman)\b`)
+	terraformFile = regexp.MustCompile(`\.(?:tf|tofu)(?:\.json)?$`)
+	otherFolder   = regexp.MustCompile(`\b(?:cd|pushd)\b`)
+	otherPlace    = regexp.MustCompile(`\b(?:ssh|sudo|su|doas|docker|podman)\b`)
 )
 
 // settledIn reports whether setup removes the file rel or a folder that it is in, or writes a backend's override beside it.
 func settledIn(setup, rel string) bool {
-	parts := strings.ReplaceAll(literal(rel), "/", "(?:/") + `\*?` + strings.Repeat(")?", strings.Count(rel, "/")) + "/?"
-	removed := regexp.MustCompile(`(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?["']?(?:\./)?` + parts + `["']?(?:[\s;&|]|$)`)
 	override := regexp.MustCompile(`>[ \t]*["']?(?:\./)?` + literal(rel[:strings.LastIndex(rel, "/")+1]) + `\w*override\.(?:tf|tofu)\b`)
-	return removed.MatchString(setup) || !strings.HasSuffix(rel, ".tfstate") && strings.Contains(setup, "backend") && override.MatchString(setup)
+	return removedIn(setup, rel) || terraformFile.MatchString(rel) && strings.Contains(setup, "backend") && override.MatchString(setup)
+}
+
+// removedIn reports whether setup removes the file rel or a folder that it is in.
+func removedIn(setup, rel string) bool {
+	if top, _, _ := strings.Cut(rel, "/"); !strings.Contains(setup, top) { // most files: no pattern is made for them
+		return false
+	}
+	parts := strings.ReplaceAll(literal(rel), "/", "(?:/") + `\*?` + strings.Repeat(")?", strings.Count(rel, "/")) + "/?"
+	return regexp.MustCompile(`(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?["']?(?:\./)?` + parts + `["']?(?:[\s;&|]|$)`).MatchString(setup)
 }
 
 // RealThings is the one warning about what leads the planned attempts to real things, none for nothing.
@@ -122,7 +130,7 @@ func RealThings(sp M, plan []PlanItem) []string {
 	}
 	var cures []string
 	if len(files) > 0 {
-		cures = append(cures, "start from files without them (or override a backend in a [[setup]])")
+		cures = append(cures, "start from files without them (or override a backend in a first [[setup]] of its own)")
 	}
 	for _, file := range util.SortedKeys(named) {
 		files = append(files, file+" ("+strings.Join(util.Uniq(named[file]), ", ")+")")

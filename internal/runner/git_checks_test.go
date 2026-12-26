@@ -15,7 +15,7 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-var printedSetup = regexp.MustCompile(`\[\[setup\]\] (?:with )?run = ('[^'\n]+')`)
+var printedSetup = regexp.MustCompile(`\[\[setup\]\] (?:of its own )?(?:with )?run = ('[^'\n]+')`)
 
 // The cases are shared with the Python suite (test_git_checks.py).
 func TestWhatGitAnswersCounts(t *testing.T) {

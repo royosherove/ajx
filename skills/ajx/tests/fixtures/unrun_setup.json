@@ -1,0 +1,717 @@
+{
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well.",
+ "cases": [
+  {
+   "name": "notes of servers",
+   "files": {
+    ".pids": "@PID@\n@PID@\n",
+    "run/api": "@PID@"
+   },
+   "setup": [
+    "npm ci",
+    "rm -f .pids run/api"
+   ],
+   "live": [
+    ".pids",
+    "run/api"
+   ],
+   "step": "Type `(cd @W@ && rm -f ./.pids ./run/api)`"
+  },
+  {
+   "name": "a note in one command with more",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "npm ci && rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "step": "Type `(cd @W@ && rm -f ./.pids)`"
+  },
+  {
+   "name": "a note after a way to another folder and back",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd web\nnpm ci\ncd ..\nrm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a note that no setup removes: said before the start",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "npm ci"
+   ],
+   "live": []
+  },
+  {
+   "name": "a note that is gone",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "live": [],
+   "workspace": {
+    ".pids": null
+   }
+  },
+  {
+   "name": "a note of nobody's",
+   "files": {
+    ".pids": "999999999\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "live": []
+  },
+  {
+   "name": "a workspace that is a Python environment by now",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "python3 -m venv .",
+    "rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "workspace": {
+    "pyvenv.cfg": "home = /usr/bin\n",
+    "bin/python": ""
+   }
+  },
+  {
+   "name": "a store of MLflow",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -f mlflow.db"
+   ],
+   "live": [
+    "mlflow.db"
+   ]
+  },
+  {
+   "name": "a store of MLflow whose tables are still in its log",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000",
+    "mlflow.db-wal": "artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -f mlflow.db"
+   ],
+   "live": [
+    "mlflow.db"
+   ]
+  },
+  {
+   "name": "a store of MLflow of the attempt's own",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -f mlflow.db && make train"
+   ],
+   "live": [],
+   "workspace": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/../mlruns/0active\u0003\u0000"
+   }
+  },
+  {
+   "name": "a Terraform state",
+   "files": {
+    "infra/terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "npm ci",
+    "rm -rf infra/terraform.tfstate*"
+   ],
+   "live": [
+    "infra/terraform.tfstate"
+   ]
+  },
+  {
+   "name": "a Terraform state that the person changed since",
+   "files": {
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
+   },
+   "setup": [
+    "rm -f terraform.tfstate"
+   ],
+   "live": [
+    "terraform.tfstate"
+   ],
+   "workspace": {
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "old": [
+    "terraform.tfstate"
+   ]
+  },
+  {
+   "name": "a Terraform state of the attempt's own",
+   "files": {
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate && terraform init && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
+   }
+  },
+  {
+   "name": "a Terraform backend",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "step": "In @W@ do only that part of `cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF` which changes it"
+  },
+  {
+   "name": "a Terraform backend, changed already",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF\nterraform init"
+   ],
+   "live": [],
+   "workspace": {
+    "backend_override.tf": "terraform { backend \"local\" {} }"
+   }
+  },
+  {
+   "name": "a .env with an address elsewhere",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a .env with nothing of the kind",
+   "files": {
+    ".env": "DB_PASSWORD=x\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a Supabase stack",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ],
+   "step": "In @W@ do only that part of `sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml` which changes it"
+  },
+  {
+   "name": "a Supabase stack with its new name",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "live": [],
+   "workspace": {
+    "supabase/config.toml": "project_id = \"ajx-t0k\"\n"
+   }
+  },
+  {
+   "name": "a Supabase id in single quotes",
+   "files": {
+    "supabase/config.toml": "project_id = 'shop'\n"
+   },
+   "setup": [
+    "sed -i 's/^project_id = .*/project_id = \"x\"/' supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ]
+  },
+  {
+   "name": "a link to the Supabase folder, and one that goes round",
+   "files": {
+    "infra/supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ],
+   "links": {
+    "supabase": "infra/supabase",
+    "infra/up": ".."
+   }
+  },
+  {
+   "name": "a workspace that is a build folder by now",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cmake .",
+    "rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "workspace": {
+    "debug/.cargo-lock": "",
+    "debug/x.d": "@W@/debug/x: @P@/a.rs\n# env-dep:OUT_DIR=@P@/target\n"
+   }
+  },
+  {
+   "name": "another backend is no cure for a .env or a note beside it",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n",
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf",
+    "rm -f .env .pids"
+   ],
+   "live": [
+    ".env",
+    ".pids"
+   ],
+   "workspace": {
+    "backend_override.tf": "terraform { backend \"local\" {} }"
+   }
+  },
+  {
+   "name": "another backend in JSON",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "echo '{\"terraform\": {\"backend\": {\"local\": {}}}}' > backend_override.tf.json && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    "backend_override.tf.json": "{\"terraform\": {\"backend\": {\"local\": {}}}}"
+   }
+  },
+  {
+   "name": "a file of the project moved over it keeps its old time",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n",
+    ".env.staging": "DATABASE_URL=postgres://db.shop-staging.io:5432/shop\n"
+   },
+   "setup": [
+    "rm -f .env && mv .env.staging .env"
+   ],
+   "live": [],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-staging.io:5432/shop\n"
+   },
+   "old": [
+    ".env"
+   ],
+   "yours_old": true
+  },
+  {
+   "name": "a backend in one command with more: no step to type",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "step": "In @W@ do only that part of `printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply` which changes it"
+  },
+  {
+   "name": "a Terraform backend in a file that an earlier setup changed",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "echo x >> main.tf",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "workspace": {
+    "main.tf": "variable \"x\" {}\nterraform {\n backend \"s3\" {}\n}\n"
+   }
+  },
+  {
+   "name": "another backend of the person's own is no cure",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "backend_override.tf": "terraform {\n  backend \"s3\" { bucket = \"dev\" }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "backend_override.tf",
+    "main.tf"
+   ]
+  },
+  {
+   "name": "a remark about a backend is no cure",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "workspace": {
+    "my_override.tf": "# no backend here\n"
+   }
+  },
+  {
+   "name": "a .env that an earlier setup added to",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   },
+   "setup": [
+    "echo A=1 >> .env",
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\nA=1\n"
+   }
+  },
+  {
+   "name": "a Terraform state that an earlier setup changed",
+   "files": {
+    "terraform.tfstate": "{\"lineage\": \"theirs\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate"
+   ],
+   "live": [
+    "terraform.tfstate"
+   ],
+   "workspace": {
+    "terraform.tfstate": "{\"lineage\": \"theirs\", \"resources\": [{\"mode\": \"managed\"}]}\n "
+   }
+  },
+  {
+   "name": "a Terraform state of its own, from an apply",
+   "files": {
+    "terraform.tfstate": "{\"lineage\": \"theirs\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    "terraform.tfstate": "{\"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   }
+  },
+  {
+   "name": "a setup that ended well had removed it: the new one is the attempt's own",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform",
+    "terraform init"
+   ],
+   "done": [
+    "rm -rf .terraform",
+    "terraform init"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}\n"
+   }
+  },
+  {
+   "name": "what terraform init wrote with another key",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"ajx-1\"}, \"hash\": 1}}\n"
+   }
+  },
+  {
+   "name": "what terraform init wrote with the same",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "terraform init",
+    "rm -rf .terraform"
+   ],
+   "live": [
+    ".terraform/terraform.tfstate"
+   ],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}\n"
+   }
+  },
+  {
+   "name": "another Terraform workspace",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init && terraform workspace new x && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n ",
+    ".terraform/environment": "x"
+   }
+  },
+  {
+   "name": "a .env of its own whose address begins the person's",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop_prod\n"
+   },
+   "setup": [
+    "rm -f .env && make env"
+   ],
+   "live": [],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   }
+  },
+  {
+   "name": "a backend with other white space",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "sed x",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "workspace": {
+    "main.tf": "terraform {\n  backend    \"s3\" {}\n}\n\n"
+   }
+  },
+  {
+   "name": "an override of the person's own that an earlier setup changed",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "my_override.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "sed x",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf",
+    "my_override.tf"
+   ],
+   "workspace": {
+    "my_override.tf": "terraform {\n  backend \"s3\" {}\n}\n# x\n"
+   }
+  },
+  {
+   "name": "a line after a cd that ended well elsewhere",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd web\nrm -f .pids"
+   ],
+   "done": [
+    "cd web\nrm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a folder of the project that is a Python environment by now",
+   "files": {
+    "backend/.pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd backend && python3 -m venv .",
+    "rm -f backend/.pids"
+   ],
+   "live": [
+    "backend/.pids"
+   ],
+   "workspace": {
+    "backend/pyvenv.cfg": "home = /usr/bin\n",
+    "backend/bin/python": ""
+   }
+  },
+  {
+   "name": "another key behind a role",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"assume_role\": [{\"role_arn\": \"r\", \"tags\": {}}], \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"assume_role\": [{\"role_arn\": \"r\", \"tags\": {}}], \"key\": \"ajx-1\"}, \"hash\": 1}}\n"
+   }
+  },
+  {
+   "name": "git brought the file back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "git checkout -- . && npm ci"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a file behind two links",
+   "files": {
+    "shared/.env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    "envs/prod/a": ""
+   },
+   "links": {
+    "current": "envs/prod",
+    "envs/prod/.env": "../../shared/.env"
+   },
+   "setup": [
+    "rm -f current/.env"
+   ],
+   "live": [
+    "current/.env"
+   ]
+  },
+  {
+   "name": "a file behind three links",
+   "files": {
+    "d/.env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    "b1/a": "",
+    "c1/a": ""
+   },
+   "links": {
+    "a": "b1",
+    "b1/c": "../c1",
+    "c1/d": "../d"
+   },
+   "setup": [
+    "rm a/c/d/.env"
+   ],
+   "live": [
+    "a/c/d/.env"
+   ]
+  },
+  {
+   "name": "notes in a folder that a setup empties by its kind",
+   "files": {
+    "run/api.pid": "@PID@",
+    "run/keep": ""
+   },
+   "setup": [
+    "rm -f run/*.pid"
+   ],
+   "live": [
+    "run/api.pid"
+   ]
+  },
+  {
+   "name": "notes in a folder that find empties",
+   "files": {
+    "tmp/cache/a.pid": "@PID@"
+   },
+   "setup": [
+    "find tmp/cache ! -type d ! -name .gitignore ! -name .gitkeep ! -name .keep -delete"
+   ],
+   "live": [
+    "tmp/cache/a.pid"
+   ]
+  },
+  {
+   "name": "an override that is copied",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\n"
+   },
+   "setup": [
+    "cat ci/backend-local.txt > override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ]
+  },
+  {
+   "name": "notes in a folder below the one that a setup empties",
+   "files": {
+    "run/a/api.pid": "@PID@"
+   },
+   "setup": [
+    "rm -f run/*"
+   ],
+   "live": []
+  },
+  {
+   "name": "notes in a folder below, emptied with its folders",
+   "files": {
+    "run/a/api.pid": "@PID@",
+    "package.json": "{\"name\": \"x\", \"pid\": @PID@, \"port\": 3000}\n"
+   },
+   "setup": [
+    "rm -rf run/*"
+   ],
+   "live": [
+    "run/a/api.pid"
+   ]
+  }
+ ]
+}

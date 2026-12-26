@@ -37,6 +37,7 @@ RECORDS = (
 # A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
 PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
+_STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)", re.A)   # ./stop.sh, sh bin/stop, make stop
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -170,6 +171,7 @@ class _WaysBack:
         self.caches = {}   # see cache_of
         self.room = 256 << 20   # how many bytes of large files are still looked into
         self.seen = lambda path, rel: None  # gets each file, for real_things
+        self.inner = None   # with copied: also what a link in the workspace leads to in it, by the link's name; behind other links where this says so
 
     def walk(self):
         self.visit(self.root, ".")
@@ -179,11 +181,11 @@ class _WaysBack:
         if self.texts and rel != "." and gradle_cache(path):
             self.tracked_gradle(rel)
             return
-        if is_venv(path):
+        if is_venv(path) and not (self.inner and not is_venv(os.path.join(self.fixture, rel))):   # `python3 -m venv .` in a folder of the project
             if not self.copied and not self.links:
                 self.environment(path, rel)
             return
-        if self.build(path, rel):
+        if not self.inner and self.build(path, rel):
             return
         try:
             entries = sorted(os.scandir(path), key=lambda e: os.fsencode(e.name))
@@ -198,6 +200,13 @@ class _WaysBack:
                     self.packages(entry.path, name)
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
+            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and (not self.links or len(self.links) < 3 and self.inner(name)):
+                if entry.is_dir():
+                    self.links.append(to)
+                    self.visit(entry.path, name)
+                    self.links.pop()
+                elif entry.is_file():
+                    self.seen(entry.path, name)
             elif not self.copied and entry.is_symlink() and not self.leave_out(path, [entry.name]):
                 if self.texts and gradle_cache(entry.path):
                     self.tracked_gradle(name)
@@ -447,23 +456,31 @@ class _WaysBack:
         if left:
             say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours")
         if kept:
-            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
+            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a first [[setup]] of its own with run = "
                 f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx"))
 
     def removed(self, rel, commands=None):
         """A [[setup]] removes the file, by its name, with a folder that it is in, or with all that is in that (`dir/*`, `dir/*.php`). `cd sub && rm mlflow.db` removes another one."""
         from .real_things import _settled  # it imports this module
-        setup = re.sub(r"(?m)^(?:.*[\s;&|(])?(?:cd|pushd)[ \t].*$", "", self.setup if commands is None else commands, flags=re.A)
+        if commands is None:
+            commands = ""
+            for line in self.setup.split("\n"):
+                if re.search(r"\b(?:cd|pushd)\b", line, re.A):
+                    continue
+                if _STOPS_SERVERS.search(line) and not self.removed(rel, commands + line):
+                    break   # it reads the note before that is gone
+                commands += f"{line}\n"
+        setup = re.sub(r"(?m)^(?:.*[\s;&|(])?(?:cd|pushd)[ \t].*$", "", commands, flags=re.A)
         at = rel
         while "/" in at:
             folder, name = at.rsplit("/", 1)
             if _empty_folder(folder) in setup:
                 return True
-            end = f"(?:{re.escape(os.path.splitext(rel)[1])})?" if at == rel else ""
-            if "*" in setup and not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
+            end, flag = (f"(?:{re.escape(os.path.splitext(rel)[1])})?", "") if at == rel else ("", r"(?:-\w*[rR]|--recursive)(?:[^;&|\n]*[ \t])?")   # else a folder in it stays
+            if "*" in setup and not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?" + flag + r"[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
                 return True   # * leaves a hidden one
             at = folder
-        return "rm" in setup and _settled(setup, rel)
+        return ("rm" in setup or "backend" in setup) and _settled(setup, rel)
 
     def cured(self, path):
         """The removal of path stands before everything else."""

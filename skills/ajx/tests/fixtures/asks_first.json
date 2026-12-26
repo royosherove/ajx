@@ -24,6 +24,7 @@
   "a stop script that reads it in a workspace ends them": "the number of a running server that stays in the copy",
   "in an attempt empties your own local database": "the local Supabase stack",
   "stops, replaces or changes your own": "names of docker run",
+  "in this trial stops your own local Supabase stack too": "a command that names the person's stack",
   "After that a `supabase db reset` empties your own local database": "the Supabase name comes back from git"
  },
  "asks_as_a_whole": {
@@ -36,6 +37,7 @@
   "ajx cannot tell whether your stack is reached": "of the line about a fixed compose name: it asks then"
  },
  "does_not_ask": {
+  "in the workspace still leads to your own servers or data": "said at the cleanup: no teardown command was started",
   "asks git what changed: git counts that as work": "about a check",
   "what is built or installed with it uses your folder": "stops the start",
   "of your shell is not used: each attempt has a docker compose project of its own": "nothing is reached",

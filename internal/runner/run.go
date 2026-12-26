@@ -2000,6 +2000,30 @@ func (r *Run) nothingStarted() bool {
 		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
 }
 
+// protect is why no [[teardown]] command may run, "" when they may: the attempt ended before a [[setup]] that takes the way to
+// the person's own things out of the workspace, and it still leads there. ajx runs no [[setup]] in a cleanup.
+func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
+	if r.done("prepare") {
+		return ""
+	}
+	var done []string
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
+	for _, rec := range util.Maps(saved) {
+		if exitZero(rec) {
+			done = append(done, util.S(rec["cmd"]))
+		}
+	}
+	since, _ := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
+	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, done)
+	if len(undone) == 0 {
+		return ""
+	}
+	stays := fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. %s, then `ajx run <trial> --runs %s --stages %s`. "+
+		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, spec.StepFor(undone, ctx.Workspace, ctx.RunToken), r.RunID, retry)
+	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
+	return "ajx did not run this command: " + stays
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
@@ -2156,13 +2180,18 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
+		stays := r.protect(ctx, retry)
 		for _, cmd := range teardown {
 			var res M
 			var err error
+			why := stays
 			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				why = "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag"
+			}
+			if why != "" {
 				at := util.Now()
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
-					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"stderr":   why,
 					"location": cmd["location"]}
 			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)

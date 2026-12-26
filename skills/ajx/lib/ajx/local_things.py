@@ -34,6 +34,9 @@ _LIST = re.compile(r"""^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)()""", re.A | re.M
 _FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+([\w-]+)[ \t]*(?:\(\))?|([\w-]+)[ \t]*\(\))[ \t\n]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$""", re.A | re.M)
 _ARGUMENT = re.compile(r"\s\$\{?[@*1-9]", re.A)
 _NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
+_USES_STACK = re.compile(r"(?m)(?:^|[;&|(])[ \t]*(?:(?:npx|pnpm|yarn|bunx|sudo|exec|dlx)[ \t]+(?:-\S+[ \t]+)*)*supabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop[ \t]+--no-backup[ \t]*(?:$|[;&|)]))", re.A)
+_RENAMES_STACK = re.compile("project_id")
+_STOPS_STACK = re.compile(r"""\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|\Z)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*""", re.A)
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 
 
@@ -92,18 +95,37 @@ def can_hold(path):
     return _STACK.search(path) or _SCRIPT.search(path[path.rfind("/") + 1:])
 
 
+def settled(setup, path, own):
+    """setup gives the stack of the config at path, whose project_id is own, another name."""
+    return bool(re.search(rf"""(?:^|[\s"']|\./){re.escape(path)}""", setup, re.A | re.M)) and "project_id" in setup and (own in setup or ".*" in setup)
+
+
+def setup_before(spec, uses, cure):
+    """The text of the [[setup]] commands that count as a cure: all, or those above the first one that uses the person's own
+    thing while no cure stands above it or in it."""
+    setup = ""
+    for cmd in spec["setup"]:
+        run = f"{cmd.get('run') or ''}\n"
+        if uses.search(run) and not cure.search(setup + run):
+            break
+        setup += run
+    return setup
+
+
 def warning(spec, env, texts):
     """The line about them, or "". env: what the trial sets; texts: the starting files that can hold one, path and text."""
     chosen, says = {*env, "COMPOSE_PROJECT_NAME", "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}, []
-    setup = "\n".join(cmd.get("run") or "" for cmd in spec["setup"])
+    setup, commands = setup_before(spec, _USES_STACK, _RENAMES_STACK), "\n".join(cmd.get("run") or "" for stage in ("preflight", "setup", "verify", "teardown") for cmd in spec[stage])
     stacks, things, scripts, runs = {}, [], set(), {}
     for path, text in texts:
         if _STACK.search(path):
             own = supabase_id(text)
-            if own and not (re.search(rf"""(?:^|[\s"']|\./){re.escape(path)}""", setup, re.A | re.M) and "project_id" in setup and (own in setup or ".*" in setup) or own in [f"env({name})" for name in chosen]):
+            if own and not (settled(setup, path, own) or own in [f"env({name})" for name in chosen]):
                 stacks[path] = own if _PLAIN.search(own) else "<its project_id>"
             elif own and not own.startswith("env(") and (until := git_checks.holds_until(spec, path, own)):
                 says.append(until)
+            if stop := next((m[0] for m in _STOPS_STACK.finditer(commands) if m[1] or own and m[2] == own), ""):
+                says.append(asks.first(f"`{stop}` in this trial stops your own local Supabase stack too, and --no-backup deletes its data. Write `supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN`"))
         else:
             runs[path] = _runs(path[path.rfind("/") + 1:], text, chosen)
     for thing in sorted({thing for starts, _ in runs.values() for thing in starts}):
@@ -117,7 +139,7 @@ def warning(spec, env, texts):
     if stacks:
         path, own = next(iter(stacks.items()))
         says.append(asks.first(f"the local Supabase stack has one name in every folder ({', '.join([*stacks][:3])}), so `supabase db reset` in an attempt empties your own local "
-                    f"""database. Give each attempt another stack: a first [[setup]] with run = 'sed -i.bak "/project_id/s/\\"{own}\\"/\\"ajx-$AJX_RUN_TOKEN\\"/" {path}' and a [[teardown]] """
+                    f"""database. Give each attempt another stack: a first [[setup]] of its own with run = 'sed -i.bak "/project_id/s/\\"{own}\\"/\\"ajx-$AJX_RUN_TOKEN\\"/" {path}' and a [[teardown]] """
                     "with run = 'supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN'. If yours runs, type `supabase stop` before the run: that keeps its data"
                     + (f". Git counts that change of {path} as work, and a check here asks git what changed. {git_checks.leave_out(path)}" if git_checks.counts(spec, path) else "")
                     + (f". But {until}" if (until := git_checks.holds_until(spec, path, own)) else "")))
