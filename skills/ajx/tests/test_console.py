@@ -481,6 +481,9 @@ class SnapshotTest(DemoCase):
         self.assertIn(f" --output {old} --runs demo-r1 --stages teardown,render", left["attempts"][0]["command"])
         self.assertTrue((logs / "a.log").read_text().endswith(f"ajx status {old}\n"))
         state = json.loads((old / "runs" / "demo-r1" / "state.json").read_text())
+        for key, value in (("teardown", {"status": ["odd"]}), ("still_running", 7), ("environment_cleanup", {"error": 7}), ("teardown", {"status": "failed", "owed": 7})):
+            write_json(old / "runs" / "demo-r1" / "state.json", {**state, "environment": {"name": "box"}, key: value})
+            console.snapshot(self.trial)   # a damaged record of a folder that was left never stops the page
         write_json(old / "runs" / "demo-r1" / "state.json", {**state, "teardown": {"status": "ok"}})
         self.assertEqual(console.snapshot(self.trial)["left_cleanups"], [])
 

@@ -3612,8 +3612,9 @@ def _handler(app):
                         raise ConsoleError("nothing is running; use Run again")
                     _restart_preflight(t, spec, mode, plan)
                     _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
+                    left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
                     stop(t, "user", sure=body.get("unplaced_ok"))
-                    record(t, "user", "restart_requested", mode=mode, **{"from": left_cleanups.way(t, output_dir(t, spec))}, job_n=job.get("n"), plan=str(plan or "")[:12],
+                    record(t, "user", "restart_requested", mode=mode, **{"from": left}, job_n=job.get("n"), plan=str(plan or "")[:12],
                            pid=os.getpid())
                 else:
                     _ensure_idle(t)

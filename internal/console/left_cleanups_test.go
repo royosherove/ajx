@@ -96,9 +96,10 @@ func TestTheWordsForALeftCleanupFollowItsState(t *testing.T) {
 		stage    string
 		why, end string
 	}{
-		"only a cut client":     {M{"status": "failed", "still_running": []any{"a container (ajx cannot tell whether it still runs)"}}, "done", "a command that ajx stopped may still run", "render --cleaned-by-hand"},
-		"and a failed teardown": {M{"status": "failed", "failed": []any{int64(0)}}, "done", "repeat them first", "teardown,render"},
-		"and a cut teardown":    {M{"status": "unfinished"}, "interrupted", "repeat them first", "teardown,render"},
+		"only a cut client":                        {M{"status": "failed", "still_running": []any{"a container (ajx cannot tell whether it still runs)"}}, "done", "a command that ajx stopped may still run", "render --cleaned-by-hand"},
+		"and a failed teardown":                    {M{"status": "failed", "failed": []any{int64(0)}}, "done", "repeat them first", "teardown,render"},
+		"and a cut teardown":                       {M{"status": "unfinished"}, "interrupted", "repeat them first", "teardown,render"},
+		"a cut client, and no end of the teardown": {M{}, "error", "repeat them first", "teardown,release,archive"},
 	} {
 		state["teardown"], state["still_running"] = c.teardown, stray
 		util.MapOr(util.MapOr(state["stages"])["teardown"])["status"] = c.stage

@@ -3,6 +3,7 @@ the page looks at a folder that is not the trial's, so it shows these until they
 same rules (internal/console/left_cleanups.go)."""
 
 import contextlib
+import os
 import shlex
 from pathlib import Path
 
@@ -16,10 +17,13 @@ def in_folder(trial, out, state_of):
     left, spec = [], None
     try:
         runs = sorted(d for d in (Path(out) / "runs").iterdir() if d.is_dir())
-    except OSError:
+    except (OSError, ValueError):   # ValueError: a name that no file can have
         return left
     for run in runs:
-        why, again = leftover.left_cleanup(state_of(run), run)
+        try:
+            why, again = leftover.left_cleanup(state_of(run), run)
+        except Exception:  # noqa: BLE001 - a damaged record of a folder that was left never stops the page
+            why, again = f"what {run / 'state.json'} records cannot be read, so its cleanup is not known", ""
         if not why:
             continue
 
@@ -48,9 +52,9 @@ def _anothers(trial, out):
     """The attempts in out are those of another trial file here, which shares the journal."""
     try:
         file = Path(util.read_json(Path(out) / "matrix-plan.json", {})["trial_file"]).name
+        return file != Path(trial).name and (Path(trial).parent / file).is_file()
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    return file != Path(trial).name and (Path(trial).parent / file).is_file()
 
 
 def folders(trial, out, entries, state_of):
@@ -58,7 +62,7 @@ def folders(trial, out, entries, state_of):
     left, seen = [], {"", str(out)}
     for e in entries:
         folder = e.get("from")
-        folder = str(Path(trial).parent / folder) if folder and isinstance(folder, str) else ""
+        folder = os.path.normpath(Path(trial).parent / folder) if folder and isinstance(folder, str) else ""
         if folder in seen or e.get("kind") not in ("fresh_output", "restart_requested"):
             continue
         seen.add(folder)

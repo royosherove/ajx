@@ -218,7 +218,7 @@
     box.replaceChildren(...folders.map((f) => h("div", { class: "errbox left-cleanup" },
       h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
       h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
-      h("details", {}, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map((a) => [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
+      h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map((a) => [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
         a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? command(line.trim()) : h("p", { text: line }))) : null,
         a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When it is gone, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), command(a.command)] : null])))));
   }
