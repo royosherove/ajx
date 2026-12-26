@@ -61,7 +61,7 @@ Each attempt gets separate workspace, home, harness configuration and cache
 directories. The worker receives a minimal environment plus explicitly declared
 variables and the selected auth profile's required variables. Other caller
 credentials, proxies and startup variables are not inherited. Declare any extra
-provider or task variables in the trial or auth profile. An explicit `PATH` can
+provider or task variables in the trial or auth profile ([`[env]` is taken as written](#variables-for-the-agent-and-the-checks)). An explicit `PATH` can
 select additional local tools; otherwise the environment uses its own install
 paths and a small system path. An agent installed in `~/.local/bin` is not on that
 path: `doctor` says so, and prints the `PATH` line that cures it.
@@ -342,6 +342,58 @@ type = "env"
 isolates_config = true
 required_env = ["KIRO_API_KEY"]
 ```
+
+### The sign-in that the trial names pays
+
+Each agent takes its credentials in an order of its own, and a variable of your shell can stand before the one that your trial names. AJX
+keeps such a variable from every call of that agent: the worker, its own account and the report calls, with an environment profile or
+without. Setup, checks and cleanup still get it, and `ajx doctor` says that it is not used.
+
+| The trial names | AJX keeps from the agent, when only your shell has it |
+|---|---|
+| `AWS_PROFILE` (`claude-bedrock`) | `AWS_BEARER_TOKEN_BEDROCK`; `CLAUDE_CODE_SKIP_BEDROCK_AUTH` with its `ANTHROPIC_BEDROCK_BASE_URL` |
+| `AWS_ACCESS_KEY_ID` | the same, and `AWS_PROFILE` |
+| `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_CREDENTIALS_*` | these, and `AWS_ACCESS_KEY_ID` |
+| `ANTHROPIC_API_KEY` | `ANTHROPIC_AUTH_TOKEN`, and what chooses another provider (`CLAUDE_CODE_USE_*`) |
+| `CLAUDE_CODE_OAUTH_TOKEN`, or the type `claude-subscription` | these two and `ANTHROPIC_API_KEY`, `ANTHROPIC_PROFILE`, `ANTHROPIC_FEDERATION_RULE_ID` |
+| `ANTHROPIC_FOUNDRY_API_KEY`; `AZURE_CLIENT_ID` | `ANTHROPIC_FOUNDRY_AUTH_TOKEN`; that and `ANTHROPIC_FOUNDRY_API_KEY` |
+| `CODEX_ACCESS_TOKEN` | `CODEX_API_KEY` (for an account see below) |
+| `GEMINI_API_KEY`; `GOOGLE_APPLICATION_CREDENTIALS` (`gemini-vertex`) | `GOOGLE_GENAI_USE_GCA`; that and `GOOGLE_API_KEY` |
+| `auth` with `cursor-login` or `github-login` | `CURSOR_API_KEY`; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` |
+
+- **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or
+  the reporter. In `[env]` and in the `env` of a cell a credential can be for the task: there only the key that the type itself needs counts.
+- **Who names none** goes on with what the shell has: no `auth` at all, or `claude-bedrock` or `gemini-vertex` without an account.
+- **What the trial gives** stays, wherever it stands. To pay with the variable of your shell, name it:
+  `env = { AWS_BEARER_TOKEN_BEDROCK = "${AWS_BEARER_TOKEN_BEDROCK}" }`.
+- **`cursor-login` and `github-login`** mean the saved login alone: on a machine that has only a key, such as a CI runner, leave `auth` out or name
+  the key. `validate` and `run` say in one line that the key is not used.
+- **With `github-login`** the `gh` commands of the worker do not get `GH_TOKEN` from your shell. When the task needs it, name it in the `env` of the `[auth.*]` table; Copilot then pays with it too.
+- **Kiro CLI** takes a saved login before `KIRO_API_KEY`, also before one that the trial names, so AJX leaves that key where it is. `ajx doctor` then says that the login pays;
+  `kiro-cli logout` ends it.
+- When earlier calls of a trial got the variable, `run` and `report` say in one line that the payer changes.
+
+### Variables for the agent and the checks
+
+`[env]` and a cell's `env` give plain values to the agent, the setup, the checks and the cleanup. They are taken as written: `TOKEN = "${TOKEN}"`
+there is the text `${TOKEN}`, not your token. AJX fills in `${VAR}` in the `env` and `args` of an `[auth.*]` table:
+
+```toml
+[auth.mine]                          # the cell says auth = "mine"
+type = "inherit"                     # the sign-in type that the cell uses anyway
+env = { SHOP_TOKEN = "${SHOP_TOKEN}" }
+```
+
+| Where the agent runs | A variable of your shell |
+|---|---|
+| this machine, no environment profile | the agent and the checks have it anyway: write nothing. Not when `unset` of the sign-in names it, and not `GIT_*`, `CLAUDE*`, `BASH_ENV` or a cache folder: ajx or the agent can drop or set those |
+| `[runner] type = "docker"` | the checks have it; for the agent name it in `[auth.*]` as above. A path such as `$HOME` is another one in there: write it out |
+| `[runner] type = "wrapper"` | it depends on the prefix: `ssh`, `sudo` and `docker exec` pass nothing on, `nice` and the like all |
+| an `[environments.*]` profile, local or container | name it in `[auth.*]` as above. A path such as `$HOME` is another one in there: write it out |
+
+`validate`, `doctor` and `run` say it in one line when a value under `[env]` holds `${NAME}` or `$NAME` of a variable that your shell has or an
+`[auth.*]` table fills in. They say nothing of `EDITOR`, `VISUAL`, `PAGER`, `BASH_ENV`, `PS1` or a name that ends in `_COMMAND` or `_CMD`: a shell
+reads such a value again and fills it in then.
 
 ### The Codex sign-in
 

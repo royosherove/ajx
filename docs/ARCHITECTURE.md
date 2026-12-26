@@ -19,7 +19,7 @@ One registry (`plugins.py`) with four kinds, all discovered from `lib/ajx/builti
 | runner | `wrap(argv, ctx, env)` | local, docker, wrapper |
 | check | `run(check, ctx) -> {passed, detail}` | shell, file_exists, http |
 
-Auth values reference the caller's environment as `${VAR}`; only variable names are ever recorded.
+Auth values reference the caller's environment as `${VAR}` (`[env]` and a cell's `env` are taken as written); only variable names are ever recorded.
 In the recorded worker command (`state.json`) every value a `${VAR}` of the profile's `env` or `args`
 resolved to is written as `<redacted>`, in any spelling: `--key=${VAR}` is recorded as `--key=<redacted>`,
 so the flag name stays readable. An `env` value of 8 or more characters is hidden the same way, typed or resolved.
@@ -136,7 +136,7 @@ So AJX cannot answer for a worker on another machine or of another user:
 |---|---|
 | the workspace | It is closed to other users. AJX opens it for a prefix that plainly names another user, and says so: [who can read a workspace](../SECURITY.md#who-can-read-a-workspace) |
 | `[env]`, the sign-in variables, the config folder | They do not get there (`ssh`, `sudo` without `-E`, `docker exec`), or AJX cannot tell. `validate`, `doctor` and `run` name them. Set them on that side. A value that is no secret can go at the end of the prefix: `env AWS_PROFILE=sandbox`; anyone on both machines can read it in the process list |
-| A stop, a time limit | They end only the client on this machine. After `docker exec` or `docker run` AJX says that the agent in the container can go on working and spending, before the start and after the stop, and does not confirm the cleanup until you do (`--cleaned-by-hand`), or docker says that this container does not run any more, as after `docker rm -f NAME` in a `[[teardown]]`. After `docker run`, only you can confirm it: AJX cannot tell whether that container still runs, for another one can have the same image and name. Look with `docker ps`, end it, then add `--cleaned-by-hand` |
+| A stop, a time limit | They end only the client on this machine. After `docker exec` or `docker run` AJX says that the agent in the container can go on working and spending, before the start and after the stop, and does not confirm the cleanup until you do (`--cleaned-by-hand`), or docker says that this container does not run any more, as after `docker rm -f NAME` in a `[[teardown]]`. After `docker run`, only you can confirm it: AJX cannot tell whether that container still runs, for another one can have the same image and name. Look with `docker ps -a`, remove it, run the teardown again if it failed, then add `--cleaned-by-hand` |
 | Sign-in, task identity | `doctor` does not ask them on this machine, where another sign-in would answer, and says `NOT CHECKED`. The same for an auth profile without `identity_cmd`. The program of the agent is `NOT CHECKED` too: ask both there by hand |
 | `[[preflight]]` | It runs on this machine, in `doctor` and in the run. One that fails stops the run. One that passes is `NOT CHECKED` for the worker, unless you write `location = "host"`: then it is about this machine, or reaches the other side itself (`run = "ssh user@host aws sts get-caller-identity"`) |
 | Clean configuration | `config_isolated` in `state.json` is `null`, and `run.json` and the report say `clean asked for, not known` |

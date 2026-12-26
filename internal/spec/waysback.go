@@ -72,6 +72,9 @@ var (
 	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 
+	// A cache of Gradle outside the project that keeps the full paths of the project.
+	gradlePlace = regexp.MustCompile(`(?m)^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir[ \t]*[=:][ \t]*(/.*?)[ \t\r]*$`)
+
 	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/`)
 	pdmCure  = regexp.MustCompile(`\.pdm-python|\bpdm (?:use|venv)\b`)
@@ -250,6 +253,10 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
+			if b.texts && path != b.root && gradleCache(path) {
+				b.trackedGradle(rel)
+				return filepath.SkipDir
+			}
 			if isVenv(path) {
 				if !b.copied && len(b.links) == 0 {
 					b.environment(path, rel)
@@ -264,6 +271,9 @@ func (b *waysBack) look(dir string) {
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
 		} else if d.Type()&os.ModeSymlink != 0 && !b.copied && !b.leaveOut(path) {
+			if b.texts && gradleCache(path) {
+				b.trackedGradle(rel)
+			}
 			to := Resolve(path)
 			around := func(folder string) bool { return inside(to, folder) || inside(folder, to) }
 			if around(b.fixture) || slices.ContainsFunc(b.links, around) {
@@ -279,6 +289,13 @@ func (b *waysBack) look(dir string) {
 		}
 		return nil
 	})
+}
+
+// trackedGradle: git rm runs in the folder that holds the cache, for that can lie in a repository of its own.
+func (b *waysBack) trackedGradle(rel string) {
+	b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: git tracks %s, where Gradle keeps the full paths of your project, so each workspace has it too."+
+		" A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "+
+		"Take it out of git and commit that (in your project folder: `git -C %s rm -r -f --cached -- %s`): a copy then starts without it", rel, util.ShellQuote(filepath.Dir(rel)), util.ShellQuote(filepath.Base(rel))))})
 }
 
 // packages names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word:
@@ -672,6 +689,12 @@ func (b *waysBack) names(path, rel, own string) {
 	}
 	if strings.HasPrefix(text, sqlite) {
 		b.stored(rel, text+smallText(path+"-wal"))
+		return
+	}
+	if m := gradlePlace.FindStringSubmatch(text); m != nil && filepath.Base(rel) == "gradle.properties" && isFile(m[1]+"/configuration-cache/configuration-cache.lock") {
+		b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s puts Gradle's project cache in %s by the full path, so a workspace uses yours."+
+			" A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "+
+			"Take org.gradle.projectcachedir out of the file, or give a path as seen from the project", rel, m[1]))})
 		return
 	}
 	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {

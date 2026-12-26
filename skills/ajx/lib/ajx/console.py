@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, asks, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
+from . import abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, render, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -1108,6 +1108,14 @@ def _analysis_confirm(rid, attempts):
             "At most 2 model calls. The other attempts' files are not changed.")
 
 
+def _cleanup_way(st, run_dir):
+    """What a person does in a terminal when no retry can confirm the cleanup; "" else."""
+    if not (render.client_cut(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
+            or (st.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS or ((st.get("stages") or {}).get("teardown") or {}).get("status") not in ("done", "interrupted"):
+        return ""
+    return render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
+
+
 def _recovery(run_dir, marks, teardown, env_cleanup):
     """The commands the page offers for one attempt. Each acts on that attempt only, and names the exact command."""
     out = []
@@ -1275,6 +1283,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         if worker_may_run(st):
             return f"{rid}: task cleanup is not confirmed: the worker may still run"
+        if note := envcheck.not_run(st.get("teardown")):
+            return f"{rid}: task cleanup was {note.removeprefix('its cleanup was ')}"
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
                                            "skipped": "did not run"}.get(td, "had nothing to do")
@@ -1548,7 +1558,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "kept_pages": kept_pages(d),
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
-        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
+        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
+        "cleanup_way": _cleanup_way(st, d),
     }
     return view
 
@@ -2072,6 +2083,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
         "pending_start": _pending_start(entries, ready),
         "start_dropped": _start_dropped(entries),
         "start_waits": _start_waits(trial, entries),
+        "left_cleanups": left_cleanups.folders(trial, out, entries, _run_state),
         "locks": {"prompt": lock_reason, "settings": settings_lock, "kind": "job" if job else "attempts" if started else None},
         "plan_model": plan_model,
         "plan_options": plan_options,
@@ -2167,6 +2179,8 @@ def since(trial, cursor=0, touch=True):
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
         + "".join(f" {r['id']}: {r['container_left']}." for r in snap["runs"] if r["container_left"])
         + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
+        + "".join(f" Cleanup not confirmed in the earlier output folder {f['dir']}: {attempt_list([a['id'] for a in f['attempts']])}."
+                  for f in snap["left_cleanups"])
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _entry_text(e)} for e in entries],
@@ -2182,9 +2196,10 @@ def since(trial, cursor=0, touch=True):
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call",
                                                    "index", "pending_reports", "unstarted", "to_start", "start_calls",
                                                    "run_again")},
+        "left_cleanups": snap["left_cleanups"],
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),
-                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
+                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"], "cleanup_note": r.get("teardown_note") or None,
                   "exit_code": (r.get("result") or {}).get("exit_code"),
                   "stop_reason": (r.get("result") or {}).get("stop_reason"),
                   "error": (r.get("result") or {}).get("error"),
@@ -2479,6 +2494,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, told, ga
         _write_private(_readiness_path(trial), {**read_json(_readiness_path(trial), {}), "plan": info["sha"]})
         if kind == "fresh_output":
             _release_abandoned(out)
+            _tell_old_logs(trial, out)
     return proc, entry
 
 
@@ -2636,7 +2652,7 @@ def _new_folder(trial, spec, text, entries):
     reps = _planned_reps(spec, entries)
     if reps != spec["trial"]["repetitions"]:
         text, attempts = set_value(text, "trial", "repetitions", reps), reps
-    return text, "fresh_output", {"output_dir": value, "attempts": attempts}
+    return text, "fresh_output", {"output_dir": value, "from": left_cleanups.way(trial, current), "attempts": attempts}
 
 
 def _build_again(trial, mode, spec, text, entries):
@@ -2648,6 +2664,7 @@ def _write_again(trial, mode, spec, base_sha, actor):
     sha = _write_trial(trial, text, base_sha, actor, kind, **fields)
     if kind == "fresh_output":
         _release_abandoned(output_dir(trial, spec))
+        _tell_old_logs(trial, output_dir(trial, spec))
     return {"sha256": sha, "output_dir": fields.get("output_dir"), "attempts": fields.get("attempts")}
 
 
@@ -3118,6 +3135,17 @@ def _number(value, label, low, high):
 def fresh_output(trial, base_sha, actor="user"):
     trial = trial_file(trial)
     return _write_again(trial, "fresh-folder", _ensure_idle(trial), base_sha, actor)
+
+
+def _tell_old_logs(trial, out):
+    entries = read_entries(trial)[0]
+    left_cleanups.tell_logs(state_dir(trial) / "logs", left_cleanups.way(trial, out), left_cleanups.says(trial, out, _run_state), entries, _jobs(entries)[1])
+
+
+def left_says(trial):
+    """What `ajx console again --fresh-folder` says before it leaves an output folder whose cleanup is not confirmed; "" when it is."""
+    trial = trial_file(trial)
+    return left_cleanups.says(trial, output_dir(trial, load(trial)[0]), _run_state)
 
 
 def _release_abandoned(out):
@@ -3595,8 +3623,9 @@ def _handler(app):
                         raise ConsoleError("nothing is running; use Run again")
                     _restart_preflight(t, spec, mode, plan)
                     _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
+                    left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
                     stop(t, "user", sure=body.get("unplaced_ok"))
-                    record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12],
+                    record(t, "user", "restart_requested", mode=mode, **{"from": left}, job_n=job.get("n"), plan=str(plan or "")[:12],
                            pid=os.getpid())
                 else:
                     _ensure_idle(t)

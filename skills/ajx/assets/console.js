@@ -206,9 +206,31 @@
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
 
+  // A restart or a fresh folder left an attempt whose cleanup is not confirmed. No tab looks at that folder any more, so
+  // every tab says it, until the cleanup is confirmed.
+  function renderLeftCleanups() {
+    const box = $("#left-cleanups"), folders = (ui.snap && ui.snap.left_cleanups) || [], sig = JSON.stringify(folders);
+    if (!box || box.dataset.sig === sig) return;  // the same as before: a selection in it stays
+    box.dataset.sig = sig;
+    const command = (text) => h("div", { class: "row left-command" }, h("code", { text }),
+      h("button", { type: "button", onclick: () => copyText(text, "Copied. Paste it into a terminal.") }, "Copy"));
+    box.hidden = !folders.length;
+    box.replaceChildren(...folders.map((f) => h("div", { class: "errbox left-cleanup" },
+      h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
+      h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
+      h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map((a) => [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
+        a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? command(line.trim()) : h("p", { text: line }))) : null,
+        a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When that is gone, and nothing that it used is left, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), command(a.command)] : null])))));
+  }
+
+  async function copyText(text, done) {
+    try { await navigator.clipboard.writeText(text); toast(done); } catch (e) { toast("Copy failed; select the text and copy it.", true); }
+  }
+
   function render(force) {
     if (ui.stopped) return renderStopped();
     renderHeader();
+    renderLeftCleanups();
     document.body.classList.toggle("offline", Boolean(ui.offline));
     const banner = $("#offline");
     if (banner) {
@@ -1011,8 +1033,9 @@
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
     const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
                       "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
-    const freshAsks = ["Run again in a new, empty output folder?", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
-                       "Use this after changing the task or settings. The current folder and its attempts stay where they are."].join("\n\n");
+    const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
+    const freshAsks = ["Run again in a new, empty output folder?", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
+                       "Use this after changing the task or settings. The current folder and its attempts stay where they are."].filter(Boolean).join("\n\n");
     return h("div", { class: "againbox" },
       h("h3", { text: "Run again" }),
       h("p", { class: "small", style: "margin:0 0 8px", "data-key": "again-says" }, s.output.run_again
@@ -3070,6 +3093,7 @@
           : "after each attempt: task cleanup, then the profile is released and its folders move into the evidence";
       const [tone, text] = busy.length ? ["now", `${DOING[cur(busy[0])]} · ${ids(busy)}`]
         : bad.length ? ["bad", `not confirmed for ${ids(bad)}: see its card`]
+        : rs.some((r) => r.teardown_note) ? ["none", `confirmed by hand for ${ids(rs.filter((r) => r.teardown_note))}: see its card`]
           : done.length ? ["ok", `done for ${C.plural(done.length, "attempt")}${done.length < rs.length ? `; ${after}` : ""}`] : ["none", after];
       return h("div", { class: "lv-envfoot lv-" + tone },
         tone === "now" ? h("i", { class: "lv-dot lv-pulse", style: pulse(), "aria-hidden": "true" }) : null,
@@ -3359,9 +3383,8 @@
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
       const left = r.still_running || [];
-      const hand = left.some((name) => name.includes("cannot tell whether")), retry = (r.recovery || []).find((x) => x.stages.startsWith("teardown"));
-      const alive = hand ? h("div", { class: "small", text: `A command that AJX stopped may have left something at work: ${left.join(", ")}.` },
-        retry ? [" A retry does not confirm it. When it is gone, say so in a terminal: ", h("code", { text: `${retry.command} --cleaned-by-hand` })] : null)
+      const alive = r.cleanup_way ? h("div", { class: "small", text: left.length ? `A command that AJX stopped may have left something at work: ${left.join(", ")}. ` : "" },
+        `${(r.recovery || []).length ? "A retry alone does not confirm it. " : ""}${r.cleanup_way}.`.split("`").map((text, i) => i % 2 ? h("code", { text }) : text))
         : left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` })
         : r.left_behind ? h("div", { class: "small", text: `${r.left_behind[0].toUpperCase()}${r.left_behind.slice(1)}.` }) : null;
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
@@ -3387,10 +3410,10 @@
       const n = "teardown_commands" in r && tds === "done" ? r.teardown_commands.length : ((s.plan_model.account || {}).teardown || []).length;
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
-        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+        : td === "ok" ? step(r.teardown_note ? "warn" : "ok", "Task cleanup", r.teardown_note ? `${r.teardown_note.replace("its cleanup was ", "")}.` : r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
-              : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
+              : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
                   : isCopy(r) ? step("none", "Task cleanup", "belongs to the folder this one was copied from")
@@ -3664,7 +3687,7 @@
   function cleanupText(r) {
     const td = r.teardown, env = r.environment_cleanup;
     const parts = [];
-    if (td === "ok") parts.push(h("span", { class: "badge good", text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
+    if (td === "ok") parts.push(h("span", { class: `badge ${r.teardown_note ? "warn" : "good"}`, title: r.teardown_note || null, text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
     else if (td === "failed") parts.push(h("span", { class: "badge bad", text: "task cleanup failed" }));
     else if (td === "auth_errors") parts.push(h("span", { class: "badge bad", text: "cleanup hit credential errors" }));
     else if (td === "skipped") parts.push(h("span", { class: "badge warn", text: "cleanup did not run" }));
@@ -4231,7 +4254,7 @@
           if (res && ui.composer === sent) { ui.composer = ""; renderTab("activity", true); }
         } }, "Send to my agent"),
         h("button", { onclick: async () => {
-          try { await navigator.clipboard.writeText(ui.composer); toast("Copied. Paste it into your chat."); } catch (e) { toast("Copy failed; select the text and copy it.", true); }
+          await copyText(ui.composer, "Copied. Paste it into your chat.");
         } }, "Copy for chat")),
       h("p", { class: "note", text: "Messages go to your agent only. They never reach the worker." }));
     const entries = [...s.journal.entries].reverse();

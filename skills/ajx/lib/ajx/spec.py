@@ -12,7 +12,8 @@ import urllib.parse
 from pathlib import Path
 
 from . import asks, closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
-from .base import env_refs
+from .base import env_refs, withheld
+from .payers import LOGIN_ALONE, PAYER_CHANGES
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -699,6 +700,9 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]
+    execute = ((spec.get("adapters") or {}).get(cell["harness"]) or {}).get("execute")
+    auth.execute = [word for word in execute if isinstance(word, str)] if isinstance(execute, list) else []
+    auth.named = bool(override or cell.get("auth"))
     from .builtin.codex import Codex, OpenAIApi
     if isinstance(auth, OpenAIApi):
         auth.codex = isinstance(harness, Codex)
@@ -854,13 +858,18 @@ def reporter_key_problem(spec, stages=None):
 
 
 def _key_warning(spec, plan):
-    """The one line about addresses that may or may not be for a key."""
-    first = reporter_key_problem(spec)[1]
-    for cell, _ in plan:
-        first = first or _key_problem(spec, cell)[1]
-        if not first and (call := _call_of(spec, cell)):
+    """The one line about addresses that may or may not be for a key, and one for each sign-in whose payer changes, or that no key
+    of the shell helps."""
+    out, first = {}, ""
+    for cell in (None, *(cell for cell, _ in plan)):
+        note = _key_problem(spec, cell)[1] if cell else reporter_key_problem(spec)[1]
+        if note.startswith(PAYER_CHANGES) or LOGIN_ALONE in note:
+            out.setdefault(note.partition(" Earlier calls")[0], note)
+        else:
+            first = first or note
+        if cell and not first and (call := _call_of(spec, cell)):
             first = call.key_of_another(_address_uses(spec, cell["id"]), "another cell")[1]
-    return [first] if first else []
+    return [*out.values(), *([first] if first else [])]
 
 
 def setting_problems(spec, cell):
@@ -1230,7 +1239,42 @@ def cell_warnings(spec, plan):
             why = f" ({' and '.join(keys)} {'differ' if len(keys) > 1 else 'differs'}, and {group[0]['harness']} does not take that)" if keys else ""
             out.append(f"{named([c['id'] for c in group])} start the same command{why}: a difference between their "
                        "results is chance, not a setting")
-    return out + _key_warning(spec, plan)
+    return out + _text_warnings(spec, plan) + _key_warning(spec, plan)
+
+
+_ENV_TEXT = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z]\w*|_\w+))", re.A)
+# A shell reads these again and fills them in then; of CODEX_HOME ajx does it.
+_FILLED_LATER = re.compile(r"BASH_ENV|ENV|PS[0-4]|LESSOPEN|LESSCLOSE|(?:\w*_)?(?:COMMAND|CMD|EDITOR)|VISUAL|\w*PAGER|CODEX_HOME", re.A)
+# ajx or the agent sets, drops or moves these: a line that is left out does not leave the shell's value there.
+_NOT_AS_IN_SHELL = re.compile(r"GIT_|CLAUDE|AJX_|COMPOSE_PROJECT_NAME$|ZDOTDIR$|PWD$|(?:BASH_)?ENV$")
+
+
+def _text_warnings(spec, plan):
+    """Values under [env] with a variable that a person expects to be filled in, as under [auth]: the worker gets the text."""
+    isolated = spec["trial"].get("cache") == "isolated"   # ajx sets the cache folders
+    known, said = {*os.environ, *env_refs(json.dumps(spec.get("auth"), default=str))}, {}
+    for cell in {c["id"]: c for c, _ in plan}.values():
+        auth, inside, own = auth_for(spec, cell), environment_for(spec, cell), cell.get("env") or {}
+        filled = auth.env()
+        for name, value in sorted({**spec["env"], **{k: str(v) for k, v in own.items()}}.items()):
+            whole = value in (f"${name}", f"${{{name}}}")
+            refs = {m[0]: m[1] or m[2] for m in _ENV_TEXT.finditer(value)
+                    if (m[1] or m[2]) in known and value[max(m.start() - 1, 0):m.start()] not in ("\\", "$")}
+            if not refs or name in filled or isolated and name in CACHE_VARS or _FILLED_LATER.fullmatch(name) and not whole:
+                continue
+            braced = ", ".join(dict.fromkeys(f"${{{ref}}}" for ref in refs.values()))
+            place = (f"[auth.{auth.profile}]" if auth.profile in (spec.get("auth") or {}) else
+                     f'a table of its own such as [auth.mine], with type = "{auth.plugin_name}", and auth = "mine" in the cell')
+            cure = f"Set {name} in the env of {place}: there ajx fills in {braced}"
+            if (inside or runner_type(spec, cell) == "docker") and {"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"} & set(refs.values()):
+                cure = "Write the value itself: the place where the agent runs has another one than your shell"
+            elif (whole and not inside and runner_type(spec, cell) == "local" and name in os.environ
+                  and not (name in own and name in spec["env"]) and not _NOT_AS_IN_SHELL.match(name)
+                  and not env_name_matches(name, auth.unset()) and name not in withheld(auth, spec, cell, auth.env())):
+                cure += f". Or leave the line out: on this machine the agent and the checks get {name} from your shell"
+            said.setdefault(f"{name} in {'its env' if name in own else '[env]'} is taken as written, so the agent and the checks get the text "
+                            f"{', '.join(refs)}, not the value. {cure}", []).append(cell["id"])
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in said.items()]
 
 
 def account_warnings(spec, plan):
@@ -1573,8 +1617,8 @@ def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
     inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
     that runs for the person (nx in the copy would ask that one, and `nx reset` end it), what Mill builds (its
-    notes name the person's folder in full, and a build in the copy would remove the classes there), the links
-    that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    notes name the person's folder in full, and a build in the copy would remove the classes there),
+    Gradle's configuration cache (gradle_cache), the links that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
     target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
@@ -1587,18 +1631,20 @@ def _fixture_rule(spec, fixture, dst=None):
     if dst:
         own.append(str(Path(dst).resolve()))
 
+    from .owncopy import tracked   # it imports this module
+
     def left_out(real):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
-                or mill_output(real)
+                or mill_output(real) or gradle_cache(real) and not tracked(real)
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if git_lock(path) or bazel_link(path):
+            if git_lock(path) or bazel_link(path) or linked_cache(path):
                 out.append(name)
                 continue
             link = os.path.islink(path)
@@ -1619,6 +1665,18 @@ def mill_output(folder):
     from .owncopy import tracked   # it imports this module
     return os.path.isfile(folder + "/mill-runner-state.json") and any(
         os.path.isfile(f"{os.path.dirname(folder)}/{name}") for name in ("build.mill", "build.sc", "build.mill.scala", "build.mill.yaml")) and not tracked(folder)
+
+
+def gradle_cache(folder):
+    """Whether Gradle keeps its configuration cache in the folder, with the full paths of the project: a build in a copy that
+    has it can work in the person's folder. Gradle makes it anew. One that git tracks stays, for git would call it deleted: waysback.starting_files names it."""
+    return os.path.isfile(folder + "/configuration-cache.lock") or folder.endswith("/.gradle/configuration-cache")
+
+
+def linked_cache(path):
+    """Whether path is a link in the place of Gradle's configuration cache. The lock has the name of the folder it leads to then."""
+    from .owncopy import listed   # it imports this module
+    return os.path.islink(path) and gradle_cache(path) and not listed(path)
 
 
 # Where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.
@@ -1679,7 +1737,7 @@ def fixture_filter(spec, dst=None):
                         if not entry.is_dir():
                             continue
                         target = os.path.realpath(entry.path, strict=True)
-                        if _own_above(target, fixture) or bazel_link(entry.path):
+                        if _own_above(target, fixture) or bazel_link(entry.path) or linked_cache(entry.path):
                             continue
                     elif not entry.is_dir():
                         continue

@@ -190,6 +190,7 @@ type runRow struct {
 	note     string // why it is bad, when no mark says so
 	changed  string // where the archive put what the person changed in the workspace
 	older    bool   // a worker that an older ajx started may still run
+	first    bool   // its line names that command, and another one after it
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
 	started  bool              // a stage has a status, or the state records an attempt
@@ -385,8 +386,8 @@ func readRun(d string) (runRow, []string, error) {
 				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
 				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
-				} else if by := render.ByHand(row.state); by != "" && row.redo {
-					line, row.redo = line+". When it is gone: `"+runner.CleanupAgain(row.state, d)+"`", false
+				} else if render.ClientCut(row.state) && row.redo && !util.WorkerMayRun(row.state) {
+					line, row.redo, row.first = line+". "+runner.CleanupAgain(row.state, d), false, render.ByHand(row.state) == ""
 				}
 				cleanup = append(cleanup, line)
 			}
@@ -762,6 +763,9 @@ func status(path string, tail int, skills bool) (int, error) {
 		if text := neverStarted(trial, row, refused); text != "" {
 			outln("  " + text)
 		}
+		if note := envcheck.NotRun(util.MapOr(row.state["teardown"])); note != "" {
+			outln("  " + filepath.Base(d) + ": " + note)
+		}
 		if lost := envcheck.OutputLost(row.state); lost != "" {
 			outln("  " + filepath.Base(d) + ": " + lost)
 		}
@@ -782,7 +786,7 @@ func status(path string, tail int, skills bool) (int, error) {
 		if r.owed {
 			owed++
 		}
-		if r.redo { // the command below is refused before this
+		if r.redo || r.first { // the command is refused before this
 			if first := runner.BeforeCleanup(trial, filepath.Base(dirs[i])); first != "" {
 				outln("First: " + name(first))
 			}
@@ -858,7 +862,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "check_side": nilIfEmpty(row.side), "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, trial, refused))), "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "cleanup_note": nilIfEmpty(envcheck.NotRun(util.MapOr(row.state["teardown"]))), "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, trial, refused))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil, "project_folder": nil}
 		if record := util.Map(row.state["project_folder"]); record != nil {
 			rec["project_folder"] = record

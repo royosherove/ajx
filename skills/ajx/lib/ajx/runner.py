@@ -586,6 +586,19 @@ def version_line(spec):
     return f"Product version when these attempts ran: {inputfiles.listing(versions)}. `ajx run` compares it with today's." if versions else ""
 
 
+def _raw_versions(spec):
+    """A version recorded by ajx 1.2.3 or before can hold a value of a sign-in that is another one today: nothing
+    here knows it then."""
+    for _, run, _ in inputfiles._attempts(spec["trial"]["output_dir"]) if spec.get("auth") else ():
+        try:
+            record = inputfiles._dict(read_json(run / "environment.json", {}))
+        except (OSError, ValueError):
+            continue
+        if record and "product_version_outside" not in record:
+            return True
+    return False
+
+
 def refuse_version(spec, log):
     """Raise when product_version_cmd prints another version today than when the recorded attempts were made: they
     are no answer about today's product. What cannot be compared is said through log. A command that prints
@@ -593,9 +606,10 @@ def refuse_version(spec, log):
     recorded, cmd = recorded_versions(spec), spec["trial"].get("product_version_cmd")
     if not recorded:
         return
+    raw = _raw_versions(spec)
     if not cmd:
-        versions = sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
-        log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({inputfiles.listing(versions)}): "
+        versions = [known_values.REDACTED] if raw else sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
+        log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({known_values.hide(inputfiles.listing(versions))}): "
             f"product_version_cmd is gone from {Path(spec['path']).name}. {REUSE}")
         return
     known, unsure, changed = {}, {}, []   # known: environment -> version, so that equal cells ask once
@@ -618,6 +632,9 @@ def refuse_version(spec, log):
             today, line = ask(cell)
             same = today is None or same_version(spec, before, line)
             today = before if today and same else today
+            then, gone = known_values.hide(before), known_values.hide(after or "")   # an older ajx recorded what is hidden now
+            if raw or known_values.REDACTED in (today or "") and known_values.REDACTED not in then:
+                then = gone = known_values.REDACTED
             if today is None:
                 doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)
             elif before.startswith(NO_VERSION):
@@ -625,19 +642,19 @@ def refuse_version(spec, log):
             elif today.startswith(NO_VERSION):
                 doubt(f"product_version_cmd gives no version here: {today}", rid)
             elif same is None:
-                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written)", rid)
+                doubt("a part of it is hidden, and ajx cannot compare it (an older ajx made the attempts, this is another checkout, or .ajx-console/settings.key beside the trial file cannot be written; a job that keeps this folder has to keep that file too)", rid)
             elif outside is not None and outside != before:
                 doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
             elif today == before and after in (before, None):
                 continue
             elif today == before:
-                doubt(f"it was {after!r} after the worker, and is {today!r} again", rid)
+                doubt(f"it was {gone!r} after the worker, and is {then!r} again", rid)
             elif outside is None:
-                doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
+                doubt(f"it was {then!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
             elif today in folder["versions"] or any(same_version(spec, v, line) for v in folder["versions"]):
-                doubt(f"it was {before!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
+                doubt(f"it was {then!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
             elif folder["cut_versions"] or after != before:
-                doubt(f"it was {before!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
+                doubt(f"it was {then!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
             elif ask(cell, again=True)[0] != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:
@@ -1566,6 +1583,18 @@ def _remove_own_tree(path):
     shutil.rmtree(path)
 
 
+# In the cache folder, the workspace of a named environment until all starting files are in it. A kill leaves it there.
+_COPY_BEGUN = ".ajx-starting-files"
+
+
+def _holds_files(at):
+    """A folder that is not empty, or that cannot be read."""
+    try:
+        return os.path.isdir(at) and bool(os.listdir(at))
+    except OSError:
+        return True
+
+
 def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
     link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
@@ -1772,6 +1801,8 @@ class Run(held_sign_in.Holder):
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _told_open = False     # that others can read the workspace now: see _open_home
     _compared = False      # with the note of the last command: see _compare_workspace
+    _copied_here = False   # this process copied the starting files: nobody else was in the copy
+    _kept_named = False    # _keeps has said where the workspace of an earlier run stays
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_took = 0        # seconds of compose_left.containers
     docker_silent = False  # docker gave no answer about a check
@@ -2293,6 +2324,10 @@ class Run(held_sign_in.Holder):
             cleaned["of_earlier"] = True   # it does not answer for what a preflight makes from now on
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
+        if gone and _holds_files(gone) and (self.state.get("archived") or {}).get("workspace") in (None, gone) \
+                and not self.copied and not self._kept_named:   # else _keeps names it
+            self.log(f"[{self.run_id}] this attempt is prepared again, in a new folder. The one of the try before stays at {gone}, with "
+                     "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
@@ -2332,8 +2367,9 @@ class Run(held_sign_in.Holder):
                 environment_fixture(self.spec, paths["workspace"])
             into = paths["workspace"]
             if self.environment_profile:   # it is closed itself then, and never open before that
-                into = os.path.join(paths["cache_dir"], "workspace")
+                into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
+            self._copied_here = True
             shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
@@ -3552,15 +3588,42 @@ class Run(held_sign_in.Holder):
             return False
         return self._all_ran()
 
-    def _all_ran(self):
-        """Each [[teardown]] command that the trial has now is on record."""
-        try:
-            saved = read_json(self.run_dir / "teardown.json", []) or []
-        except (OSError, ValueError):
-            saved = []
-        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
+    def _all_ran(self, commands=None):
+        """Each [[teardown]] command that the trial has now (or each of commands) is on record."""
         by_hand = [specmod.as_today(self.spec, text) for text in (self.state.get("teardown") or {}).get("by_hand_for") or ()]
-        return all(cmd["run"] in (*ran, *by_hand) for cmd in self.spec["teardown"])
+        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in self._teardown_records()]
+        return all(cmd["run"] in (*ran, *by_hand) for cmd in (self.spec["teardown"] if commands is None else commands))
+
+    def _teardown_records(self):
+        try:
+            return [rec for rec in read_json(self.run_dir / "teardown.json", []) or [] if isinstance(rec, dict)]
+        except (OSError, ValueError):
+            return []
+
+    def _ended_well_once(self):
+        """The commands that ended well at some run of this cleanup: a removal that is repeated can fail because it had worked."""
+        before = self.state.get("teardown") or {}
+        if before.get("status") == "ok":   # the next one is about something else
+            return []
+        well, bad = set(), set()
+        prepare = self.state["stages"].get("prepare") or {}
+        for rec in self._teardown_records():
+            if (rec.get("started_at") or "") < (prepare.get("started_at") or prepare.get("at") or ""):
+                continue   # of an earlier prepare: a preflight has made something since
+            good = rec.get("exit_code") == 0 and not rec.get("timed_out") and not rec.get("auth_errors")
+            (well if good else bad).add(specmod.as_today(self.spec, rec.get("cmd")))
+        return sorted(well - bad | set(before.get("ended_well") or ()))
+
+    def _not_ended_well(self, owed=()):
+        """The commands of a cleanup that never ended well, or never ran."""
+        if self._nothing_started():
+            return []
+        before, well = self.state.get("teardown") or {}, self._ended_well_once()
+        still_open = {*(before.get("not_run") or ()), *owed}
+        for cmd in self.spec["teardown"]:
+            if not self._all_ran([cmd]) if before.get("status") == "ok" else cmd["run"] not in well:
+                still_open.add(cmd["run"])
+        return sorted(still_open)
 
     def _asked_again(self, ctx):
         """Docker is asked again, and no command is repeated."""
@@ -3617,14 +3680,20 @@ class Run(held_sign_in.Holder):
     def _clean_up_now(self, ctx):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+
+        def again():
+            return render.cleanup_way(self.state, f"ajx run <trial> --runs {self.run_id} --stages {retry}")
         if self.cleaned_by_hand:
+            still_open = self._not_ended_well(owed)
             if self.done("prepare") and self.status("execute") not in TERMINAL and not first_place.in_project(self):   # there no worker starts any more
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             if left := self._strays():
                 record = self.state.get("teardown") or {}
                 if record.get("status") in (None, "ok", "skipped"):
-                    record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
+                    never = record.get("status") != "ok" and self.spec["teardown"]   # its commands never ran
+                    record = {"status": "skipped" if never else "failed", "commands": 0, "failed": [], "auth_errors": []}
                 self.state["teardown"] = {**record, "still_running": left}
                 self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} may still run, of a command that ajx stopped, "
                          "and can still make things. End it, look again at what it made, then repeat this")
@@ -3634,9 +3703,11 @@ class Run(held_sign_in.Holder):
                                       "by_hand_for": [cmd["run"] for cmd in self.spec["teardown"]]}
             self.state.pop("older_shell", None)
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
+            if still_open:
+                self.state["teardown"]["not_run"] = still_open
+                self.log(f"[{self.run_id}] {envcheck.not_run(self.state['teardown'])}")
             self.save()
             return
-        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         if self._nothing_started():
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": []}
             self.log(f"[{self.run_id}] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran")
@@ -3646,11 +3717,12 @@ class Run(held_sign_in.Holder):
         earlier = self.state.get("teardown")
         beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
+            well = self._ended_well_once()
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra, **({"ended_well": well} if well else {}),
                                       **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
@@ -3697,8 +3769,7 @@ class Run(held_sign_in.Holder):
                          "container may still exist: see teardown.json")
             elif self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun {rerun} "
-                         f"it; resources the task created may still exist; finish it with "
-                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`")
+                         f"it; resources the task created may still exist{render.follows('; finish it with ', again())}")
             raise
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
@@ -3710,6 +3781,8 @@ class Run(held_sign_in.Holder):
             if left:
                 summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
                 self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
+        if summary["status"] != "ok":
+            summary.update(ended_well=self._ended_well_once(), each_ended_well=bool(self.spec["teardown"]) and not self._not_ended_well())
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
@@ -3756,7 +3829,7 @@ class Run(held_sign_in.Holder):
                      + render.teardown_owed(self.state))
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}{render.by_hand(self.state)}`"
+                     f"still exist; see teardown.json{render.follows(', then ', again())}"
                      + render.teardown_owed(self.state))
         if cut:
             raise cut
@@ -4179,8 +4252,8 @@ class Run(held_sign_in.Holder):
         home, changed = self._waits_at(), self.state.get("workspace_changed") or []
         if not home or changed is True:
             return changed
-        if seen is None:   # nobody worked there before prepare was done, but a [[setup]]
-            return bool(changed or self.status("execute") or self.done("prepare") or self.state.get("setup_started"))
+        if seen is None:
+            return True
         had = set(changed)
         try:
             return [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
@@ -4344,7 +4417,7 @@ class Run(held_sign_in.Holder):
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
-            if key == "workspace" and first_place.their_folder(self.state):
+            if key == "workspace" and (first_place.their_folder(self.state) or _holds_files(src or "") and not self._live_root(key)):   # or killed before it was noted as ajx's
                 self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
                          "tell, so it is yours. Keep what you need of it, then delete it")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
@@ -4435,10 +4508,15 @@ class Run(held_sign_in.Holder):
                     left.append(f"{src} ({reason}; copy: {target})")
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
-            try:
-                _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
-            except OSError:
-                pass
+            half = os.path.join(paths["cache_dir"], _COPY_BEGUN)
+            if not os.path.isdir(half) and self.status("prepare") == "interrupted":
+                half = os.path.join(paths["cache_dir"], "workspace")   # as an older ajx named it
+            if _holds_files(half) and not self._copied_here:
+                self.log(f"[{self.run_id}] ajx did not finish the copy of your starting files. What it had copied stays at {half}, with "
+                         "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
+            else:
+                with suppress(OSError):
+                    _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
         self._drop_workspace_parent()
         self._remove_host_context()
         if not os.path.lexists(paths.get("workspace") or ""):   # what comes there now is the person's
@@ -4907,6 +4985,7 @@ class Run(held_sign_in.Holder):
                 way = "The attempt is prepared again, in a new folder"
             elif held:
                 way = f"First do what {held} says"
+            self._kept_named = True
             self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
         return True
 

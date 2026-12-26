@@ -26,7 +26,7 @@ func TestWhichWordsStartAContainer(t *testing.T) {
 		"docker ps": "", "docker build run": "", "docker compose build": "", "docker compose -f a pull": "", "npm run docker": "", "grep docker run": "", "docker --help": "",
 	} {
 		wordsOf = func([]int) []string { return []string{strings.ReplaceAll(line, " ", "\x00") + "\x00"} }
-		if cut := cutDocker(nil, false); (len(cut) == 1) != (look != "") || look != "" && !strings.Contains(cut[0].Name, "`"+look+"`") {
+		if cut := cutDocker(nil, false); (len(cut) == 1) != (look != "") || look != "" && !strings.Contains(cut[0].Name, "`"+look) {
 			t.Errorf("%s: %v, not %q", line, cut, look)
 		}
 	}
@@ -70,7 +70,7 @@ func TestEachCutClientIsToldAndWhatDockerCanBeAsked(t *testing.T) {
 		return []string{"docker\x00run\x00-e\x00K=part\x00x\x00", "docker\x00--new\x00part\x00run\x00x\x00"}
 	}
 	for n, says := range []string{"`docker run`", "`docker`"} { // the command is named, but no word that can be a value
-		if name := cutDocker(nil, false)[n].Name; !strings.Contains(name, says) || !strings.Contains(name, "cannot tell whether") || !strings.Contains(name, "--cleaned-by-hand") || strings.Contains(name, "part") {
+		if name := cutDocker(nil, false)[n].Name; !strings.Contains(name, says) || !strings.Contains(name, "cannot tell whether") || !strings.Contains(name, "and end it") || strings.Contains(name, "part") {
 			t.Error(name)
 		}
 	}
@@ -100,7 +100,7 @@ func standInDocker(t *testing.T) map[string]string {
 
 func TestACutDockerRunIsNamed(t *testing.T) {
 	env := standInDocker(t)
-	const look = "look with `docker ps`"
+	const look = "look with `docker ps"
 	for command, named := range map[string]bool{"docker -H tcp://u:pass-word@h run --rm x": true, "docker run x | cat": true, "docker run x & wait": true, "docker logs -f x": true, "docker build x": false} {
 		var said []Stray
 		res := RunShell(context.Background(), command, t.TempDir(), time.Second, ShellOpts{Env: env, Stray: func(s Stray) { said = append(said, s) }})
@@ -142,7 +142,7 @@ func TestEndNowNamesWhatTheRunItselfCut(t *testing.T) {
 	RunShell(context.Background(), "docker run x", t.TempDir(), time.Second, ShellOpts{Env: standInDocker(t)})
 	ending.mu.Lock()
 	defer ending.mu.Unlock()
-	if !strings.Contains(ending.cut, "look with `docker ps`") {
+	if !strings.Contains(ending.cut, "look with `docker ps") {
 		t.Errorf("not noted: %q", ending.cut)
 	}
 }

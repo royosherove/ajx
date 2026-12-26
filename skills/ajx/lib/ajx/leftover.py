@@ -5,7 +5,7 @@ import os
 import socket
 from pathlib import Path
 
-from . import abandoned, cut_docker, first_place, inputfiles, left_worker, older, render, runner, spec as specmod, util
+from . import abandoned, cut_docker, first_place, held_sign_in, inputfiles, left_worker, older, render, runner, spec as specmod, util
 
 
 def cleanup_owed(run_dir, state):
@@ -53,6 +53,35 @@ def cleanup_left(run_dir, state):
     if older.setup_began(state, inputfiles._dict(older.read(out / "matrix-plan.json").get("task_inputs")), run_dir):
         state["setup_started"] = True
     return "; ".join(filter(None, (cleanup_owed(run_dir, state), abandoned.short(left) if abandoned.may_run(left) else "")))
+
+
+_TEARDOWN_FIRST = ". Its own teardown commands did not end well: repeat them first"
+
+
+def left_cleanup(state, run_dir):
+    """Why the cleanup of an attempt that nobody works on is not confirmed, and the command that goes on with it: none
+    when these words have it, or when they name a step that comes first. ("", "") for a cleanup that is confirmed."""
+    if runner.copied_attempt(run_dir, state):   # that is the first folder's
+        return "", ""
+    status, again = inputfiles._dict(state.get("teardown")).get("status"), ""
+    if status in render.TEARDOWN_PROBLEMS and _mark(state, "teardown") in ("done", "interrupted"):
+        why = render.teardown_problem(status, state)
+        if not render.teardown_gone(state) and not util.worker_may_run(state):
+            command, hand = cleanup_command(state, run_dir.name), render.by_hand(state)
+            again = command + hand
+            if render.client_cut(state) and not held_sign_in.note_of(run_dir) and (not hand or state["teardown"].get("failed") or state["teardown"].get("auth_errors")):   # more than one step
+                why += f". {render.cleanup_way(state, command)}"
+    elif status in render.TEARDOWN_PROBLEMS and _mark(state, "teardown") == "running" and not abandoned.look(run_dir, state):
+        return f"its cleanup is running now, says the lock {run_dir.parent.parent / '.lock'}", ""
+    elif (why := cleanup_left(run_dir, state)) and not older.worker(state, run_dir):
+        again = f"ajx run <trial> --runs {run_dir.name} --stages {abandoned.STOP_STAGES}"
+        why += _TEARDOWN_FIRST if render.client_cut(state) else ""
+    if box := render.left_container(state, run_dir.name):
+        why = f"{why}. Its {box}" if why else box
+        again = again if render.client_cut(state) else ""   # else those words have the command
+    if why and (note := held_sign_in.note_of(run_dir)):
+        return f"{why}. First do what {note} says", ""
+    return why, again
 
 
 def container_left(run_dir, state):
@@ -121,8 +150,8 @@ def why_not_started(spec, cell, rep, changed=False):
     idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
-    if render.by_hand(run.state) and not changed and not render.teardown_gone(run.state):
-        way = f"Its cleanup is yours to confirm: {first_place.by_hand_way(run)}. " + (f"Then `ajx run <trial> --runs {run.run_id}` starts it" if why == runner.PREFLIGHT_OPEN else way)
+    if render.client_cut(run.state) and not changed and not render.teardown_gone(run.state):
+        way = f"Its cleanup is yours to confirm. {render.cleanup_way(run.state, cleanup_command(run.state, run.run_id))}. " + (f"Then `ajx run <trial> --runs {run.run_id}` starts it" if why == runner.PREFLIGHT_OPEN else way)
         never = "does not start yet" if why == runner.PREFLIGHT_OPEN else "never starts"
         return f"{run.run_id}: its worker {never}: {why}. {specmod.name_output(spec, way)}"
     if why == runner.PREFLIGHT_OPEN and not changed and not first_place.in_project(run):
@@ -140,6 +169,10 @@ def why_not_started(spec, cell, rep, changed=False):
 def left_to_person(spec, run_id):
     """first_place.left_to_person for an attempt of the plan."""
     return _asked_of(spec, specmod.run_plan(spec) if spec else (), run_id, first_place.left_to_person)
+
+
+def cleanup_command(state, run_id):
+    return f"ajx run <trial> --runs {run_id} --stages {first_place.cleanup_stages(state)}"
 
 
 def before_cleanup(spec, run_id):

@@ -276,10 +276,10 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	var order []string
 	cells := map[string][]string{}
 	beside := sync.OnceValue(func() string { return rootSays(sp, false) })
-	var names, volumes []string
+	var names, volumes, users []string
 	var texts [][2]string
-	look := sync.OnceFunc(func() { names, volumes, texts = fixedNames(sp) })
-	fixed := func() ([]string, []string, [][2]string) { look(); return names, volumes, texts }
+	look := sync.OnceFunc(func() { names, volumes, texts, users = fixedNames(sp) })
+	fixed := func() ([]string, []string, [][2]string, []string) { look(); return names, volumes, texts, users }
 	for _, c := range util.Maps(sp["cells"]) {
 		prefix, err := wrapperPrefix(sp, c)
 		if err != nil || !planned[util.Str(c["id"])] {

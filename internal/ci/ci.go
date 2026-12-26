@@ -407,8 +407,20 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
 		return s.refuseOutput(err)
 	}
-	if err := runner.RefuseUnsure(ctx, sp, func(line string) { s.o.Say("ci: " + line) }); err != nil && !util.Interrupted(err) {
-		return s.refuseOutput(err)
+	unsure := []any{} // the result files are read without the log
+	if err := runner.RefuseUnsure(ctx, sp, util.Strings(planned), func(line string) {
+		s.o.Say("ci: " + line)
+		unsure = append(unsure, reason("inputs_unsure", SevWarning, line, nil))
+	}); err != nil && !util.Interrupted(err) {
+		// The result files that are there can say "passed", of another build: a job that keeps them gets this answer.
+		s.mu.Lock()
+		s.suppressWrites = false
+		s.mu.Unlock()
+		text := s.command(err.Error())
+		if worker != nil {
+			text += ". " + worker.Error()
+		}
+		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, text, nil))
 	}
 	sp["_version_asked"] = true // the run does not ask again
 	s.mu.Lock()
@@ -426,7 +438,7 @@ func (s *Session) run(ctx context.Context) int {
 		s.mu.Unlock()
 		return code
 	}
-	s.result["reasons"] = []any{}
+	s.result["reasons"] = unsure
 	s.mu.Unlock()
 	id := "plan " + util.Clip(planSha, 12)
 	if noID != nil {
@@ -603,8 +615,9 @@ type RunRecord struct {
 	StageErrors    []util.M
 	Stages         util.M
 	Cleanup        string
-	CleanupAgain   string // the command that repeats a cleanup which did not end well
+	CleanupAgain   string // the way on for a cleanup which did not end well
 	CleanupOK      bool
+	CleanupNote    string // what a cleanup confirmed by hand did not run
 	ReportDone     bool
 	ReportProblems []string
 	Seconds        any
@@ -659,7 +672,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	// teardown is only harmless when no preparation or execution was attempted.
 	attemptStarted := util.Truthy(stages["prepare"]) || util.Truthy(stages["execute"]) ||
 		util.Truthy(st["paths"]) || util.Truthy(st["setup_started"]) || fileExists(filepath.Join(dir, "setup.json"))
-	r.CleanupAgain = runner.CleanupAgain(st, dir)
+	r.CleanupAgain, r.CleanupNote = runner.CleanupAgain(st, dir), envcheck.NotRun(render.TeardownRecord(st, sp))
 	r.CleanupOK = r.Cleanup == "ok" || r.Cleanup == "none defined" || (r.Cleanup == "not run" && !attemptStarted)
 	if _, present := st["worker_cleanup"]; present && !util.WorkerSettled(st) {
 		r.CleanupOK = false
@@ -821,7 +834,7 @@ func (s *Session) again(r RunRecord) string {
 	if r.CleanupAgain == "" {
 		return ""
 	}
-	return s.command(". `ajx ci` does not repeat it: `" + r.CleanupAgain + "`")
+	return s.command(". `ajx ci` does not repeat it" + render.Follows(": ", r.CleanupAgain))
 }
 
 // withoutProgram is what the first check that did not find a program saw.
@@ -891,6 +904,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 		if r.OutputLost != "" {
 			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		if r.CleanupNote != "" {
+			reasons = append(reasons, reason("cleanup_by_hand", SevWarning, r.ID+": "+r.CleanupNote, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.CleanupOK {
 			inc("cleanup_confirmed")

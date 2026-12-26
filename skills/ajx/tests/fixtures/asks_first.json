@@ -1,5 +1,6 @@
 {
  "asks": {
+  "works in your folder: it overwrites and deletes files there": "Gradle's configuration cache that git tracks, or outside the project",
   "what builds, tests or installs through the link can work in that folder": "a linked package's build is changed",
   "overwrites your files, `mlflow gc` deletes them": "MLflow's files",
   "works in your folder, not in the workspace, and may change it there": "files that name the project's full path",
@@ -24,12 +25,13 @@
   "After that a `supabase db reset` empties your own local database": "the Supabase name comes back from git"
  },
  "asks_as_a_whole": {
-  "A command that drops that (sudo without -E, a script or Makefile": "asks when a script or a command has the name, not for a compose file or .env",
+  "A command that drops that (sudo without -E, a script or Makefile": "asks when a script, a task file or a command works with docker or has the name, not for compose files or a .env alone",
   "To give each workspace its own, add before any other [[setup]]": "asks when the worker's commits land in the person's repository, not when jj or hg find none",
   "a cleanup `docker compose down -v` removes its containers and volumes": "asks with the line about the folder above",
   "It can change that, and right work can then read failed": "asks with the line about the folder above",
   "finds yours there, and can change it": "asks with the line about the folder above",
-  "the number of a process of yours that runs now is in": "asks only when the copy keeps the number"
+  "the number of a process of yours that runs now is in": "asks only when the copy keeps the number",
+  "ajx cannot tell whether your stack is reached": "of the line about a fixed compose name: it asks then"
  },
  "does_not_ask": {
   "what is built or installed with it uses your folder": "stops the start",
@@ -82,9 +84,13 @@
   "That shell would read its commands from standard input": "how the task text is read",
   "can lose that quote, and words of the task text can run as commands": "how the task text is read",
   "names a program that joins its arguments for a shell": "how the task text is read",
-  "keeps the worker's arguments apart": "how the task text is read"
+  "keeps the worker's arguments apart": "how the task text is read",
+  "is taken as written, so the agent and the checks get the text": "a value under [env] is not the one that was meant: a wrong verdict"
  },
  "part": {
+  "a table of its own such as [auth.mine], with type": "cure",
+  "Write the value itself: the place where the agent runs": "cure",
+  "Or leave the line out: on this machine the agent and the checks": "cure",
   "In place of its external: write external": "cure",
   "Effective AWS environment settings": "which account",
   "take as task.fixture_dir a copy of the project without any .git": "cure",

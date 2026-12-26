@@ -70,8 +70,8 @@ def named(pids, ended=False):
             of = "looks"   # it started nothing: a repeated cleanup counts
         elif not of:   # docker is never asked about it: another container can have the same image, words and name
             asked = f"{client} {found[5]}" if _SAID.fullmatch(found[5]) else client   # else it can be a value of the person's
-            text = (f"a container of a `{asked}` command{away} that was cut at {at} (ajx cannot tell whether it still runs: look with `{tool} ps` at the docker "
-                    "that the command used, end it, then repeat the cleanup with --cleaned-by-hand)")
+            text = (f"a container of a `{asked}` command{away} that was cut at {at} (ajx cannot tell whether it still runs: look with `{tool} ps -a` at the docker "
+                    "that the command used, and end it)")
         if found[5] == "exec":
             where = f"a container (`{tool} ps` shows which there are)"
             if not compose and _EXACT and (name := _CONTAINER.match(found[6])):
@@ -79,7 +79,7 @@ def named(pids, ended=False):
                 of = box if here else ""
             of = f"exec {of}"
             text = (f"a command inside {where}, whose `{client} exec`{away} was cut at {at} (an agent there can go on working and spending: `{tool} top {box}` "
-                    f"shows it, `{tool} restart {box}` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)")
+                    f"shows it, `{tool} restart {box}` ends it and all else in there)")
         one = {"pid": 0, "id": "", "of": of, "name": text}
         if one not in cut:
             cut.append(one)

@@ -8,7 +8,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -243,6 +245,61 @@ func TestParityWhatThePersonChangedGoesOnlyIntoAFolderOfTheirs(t *testing.T) {
 			diff(t, name+", status", py.stdout, goes.stdout)
 			if !strings.Contains(goes.stdout, "is in "+named+"; keep") || !strings.Contains(last.stdout+last.stderr, "It is now in "+home+c.end+" and") {
 				t.Errorf("%s %v: another folder is named\n%s\n%s", name, order, goes.stdout, last.stdout+last.stderr)
+			}
+		}
+	}
+}
+
+// TestParityFilesOfThePersonAfterAKillInThePreflightAreKept: ajx is killed before the worker
+// started. What the person then changes or adds in that workspace is still there after the next
+// command, which says where.
+func TestParityFilesOfThePersonAfterAKillInThePreflightAreKept(t *testing.T) {
+	for name, more := range map[string]string{"none": "", "an environment": inEnvironment, "half a copy": inEnvironment, "linked": inEnvironment} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			dir := printedTrial(t, "true", "true", "true", more)
+			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "[[verify]]",
+				"[[preflight]]\nrun = '''test -e "+dir+"online || { echo $$ > "+dir+"ready; exec sleep 60; }'''\n[[verify]]", 1))
+			put(t, dir+"fixture/.gitignore", "*.env\n.env\ndist/\n")
+			put(t, dir+"fixture/.env", "KEY=1\n")
+			put(t, dir+"fixture/dist/b", "b\n")
+			cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+			appears(t, dir+"ready")
+			for pidIn(dir+"ready") == 0 {
+				time.Sleep(20 * time.Millisecond)
+			}
+			_, _, _ = cmd.Process.Kill(), cmd.Wait(), syscall.Kill(pidIn(dir+"ready"), syscall.SIGKILL)
+			put(t, dir+"online", "")
+			home := workspaceOf(dir)
+			at, kept := home, home+"-changed"
+			switch name {
+			case "none":
+				kept = home
+			case "half a copy": // the kill came earlier
+				at = util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "cache_dir")) + "/.ajx-starting-files"
+				if err := errors.Join(os.Rename(home, at), os.Mkdir(home, 0o700)); err != nil {
+					t.Fatal(err)
+				}
+				kept = at
+			}
+			put(t, at+"/.env", "KEY=mine\n")
+			put(t, at+"/local.env", "KEY=mine\n")
+			next := []string{"run", "trial.toml", "--no-synthesis"}
+			if name == "linked" { // a folder of the starting files is now the one in the workspace: the same, but there is only one
+				if err := errors.Join(os.RemoveAll(dir+"fixture/dist"), os.Symlink(home+"/dist", dir+"fixture/dist")); err != nil {
+					t.Fatal(err)
+				}
+				next = append(next, "--runs", "a-r1", "--stages", "teardown,release,render,archive") // a plain run refuses: the starting files changed
+			}
+			r := runCLI(t, order[1], dir, next...)
+			said := r.stdout + r.stderr
+			if readFile(kept+"/.env") != "KEY=mine\n" || readFile(kept+"/local.env") != "KEY=mine\n" || !strings.Contains(said, kept) {
+				t.Errorf("%s %v: kept %q\n%s", name, order, filesBelow(kept), said)
+			}
+			if name == "linked" && readFile(kept+"/dist/b") != "b\n" {
+				t.Errorf("%v: the only copy of dist is gone, kept %q\n%s", order, filesBelow(kept), said)
+			}
+			if saved := filesBelow(dir + "own/runs/a-r1/workspace"); strings.Contains(saved, ".env") {
+				t.Errorf("%s %v: in the reports: %s", name, order, saved)
 			}
 		}
 	}
