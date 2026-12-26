@@ -118,8 +118,47 @@ var (
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
 
-// readsEnv: a script or a makefile takes the variables of a .env, which then win over those of ajx.
-var givesNameTo, readsEnv, ofCI = regexp.MustCompile(givesName), regexp.MustCompile("(?m)(?:(?:^|[\\s;&|(\"'])(?:\\.|source)|^-?s?include)[ \t]+[\"']?[^\\s;&|\"']*\\.env"), regexp.MustCompile(`^\.(?:github|gitlab|circleci)`)
+var (
+	givesNameTo = regexp.MustCompile(givesName)
+	keepsName   = regexp.MustCompile(`\$\{COMPOSE_PROJECT_NAME(?::?[-=][^{}]*)?\}|\$COMPOSE_PROJECT_NAME\b`) // ajx's own, for that is set
+	ofCI        = regexp.MustCompile(`^\.(?:github|gitlab|circleci|buildkite|travis)|(?:^|/)(?:azure-pipelines|bitbucket-pipelines|cloudbuild)[^/]*$`)
+	// readsEnv: a script or a makefile takes the variables of a .env, which then win over those of ajx. What follows can name it.
+	readsEnv = regexp.MustCompile("(?m)(?:^|[;&|({\"'`:]|\\b(?:then|do|else)\\b)[ \t@-]*(?:\\.|source)[ \t]+([^\n;&|]*)|^[ \t]*-?s?include[ \t]+([^\n]*)|\\b(?:export|eval|env)[ \t]+[\"']?(?:\\$\\(|`)([^\n]*)")
+	envFile  = regexp.MustCompile("([^\\s\"'`;|&()<>=]{0,200}\\.env(?:\\.[\\w-]+)*)(?:[^\\w./-]|$)")
+	envInVar = regexp.MustCompile("(?m)^[ \t]*(?:(?:export|local|readonly)[ \t]+)?\\w+[ \t]*[:?]?=[ \t]*([^\n]*)")
+	fromHere = regexp.MustCompile(`^(?:.*/)?(?:\.{0,2}|[^/]*[$})][^/]*)/`)
+)
+
+// canUse: something in the text gives the name itself. Not `-p "$COMPOSE_PROJECT_NAME"`, nor the port of `compose --x run -p`.
+func canUse(name, text string) bool {
+	text = keepsName.ReplaceAllString(text, "\x00")
+	for _, at := range givesNameTo.FindAllStringIndex(text, -1) {
+		if strings.Contains(" "+strings.Join(strings.Fields(text[at[0]:at[1]]), " ")+" ", " run ") || strings.HasPrefix(strings.TrimLeft(text[at[1]:], " \t=\"'"), "\x00") {
+			text = text[:at[0]] + strings.Repeat("\x00", at[1]-at[0]) + text[at[1]:]
+		}
+	}
+	return usesFixedName.MatchString(name) && fixesName.MatchString(text) || givesNameTo.MatchString(text) && !ofCI.MatchString(name)
+}
+
+// envsRead are the .env files that a script reads, as seen from a folder that it can be in.
+func envsRead(text string) (out []string) {
+	text, more := lineComment.ReplaceAllString(text, "$1"), false
+	add := func(said string) {
+		for _, file := range envFile.FindAllStringSubmatch(said, -1) {
+			out = append(out, fromHere.ReplaceAllString(file[1], ""))
+		}
+	}
+	for _, read := range readsEnv.FindAllStringSubmatch(text, -1) {
+		add(read[1] + read[2] + read[3])
+		more = more || strings.Contains(read[1]+read[2]+read[3], "$")
+	}
+	if more { // ENV_FILE=.env; source "$ENV_FILE"
+		for _, set := range envInVar.FindAllStringSubmatch(text, -1) {
+			add(set[1])
+		}
+	}
+	return out
+}
 
 var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
 
@@ -130,7 +169,7 @@ var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
 // used: see usesFixedName.
 // shortcut: three folders down, no source code.
 func fixedNames(sp M) (found, volumes []string, texts [][2]string, used bool) {
-	envNames, envRead := false, false
+	var envNames, read []string
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	leaveOut := FixtureLeavesOut(sp)
 	var look func(dir, rel string, depth int)
@@ -146,15 +185,17 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, used bool) {
 				}
 			} else if st.Size() <= 1<<18 && settingFile.MatchString(e.Name()) {
 				text := hashLine.ReplaceAllString(smallText(path), "")
-				envRead = envRead || readsEnv.MatchString(text)
+				if !ofCI.MatchString(rel + e.Name()) {
+					read = append(read, envsRead(text)...)
+				}
 				if canHoldLocal(rel + e.Name()) {
 					texts = append(texts, [2]string{rel + e.Name(), text})
 				}
 				services := topServices.MatchString(text) && ofService.MatchString(text)
 				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
 					found = append(found, rel+e.Name())
-					used = used || usesFixedName.MatchString(rel+e.Name()) || givesNameTo.MatchString(text) && !ofCI.MatchString(rel+e.Name())
-					envNames = envNames || strings.Contains(e.Name(), ".env")
+					used = used || canUse(rel+e.Name(), text)
+					envNames = append(envNames, "/"+rel+e.Name())
 				}
 				if topServices.MatchString(text) || strings.Contains(e.Name(), "compose") {
 					block := endComment.ReplaceAllString(topVolumes.FindString(text), "")
@@ -183,13 +224,17 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, used bool) {
 	}
 	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
 		run := hashLine.ReplaceAllString(util.S(cmd["run"]), "")
-		envRead = envRead || readsEnv.MatchString(run)
-		if fixesName.MatchString(run) && !slices.Contains(found, "a command of the trial") {
-			found, used = append(found, "a command of the trial"), true
+		read = append(read, envsRead(run)...)
+		if fixesName.MatchString(run) {
+			found, used = append(found, "a command of the trial"), used || canUse("a command of the trial", run)
 		}
 	}
+	found = slices.Compact(found) // several commands
+	used = used || slices.ContainsFunc(envNames, func(file string) bool {
+		return slices.ContainsFunc(read, func(at string) bool { return strings.HasSuffix(file, "/"+at) })
+	})
 	slices.SortStableFunc(found, func(a, b string) int { // a script that can use the name comes first: three are told
 		return min(1, len(yamlEnd.FindString(a))) - min(1, len(yamlEnd.FindString(b)))
 	})
-	return found, volumes, texts, used || envNames && envRead
+	return found, volumes, texts, used
 }
