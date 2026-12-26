@@ -33,7 +33,9 @@ class GuardTest(unittest.TestCase):
         self.assertIn("in test_waits_for_ever", out)
 
     def test_a_forked_child_ends_with_that_limit_set(self):
-        code, out = self._child("pid = os.fork()\nif not pid: sys.exit(0)\nprint(os.waitpid(pid, 0)[1])",
+        # The limit's thread may still be on its way out at the fork, and Python then warns. Any other word on stderr is a fault.
+        code, out = self._child("import warnings; warnings.simplefilter('ignore', DeprecationWarning)\n"
+                                "pid = os.fork()\nif not pid: sys.exit(0)\nprint(os.waitpid(pid, 0)[1])",
                                 AJX_TEST_LIMIT_SECONDS="60")
         self.assertEqual((code, out), (0, "0\n"))
 
