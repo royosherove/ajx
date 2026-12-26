@@ -351,7 +351,8 @@ func serverOf(path, at string) int {
 // inGit reports whether the last commit has the file just as it is: the index can hide a change. From "/", for askGit looks for no repository above its folder.
 func inGit(path string) bool {
 	path = Resolve(path)
-	return askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "cat-file", "blob", "HEAD:./"+filepath.Base(path)) == smallText(path)
+	said, _ := askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "cat-file", "blob", "HEAD:./"+filepath.Base(path))
+	return said == smallText(path)
 }
 
 // sameVenv is the name in folder of the Python environment env, or of the copy

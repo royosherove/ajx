@@ -521,7 +521,7 @@ def server_of(path, wrote=False):
 def in_git(path):
     """Whether the last commit has the file just as it is: the index can hide a change. From "/", for ask_git looks for no repository above its folder."""
     folder, name = os.path.split(os.path.realpath(path))
-    return ask_git("/", None, "", "-C", folder, "cat-file", "blob", f"HEAD:./{name}") == small_text(path)
+    return ask_git("/", None, "", "-C", folder, "cat-file", "blob", f"HEAD:./{name}")[0] == small_text(path)
 
 
 def same_venv(folder, env):
