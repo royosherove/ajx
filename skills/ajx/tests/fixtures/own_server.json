@@ -32,5 +32,11 @@
   {"name": "plain words of the shell", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''if grep -q x a.txt; then exit 0; else exit 1; fi; for f in a b; do test -f $f; done; while read l; do echo $l; done < a.txt'''", "more": "", "said": false},
   {"name": "more programs that ask nobody", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''command -v node; cat a.txt | tee b | egrep x; seq 3; tar tzf x.tgz'''", "more": "", "said": false},
   {"name": "find that starts a program", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''find . -name x.js -exec node {} +'''", "more": "", "said": true},
-  {"name": "a loop with a program that ajx does not know", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''for f in a b; do node $f; done'''", "more": "", "said": true}
+  {"name": "a loop with a program that ajx does not know", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''for f in a b; do node $f; done'''", "more": "", "said": true},
+  {"name": "a script by pwd", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''\"$(pwd)/t.sh\"'''", "more": "", "said": true},
+  {"name": "a program by command -v", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''grep x a && \"$(command -v node)\" x.js'''", "more": "", "said": true},
+  {"name": "a program by which", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''if `which npm` test; then exit 0; fi'''", "more": "", "said": true},
+  {"name": "words in a pattern", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''grep -q foreach a.php && grep -q \"system(\" main.c && grep -E \"^(a|b)$\" a.txt'''", "more": "", "said": false},
+  {"name": "find that starts grep", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''find . -name \"*.ts\" -exec grep -l foo {} +; diff <(sort a) <(sort b); test $(( 1 + 2 )) = 3'''", "more": "", "said": false},
+  {"name": "what git answers", "folder": "p/web", "host": "127.0.0.1", "port": -1, "words": [], "check": "run = '''test -z \"$(git status --porcelain)\" && test \"$(cat a.txt)\" = x'''", "more": "", "said": false}
 ]

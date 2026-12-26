@@ -60,6 +60,9 @@ func tcpListeners() (out []aListener) {
 			words[pid] = f[1:]
 		}
 	}
+	if time.Since(began) > 5*time.Second {
+		lsofSlow.Store(true)
+	}
 	for pid := range ports {
 		out = append(out, aListener{pid, folders[pid], words[pid], func() []int { return ports[pid] }})
 	}

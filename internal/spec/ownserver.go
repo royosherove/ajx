@@ -17,10 +17,12 @@ import (
 
 var (
 	// asksNone are programs that ask no server, but for one that the command names.
-	asksNone = append(strings.Fields("awk basename break chmod comm continue cp date dirname done egrep esac expr export fgrep fi file find for git gunzip gzip jq local md5sum mkdir mv paste pwd read readlink realpath return rg rm sed seq sha1sum sha256sum shasum sleep stat strings tar tee touch tr type unset unzip which xxd zcat"), sameOnBothSides...)
-	// asksMore: one of them asks an address that the command does not show, or starts another program.
-	asksMore = regexp.MustCompile(`\b(?:curl|wget)\b[^;|&\n]*(?:\$|\s-K|\s--config)|\s-(?:exec|ok)(?:dir)?\s|\bsystem\(|\bbisect\b|\bforeach\b`)
-	looksUp  = regexp.MustCompile(`\bcommand\s+-[vV]\s+[^\s;|&)]+`)
+	asksNone = append(strings.Fields("awk basename break chmod comm continue cksum cp date dirname done du egrep esac expr export fgrep fi file find for git gunzip gzip jq ln local md5sum mkdir mktemp mv paste pwd read readlink realpath return rg rm sed seq sha1sum sha256sum shasum shift sleep stat strings tac tar tee touch tr trap type uname unset unzip which xxd zcat"), sameOnBothSides...)
+	// asksMore: one of them asks an address that the command does not show, or starts another program; also a program named by $(...).
+	asksMore = regexp.MustCompile(`\b(?:curl|wget)\b[^;|&\n]*(?:\$|\s-K|\s--config)|\bawk\b[^\n]*\bsystem\(|\bgit\b[^;|&\n]*\s(?:bisect|submodule)\s|(?:^|[;&|(\n]|\b(?:then|do|else|if|while)\s|!)\s*["']?(?:\$\([^(]|` + "`" + `)`)
+	// What shellParts does not know: what starts no program, and where one starts.
+	startsNone  = regexp.MustCompile(`\bcommand\s+-[vV]\s+[^\s;|&)]+|\$?\(\([^()]*\)\)`)
+	startsThere = regexp.MustCompile(`\s-(?:exec|ok)(?:dir)?\s|[<>]\(`)
 )
 
 func ownServers(sp M) map[int]int {
@@ -40,7 +42,7 @@ func canAsk(sp, check, cell M) func(port int) bool {
 	case kind == "file_exists" || util.S(check["location"]) == "environment" && util.S(EnvironmentFor(sp, cell)["backend"]) == "container":
 		return nil
 	case kind != "shell" || asksMore.MatchString(run) ||
-		slices.ContainsFunc(shellParts(looksUp.ReplaceAllString(run, "true")), func(p shellPart) bool { return len(p.words) > 0 && !slices.Contains(asksNone, p.words[0]) }):
+		slices.ContainsFunc(shellParts(strings.ReplaceAll(startsThere.ReplaceAllString(startsNone.ReplaceAllString(run, "true"), " ; "), `$"`, `"`)), func(p shellPart) bool { return len(p.words) > 0 && !slices.Contains(asksNone, p.words[0]) }):
 		return func(int) bool { return true }
 	}
 	if ports := LocalPorts(run); len(ports) > 0 {

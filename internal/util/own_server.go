@@ -91,8 +91,8 @@ func OwnServers(root string, leavesOut func(path string) bool) map[int]int {
 		for _, port := range ports {
 			// What a language server gets when it asks for any free port counts only when the person chose it.
 			number := strconv.Itoa(port)
-			if port >= first && port <= last && !regexp.MustCompile(`\b`+number+`\b`).MatchString(text) &&
-				!regexp.MustCompile(`(?:^|[\x00 ])\w*PORT=`+number+`(?:[\x00 ]|$)`).MatchString(environ) {
+			if port >= first && port <= last && !regexp.MustCompile(`(?:^|\D)`+number+`(?:\D|$)`).MatchString(text) &&
+				!regexp.MustCompile(`(?:^|[\x00 ])\w*(?:PORT|ADDR\w*|URL|HOST)=(?:[^\x00 ]*:)?`+number+`(?:[\x00 /]|$)`).MatchString(environ) {
 				if numbers[one.folder] == nil {
 					numbers[one.folder] = numbersIn(Uniq([]string{one.folder, root}))
 				}
@@ -113,16 +113,20 @@ func liesIn(path, root string) bool {
 	return strings.HasPrefix(strings.ToLower(path)+"/", strings.ToLower(strings.TrimSuffix(root, "/"))+"/")
 }
 
-var fiveDigits = regexp.MustCompile(`\b\d{5}\b`)
+var (
+	fiveDigits   = regexp.MustCompile(`\b\d{5}\b`)
+	lockFile     = regexp.MustCompile(`(?i)[-.]lock`)
+	settingsFile = regexp.MustCompile(`(?is)^\.|(?:file|\.(?:[cm]?[jt]sx?|json|toml|ya?ml|ini|cfg|conf|properties|env|exs?|go|mk|php|py|rb|rs|sh))$`)
+)
 
-// numbersIn are the numbers of five digits in the small files at the top of these folders: a port that the project chose is one.
+// numbersIn are the numbers of five digits in the small settings and source files at the top of these folders: a port that the project chose is one.
 func numbersIn(folders []string) map[string]bool {
 	found, room := map[string]bool{}, int64(2<<20)
 	for _, folder := range folders {
 		entries, _ := os.ReadDir(folder)
 		for _, e := range entries {
 			path := filepath.Join(folder, e.Name())
-			if st, err := os.Stat(path); err == nil && !strings.Contains(e.Name(), "lock") && st.Mode().IsRegular() && st.Size() <= min(room, 1<<16) {
+			if st, err := os.Stat(path); err == nil && settingsFile.MatchString(e.Name()) && !lockFile.MatchString(e.Name()) && st.Mode().IsRegular() && st.Size() <= min(room, 1<<16) {
 				room -= st.Size()
 				data, _ := os.ReadFile(path)
 				for _, number := range fiveDigits.FindAll(data, -1) {

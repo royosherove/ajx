@@ -19,11 +19,13 @@ _HELPERS = re.compile(r"(?:^|[/\s])(?:[\w.-]*lang(?:uage)?[-_.]?server|(?:[\w.]+
 _SLOW = []   # not empty: lsof took too long
 _CONSOLE = re.compile(r"ajx\S* console ")
 # Programs that ask no server, but for one that the command names.
-_ASKS_NONE = {*specmod._SAME_ON_BOTH_SIDES, *"awk basename break chmod comm continue cp date dirname done egrep esac expr export fgrep fi file find for git gunzip gzip jq local md5sum mkdir mv paste pwd read readlink realpath return rg rm sed seq sha1sum sha256sum shasum sleep stat strings tar tee touch tr type unset unzip which xxd zcat".split()}
+_ASKS_NONE = {*specmod._SAME_ON_BOTH_SIDES, *"awk basename break chmod comm continue cksum cp date dirname done du egrep esac expr export fgrep fi file find for git gunzip gzip jq ln local md5sum mkdir mktemp mv paste pwd read readlink realpath return rg rm sed seq sha1sum sha256sum shasum shift sleep stat strings tac tar tee touch tr trap type uname unset unzip which xxd zcat".split()}
 
-# How one of them asks an address that the command does not show, or starts another program.
-_ASKS_MORE = re.compile(r"\b(?:curl|wget)\b[^;|&\n]*(?:\$|\s-K|\s--config)|\s-(?:exec|ok)(?:dir)?\s|\bsystem\(|\bbisect\b|\bforeach\b", re.A)
-_LOOKS_UP = re.compile(r"\bcommand\s+-[vV]\s+[^\s;|&)]+", re.A)
+# How one of them asks an address that the command does not show, or starts another program; also a program named by $(...).
+_ASKS_MORE = re.compile(r"""\b(?:curl|wget)\b[^;|&\n]*(?:\$|\s-K|\s--config)|\bawk\b[^\n]*\bsystem\(|\bgit\b[^;|&\n]*\s(?:bisect|submodule)\s|(?:^|[;&|(\n]|\b(?:then|do|else|if|while)\s|!)\s*["']?(?:\$\([^(]|`)""", re.A)
+# What erroroutput's reading of a command does not know: what starts no program, and where one starts.
+_PLAINER = ((re.compile(r"\bcommand\s+-[vV]\s+[^\s;|&)]+|\$?\(\([^()]*\)\)", re.A), "true"), (re.compile(r"\s-(?:exec|ok)(?:dir)?\s|[<>]\(", re.A), " ; "),
+            (re.compile(r'\$"'), '"'))
 
 
 def _any_port():
@@ -60,6 +62,8 @@ def _processes():
         for line in check_truth._ask("/bin/ps", "-ww", "-o", "pid=,command=", "-p", names).splitlines():
             number, _, text = line.strip().partition(" ")
             words[int(number or 0)] = text.split()
+        if time.monotonic() - began > 5:
+            _SLOW.append(True)
         for pid in ports:
             yield pid, folders.get(pid, ""), words.get(pid, []), lambda pid=pid: ports[pid]
         return
@@ -94,8 +98,11 @@ def _processes():
             yield pid, folder, words, lambda pid=pid: held(pid)
 
 
+_SETTINGS = re.compile(r"^(?!.*[-.]lock)(?:\..*|.*(?:file|\.(?:[cm]?[jt]sx?|json|toml|ya?ml|ini|cfg|conf|properties|env|exs?|go|mk|php|py|rb|rs|sh)))\Z", re.A | re.I | re.S)
+
+
 def _numbers(folders):
-    """The numbers of five digits in the small files at the top of these folders: a port that the project chose is one."""
+    """The numbers of five digits in the small settings and source files at the top of these folders: a port that the project chose is one."""
     found, room = set(), 2 << 20
     for folder in folders:
         try:
@@ -105,7 +112,7 @@ def _numbers(folders):
         for name in names:
             path = os.path.join(folder, name)
             try:
-                if "lock" not in name and stat.S_ISREG((st := os.stat(path)).st_mode) and st.st_size <= min(room, 1 << 16):
+                if _SETTINGS.search(name) and stat.S_ISREG((st := os.stat(path)).st_mode) and st.st_size <= min(room, 1 << 16):
                     room -= st.st_size
                     found.update(map(int, re.findall(rb"\b\d{5}\b", Path(path).read_bytes())))
             except OSError:
@@ -161,7 +168,8 @@ def listening(spec):
             continue
         for port in held:
             # What a language server gets when it asks for any free port counts only when the person chose it.
-            if port in any_port and not re.search(rf"\b{port}\b", text) and not re.search(rf"(?:^|[\0 ])\w*PORT={port}(?:[\0 ]|$)", environ):
+            if port in any_port and not re.search(rf"(?:^|\D){port}(?:\D|$)", text) and not re.search(
+                    rf"(?:^|[\0 ])\w*(?:PORT|ADDR\w*|URL|HOST)=(?:[^\0 ]*:)?{port}(?:[\0 /]|$)", environ):
                 if folder not in numbers:
                     numbers[folder] = _numbers(dict.fromkeys((folder, root)))
                 if port not in numbers[folder]:
@@ -177,8 +185,11 @@ def _asks(spec, check, cell, ports):
     if check["type"] == "file_exists" or check.get("location") == "environment" and (
             specmod.environment_for(spec, cell) or {}).get("backend") == "container":
         return []
+    run = check["run"] if check["type"] == "shell" else ""
+    for old, new in _PLAINER:
+        run = old.sub(new, run)
     if check["type"] != "shell" or _ASKS_MORE.search(check["run"]) or any(
-            part.words and part.words[0] not in _ASKS_NONE for part in erroroutput.command_parts(_LOOKS_UP.sub("true", check["run"]))):
+            part.words and part.words[0] not in _ASKS_NONE for part in erroroutput.command_parts(run)):
         return list(ports)
     return [port for port in ports if port in specmod.local_ports(check["run"])]
 
