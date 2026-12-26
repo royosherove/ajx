@@ -1102,67 +1102,68 @@ func lineEnds(text string) (gaps []span) {
 	}
 }
 
-// envSaid is how docker and compose repeat a line of an env file that they do
-// not take, value and all: what stands before the line and what behind it. "":
-// it goes to the end of the output's line. (docker/cli opts/file.go and
-// pkg/kvfile, compose-go dotenv, runc.)
-var envSaid = [][2]string{{"variable '", "' contains whitespaces"}, {"no variable name on line '", "'"}, {"invalid utf8 bytes at line ", "]"},
-	{"unterminated quoted value ", ""}, {`in variable name "`, `"`}, {`in variable name near "`, `"`}, {`Invalid template: "`, `"`},
-	{`invalid environment variable "`, `": contains nul byte`}}
+const (
+	dockerSays  = `(?:poorly formatted environment|invalid env file \([^\n]*\)|failed to parse env_file [^\n]*): $`
+	composeSays = `failed to read [^\n]*: ` // and no less: a library that reads such files, or a template engine, says the rest too
+)
 
-// envSaidCut is the end of one, at the start of an output.
-var envSaidCut = []*regexp.Regexp{regexp.MustCompile(`^([0-9 ]+)\]\.?(?:\n|$)`), regexp.MustCompile(`^([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker `)}
+// envSaid is how docker and compose repeat a line of an env file that they do
+// not take, value and all: words to look for, what must stand before them in the
+// output's line, and the sentence behind them. (docker/cli opts/file.go and
+// pkg/kvfile, compose-go dotenv.)
+var envSaid = []struct {
+	first          string
+	before, behind *regexp.Regexp
+}{
+	{"variable '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*?)' contains whitespaces|([^\n]*))`)}, // the second: a sign in the line ended the output's line
+	{"no variable name on line '", regexp.MustCompile(dockerSays), regexp.MustCompile(`^(?:([^\n]*)'|([^\n]*))`)},
+	{"invalid utf8 bytes at line ", regexp.MustCompile(dockerSays + `|env file [^\n]* contains $`), regexp.MustCompile(`^[0-9]{1,9}: \[([0-9 ]*)`)}, // the bytes of the line, as numbers
+	{"unterminated quoted value ", regexp.MustCompile(composeSays + `line [0-9]+: $`), regexp.MustCompile(`^([^\n]*)`)},
+	{"in variable name ", regexp.MustCompile(composeSays + `line [0-9]+: unexpected character "[^\n]{1,12}" $`), regexp.MustCompile(`^"((?:[^"\\\n]|\\[^\n])*)`)},
+	{`Invalid template: "`, regexp.MustCompile(composeSays + `$`), regexp.MustCompile(`^((?:[^"\\\n]|\\[^\n])*)`)},
+}
+
+// envSaidEnd is the end of one, at the start of an output.
+var envSaidEnd = regexp.MustCompile(`^(?:(?:[^\n]*?variable ')?([^\n]*?)' contains whitespaces|(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]\.?(?:\n|$)|(?:[^\n]*?line ')?([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker )`)
 
 // said tells where text holds a line of an env file, in the words of docker or
 // compose. start: it can begin inside such a line.
 func said(text string, start bool) (found []span) {
-	firstLine, _, _ := strings.Cut(text, "\n")
-	for _, words := range envSaid {
-		first, last := words[0], words[1]
-		if start && len(last) > 1 {
-			if b := strings.Index(firstLine, last); b > 0 && !strings.Contains(text[:b], first) {
-				found = append(found, span{0, b})
+	group := func(m []int) (s span) { // the one that is there
+		for i := 2; i < len(m); i += 2 {
+			if m[i] >= 0 {
+				s = span{m[i], m[i+1]}
 			}
 		}
-		for from, stop := 0, 0; ; {
-			at := strings.Index(text[from:], first)
+		return s
+	}
+	for _, one := range envSaid {
+		for from := 0; ; {
+			at := strings.Index(text[from:], one.first)
 			if at < 0 {
 				break
 			}
 			at += from
-			a := at + len(first)
-			if a > stop {
-				line, _, _ := strings.Cut(text[a:], "\n")
-				stop = a + len(line)
+			from = at + len(one.first)
+			line := max(at-4200, 0) // as long as the path of a file can be
+			line += strings.LastIndexByte(text[line:at], '\n') + 1
+			if !one.before.MatchString(text[line:at]) {
+				continue
 			}
-			if last == "]" { // the bytes of the line, as numbers
-				if open := strings.IndexByte(text[a:min(a+12, stop)], '['); open >= 0 {
-					a += open + 1
-				} else {
-					a = stop
+			if m := one.behind.FindStringSubmatchIndex(text[from:]); m != nil {
+				if s := group(m); s[1] > s[0] {
+					found = append(found, span{from + s[0], from + s[1]})
 				}
-			}
-			b := stop - a
-			if len(last) > 1 {
-				b = strings.Index(text[a:stop], last)
-			} else if last != "" {
-				b = strings.LastIndex(text[a:stop], last)
-			}
-			if before := text[max(at-3, 0):at]; b < 0 && (before == "t: " || before == "): ") { // docker's own, and a sign in it ended the line
-				b = stop - a
-			}
-			if b > 0 {
-				found = append(found, span{a, a + b})
-			}
-			if from = stop; b >= 0 {
-				from = a + b
+				from += m[1]
 			}
 		}
 	}
-	for _, end := range envSaidCut {
-		if m := end.FindStringSubmatchIndex(text); start && len(found) == 0 && m != nil && m[3] > 0 {
-			found = append(found, span{0, m[3]})
-		}
+	if !start {
+		return found
+	}
+	end := group(envSaidEnd.FindStringSubmatchIndex(text))
+	if end[1] > end[0] && !slices.ContainsFunc(found, func(s span) bool { return s[0] <= end[1] }) {
+		found = append(found, end)
 	}
 	return found
 }
@@ -1172,14 +1173,17 @@ func saidIn(text string, start bool) []span {
 }
 
 // maySay is a look at a raw line, before it is read as JSON.
-var maySay = regexp.MustCompile(`variable |utf8 bytes|unterminated quoted|Invalid template|\x1b|\\u001b`)
+func maySay(raw string) bool {
+	return slices.ContainsFunc([]string{"variable ", "utf8 bytes", "unterminated quoted", "Invalid template", "\x1b", "\\u001b"},
+		func(words string) bool { return strings.Contains(raw, words) })
+}
 
 // HideSaid takes the lines of env files out of a recorded output, line by line:
 // a new file in its place, or nothing is changed. records: the lines are {"at",
 // "line"}; one that is JSON itself is the agent's own event and stays.
 func HideSaid(path string, records bool) error {
 	clean := func(raw string) string {
-		if !maySay.MatchString(raw) {
+		if !maySay(raw) {
 			return raw
 		} else if !records {
 			return without(raw, saidIn(raw, false))
@@ -1246,7 +1250,7 @@ func hide(text string, start, end, line bool) string {
 	if text == "" {
 		return text
 	}
-	text = without(text, saidIn(text, start))
+	text = without(text, saidIn(text, false))
 	forms, short, plain := knownSecrets()
 	if len(forms) == 0 && len(short) == 0 {
 		return text
@@ -1345,7 +1349,9 @@ func HideTail(text string, keep int) string {
 	kept := Tail(text, keep)
 	cut := len(text) - len(kept)
 	var spans []span
-	for _, s := range saidIn(text, false) { // looked for in all that is there: a line can be longer
+	// Looked for in all that is there: a line can be longer than what is kept.
+	// From four times that much on (see newTail) more was there.
+	for _, s := range saidIn(text, len(text) >= 4*keep || cut == 0 && len(text) >= keep) {
 		if s[1] > cut {
 			spans = append(spans, span{max(s[0]-cut, 0), s[1] - cut})
 		}

@@ -60,11 +60,14 @@ one under 8 characters not in base64 or hex.
 
 Docker and compose repeat a line of an env file that they do not take, value and all (`variable 'PASSWORD: ...' contains whitespaces`,
 `no variable name on line '...'`, `invalid utf8 bytes at line 2: [80 61 ...]`; compose: `unexpected character "!" in variable name "..."`,
-`unterminated quoted value ...`, `Invalid template: "..."`). Whatever command said it, AJX puts `<redacted>` in the place of that line and leaves the
-rest of the sentence, which names the file and what is wrong. With a `wrapper` it does so in the worker's own output too, right after the worker
-ended and before anything is made of it. What stays: the one character that compose names; what the agent itself tells of such a sentence in
-its own JSON events; a rest of the line when the line holds a carriage return of its own; an answer longer than what AJX keeps of an output,
-when `docker exec` or compose gave it (nothing behind the line tells what it was); a sentence in other words, as podman's; and the output of a wrapper when AJX itself was killed (`kill -9`) before it could look.
+`unterminated quoted value ...`, `Invalid template: "..."`). When a command of the trial says it, AJX puts `<redacted>` in the place of that line and leaves the
+rest of the sentence, which names the file and what is wrong. It looks for the whole sentence, with the words before it (`poorly formatted environment:`,
+`invalid env file (...):`, `failed to parse env_file ...:`; compose: `failed to read ...:`), because other programs say the rest of it about other things. With a `wrapper` it does so in the worker's own output too, right after the worker
+ended and before anything is made of it. What stays: the one character that compose names; the sentence inside JSON or a
+quoted text, and so in the agent's own events; a rest of the line when the line holds a carriage return of its own; the end of an answer longer than
+what AJX keeps of an output, when `docker exec` or compose gave it (nothing behind the line tells what it was); a sentence without those words or in other ones, as
+podman's, an older compose's, that of a library for `.env` files, or compose's `The "..." variable is not set` for what stands behind a `$`; what docker says when an adapter's own `execute`
+starts it without a `wrapper`; and the output of a wrapper when AJX itself was killed (`kill -9`) before it could look.
 
 The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the

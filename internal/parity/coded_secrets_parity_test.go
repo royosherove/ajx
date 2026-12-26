@@ -49,7 +49,7 @@ func TestParityCodedSecrets(t *testing.T) {
 	}
 	// How docker and compose repeat a line of an env file, whole and in pieces, between other signs.
 	said := []string{"variable '", "' contains whitespaces", "no variable name on line '", "'", "'.\nSee 'docker run --help'.", "invalid utf8 bytes at line 7: [", "80 61 71", "]", "].\n",
-		"environment: ", "file (/x): ", "unterminated quoted value ", `in variable name "`, `in variable name near "`, `"`, `Invalid template: "`, `invalid environment variable "`,
+		"poorly formatted environment: ", "invalid env file (/x): ", "failed to read /x: ", "failed to read /x: line 3: ", "failed to read /x: line 3: unexpected character \"é\" ", "unterminated quoted value ", `in variable name "`, `"`, `Invalid template: "`, `invalid environment variable "`,
 		`": contains nul byte`, "\n", "\n", "\n\nRun 'docker ", "\x1b[1m", "\x1b[0m", "\x1b[", "\r", "é", "\u2028", "A: b", " "}
 	var values, texts, got []string
 	for _, n := range []int{3, 4, 6, 10, 20, 38, 90, 300} {
@@ -65,11 +65,11 @@ func TestParityCodedSecrets(t *testing.T) {
 			text = text[r.Intn(len(text)):]
 		}
 		text = strings.ToValidUTF8(text, "")
-		if len(texts)%3 == 0 {
+		if len(texts)%6 == 0 {
 			for range r.Intn(12) {
 				text += said[r.Intn(len(said))]
 			}
-		} else if len(texts)%3 == 1 {
+		} else if len(texts)%6 == 1 {
 			text = ""
 			for range 1 + r.Intn(9) {
 				text += said[r.Intn(len(said))]

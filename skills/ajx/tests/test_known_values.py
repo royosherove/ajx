@@ -114,9 +114,9 @@ class KnownValuesTest(unittest.TestCase):
                 known_values._values, known_values._ready = set(), None
                 if name:
                     known_values.note(name, value)
-                got = known_values.hide(case["text"], start=case.get("cut", False))
-                self.assertEqual(got, case["want"], case["name"])
-                self.assertEqual(known_values.hide(got, start=case.get("cut", False)), got, case["name"])
+                hide = (lambda text: known_values.hide_tail(text, len(text.encode()))) if case.get("cut") else known_values.hide
+                got = hide(case["text"])
+                self.assertEqual((got, hide(got)), (case["want"], case["want"]), case["name"])
         line = "docker: poorly formatted environment: no variable name on line '=" + "GSECRET73" * 300 + "'."
         for keep in (*range(1, 40), 500, 2700, 2760, len(line)):   # the sentence begins before what is kept
             self.assertNotRegex(known_values.hide_tail(line, keep), "SECRET", keep)

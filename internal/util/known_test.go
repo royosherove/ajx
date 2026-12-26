@@ -70,8 +70,12 @@ func TestHideALineOfAnEnvFileThatDockerRepeats(t *testing.T) {
 	for _, value := range []string{"", "CANARY-0001"} { // with and without a value to hide
 		NoteSecret("K", value, 1)
 		for _, c := range table.Cases {
-			got := hide(c.Text, c.Cut, false, false)
-			if got != c.Want || hide(got, c.Cut, false, false) != got {
+			hide := Hide
+			if c.Cut {
+				hide = func(text string) string { return HideTail(text, len(text)) }
+			}
+			got := hide(c.Text)
+			if got != c.Want || hide(got) != got {
 				t.Errorf("%s: %q", c.Name, got)
 			}
 		}

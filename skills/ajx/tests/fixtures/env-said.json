@@ -32,11 +32,6 @@
    "want": "failed to read /x/e: line 3: unexpected character \"!\" in variable name \"<redacted>\"\n"
   },
   {
-   "name": "an older compose",
-   "text": "unexpected character \"+\" in variable name near \"GSECRET73=1\\nB=2\\n\"\n",
-   "want": "unexpected character \"+\" in variable name near \"<redacted>\"\n"
-  },
-  {
    "name": "compose, a quote without an end",
    "text": "failed to read /x/e: line 1: unterminated quoted value \"GSECRET73 x\nnext",
    "want": "failed to read /x/e: line 1: unterminated quoted value <redacted>\nnext"
@@ -47,9 +42,24 @@
    "want": "failed to read /x/e: Invalid template: \"<redacted>\"\nnext"
   },
   {
-   "name": "runc",
-   "text": "error during container init: invalid environment variable \"GSECRET73\\x00B\": contains nul byte (\\x00): unknown.",
-   "want": "error during container init: invalid environment variable \"<redacted>\": contains nul byte (\\x00): unknown."
+   "name": "compose, format raw",
+   "text": "failed to parse env_file /x/e: variable 'A: GSECRET73' contains whitespaces",
+   "want": "failed to parse env_file /x/e: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "bytes without an end",
+   "text": "env file /x/e contains invalid utf8 bytes at line 2: [80 61 71",
+   "want": "env file /x/e contains invalid utf8 bytes at line 2: [<redacted>"
+  },
+  {
+   "name": "behind the sentence",
+   "text": "failed to read e: Invalid template: \"a$\\\"GSECRET73$\" and \"more\"",
+   "want": "failed to read e: Invalid template: \"<redacted>\" and \"more\""
+  },
+  {
+   "name": "runc: the name only",
+   "text": "error during container init: invalid environment variable \"A\": contains nul byte (\\x00): unknown.",
+   "want": "error during container init: invalid environment variable \"A\": contains nul byte (\\x00): unknown."
   },
   {
    "name": "twice and between other lines",
@@ -58,13 +68,53 @@
   },
   {
    "name": "colours",
-   "text": "\u001b[31mdocker:\u001b[0m variable '\u001b[1mPASS\u001b[0mWORD: GSECRET73\u001b[0m' contains whitespaces\u001b[0m",
-   "want": "\u001b[31mdocker:\u001b[0m variable '\u001b[1m<redacted>\u001b[0m' contains whitespaces\u001b[0m"
+   "text": "\u001b[31mdocker:\u001b[0m poorly formatted environment: variable '\u001b[1mPASS\u001b[0mWORD: GSECRET73\u001b[0m' contains whitespaces\u001b[0m",
+   "want": "\u001b[31mdocker:\u001b[0m poorly formatted environment: variable '\u001b[1m<redacted>\u001b[0m' contains whitespaces\u001b[0m"
   },
   {
    "name": "a line that a sign in it broke",
    "text": "poorly formatted environment: variable 'A: GSECRET73\nB' contains whitespaces",
    "want": "poorly formatted environment: variable '<redacted>\nB' contains whitespaces"
+  },
+  {
+   "name": "left as it is",
+   "text": "unexpected character \"+\" in variable name near \"A+B=1\\n\"\n",
+   "want": "unexpected character \"+\" in variable name near \"A+B=1\\n\"\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "line 3: unterminated quoted value 'abc\n",
+   "want": "line 3: unterminated quoted value 'abc\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "a.env: line 1: unexpected character \"!\" in variable name \"A!B\"\n",
+   "want": "a.env: line 1: unexpected character \"!\" in variable name \"A!B\"\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "The env file has a variable 'a b' contains whitespaces\n",
+   "want": "The env file has a variable 'a b' contains whitespaces\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "The parser now reports an unterminated quoted value with its line number. All 12 tests pass.\n",
+   "want": "The parser now reports an unterminated quoted value with its line number. All 12 tests pass.\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "Invalid template: \"main.html\"; I renamed \"base.html\" to \"layout.html\".\n",
+   "want": "Invalid template: \"main.html\"; I renamed \"base.html\" to \"layout.html\".\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "I put \"x\" in variable name \"FOO\" and \"BAR\"\n",
+   "want": "I put \"x\" in variable name \"FOO\" and \"BAR\"\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "The variable 'my name' contains whitespaces, so I renamed it to 'x'.\n",
+   "want": "The variable 'my name' contains whitespaces, so I renamed it to 'x'.\n"
   },
   {
    "name": "left as it is",
@@ -132,6 +182,24 @@
    "name": "cut: no name",
    "text": "GSECRET73'.\nSee 'docker run --help'.\n",
    "want": "<redacted>'.\nSee 'docker run --help'.\n",
+   "cut": true
+  },
+  {
+   "name": "cut, then a whole one",
+   "text": "GSECRET73'.\nSee 'docker run --help'.\ndocker: poorly formatted environment: variable 'GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "<redacted>'.\nSee 'docker run --help'.\ndocker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n",
+   "cut": true
+  },
+  {
+   "name": "cut before the words",
+   "text": "nment: variable 'A: GSECRET73' contains whitespaces.",
+   "want": "nment: variable '<redacted>' contains whitespaces.",
+   "cut": true
+  },
+  {
+   "name": "cut, a linter",
+   "text": "variable 'foo' is not used\n",
+   "want": "variable 'foo' is not used\n",
    "cut": true
   },
   {

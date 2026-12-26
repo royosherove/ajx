@@ -541,35 +541,36 @@ def _line_ends(text):
     return gaps
 
 
-# How docker and compose repeat a line of an env file that they do not take, value and all: what stands before the line and what
-# behind it. "": it goes to the end of the output's line. (docker/cli opts/file.go and pkg/kvfile, compose-go dotenv, runc.)
-_SAID = (("variable '", "' contains whitespaces"), ("no variable name on line '", "'"), ("invalid utf8 bytes at line ", "]"),
-         ("unterminated quoted value ", ""), ('in variable name "', '"'), ('in variable name near "', '"'), ('Invalid template: "', '"'),
-         ('invalid environment variable "', '": contains nul byte'))
-_CUT_SAID = (re.compile(r"([0-9 ]+)\]\.?(?:\n|\Z)"), re.compile(r"([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker "))   # the end of one, at the start of an output
+# How docker and compose repeat a line of an env file that they do not take, value and all: words to look for, what must stand
+# before them in the output's line, and the sentence from there on. (docker/cli opts/file.go and pkg/kvfile, compose-go dotenv.)
+_DOCKER = r"(?:poorly formatted environment|invalid env file \([^\n]*\)|failed to parse env_file [^\n]*): $"
+_COMPOSE = r"failed to read [^\n]*: "   # and no less: a library that reads such files, or a template engine, says the rest too
+_SAID = tuple((first, before, re.compile(re.escape(first) + rest)) for first, before, rest in (
+    ("variable '", re.compile(_DOCKER), r"(?:([^\n]*?)' contains whitespaces|([^\n]*))"),   # the second: a sign in the line ended the output's line
+    ("no variable name on line '", re.compile(_DOCKER), r"(?:([^\n]*)'|([^\n]*))"),
+    ("invalid utf8 bytes at line ", re.compile(_DOCKER + r"|env file [^\n]* contains $"), r"[0-9]{1,9}: \[([0-9 ]*)"),   # the bytes of the line, as numbers
+    ("unterminated quoted value ", re.compile(_COMPOSE + "line [0-9]+: $"), r"([^\n]*)"),
+    ("in variable name ", re.compile(_COMPOSE + r'line [0-9]+: unexpected character "[^\n]{1,12}" $'), r'"((?:[^"\\\n]|\\[^\n])*)'),
+    ('Invalid template: "', re.compile(_COMPOSE + "$"), r'((?:[^"\\\n]|\\[^\n])*)')))
+# The end of one, at the start of an output.
+_SAID_END = re.compile(r"(?:[^\n]*?variable ')?([^\n]*?)' contains whitespaces|(?:[^\n]*?line [0-9]+: \[)?([0-9 ]+)\]\.?(?:\n|\Z)|(?:[^\n]*?line ')?([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker ")
 
 
 def _said(text, start=False):
     """Where `text` holds a line of an env file, in the words of docker or compose. `start`: it can begin inside such a line."""
-    found, first_end = [], text.find("\n") if "\n" in text else len(text)
-    for first, last in _SAID:
-        if start and len(last) > 1 and 0 < (b := text.find(last, 0, first_end)) and first not in text[:b]:
-            found.append((0, b))
-        at, stop = text.find(first), 0
+    found = []
+    for first, before, sentence in _SAID:
+        at = text.find(first)
         while at >= 0:
-            a = at + len(first)
-            if a > stop:
-                stop = b if (b := text.find("\n", a)) >= 0 else len(text)
-            if last == "]":   # the bytes of the line, as numbers
-                a = text.find("[", a, min(a + 12, stop)) + 1 or stop
-            b = text.find(last, a, stop) if len(last) > 1 else text.rfind(last, a, stop) if last else stop
-            if b < 0 and text[max(at - 3, 0):at] in ("t: ", "): "):   # docker's own, and a sign in it ended the line
-                b = stop
-            if b > a:
-                found.append((a, b))
-            at = text.find(first, b if b >= a else stop)
-    if start and not found and (m := _CUT_SAID[0].match(text) or _CUT_SAID[1].match(text)) and m[1]:
-        found.append(m.span(1))
+            line = text.rfind("\n", max(at - 4200, 0), at) + 1 or max(at - 4200, 0)   # as long as the path of a file can be
+            end = at + len(first)
+            if before.search(text[line:at]) and (m := sentence.match(text, at)):
+                end = m.end()
+                if m[m.lastindex or 0]:
+                    found.append(m.span(m.lastindex))
+            at = text.find(first, end)
+    if start and (m := _SAID_END.match(text)) and m[m.lastindex] and all(a > m.end(m.lastindex) for a, _ in found):
+        found.append(m.span(m.lastindex))
     return found
 
 
@@ -621,7 +622,7 @@ def hide(text, start=False, end=False, line=False):
     line of a value that has several."""
     if not isinstance(text, str) or not text:
         return text
-    text = _without(text, _said_in(text, start))
+    text = _without(text, _said_in(text))
     if not _values:
         return text
     found, short, lines, probes, plain_short, keys, plain = _compiled()
@@ -666,8 +667,10 @@ def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
     cut = max(len(text) - keep, 0)
-    said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text) if b > cut]   # looked for in all that is there: a line can be longer
-    return hide(_without(text[cut:], said), start=len(text.encode("utf-8", "replace")) >= keep)
+    size = len(text.encode("utf-8", "replace"))
+    # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
+    said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text, start=size >= 4 * keep or not cut and size >= keep) if b > cut]
+    return hide(_without(text[cut:], said), start=size >= keep)
 
 
 def hide_cut(text):
