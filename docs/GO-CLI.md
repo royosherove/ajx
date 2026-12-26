@@ -161,6 +161,11 @@ replace it. Nothing there is replaced without that answer, and not at all when
 the new trial would use the report folder of attempts that are there: a run refuses a new plan beside them. If the folder holds only a `task-prompt.md`, it can become
 the task of the new trial. The plan shown at the end is always the one on disk.
 
+At "Command to run" Enter goes on. A check of several lines can be pasted there and is saved exactly
+as it is; Ctrl-J types a new line, and a pasted tab shows as `⇥`. In the line-by-line version
+(`ACCESSIBLE=1`, or `TERM=dumb`) only one line can be typed: give a longer check with `--check`, and
+Enter keeps it.
+
 With several `--check` flags the wizard asks about the first one only. The others stay, each
 with its `--check-name`, and the summary lists them all.
 
@@ -514,7 +519,16 @@ because your own agent settings are never fully compared, and the `harness versi
 The two output folders' records
 also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
 inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
-differ. A runner's other settings (its `args`, for example) are `runner settings`: the setting
+differ. So they do for the `[auth.NAME]` table of the worker and of the reporter: `[auth] args`, `[auth] env values`,
+`[auth] unset` and `[auth] isolates_config` (`reporter's [auth] args`), and for a key of the cell that a plugin reads (`cell key speed`).
+A pair that differs there is not fair, and its agent settings are not called the same. The sign-in itself is never compared: its `type`,
+`region`, `provider` and `required_env`, `isolates_config` when the types differ or when it only says what holds without it, and `env` or `unset`
+when each variable in it is one that chooses the account or the provider (`ANTHROPIC_API_KEY`, `AWS_PROFILE`, `*_BASE_URL`). ajx keeps no value,
+so `args` that only choose an account count as different. What it cannot judge is `not_checked[]` when it differs: a `codex_home` whose settings the
+worker loads too (`config = "user"`), a key that a plugin's sign-in reads, the `env`, `unset` or `isolates_config` of the reporter's own sign-in, and
+those of an attempt that was cut before they were recorded. For attempts of an ajx that did not record these keys,
+`not_checked[]` holds `[auth] and other cell settings` and `reporter's [auth] settings`.
+A runner's other settings (its `args`, for example) are `runner settings`: the setting
 is named, never its value. A `[runner]` image given by a name is compared by
 the id it had then (`runner.image.json`). When some attempt has no recorded id, `image` is
 `not_checked[]` when the names are the same, for a name can be given to another image, and when they cannot tell (a tag beside a digest).
