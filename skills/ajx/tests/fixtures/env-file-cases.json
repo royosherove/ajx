@@ -1,5 +1,5 @@
 {
- "about": "The files that docker's --env-file and --label-file name. The Go and the Python tests both read this. text: one character for each byte. line and wrong: what ajx says, 0 when docker takes the file (each was asked of docker 25). argv: a wrapper's words, files: what docker reads there.",
+ "about": "The files that docker's --env-file and --label-file name. The Go and the Python tests both read this. text: one character for each byte. line and wrong: what ajx says, 0 when docker takes the file (each was asked of docker 25). prefix: a wrapper's, files: what ajx names when docker does not take a line.",
  "files": [
   {
    "name": "right",
@@ -92,23 +92,18 @@
    "wrong": ""
   }
  ],
- "words": [
+ "prefixes": [
   {
-   "argv": [
+   "prefix": [
     "docker",
     "run",
     "--rm",
-    "-i",
     "--env-file",
     "a",
     "--env-file=b",
     "--label-file",
     "l",
-    "-e",
-    "X",
-    "img",
-    "--env-file",
-    "c"
+    "img"
    ],
    "files": [
     "a",
@@ -117,45 +112,12 @@
    ]
   },
   {
-   "argv": [
+   "prefix": [
+    "/usr/bin/sudo",
+    "-u",
+    "me",
     "docker",
-    "run",
-    "--label-file",
-    "l",
-    "-it",
-    "-v",
-    "/x:/y",
-    "--env-file",
-    "a",
-    "img"
-   ],
-   "files": [
-    "a",
-    "l"
-   ]
-  },
-  {
-   "argv": [
-    "/usr/bin/docker",
-    "--context",
-    "x",
-    "container",
-    "run",
-    "--env-file",
-    "a",
-    "img"
-   ],
-   "files": [
-    "a"
-   ]
-  },
-  {
-   "argv": [
-    "docker",
-    "-H",
-    "tcp://h:1",
     "exec",
-    "-i",
     "--env-file",
     "a",
     "box"
@@ -165,120 +127,58 @@
    ]
   },
   {
-   "argv": [
-    "sudo",
-    "-n",
-    "-u",
-    "me",
-    "docker",
-    "create",
-    "-eA=1",
-    "-u1000",
-    "--network=none",
-    "--env-file",
-    "a",
-    "img"
-   ],
-   "files": [
-    "a"
-   ]
-  },
-  {
-   "argv": [
+   "prefix": [
+    "env",
+    "A=1",
+    "timeout",
+    "60",
     "docker",
     "run",
-    "--new-switch",
     "--env-file",
-    "a",
+    "{workspace}/a",
     "img"
    ],
    "files": [
-    "a"
+    "/ws/a"
    ]
   },
   {
-   "argv": [
+   "prefix": [
+    "docker",
+    "run",
+    "--env-file",
+    "my file",
+    "img"
+   ],
+   "files": [
+    "my file"
+   ]
+  },
+  {
+   "prefix": [
+    "sh",
+    "-c",
+    "exec docker run --env-file 'a' --env-file=b img \"$@\"",
+    "sh"
+   ],
+   "files": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "prefix": [
+    "docker",
+    "run",
+    "img"
+   ],
+   "files": []
+  },
+  {
+   "prefix": [
     "docker",
     "run",
     "--env-file"
-   ],
-   "files": [
-    ""
-   ]
-  },
-  {
-   "argv": [
-    "docker",
-    "run",
-    "img",
-    "tool",
-    "--env-file",
-    "a"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "docker",
-    "compose",
-    "--env-file",
-    "a",
-    "run",
-    "app"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "docker",
-    "compose",
-    "run",
-    "--env-file",
-    "a",
-    "app"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "podman",
-    "run",
-    "--env-file",
-    "a",
-    "img"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "ssh",
-    "docker",
-    "run",
-    "--env-file",
-    "a",
-    "img"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "sh",
-    "-c",
-    "docker",
-    "--env-file",
-    "a"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "docker"
-   ],
-   "files": []
-  },
-  {
-   "argv": [
-    "sudo"
    ],
    "files": []
   }

@@ -313,8 +313,8 @@ func TestDockerRunnerShowsNoLineOfAnEnvFile(t *testing.T) {
 		{"a right file", "PASSWORD=GSECRET73 and more\n", "", ""},
 		// docker is a script with other rights, or the file was changed since
 		{"docker's answer", "A=1\n", "docker: poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces.",
-			"a line of FILE may be wrong: docker's answer can repeat it"},
-		{"a cut answer about a file that ajx cannot read", "", strings.Repeat("x", 700) + "GSECRET73'.", "a line of FILE may be wrong: docker's answer can repeat it"},
+			"docker may not take a line of FILE: its answer can repeat the line"},
+		{"a cut answer about a file that ajx cannot read", "", strings.Repeat("x", 700) + "GSECRET73'.", "docker may not take a line of FILE: its answer can repeat the line"},
 		{"no file", "", "docker: open box.env: no such file or directory.", "docker: open box.env: no such file or directory."},
 		{"no image", "A=1\n", "Error response from daemon: No such image: img:1", "Error response from daemon: No such image: img:1"},
 	} {
