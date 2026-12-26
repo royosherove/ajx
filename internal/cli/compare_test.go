@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -113,7 +114,7 @@ func TestCompareJSONContract(t *testing.T) {
 		r["verified"] != "succeeded" || r["harness"] != "codex" || r["model"] != "example-model" || r["product_version"] != "1.2.0" {
 		t.Errorf("run: %v", r)
 	}
-	if util.Compact(doc["not_checked"]) != `["tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files in the trial folder","starting files"]` {
+	if util.Compact(doc["not_checked"]) != `["tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","[auth] and other cell settings","reporter's [auth] settings","shell_startup","own agent folders","setup and task inputs","files in the trial folder","starting files"]` {
 		t.Errorf("not checked: %s", util.Compact(doc["not_checked"]))
 	}
 	if doc["fair"] != nil || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
@@ -691,7 +692,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, [auth] and other cell settings, reporter's [auth] settings, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -699,7 +700,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, [auth] and other cell settings, reporter's [auth] settings, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -715,8 +716,8 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
-	if doc["fair"] != nil || util.Compact(doc["not_checked"]) != `["harness","tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files in the trial folder","starting files"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: harness, tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
+	if doc["fair"] != nil || util.Compact(doc["not_checked"]) != `["harness","tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","[auth] and other cell settings","reporter's [auth] settings","shell_startup","own agent folders","setup and task inputs","files in the trial folder","starting files"]` ||
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: harness, tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, [auth] and other cell settings, reporter's [auth] settings, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -727,7 +728,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, reporter, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, reporter, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, [env] values, worker command, [auth] and other cell settings, reporter's [auth] settings, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -866,15 +867,18 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "o")
 		copyTree(t, before, filepath.Join(dir, "runs", "c-r1"))
 		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}, "cells_contract": util.M{"cells": util.M{"c": util.M{"harness": "x", "shell_startup": "skip"}}}}
-		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{},
-			"settings": util.M{"key": "k", "trial_sha256": "same", "cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil}}}}
+		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{}, "test_contract": util.M{"harness": "x"},
+			"settings": util.M{"key": "k", "trial_sha256": "same", "reporter": util.M{"auth": nil, "auth args": "r1"},
+				"cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil, "auth": nil, "auth type": "t1", "auth args": "a1", "auth region": "r1", "cell speed": "s1"}}}}
 		editJSON(t, filepath.Join(dir, "runs", "c-r1", "run.json"), func(run util.M) {
 			run["agent_configuration"], run["constraints"] = skill("aaa"), util.M{"time_limit_seconds": 60, "authorized_operations": []any{"all"}}
+			run["auth"] = util.M{"env_names": []any{"FAST"}, "type": "env", "isolates_config": false}
 			change(run, plan, record)
 		})
 		folders := util.MapOr(util.Or(record["test_folders"], util.M{"c-r1": util.M{"~/.kiro/skills": "one"}}))
 		for id, marks := range folders {
-			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "execute": util.M{"attempts_at_once": 1}, "agent_folders": marks}); err != nil {
+			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "execute": util.M{"attempts_at_once": 1}, "agent_folders": marks,
+				"cell_contract": record["test_contract"]}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -887,6 +891,9 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 	}
 	cell := func(record util.M) util.M {
 		return util.MapOr(util.MapOr(util.MapOr(record["settings"])["cells"])["c"])
+	}
+	newTrial := func(record util.M) {
+		util.MapOr(record["settings"])["key"], util.MapOr(record["settings"])["trial_sha256"] = "k2", "other"
 	}
 	b := side(func(_, _, _ util.M) {})
 	for name, c := range map[string]struct {
@@ -906,11 +913,12 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 			util.MapOr(r["settings"])["key"] = "k2"
 			util.MapOr(r["settings"])["trial_sha256"] = "other"
 			cell(r)["env"] = "e2"
-		}, "", "[env] values"},
+		}, "", "[env] values+[auth] args+cell key speed+reporter's [auth] args"},
 		"no key could be made": {func(_, _, r util.M) { util.MapOr(r["settings"])["key"] = nil; cell(r)["env"] = "set" }, "", ""},
 		"no key, another trial": {func(_, _, r util.M) {
 			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"], cell(r)["env"] = nil, "other", "set"
-		}, "", "[env] values"},
+			cell(r)["auth args"], cell(r)["cell speed"] = "set", "set"
+		}, "", "[env] values+[auth] args+cell key speed+reporter's [auth] args"},
 		"another checkout": {func(_, _, r util.M) {
 			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"] = "k2", "same"
 			cell(r)["env"] = "e2"
@@ -921,7 +929,58 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		"the shell's start files": {func(_, p, _ util.M) {
 			util.MapOr(util.MapOr(util.MapOr(p["cells_contract"])["cells"])["c"])["shell_startup"] = "inherit"
 		}, "shell_startup", ""},
-		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+files in the trial folder+starting files"},
+		"the sign-in's args":        {func(_, _, r util.M) { cell(r)["auth args"] = "a2" }, "[auth] args", ""},
+		"no args":                   {func(_, _, r util.M) { delete(cell(r), "auth args") }, "[auth] args", ""},
+		"no args, another checkout": {func(_, _, r util.M) { newTrial(r); delete(cell(r), "auth args") }, "[auth] args", "[env] values+cell key speed+reporter's [auth] args"},
+		"the sign-in's env":         {func(_, _, r util.M) { cell(r)["auth env"] = "v2" }, "[auth] env values", ""},
+		"an env of the account": {func(run, _, r util.M) {
+			cell(r)["auth env"], run["auth"] = "v2", util.M{"env_names": []any{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "CLAUDE_CODE_USE_BEDROCK"}}
+		}, "", ""},
+		"an env with more in it": {func(run, _, r util.M) {
+			cell(r)["auth env"], run["auth"] = "v2", util.M{"env_names": []any{"AWS_REGION", "MAX_THINKING_TOKENS"}}
+		}, "[auth] env values", ""},
+		"unset": {func(run, _, r util.M) {
+			cell(r)["auth unset"], run["auth"] = "u", util.M{"unset": []any{"ANTHROPIC_MODEL"}}
+		}, "[auth] unset", ""},
+		"unset of the account": {func(run, _, r util.M) {
+			cell(r)["auth unset"], run["auth"] = "u", util.M{"unset": []any{"ANTHROPIC_API_KEY"}}
+		}, "", ""},
+		"own settings": {func(run, _, r util.M) {
+			cell(r)["auth isolates_config"], run["auth"] = "i", util.M{"type": "env", "isolates_config": true}
+		}, "[auth] isolates_config", ""},
+		"own settings, said again": {func(_, _, r util.M) { cell(r)["auth isolates_config"] = "i" }, "", ""},
+		"another provider, another key": {func(run, _, r util.M) {
+			newTrial(r)
+			cell(r)["auth type"], cell(r)["auth isolates_config"], run["auth"] = "t2", "i", util.M{"type": "inherit", "isolates_config": true}
+		}, "", "[env] values+[auth] args+cell key speed+reporter's [auth] args"},
+		"the reporter's own settings": {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth isolates_config"] = "i" }, "", "reporter's [auth] isolates_config"},
+		"another codex_home":          {func(_, _, r util.M) { cell(r)["auth codex_home"] = "h2" }, "", ""},
+		"another codex_home with its settings": {func(_, _, r util.M) {
+			cell(r)["auth codex_home"], r["test_contract"] = "h2", util.M{"config": "user"}
+		}, "", "[auth] codex_home"},
+		"a plugin's own key":            {func(_, _, r util.M) { cell(r)["auth style"] = "s2" }, "", "[auth] style"},
+		"an attempt that never started": {func(run, _, r util.M) { cell(r)["auth env"], run["auth"] = "v2", nil }, "", "[auth] env values"},
+		"an output setting of AWS": {func(run, _, r util.M) {
+			cell(r)["auth env"], run["auth"] = "v2", util.M{"env_names": []any{"AWS_DEFAULT_OUTPUT", "AWS_PROFILE"}}
+		}, "[auth] env values", ""},
+		"another region":      {func(_, _, r util.M) { cell(r)["auth region"] = "r2" }, "", ""},
+		"a plugin's cell key": {func(_, _, r util.M) { cell(r)["cell speed"] = "s2" }, "cell key speed", ""},
+		"the reporter's args": {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth args"] = "r2" }, "reporter's [auth] args", ""},
+		"the reporter's env":  {func(_, _, r util.M) { util.MapOr(util.MapOr(r["settings"])["reporter"])["auth env"] = "v2" }, "", "reporter's [auth] env values"},
+		"the worker's account, not the reporter's": {func(run, _, r util.M) {
+			run["auth"] = util.M{"env_names": []any{"KIRO_API_KEY"}}
+			cell(r)["auth env"] = "v2"
+		}, "", ""},
+		"one account for both": {func(run, _, r util.M) {
+			run["auth"] = util.M{"env_names": []any{"KIRO_API_KEY"}}
+			cell(r)["auth env"], util.MapOr(util.MapOr(r["settings"])["reporter"])["auth env"] = "v2", "v2"
+		}, "", ""},
+		"one env for both": {func(_, _, r util.M) {
+			cell(r)["auth env"], util.MapOr(util.MapOr(r["settings"])["reporter"])["auth env"] = "v2", "v2"
+		}, "[auth] env values+reporter's [auth] env values", ""},
+		"an ajx without the mark":  {func(_, _, r util.M) { delete(cell(r), "auth") }, "", "[auth] and other cell settings"},
+		"an attempt older than it": {func(_, _, r util.M) { r["test_contract"] = nil }, "", "[auth] and other cell settings+reporter's [auth] settings"},
+		"an older ajx made one":    {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+[auth] and other cell settings+reporter's [auth] settings+files in the trial folder+starting files"},
 	} {
 		dir := side(c.change)
 		doc := compareJSON(t, 0, b, dir)
@@ -937,13 +996,14 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		_, text, _ := run(t, "compare", b, dir)
 		same := strings.Contains(text, "model, agent settings, ")
 		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) || strings.HasPrefix(text, "Fair only as far as ajx looked. Not compared: files outside the trial folder") != (doc["fair"] == true) ||
-			same != (c.differ != "skills and agent profile" && c.differ != "own agent folders") {
+			same != !slices.Contains([]string{"skills and agent profile", "own agent folders", "[auth] args", "[auth] env values", "[auth] unset", "[auth] isolates_config", "cell key speed", "[auth] env values+reporter's [auth] env values"}, c.differ) ||
+			strings.Contains(text, "attempts at once, [auth] args, ") == (c.differ == "[auth] args" || strings.Contains(c.notChecked, "[auth] a")) {
 			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
 		}
 	}
 	// Two attempts of one folder: each has its own cell's settings and its own skills.
 	dir := side(func(_, _, r util.M) {
-		util.MapOr(util.MapOr(r["settings"])["cells"])["d"] = util.M{"env": "e2", "worker": nil, "runner": nil}
+		util.MapOr(util.MapOr(r["settings"])["cells"])["d"] = util.M{"env": "e2", "worker": nil, "runner": nil, "auth": nil, "auth args": "a1", "auth type": "t1", "cell speed": "s1"}
 		r["test_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "one"}, "c-r2": util.M{"~/.kiro/skills": "two"}, "d-r1": util.M{"~/.kiro/skills": "one"}}
 	})
 	for id, want := range map[string]string{"c-r2": "own agent folders", "d-r1": "[env] values"} {
