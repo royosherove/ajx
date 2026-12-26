@@ -1147,7 +1147,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     if not (ident_cmd or spec["preflight"]):
         return ok
     silences = []
-    for group in groups.values():
+    for i, group in enumerate(groups.values()):
         if group["container"] and not spec["preflight"]:
             continue  # its task identity is listed with the cell
         print(f"verify/teardown/preflight shell (/bin/sh -c, ajx env only; no harness settings, no shell startup "
@@ -1191,7 +1191,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
 
         env = group["env"]
         if not group["ctx"] and spec["trial"]["cache"] == "isolated":   # as in a run
-            env = {**env, **{v: str(Path(tmp) / "cache" / v.lower()) for v in specmod.CACHE_VARS}}
+            caches = Path(tmp) / "cache" / str(i)
+            caches.mkdir(mode=0o700, parents=True)
+            env = {**env, **{v: str(caches / v.lower()) for v in specmod.CACHE_VARS}}
 
         def executor(cmd, group=group, ws=ws, env=env):
             if not group["ctx"] or inside(cmd):

@@ -255,9 +255,8 @@ func (b *waysBack) look(dir string) {
 				}
 				return filepath.SkipDir
 			}
-			if b.texts && gradleCache(path) {
-				b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: git tracks %s, where Gradle keeps the full paths of your project, so each workspace has it too."+gradleWorks+
-					"Take it out of git (`git rm -r --cached %s`): a copy then starts without it", rel, util.ShellQuote(rel))})
+			if b.texts && path != b.root && gradleCache(path) {
+				b.trackedGradle(rel)
 				return filepath.SkipDir
 			}
 			if isVenv(path) {
@@ -274,6 +273,9 @@ func (b *waysBack) look(dir string) {
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
 		} else if d.Type()&os.ModeSymlink != 0 && !b.copied && !b.leaveOut(path) {
+			if b.texts && gradleCache(path) {
+				b.trackedGradle(rel)
+			}
 			to := Resolve(path)
 			around := func(folder string) bool { return inside(to, folder) || inside(folder, to) }
 			if around(b.fixture) || slices.ContainsFunc(b.links, around) {
@@ -289,6 +291,12 @@ func (b *waysBack) look(dir string) {
 		}
 		return nil
 	})
+}
+
+// trackedGradle: git rm runs in the folder that holds the cache, for that can lie in a repository of its own.
+func (b *waysBack) trackedGradle(rel string) {
+	b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: git tracks %s, where Gradle keeps the full paths of your project, so each workspace has it too."+gradleWorks+
+		"Take it out of git (in your project folder: `git -C %s rm -r --cached -- %s`): a copy then starts without it", rel, util.ShellQuote(filepath.Dir(rel)), util.ShellQuote(filepath.Base(rel)))})
 }
 
 // packages names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word:

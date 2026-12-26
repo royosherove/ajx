@@ -23,7 +23,7 @@ func TestDoctorsCommandsUseTheCopiedEnvironment(t *testing.T) {
 	}
 	rewrite(t, path, func(text string) string {
 		return strings.Replace(text, "prompt_file='task-prompt.md'\n", "prompt_file='task-prompt.md'\nfixture_dir='"+filepath.Dir(venv)+"'\n", 1) +
-			"[[preflight]]\nname='tool'\nrun='tool && test -e .venv/changed && case \"$GRADLE_USER_HOME\" in */cache/gradle_user_home) ;; *) exit 1;; esac'\n"
+			"[[preflight]]\nname='tool'\nrun='tool && test -e .venv/changed && case \"$GRADLE_USER_HOME\" in */cache/*/gradle_user_home) mkdir \"$GRADLE_USER_HOME\";; *) exit 1;; esac'\n"
 	})
 	t.Setenv("VIRTUAL_ENV", venv)
 	t.Setenv("PATH", filepath.Join(venv, "bin")+":"+os.Getenv("PATH"))

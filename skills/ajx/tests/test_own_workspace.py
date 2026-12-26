@@ -113,7 +113,7 @@ class OwnWorkspaceTests(unittest.TestCase):
         self.trial(case)
         path = self.root / "trial" / "trial.toml"
         path.write_text(path.read_text().replace("own-workspace-idle", "idle").replace("[[setup]]", "[[preflight]]")
-                        + '[[preflight]]\nrun = \'case "$GRADLE_USER_HOME" in */cache/gradle_user_home) ;; *) exit 1;; esac\'\n[reporter]\nharness = "idle"\n')
+                        + '[[preflight]]\nrun = \'case "$GRADLE_USER_HOME" in */cache/*/gradle_user_home) mkdir "$GRADLE_USER_HOME";; *) exit 1;; esac\'\n[reporter]\nharness = "idle"\n')
         (path.parent / "plugins").mkdir()
         (path.parent / "plugins" / "idle.py").write_text(
             "from ajx.base import Harness\nfrom ajx.plugins import register\n\n\n@register('harness', 'idle')\n"

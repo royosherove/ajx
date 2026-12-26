@@ -1563,7 +1563,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		return ok, nil
 	}
 	silenced := false
-	for _, key := range groupOrder {
+	for i, key := range groupOrder {
 		if ctx.Err() != nil {
 			return false, util.ErrInterrupted
 		}
@@ -1643,8 +1643,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		env := g.env
 		if g.ctx == nil && util.S(util.Get(sp, "trial", "cache")) == "isolated" { // as in a run
 			env = util.MergeEnv(env)
+			caches := filepath.Join(tmp, "cache", strconv.Itoa(i))
+			if err := os.MkdirAll(caches, 0o700); err != nil {
+				return false, err
+			}
 			for _, v := range spec.CacheVars {
-				env[v] = filepath.Join(tmp, "cache", strings.ToLower(v))
+				env[v] = filepath.Join(caches, strings.ToLower(v))
 			}
 		}
 		run := func(ctx context.Context) func(util.M) util.M {

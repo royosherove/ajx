@@ -163,10 +163,8 @@ class _WaysBack:
 
     def visit(self, path, rel):
         """The copy has what is behind a link as its own."""
-        if self.texts and gradle_cache(path):
-            self.found.append(StartingFile(rel, (
-                f"starting files: git tracks {rel}, where Gradle keeps the full paths of your project, so each workspace has it too." + GRADLE_WORKS +
-                f"Take it out of git (`git rm -r --cached {shlex.quote(rel)}`): a copy then starts without it")))
+        if self.texts and rel != "." and gradle_cache(path):
+            self.tracked_gradle(rel)
             return
         if is_venv(path):
             if not self.copied and not self.links:
@@ -188,6 +186,8 @@ class _WaysBack:
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
             elif not self.copied and entry.is_symlink() and not self.leave_out(path, [entry.name]):
+                if self.texts and gradle_cache(entry.path):
+                    self.tracked_gradle(name)
                 to = os.path.realpath(entry.path)
                 if any(_inside(to, folder) or _inside(folder, to) for folder in (self.fixture, *self.links)):
                     continue
@@ -197,6 +197,12 @@ class _WaysBack:
                     self.links.pop()
                 else:
                     self.names(entry.path, name)
+
+    def tracked_gradle(self, rel):
+        """git rm runs in the folder that holds the cache, for that can lie in a repository of its own."""
+        self.found.append(StartingFile(rel, (
+            f"starting files: git tracks {rel}, where Gradle keeps the full paths of your project, so each workspace has it too." + GRADLE_WORKS +
+            f"Take it out of git (in your project folder: `git -C {shlex.quote(os.path.dirname(rel) or '.')} rm -r --cached -- {shlex.quote(os.path.basename(rel))}`): a copy then starts without it")))
 
     def packages(self, folder, rel):
         """Names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word: most

@@ -104,14 +104,16 @@ class WaysBackTests(unittest.TestCase):
 
     def test_a_gradle_cache_that_git_tracks_is_named(self):
         """It stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out."""
-        self.write("proj/a b/.gradle/configuration-cache/x/work.bin", "@P@")
+        self.write("proj/a b/.gradle/configuration-cache/x/work.bin", "x")
         spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [], "verify": [], "cells": [],
                 "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
-        for command, says in (("git init -q && git add -f .", True), ("git rm -r -q --cached 'a b/.gradle/configuration-cache'", False)):
+        cure = "git -C 'a b/.gradle' rm -r --cached -- configuration-cache"
+        for command, says in (("git init -q && git add -f .", True), (cure, False),
+                              ("cd 'a b' && mv .gradle/configuration-cache ../gc && ln -s ../../gc .gradle/configuration-cache && git add -f .", True), (cure, False)):   # a link
             subprocess.run(["sh", "-c", command], cwd=self.root / "proj", check=True)
             found = [f.text for f in waysback.starting_files(spec)]
             self.assertEqual(len(found), says, found)
-            self.assertEqual("(`git rm -r --cached 'a b/.gradle/configuration-cache'`)" in "".join(found), says, found)
+            self.assertEqual(f"`{cure}`" in "".join(found), says, found)
             self.assertEqual(specmod.fixture_leaves_out(spec)(str(self.root / "proj/a b/.gradle"), ["configuration-cache"]), [] if says else ["configuration-cache"])
 
     def test_a_note_of_a_server_that_runs_is_named(self):

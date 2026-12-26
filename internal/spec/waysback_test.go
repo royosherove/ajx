@@ -192,14 +192,14 @@ func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
 	for _, step := range []struct {
 		command string
 		says    int
-	}{{"git init -q && git add -f .", 1}, {"git rm -r -q --cached 'a b/.gradle/configuration-cache'", 0}} {
+	}{{"git init -q && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r --cached -- configuration-cache", 0}, {"cd 'a b' && mv .gradle/configuration-cache ../gc && ln -s ../../gc .gradle/configuration-cache && git add -f .", 1}, {"git -C 'a b/.gradle' rm -r --cached -- configuration-cache", 0}} {
 		cmd := exec.Command("sh", "-c", step.command)
 		cmd.Dir = root + "/proj"
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
 		found := StartingFiles(sp)
-		if len(found) != step.says || step.says == 1 && !strings.Contains(found[0].Text, "(`git rm -r --cached 'a b/.gradle/configuration-cache'`)") {
+		if len(found) != step.says || step.says == 1 && !strings.Contains(found[0].Text, "`git -C 'a b/.gradle' rm -r --cached -- configuration-cache`") {
 			t.Errorf("%s: %v", step.command, found)
 		}
 		if FixtureLeavesOut(sp)(cache) != (step.says == 0) {
