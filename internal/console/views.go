@@ -17,6 +17,7 @@ import (
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -153,6 +154,14 @@ func asksView(asks M, marks M) M {
 	return M{"status": "ready", "count": len(listOr(asks["asks"])), "no_obstacles_observed": util.Truthy(asks["no_obstacles_observed"]),
 		"strengths": len(listOr(asks["strengths"])), "gates": len(listOr(asks["gates"])), "top": top,
 		"earlier": util.Truthy(asks["later_extraction"]) && util.Get(marks, "extract", "status") != "running"}
+}
+
+// cleanupWay is what a person does in a terminal when no retry can confirm the cleanup; "" else.
+func cleanupWay(st M, dir string) string {
+	if !render.ClientCut(st) && !render.TeardownGone(st) || runner.CopiedAttempt(dir, st) != "" {
+		return ""
+	}
+	return runner.CleanupAgain(st, dir)
 }
 
 // recovery lists the commands the page offers for one attempt. Each acts on
@@ -405,6 +414,8 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		}
 		if util.WorkerMayRun(st) {
 			w = "is not confirmed: the worker may still run"
+		} else if note := envcheck.NotRun(util.MapOr(st["teardown"])); note != "" {
+			w = "was " + strings.TrimPrefix(note, "its cleanup was ")
 		}
 		return rid + ": task cleanup " + w
 	case "narrate":
@@ -712,7 +723,8 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"links": links, "kept_pages": util.KeptPages(d),
 		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
-		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")),
+		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")), "teardown_note": envcheck.NotRun(util.MapOr(st["teardown"])),
+		"cleanup_way": cleanupWay(st, d),
 	}
 }
 

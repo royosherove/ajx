@@ -204,6 +204,9 @@ func resultsDoc(path string) (int, util.M, error) {
 		if s["cleanup_confirmed"] != true && s["teardown_status"] != nil {
 			problems = append(problems, "cleanup is not confirmed")
 		}
+		if note := util.S(s["cleanup_note"]); note != "" {
+			problems = append(problems, note)
+		}
 		if errs := util.List(s["checks_with_auth_errors"]); len(errs) > 0 {
 			names := []any{}
 			for j, name := range errs {
