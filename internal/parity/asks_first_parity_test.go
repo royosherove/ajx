@@ -138,6 +138,15 @@ func TestParityComposeNameInCode(t *testing.T) {
 		{"Procfile.dev", "db: docker compose -f a.yml -p shop up\n", mine, "", "", "shop (Procfile.dev)"}, {"build.gradle", "environment 'COMPOSE_PROJECT_NAME', 'shop'\n", mine, "", "", "shop (build.gradle)"},
 		{"a/b/c/d/reset.sh", "export COMPOSE_PROJECT_NAME=shop\n", mine, "", "", "shop (a/b/c/d/reset.sh)"}, {"r.py", "os.environ[\"COMPOSE_PROJECT_NAME\"] = \"shop\"\n", mine, "", "", "shop (r.py)"},
 		{"r.py", "DockerClient(compose_project_name='shop')  # COMPOSE\n", mine, "", "", "shop (r.py)"},
+		{"m.rs", "Command::new(\"docker\").arg(\"compose\")\n    .arg(\"-p\")\n    .arg(\"shop\")\n", mine, "", "", "shop (m.rs)"}, {"r.js", "execSync(\"docker compose -p \\\"shop\\\" down -v\")\n", mine, "", "", "shop (r.js)"},
+		{"r.py", "run('docker compose '\n    '-p shop '\n    'down')\n", mine, "", "", "shop (r.py)"}, {"r.ps1", "docker compose `\n  -p shop down\n", mine, "", "", "shop (r.ps1)"}, {"b.kts", "environment(mapOf(\"COMPOSE_PROJECT_NAME\" to \"shop\"))\n", mine, "", "", "shop (b.kts)"},
+		{"a/b/c/d/x.yaml", "args:\n  - compose\n  - -p\n  - shop\n", mine, "", "", "shop (a/b/c/d/x.yaml)"}, {"r.js", "[['docker compose pull'], ['docker compose -p shop down']]\n", mine, "", "", "shop (r.js)"},
+		{"r.go", "os.Setenv(\"COMPOSE_PROJECT_NAME\", \"shop\")\n", mine, "", "", "shop (r.go)"}, {"r.rs", "cmd.env(\"COMPOSE_PROJECT_NAME\", \"shop\")\n", mine, "", "", "shop (r.rs)"}, {"r.py", "DC = 'docker compose'\nrun(f'{DC} -p shop down')\n", mine, "", "", "shop (r.py)"},
+		{"r.py", "DC = '" + strings.Repeat("\u0130", 90) + "compose -p shop'  # compose\n", mine, "", "", "shop (r.py)"},
+		// a default that is not used, a comparison, an option of what runs in the container
+		{"r.py", "os.environ.get('COMPOSE_PROJECT_NAME', 'shop')\n", mine, "", "", ""}, {"r.rb", "ENV.fetch(\"COMPOSE_PROJECT_NAME\", \"shop\")\nx if ENV['COMPOSE_PROJECT_NAME'] == 'shop'\n", mine, "", "", ""},
+		{"d.js", "import { compose } from 'redux'\nrun('wrangler pages deploy dist --project-name shop')\n", mine, "", "", ""}, {"r.js", "sh('docker compose exec db mysql -u root -p shop')\nsh(['docker compose up -d',\n'mkdir -p shop'])\n", mine, "", "", ""},
+		{"r.js", "sh('docker compose -p shop' + id)\nenv = {COMPOSE_PROJECT_NAME: 'shop' + process.pid}\n", mine, "", "", ""}, {"r.rb", "sh \"docker compose -p shop#{id} up\"\n", mine, "", "", ""},
 		// not the whole name, a comment, another option, or no code
 		{"r.ts", "execSync(`docker compose -p shop-${id} up`); x(`docker compose -p ${shop} up`)\n", mine, "", "", ""}, {"r.py", "# docker compose -p shop down\n", mine, "", "", ""},
 		{"r.py", "run('docker compose up -d')\nrun('mkdir -p shop')\n", mine, "", "", ""}, {"USE.md", "docker compose -p shop down\n", mine, "", "", ""}, {"p.js", "wrangler('--project-name', 'shop')\n", mine, "", "", ""},

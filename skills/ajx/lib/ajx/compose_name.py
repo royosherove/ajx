@@ -48,8 +48,8 @@ def warnings(spec, cell, fixed):
         if users:
             asks.first(out[-1])
     if fixed()[4]:
-        out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. An attempt that runs that code works on "
-                   "them, not on its own, and `down -v` deletes their data. ajx cannot tell whether it runs. Take the name out of the code: each attempt has one of "
+        out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. If an attempt runs such a command, it "
+                   "works on them, not on its own, and `down -v` deletes their data. ajx cannot tell whether one does. Take the name out of the code: each attempt has one of "
                    "its own. If nothing of yours is in that project, all is well"))
     if volumes := fixed()[1]:
         out.append(asks.first(f"a docker volume has a name of its own in {', '.join(volumes[2:5])}, so an attempt that starts it works on your own data. Give each "
@@ -81,7 +81,8 @@ _OF_CI = re.compile(r"(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|dro
 _SUDO_COMPOSE = re.compile(r"\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
 _IN_SOURCE = re.compile("docker|podman", re.I)
 # The name that code gives to docker compose. What follows it tells that it is only a part of one.
-_LITERAL = re.compile(r"""(?:compose(?:[^\n;|&]|\\\r?\n|[,\[(][ \t\r]*\n){0,200}?[\s"'`,\[(]-p|--project-name|COMPOSE_PROJECT_NAME["'\])]*[ \t]*(?:[?+:|]*=>?|:|,))[\s=,"'`]*([a-z0-9][\w-]*)([$\{%+.(\[]?)""", re.A | re.I)
+_LITERAL = re.compile(r"""(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]`^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'`,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'`\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'`\\]*)([a-z0-9][\w-]*)([$\{%.(\[#]|["'`]?[ \t]*\+)?""", re.A | re.I)
+_VERB = re.compile(r"""[\s"'`,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'`,)]""", re.A | re.I)   # a -p after it is not the name
 _IN_ATTEMPT = re.compile(r"/[0-9a-f]{10}(?:/|\Z)")   # a workspace, of this trial or of another
 _PROJECT = "com.docker.compose.project"
 _NO_CODE = re.compile(r"\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)\Z", re.A | re.I)   # read by people, or data
@@ -177,7 +178,8 @@ def fixed_names(spec):
         if (not docker if named else aside and not (docker and any(map(_NAMES_ENV.search, texts_of)))) and _IN_SOURCE.search(text):
             uses(name, text)
         if "compose" in text or "COMPOSE" in text:
-            literals += [(m[1].lower(), name) for m in _LITERAL.finditer(_HASH_LINE.sub("", text)) if not m[2]]
+            literals += [(m[3].lower(), name) for m in _LITERAL.finditer(_HASH_LINE.sub("", text))   # the default of a variable that ajx sets is not used
+                         if not m[2] and not m[4] and not _VERB.search(re.split("compose", m[1] or "", flags=re.I)[-1])]
     if named or aside and any(map(_NAMES_ENV.search, texts_of)) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
         users += docker
     found, users = list(dict.fromkeys(found)), list(dict.fromkeys(users))
@@ -196,8 +198,8 @@ def _stacks_there(literals, out):
     end, there = time.monotonic() + 2, set()
 
     def ask(*args):
-        lines = compose_left.ask(docker, None, *args, most=max(0.01, end - time.monotonic()))[0]
-        return [line.partition(" ")[::2] for line in lines]
+        lines, whole = compose_left.ask(docker, None, *args, most=max(0.01, end - time.monotonic()))
+        return [line.partition(" ")[::2] for line in lines] if whole else []
     there.update(name for name, folder in ask(*compose_left.CONTAINERS) if not _IN_ATTEMPT.search(folder))
     volumes = [volume for name, volume in ask("volume", "ls", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Name}}}}')
                if name not in there and name in dict(literals)]
@@ -211,7 +213,7 @@ def _while_attempt(out, at):
     """An attempt of the trial was at work at this time. A fresh start has an output folder beside the one before."""
     try:
         when = util.parse_ts(at).astimezone(timezone.utc).isoformat()[:19]   # docker tells whole seconds
-    except ValueError:
+    except (ValueError, OverflowError):
         return False
     if not os.path.isdir(os.path.dirname(out)):
         return False

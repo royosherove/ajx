@@ -71,8 +71,8 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 	}
 	_, volumes, texts, _, inReach := fixedNames()
 	if inReach != "" {
-		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". An attempt that runs that code works on them, not on its own, and `down -v` deletes "+
-			"their data. ajx cannot tell whether it runs. Take the name out of the code: each attempt has one of its own. If nothing of yours is in that project, all is well"))
+		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". If an attempt runs such a command, it works on them, not on its own, and `down -v` deletes "+
+			"their data. ajx cannot tell whether one does. Take the name out of the code: each attempt has one of its own. If nothing of yours is in that project, all is well"))
 	}
 	if len(volumes) > 0 {
 		out = append(out, util.AsksFirst("a docker volume has a name of its own in "+strings.Join(volumes[2:min(5, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
@@ -115,13 +115,14 @@ var (
 	runsNothing     = regexp.MustCompile(`(?i)(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)$`)
 	ofCI            = regexp.MustCompile(`(?i)(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker|azure|semaphore|cirrus)|azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile|buildspec|appveyor|codefresh)`)
 	// sudoCompose: then also the name that compose takes from a subfolder is the person's.
-	sudoCompose = regexp.MustCompile(`\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)`)
-	inSource    = regexp.MustCompile(`(?i)docker|podman`)
-	noCode      = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
-	ownAgain    = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
-	namesEnv    = regexp.MustCompile(`\.env\b|dotenv`)
-	// literalName: the name that code gives to docker compose. What follows it tells that it is only a part of one.
-	literalName  = regexp.MustCompile(`(?i)(?:compose(?:[^\n;|&]|\\\r?\n|[,\[(][ \t\r]*\n){0,200}?[\s"'\x60,\[(]-p|--project-name|COMPOSE_PROJECT_NAME["'\])]*[ \t]*(?:[?+:|]*=>?|:|,))[\s=,"'\x60]*([a-z0-9][\w-]*)([$\{%+.(\[]?)`)
+	sudoCompose  = regexp.MustCompile(`\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)`)
+	inSource     = regexp.MustCompile(`(?i)docker|podman`)
+	noCode       = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
+	ownAgain     = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
+	namesEnv     = regexp.MustCompile(`\.env\b|dotenv`)
+	literalName  = regexp.MustCompile(`(?i)(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]\x60^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'\x60,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'\x60\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'\x60\\]*)([a-z0-9][\w-]*)([$\{%.(\[#]|["'\x60]?[ \t]*\+)?`) // the name that code gives to docker compose; what follows it tells that it is only a part of one
+	composeVerb  = regexp.MustCompile(`(?i)[\s"'\x60,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'\x60,)]`)                                                                                                                                                                                                                                              // a -p after it is not the name
+	composeWord  = regexp.MustCompile(`(?i)compose`)
 	inAttempt    = regexp.MustCompile(`/[0-9a-f]{10}(?:/|$)`) // a workspace, of this trial or of another
 	commandEnd   = regexp.MustCompile(`&&|\|\||[;|\n]|&(?:[ \t]|$)`)
 	plainCommand = regexp.MustCompile("^[ \\t]*(?:(?:until|while|do|done|then|if|fi|!|\\()[ \\t]*)*(?:(?:docker|podman|docker-compose|cd|curl|wget|sleep|echo|true|test|cat|grep|head|tail|wc|ls|mkdir|rm|cp|jq|psql|nc|exit)\\b(?:[^$`]|\\$[^(])*|\\[(?:[^$`]|\\$[^(])*|\\)?[ \\t]*)$")
@@ -248,8 +249,9 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 		}
 		if strings.Contains(text, "compose") || strings.Contains(text, "COMPOSE") {
 			for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
-				if m[2] == "" {
-					literals = append(literals, [2]string{strings.ToLower(m[1]), name})
+				words := composeWord.Split(m[1], -1)
+				if m[2] == "" && m[4] == "" && !composeVerb.MatchString(words[len(words)-1]) { // the default of a variable that ajx sets is not used
+					literals = append(literals, [2]string{strings.ToLower(m[3]), name})
 				}
 			}
 		}
@@ -274,27 +276,29 @@ func stacksThere(literals [][2]string, out string) string {
 	}
 	const project = "com.docker.compose.project"
 	end, is := time.Now().Add(2*time.Second), map[string]bool{}
-	containers, _ := util.AskDocker(time.Until(end), docker, os.Environ(), "ps", "-a", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Label "`+project+`.working_dir"}}`)
-	for _, line := range containers {
+	ask := func(args ...string) []string {
+		if lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), args...); whole {
+			return lines
+		}
+		return nil
+	}
+	for _, line := range ask("ps", "-a", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Label "`+project+`.working_dir"}}`) {
 		name, folder, _ := strings.Cut(line, " ")
 		is[name] = is[name] || !inAttempt.MatchString(folder)
 	}
-	var ask []string
-	volumes, _ := util.AskDocker(time.Until(end), docker, os.Environ(), "volume", "ls", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Name}}`)
-	for _, line := range volumes {
+	var volumes, there []string
+	for _, line := range ask("volume", "ls", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Name}}`) {
 		name, volume, _ := strings.Cut(line, " ")
 		if !is[name] && slices.ContainsFunc(literals, func(l [2]string) bool { return l[0] == name }) {
-			ask = append(ask, volume)
+			volumes = append(volumes, volume)
 		}
 	}
-	if len(ask) > 0 {
-		made, _ := util.AskDocker(time.Until(end), docker, os.Environ(), append([]string{"volume", "inspect", "--format", `{{index .Labels "` + project + `"}} {{.CreatedAt}}`}, ask...)...)
-		for _, line := range made {
+	if len(volumes) > 0 {
+		for _, line := range ask(append([]string{"volume", "inspect", "--format", `{{index .Labels "` + project + `"}} {{.CreatedAt}}`}, volumes...)...) {
 			name, at, _ := strings.Cut(line, " ")
 			is[name] = is[name] || !whileAttempt(out, at)
 		}
 	}
-	var there []string
 	for _, l := range literals {
 		if is[l[0]] {
 			there = append(there, l[0]+" ("+l[1]+")")
