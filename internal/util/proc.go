@@ -649,6 +649,16 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 
 func toValidUTF8(s string) string { return string(bytes.ToValidUTF8([]byte(s), []byte("�"))) }
 
+// AskDocker gives the lines of docker's answer; false when it gives none in this time.
+func AskDocker(most time.Duration, docker string, env []string, args ...string) ([]string, bool) {
+	limit, stop := context.WithTimeout(context.Background(), most)
+	defer stop()
+	cmd := exec.CommandContext(limit, docker, args...)
+	cmd.Env, cmd.WaitDelay = env, time.Second // a wrapper can leave its child behind
+	out, err := cmd.Output()
+	return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), err == nil
+}
+
 // Which finds an executable on PATH ("" when absent).
 func Which(binary string) string {
 	if binary == "" {
