@@ -671,15 +671,16 @@ def _processes_in(folder):
 
 def servers_in(path, source, rel, working):
     """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, and the first
-    of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, or hold nothing but such
-    numbers, or be from the first minutes of one and hold few numbers. source: the file that it is a copy of: one that is so in the last
-    commit stays, and one that git tracks when it calls none a pid. What starting_files does not look at stays as it is: nobody would hear of it."""
+    of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, hold nothing but such
+    numbers, or hold few with one that is too large for a port or whose process had just begun; the last does not count when git tracks
+    it. source: the file that it is a copy of; one that is so in the last commit stays. What starting_files does not look at stays as
+    it is: nobody would hear of it."""
     from .waysback import PAST_FILES  # it imports this module
     if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or PAST_FILES.search(rel) or "/node_modules/" in f"/{rel}":
         return "", 0
     text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
     numbers = list(re.finditer("[0-9]+", text))
-    settled, done, first, called, sure, every = "", 0, 0, False, False, True
+    settled, done, first, sure, fresh, every = "", 0, 0, False, False, True
     for m in numbers:
         if re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"[\w.-]", text[m.end():m.end() + 1], re.A):
             continue
@@ -688,9 +689,9 @@ def servers_in(path, source, rel, working):
             every = False
             continue
         settled, done, first = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or pid
-        called = called or said
-        sure = sure or len(numbers) <= 40 and _began_with(working[pid], path)
-    if not first or not (called or sure or every) or "\0" in text or in_git(source) or not called and tracked(source):
+        sure = sure or said or len(numbers) <= 40 and pid > 65535
+        fresh = fresh or len(numbers) <= 40 and _began_with(working[pid], path)
+    if not first or "\0" in text or not (sure or every or fresh) or in_git(source) or not (sure or every) and tracked(source):
         return "", 0
     return settled + text[done:], first
 

@@ -147,8 +147,9 @@ left out, so that a stop in a workspace never ends the user's. Left out too is t
 project (`.dmypy.json`, eslint_d, shadow-cljs, a Next or Nuxt dev server): a small file, not tracked by git, with the number of a process of the user's (and a port or address, or a file name that says so) that began at
 most five minutes before the file was written and still runs, and the port files that it wrote beside it. The `helpers_left_out` list in the attempt's
 `state.json` names them. In any other file of up to 4 KB that is not so in the last commit (`.pids` with a line for each server, `run/api` with
-a bare number, `api_PID=123`, `{"api": 123}`; not logs, caches, `node_modules`, a `.venv` or cargo's `target`) the number of a process that works in the fixture's folder is 999999999 in the copy: when the file calls it a pid, holds nothing but such numbers, or has at most 40 numbers and was written in the first five minutes of that process (when git tracks the file: only when it calls it a pid). `validate`, `doctor` and `run`
-name the files that the copy lacks or has changed so (not `*.pid`, nor what lies in caches): one that the user needs as it is must be committed. Not seen: a server that works in a folder outside the fixture, and what
+a bare number, `api_PID=123`, `{"api": 123}`; not logs, caches, `node_modules`, a `.venv` or cargo's `target`) the number of a process that works in the fixture's folder is 999999999 in the copy: when the file calls it a pid, holds nothing but such numbers, or has at most 40 numbers and this one is above 65535 or
+from the first five minutes of that process (the last not in a file that git tracks). Numbers up to 100 count only as a pid. `validate`, `doctor` and `run`
+name such files (after three only how many more) (not `*.pid`, nor what lies in caches): one that the user needs as it is must be committed. Not seen: a server that works in a folder outside the fixture, and what
 a tool keeps in the home folder (pm2) or finds by its port. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never

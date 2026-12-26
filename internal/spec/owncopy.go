@@ -563,9 +563,9 @@ func workingIn(folder string) map[int]int {
 }
 
 // serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project, and the first
-// of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, or hold nothing but such numbers,
-// or be from the first minutes of one and hold few numbers. from: the file that it is a copy of: one that is so in the last commit stays,
-// and one that git tracks when it calls none a pid. What StartingFiles does not look at stays as it is: nobody would hear of it.
+// of them, 0 for none. Small numbers are those of processes by chance too: the file must call one a pid, hold nothing but such numbers, or hold
+// few with one that is too large for a port or whose process had just begun; the last does not count when git tracks it. from: the file that it is
+// a copy of; one that is so in the last commit stays. What StartingFiles does not look at stays as it is: nobody would hear of it.
 func serversIn(path, from, rel string, working map[int]int) (string, int) {
 	st, err := os.Stat(path)
 	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || pastFiles.MatchString(rel) || strings.Contains("/"+rel, "/node_modules/") {
@@ -573,7 +573,7 @@ func serversIn(path, from, rel string, working map[int]int) (string, int) {
 	}
 	text, wrote := smallText(path), util.FormatTS(st.ModTime())
 	numbers := number.FindAllStringIndex(text, -1)
-	settled, done, first, called, sure, all := "", 0, 0, false, false, true
+	settled, done, first, sure, fresh, all := "", 0, 0, false, false, true
 	for _, at := range numbers {
 		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || partOfWord.MatchString(text[at[1]:min(len(text), at[1]+1)]) || strings.HasPrefix(text[at[1]:], "-") {
 			continue
@@ -585,10 +585,10 @@ func serversIn(path, from, rel string, working map[int]int) (string, int) {
 			continue
 		}
 		settled, done, first = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, pid)
-		called = called || said
-		sure = sure || len(numbers) <= 40 && beganWith(working[pid], st)
+		sure = sure || said || len(numbers) <= 40 && pid > 65535
+		fresh = fresh || len(numbers) <= 40 && beganWith(working[pid], st)
 	}
-	if first == 0 || !called && !sure && !all || strings.Contains(text, "\x00") || inGit(from) || !called && tracked(from) {
+	if first == 0 || strings.Contains(text, "\x00") || !sure && !all && !fresh || inGit(from) || !sure && !all && tracked(from) {
 		return "", 0
 	}
 	return settled + text[done:], first
