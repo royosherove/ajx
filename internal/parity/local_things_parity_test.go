@@ -115,6 +115,7 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 	const typed = "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml'\n"
 	for _, c := range []struct{ git, more, told string }{
 		{"/.git/HEAD", "", "keeps its data. But the new name in supabase/config.toml holds only until"}, {"/.git/HEAD", typed, "cell a: the new name in supabase/config.toml holds only until"},
+		{"/supabase/.git", typed, "a copy of the project without any .git in it and"},
 		{"/a", typed, ""}, {"/a", typed + "[[setup]]\nrun = 'git init -q'\n", ""}, {"/a", "[[setup]]\nrun = 'git init -q'\n" + typed, "To be sure, write that [[setup]] before the one with `git init`."},
 	} {
 		dir := printedTrial(t, "true", "true", "true", c.more)

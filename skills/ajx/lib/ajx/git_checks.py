@@ -113,8 +113,9 @@ def holds_until(spec, path, project):
     """What brings the person's own project_id back into the file at path after a [[setup]] changed it, and what does not; "" where git never saw it."""
     setup = "\n".join(c["run"] for c in spec["setup"])
     changed = _CHANGED_ID.search(setup)
-    if _repository_above(spec)[1]:
-        way = "take as task.fixture_dir a copy of the project without its .git and with another project_id in that file"
+    folders = path.split("/")[:-1]   # a repository can also begin in a folder on the way to the file
+    if any(os.path.lexists(os.path.join(spec["task"].get("fixture_dir") or "/nowhere", *folders[:i], ".git")) for i in range(len(folders) + 1)):
+        way = "take as task.fixture_dir a copy of the project without any .git in it and with another project_id in that file"
     elif changed and _MADE.search(setup, 0, changed.start()):
         way = "write that [[setup]] before the one with `git init`"
     else:

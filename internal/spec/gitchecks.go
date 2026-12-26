@@ -173,12 +173,17 @@ func leaveOut(path string) string {
 
 // holdsUntil is what brings the person's own project_id back into the file at path after a [[setup]] changed it, and what does not; "" where git never saw it.
 func holdsUntil(sp M, path, project string) string {
-	setup, way := "", ""
+	setup, way, own := "", "", false
+	for dir := path; dir != "."; { // a repository can also begin in a folder on the way to the file
+		dir = filepath.Dir(dir)
+		_, err := os.Lstat(filepath.Join(util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), dir, ".git"))
+		own = own || err == nil
+	}
 	for _, c := range util.Maps(sp["setup"]) {
 		setup += util.S(c["run"]) + "\n"
 	}
-	if _, own := repositoryAbove(sp); own {
-		way = "take as task.fixture_dir a copy of the project without its .git and with another project_id in that file"
+	if own {
+		way = "take as task.fixture_dir a copy of the project without any .git in it and with another project_id in that file"
 	} else if at := changedID.FindStringIndex(setup); at != nil && gitMade.MatchString(setup[:at[0]]) {
 		way = "write that [[setup]] before the one with `git init`"
 	} else {
