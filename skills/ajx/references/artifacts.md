@@ -444,7 +444,7 @@ doctor names the folder, which can hold copies of your starting files, and print
 
   They look three folders down, in shell scripts, Makefiles, justfiles, Taskfiles and `package.json`. They are read together: the line names each file that has the name, and stays while one of them still has it without the text in front. Not told: a container that no other docker command
   of these files works on (while yours is there, the second `docker run` only fails), one with `--rm` and no named volume, a volume that is a cache, a name
-  that comes from an argument or another file, and a `docker run` in a command of the trial.
+  that comes from an argument or another file (`lib.sh`, `.env`), one that `docker ps | grep` picks, and a `docker run` in a command of the trial.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.

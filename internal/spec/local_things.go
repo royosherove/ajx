@@ -30,17 +30,20 @@ var (
 	taskValue  = regexp.MustCompile(`(?m)^[ \t]+(\w+):[ \t]+([\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*$`)
 	braces     = regexp.MustCompile(`\{\{[ \t]*\.?(\w+)[ \t]*\}\}`)
 	makeFile   = regexp.MustCompile(`(?i)makefile|\.(?:mk|mak)$`)
-	hereText   = regexp.MustCompile(`[^<]<<-?[ \t]*["'\\]?[A-Za-z_]\w*[^\n]*\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|$)`)
+	hereText   = regexp.MustCompile(`([^<])<<-?[ \t]*["'\\]?[A-Za-z_]\w*["']?([^\n]*)\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|$)`)
 	dockerRun  = regexp.MustCompile(aDocker + `run[ \t]+`)
 	notRun     = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:echo|printf|print|cat|log\w*|info|warn\w*|err\w*|die|say|fail|usage|help|grep|ssh)\b[^;|&]*$|\bssh[ \t][^"']*["'][^"']*$`)
 	leadsIn    = regexp.MustCompile(`^[\s@+-]*(?:(?:sudo(?:\s+-u\s+\S+)?|exec|eval|dotenv|npx|then|do|else|if|elif|while|until|!|time|nohup|command|env|run|retry|timeout|[\w-]+:|\w+=\S*|-\S+|\d+\w?)\s+)*$`)
 	oneName    = regexp.MustCompile(`^\w[\w.-]*$`)
 	theCommand = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*`)
-	itsOwn     = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|$)|--mount[= \t]+\S*?(?:source|src)=(\w[\w.-]+)`)
+	itsOwn     = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|$)|--mount[= \t]+\S*?(?:source|src)=["']?(\w[\w.-]+)`)
 	saysDocker = regexp.MustCompile(`(?i)docker|podman|nerdctl|container_`)
 	hasCure    = regexp.MustCompile(`\$AJX-\}?["']?(\w[\w.-]+)`)
-	doneTo     = regexp.MustCompile(aDocker + `(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*):|ps[ \t][^\n;|&]*?name=[\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))`)
-	eachOf     = regexp.MustCompile(`\bfor[ \t]+(\w+)[ \t]+in[ \t]+([\w. \t-]+?)[ \t]*(;|\n)`)
+	aVolume    = regexp.MustCompile(`(?:\B-[dit]*v|--volume)[= \t]+["']?(?:\$\{[^{}]*\}|\$AJX-)?["']?\w[\w.-]+["']?:/?[^/\s]`)
+	doneTo     = regexp.MustCompile(aDocker + `(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*)["']?:|(?:ps|ls)[ \t][^\n;|&]*?name=["'\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))`)
+	eachOf     = regexp.MustCompile(`\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;\n()` + "`" + `]+?)[ \t]*(;|\n)`)
+	aList      = regexp.MustCompile(`(?m)^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)|\[[@*]\]`)
+	aFunction  = regexp.MustCompile(`(?m)^[ \t]*(?:function[ \t]+)?([\w-]+)[ \t]*\(\)[ \t]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$`)
 	noCure     = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
 	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
 )
@@ -63,7 +66,7 @@ func supabaseID(text string) string {
 }
 
 // runsIn is what a script starts with `docker run` under a name of its own ("container x", "volume x"), also one that has the cure there
-// ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm), not a cache.
+// ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm) and has no volume, not a cache.
 func runsIn(name, text string, chosen []string) (out []string, done string) {
 	if !saysDocker.MatchString(text) {
 		return nil, ""
@@ -73,13 +76,21 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 	}
 	text = braces.ReplaceAllString(text, "$${$1}") // of just and Task
 	make, text := makeFile.MatchString(name) || strings.Contains(strings.ToLower(name), "just"), strings.NewReplacer("\r\n", "\n", "\\\r\n", " ", "\\\n", " ", `\"`, `"`).Replace(text)
+	inOne := func(m []string) string { return ` ` + m[1] + `="` + unquoted.Replace(m[2]) + `"` }
+	text = aList.ReplaceAllStringFunc(text, func(all string) string { // V=(a b) and for x in a b: x="a b"
+		if m := aList.FindStringSubmatch(all); m[1] != "" {
+			return inOne(m)
+		}
+		return ""
+	})
+	text = eachOf.ReplaceAllStringFunc(text, func(all string) string { m := eachOf.FindStringSubmatch(all); return inOne(m) + m[3] })
 	if makeFile.MatchString(name) { // make takes a single $ for its own: the cure is not there then
 		text = noCure.ReplaceAllString(text, "$1")
 	}
 	if make {
 		text = strings.ReplaceAll(text, "$$", "$")
 	}
-	text = lineComment.ReplaceAllString(hereText.ReplaceAllString(eachOf.ReplaceAllString(text, `$1="$2"$3`), "\n"), "$1") // text for a person, or for another machine
+	text = lineComment.ReplaceAllString(hereText.ReplaceAllString(text, "$1$2\n"), "$1") // text for a person, or for another machine
 	text, _ = withValues(text, make, func(name string) string {
 		if name == "AJX_RUN_TOKEN" {
 			return "$AJX"
@@ -98,7 +109,14 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 	for _, at := range doneTo.FindAllStringSubmatchIndex(text, -1) { // the container of an exec or cp, not what is done in it
 		for i := 2; i < len(at) && !notRun.MatchString(lineTo(at[0])); i += 2 {
 			if at[i] >= 0 {
-				done += " " + unquoted.Replace(text[at[i]:at[i+1]]) + "\n"
+				done += map[bool]string{true: "~", false: " "}[i == 6] + unquoted.Replace(text[at[i]:at[i+1]]) + "\n" // ~: docker looks for a part of a name
+			}
+		}
+	}
+	for _, m := range aFunction.FindAllStringSubmatch(text, -1) { // what a function of the script does to its arguments
+		if doneTo.MatchString(m[2]) {
+			for _, call := range regexp.MustCompile(`(?m)(?:^|[;&|{(]|\b(?:then|do|else))[ \t]*`+regexp.QuoteMeta(m[1])+`[ \t]+([^\n;|&(]+)`).FindAllStringSubmatch(text, -1) {
+				done += " " + unquoted.Replace(call[1]) + "\n"
 			}
 		}
 	}
@@ -110,7 +128,7 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 		for _, m := range itsOwn.FindAllStringSubmatch(command, -1) { // two letters or more: one is a disk of Windows
 			if volume := util.OrStr(m[4], m[2]); m[1] == "" && (m[4] != "" || m[3] != "") && !aCache.MatchString(m[0]) {
 				out = append(out, "volume "+volume)
-			} else if m[1] != "" && m[3] == "" && !strings.Contains(command, "--rm") {
+			} else if m[1] != "" && m[3] == "" && (!strings.Contains(command, "--rm") || aVolume.MatchString(command) && !aCache.MatchString(command)) {
 				out = append(out, "container "+m[2])
 			}
 		}
@@ -145,10 +163,12 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 		}
 	}
 	for _, thing := range util.Uniq(slices.Concat(slices.Collect(maps.Values(starts))...)) {
-		used := regexp.MustCompile(`(?m)\s` + regexp.QuoteMeta(thing[strings.LastIndex(thing, " ")+1:]) + `(?:[\s:$)]|$)`)
+		name := thing[strings.LastIndex(thing, " ")+1:]
+		used := regexp.MustCompile(`(?m)\s` + regexp.QuoteMeta(name) + `(?:[\s:$)>]|$)`)
 		var uses, makes []string
 		for path := range dones {
-			if used.MatchString(dones[path]) {
+			part := func(said string) bool { return said != "" && said[0] == '~' && strings.Contains(name, said[1:]) }
+			if used.MatchString(dones[path]) || slices.ContainsFunc(strings.Split(dones[path], "\n"), part) {
 				uses = append(uses, path)
 			}
 			if slices.Contains(starts[path], thing) && !strings.HasPrefix(thing, "container or") {

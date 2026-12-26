@@ -16,7 +16,7 @@ _SCRIPT = re.compile(r"^(?-i:[^.A-Z]+)\Z|(?:^|\.|gnu)(?:make|just)file|\.(?:(?:b
 _TASK_VALUE = re.compile(r"""^[ \t]+(\w+):[ \t]+([\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*$""", re.A | re.M)
 _BRACES = re.compile(r"\{\{[ \t]*\.?(\w+)[ \t]*\}\}", re.A)
 _MAKE = re.compile(r"makefile|\.(?:mk|mak)\Z", re.A | re.I)
-_HERE_TEXT = re.compile(r"""[^<]<<-?[ \t]*["'\\]?[A-Za-z_]\w*[^\n]*\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|\Z)""", re.A)
+_HERE_TEXT = re.compile(r"""([^<])<<-?[ \t]*["'\\]?[A-Za-z_]\w*["']?([^\n]*)\n(?:[^\n]*\n){0,200}?[ \t]*(?:[A-Z_]{3,}|eof|end|usage|help)[ \t]*(?:\n|\Z)""", re.A)
 _DOCKER = r"""(?:(?:[\w./-]*/)?\b(?:docker|podman|nerdctl)|\$[({]?\w*(?i:docker|podman|container_)\w*[)}]?)["']?(?:[ \t]+(?:container|volume))?[ \t]+"""
 _RUN = re.compile(_DOCKER + r"run[ \t]+", re.A)
 _NOT_RUN = re.compile(r"""(?:^|[^\w-])(?:echo|printf|print|cat|log\w*|info|warn\w*|err\w*|die|say|fail|usage|help|grep|ssh)\b[^;|&]*\Z|\bssh[ \t][^"']*["'][^"']*\Z""", re.A | re.I)
@@ -24,11 +24,14 @@ _LEADS_IN = re.compile(r"^[\s@+-]*(?:(?:sudo(?:\s+-u\s+\S+)?|exec|eval|dotenv|np
 _BREAK = re.compile(r"""[;|&(){`"'=]""")
 _PLAIN = re.compile(r"^\w[\w.-]*\Z", re.A)
 _COMMAND = re.compile(r"""^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*""", re.A)
-_OWN = re.compile(r"""(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|\Z)|--mount[= \t]+\S*?(?:source|src)=(\w[\w.-]+)""", re.A)
+_OWN = re.compile(r"""(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|\Z)|--mount[= \t]+\S*?(?:source|src)=["']?(\w[\w.-]+)""", re.A)
 _SAYS_DOCKER = re.compile(r"docker|podman|nerdctl|container_", re.I)
 _HAS_CURE = re.compile(r"""\$AJX-\}?["']?(\w[\w.-]+)""", re.A)
-_DONE = re.compile(_DOCKER + r"""(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*):|ps[ \t][^\n;|&]*?name=[\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))""", re.A)
-_EACH_OF = re.compile(r"""\bfor[ \t]+(\w+)[ \t]+in[ \t]+([\w. \t-]+?)[ \t]*(;|\n)""", re.A)
+_VOLUME = re.compile(r"""(?:\B-[dit]*v|--volume)[= \t]+["']?(?:\$\{[^{}]*\}|\$AJX-)?["']?\w[\w.-]+["']?:/?[^/\s]""", re.A)
+_DONE = re.compile(_DOCKER + r"""(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*)["']?:|(?:ps|ls)[ \t][^\n;|&]*?name=["'\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))""", re.A)
+_EACH_OF = re.compile(r"""\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;\n()`]+?)[ \t]*(;|\n)""", re.A)
+_LIST = re.compile(r"""^([ \t]*(?:\w+[ \t]+)*\w+)=\(([^()]*)\)|\[[@*]\]""", re.A | re.M)
+_FUNCTION = re.compile(r"""^[ \t]*(?:function[ \t]+)?([\w-]+)[ \t]*\(\)[ \t]*\{((?:[^\n]*\n){0,60}?[^\n]*)\}[ \t]*$""", re.A | re.M)
 _NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 
@@ -48,23 +51,28 @@ def supabase_id(text):
 
 def _runs(name, text, chosen):
     """What a script starts with `docker run` under a name of its own ("container x", "volume x"), also one that has the cure there
-    ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm), not a cache."""
+    ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm) and has no volume, not a cache."""
     if not _SAYS_DOCKER.search(text):
         return set(), ""
     if re.search(r"^\.?taskfile", name, re.I):
         text = _TASK_VALUE.sub(r"\1=\2", text)
     text = _BRACES.sub(r"${\1}", text)   # of just and Task
     make, text = bool(_MAKE.search(name)) or "just" in name.lower(), re.sub(r"\\\r?\n", " ", text).replace("\r\n", "\n").replace('\\"', '"')
+    text = _LIST.sub(lambda m: f' {m[1]}="{waysback._unquoted(m[2])}"' if m[1] else "", text)   # V=(a b) and for x in a b: x="a b"
+    text = _EACH_OF.sub(lambda m: f' {m[1]}="{waysback._unquoted(m[2])}"{m[3]}', text)
     if _MAKE.search(name):   # make takes a single $ for its own: the cure is not there then
         text = _NO_CURE.sub(r"\1", text)
-    text = _HERE_TEXT.sub("\n", _EACH_OF.sub(r'\1="\2"\3', text.replace("$$", "$") if make else text))   # text for a person, or for another machine
+    text = _HERE_TEXT.sub(r"\1\2\n", text.replace("$$", "$") if make else text)   # text for a person, or for another machine
     text = waysback._with_values(waysback.LINE_COMMENT.sub(r"\1", text), make, {**dict.fromkeys(chosen, "$"), "AJX_RUN_TOKEN": "$AJX"}, {"DOCKER": "docker", "PODMAN": "podman"})[0]   # "$": ajx or the trial sets it, no name of the script's own
     out = {"container or volume " + own for own in _HAS_CURE.findall(text)}
 
     def line_to(at):
         return text[max(0, at - 1000):at].rpartition("\n")[2]
-    done = "".join(f" {waysback._unquoted(said)}\n" for found in _DONE.finditer(text) if not _NOT_RUN.search(line_to(found.start()))
-                   for said in found.groups() if said is not None)   # the container of an exec or cp, not what is done in it
+    done = "".join(f"{'~' if at == 2 else ' '}{waysback._unquoted(said)}\n" for found in _DONE.finditer(text) if not _NOT_RUN.search(line_to(found.start()))
+                   for at, said in enumerate(found.groups()) if said is not None)   # the container of an exec or cp, not what is done in it; ~: docker looks for a part of a name
+    for own, body in _FUNCTION.findall(text):   # what a function of the script does to its arguments
+        if _DONE.search(body):
+            done += "".join(f" {waysback._unquoted(said)}\n" for said in re.findall(rf"(?:^|[;&|{{(]|\b(?:then|do|else))[ \t]*{re.escape(own)}[ \t]+([^\n;|&(]+)", text, re.A | re.M))
     for run in _RUN.finditer(text):
         before = line_to(run.start())
         if _NOT_RUN.search(before) or not _LEADS_IN.search(_BREAK.split(before)[-1]):
@@ -73,7 +81,7 @@ def _runs(name, text, chosen):
         for own in _OWN.finditer(command):   # two letters or more: one is a disk of Windows
             if not own[1] and (own[3] or own[4]) and not _CACHE.search(own[0]):
                 out.add("volume " + (own[4] or own[2]))
-            elif own[1] and not own[3] and "--rm" not in command:
+            elif own[1] and not own[3] and ("--rm" not in command or _VOLUME.search(command) and not _CACHE.search(command)):
                 out.add("container " + own[2])
     return out, done
 
@@ -95,8 +103,9 @@ def warning(spec, env, texts):
         else:
             runs[path] = _runs(path[path.rfind("/") + 1:], text, chosen)
     for thing in sorted({thing for starts, _ in runs.values() for thing in starts}):
-        used = re.compile(rf"""\s{re.escape(thing.rpartition(" ")[2])}(?:[\s:$)]|$)""", re.A | re.M)
-        its = [path for path, (_, done) in runs.items() if used.search(done)]
+        name = thing.rpartition(" ")[2]
+        used = re.compile(rf"""\s{re.escape(name)}(?:[\s:$)>]|$)""", re.A | re.M)
+        its = [path for path, (_, done) in runs.items() if used.search(done) or any(said[0] == "~" and said[1:] in name for said in done.splitlines())]
         # A container that no docker command works on: the name is taken, and nothing happens. A volume is written into by its start.
         if its or thing.startswith("volume "):
             things.append(thing)

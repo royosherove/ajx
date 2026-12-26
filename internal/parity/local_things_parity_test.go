@@ -40,6 +40,7 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		{config, "project_id = \"shop\"\n", "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"x\\\"/\" web/supabase/config.toml'\n", stack},
 		{"db.sh", "docker run --rm curl -v http://web:80/x\ndocker run --rm -v cargo-registry:/r -v bundle:/b x\nssh h \"cd /x && docker run -v shop_data:/d pg\"\n", "", ""},
 		{"Taskfile.yml", "tasks:\n  db: docker run -v shop_data:/d pg\n", "", "(volume shop_data), so"}, {"GNUmakefile", "DOCKER := $(shell command -v podman || command -v docker)\ndb:\n\t$(DOCKER) run -v shop_data:/d pg\n", "", "(volume shop_data), so"},
+		{"Makefile", "db:\n\tdocker run --name shop-db pg\ndown:\n\t@for c in shop-db shop-redis; do docker rm -f $$c; done\n", "", "(container shop-db), so"},
 		{"Makefile", "db:\n\tdocker rm -f ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db\n\tdocker run --name ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db pg\n", "", "(container shop-db), so"}, // one $: make drops it
 		{"db.sh", "docker run --name shop-db postgres\n", "", ""}, // yours is there: it fails and changes nothing
 		{"db.sh", "docker rm -f shop-db\ndocker run --rm --name shop-db postgres\n", "", ""},
@@ -79,6 +80,17 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		{"docker run -d --name " + cured + "shop pg\n", "docker exec -it -e X=\"shop b\" -u shop " + cured + "shop psql -U shop shop\ndocker cp " + cured + "shop:/d ./b/shop\ndocker rm -f \"" + cured + "\"shop\n", ""},
 		{"docker run -d --name app pg\n", "docker exec api app; docker cp app tmpc:/app; log 'docker stop app'; ssh h \"docker stop app\"\n", ""},
 		{"docker run -d --name shop-db pg\n", "docker exec -u me shop-db psql\n", "(container shop-db), so"}, {"docker run -d --name shop-db pg\n", "docker cp a.sql shop-db:/d\n", "(container shop-db), so"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "drop() {\n  docker rm -f \"$1\"\n}\ndrop shop-db\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "drop() { docker volume rm \"$@\"; }\ndrop \"shop_data\"\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "for c in \"shop-db\" \"shop-redis\"; do\n  docker rm -f \"$c\"\ndone\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "ALL=\"shop-db shop-redis\"\nfor c in $ALL; do docker rm -f $c; done\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "ALL=(shop_data other)\nfor v in \"${ALL[@]}\"; do docker volume rm $v; done\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker volume ls -q -f name=shop_data | xargs docker volume rm\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker rm -f $(docker ps -aq --filter name=shop)\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "cat <<SQL | docker exec -i shop-db psql\nselect 1\nSQL\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker cp x \"shop-db\":/x\n", "docker commands in stop.sh use one name in every folder (container or volume shop"},
+		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "log() { echo \"$1\"; }\nlog \"docker stop shop-db\"\ndrop() { docker rm -f \"$1\"; }\ndrop \"" + cured + "shop-db\"\nfor c in " + cured + "shop-db; do docker stop $c; done\ndocker ps -q -f name=" + cured + "shop-db\n", ""},
+		{"docker run --rm --name shop-db -v " + cured + "shop_data:/d pg\n", "docker exec shop-db psql\n", "(container shop-db), so"}, {"docker run --rm --name shop -v x-cache:/c -v $PWD:/d pg\n", "docker exec shop ls\n", ""},
 		{"docker run -d --name shop-db pg\n", "for c in shop-db shop-redis; do docker rm -f $c; done\n", "(container shop-db), so"},
 	} {
 		dir := printedTrial(t, "true", "true", "true", "")
