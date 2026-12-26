@@ -70,11 +70,14 @@ def warnings(spec, cell, fixed):
 _USES_FIXED = re.compile(r"(?:^|/)(?:[^./]+|[^/]+\.(?:\w*sh|mk|mak|just|jsonc?|toml)|\.justfile|\.?taskfile[^/]*)\Z", re.A | re.I)
 _WORKS_WITH_DOCKER = re.compile(r"docker|podman|nerdctl|\bcompose\b|\bsail\b|\bdc\b", re.A | re.I)
 _RUNS_NOTHING = re.compile(r"(?:^|/)(?:\.[^./]+|\.env[^/]*|[^/]*(?:docker|container)file[^/]*|(?:readme|licen[cs]e|changelog|authors|contributing|notice|codeowners)[^/]*|[^/]*compose[^/]*\.ya?ml[^/]*|[^/]*[.-]lock[^/]*)\Z", re.A | re.I)
-_OF_CI = re.compile(r"^\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker)|(?:^|/)(?:azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile)[^/]*\Z", re.A | re.I)
+_OF_CI = re.compile(r"(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|drone|woodpecker|azure|semaphore|cirrus)|azure-pipelines|bitbucket-pipelines|cloudbuild|jenkinsfile|buildspec|appveyor|codefresh)", re.A | re.I)
 _SOURCE_SCRIPT = re.compile(r"\.(?:py|rb|pl|php|ps1|[cm]?[jt]s)\Z")
-_SUDO_COMPOSE = re.compile(r"\bsudo[ \t]+(?:-u[ \t]+\S+[ \t]+|-[nHS]+[ \t]+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|[ \t]+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
-_COMMAND_END = re.compile(r"&&|\|\||[;|\n]")
-_PLAIN_COMMAND = re.compile(r"^[ \t]*(?:(?:until|while|do|done|then|if|fi|!|\()[ \t]*)*(?:(?:docker|podman|docker-compose|cd|curl|wget|sleep|echo|true|test|\[|cat|grep|head|tail|wc|ls|mkdir|rm|cp|jq|psql|nc|exit)\b.*|\[.*|\)?[ \t]*)\Z", re.A)
+_SUDO_COMPOSE = re.compile(r"\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
+_NO_CODE = re.compile(r"\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)\Z", re.A | re.I)   # read by people, or data
+_OWN_AGAIN = re.compile(r"""(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})""", re.A)   # passes ajx's name on
+_NAMES_ENV = re.compile(r"\.env\b|dotenv", re.A)
+_COMMAND_END = re.compile(r"&&|\|\||[;|\n]|&(?:[ \t]|$)")
+_PLAIN_COMMAND = re.compile(r"^[ \t]*(?:(?:until|while|do|done|then|if|fi|!|\()[ \t]*)*(?:(?:docker|podman|docker-compose|cd|curl|wget|sleep|echo|true|test|cat|grep|head|tail|wc|ls|mkdir|rm|cp|jq|psql|nc|exit)\b(?:[^$`]|\$[^(])*|\[(?:[^$`]|\$[^(])*|\)?[ \t]*)\Z", re.A)
 _SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)\Z", re.A | re.I)
 _HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
 _FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)
@@ -93,7 +96,7 @@ def fixed_names(spec):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
     spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. And what can use the name in an attempt, none when nothing does.
-    shortcut: three folders down; of source code only the first that names docker."""
+    shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker."""
     fixture = spec["task"].get("fixture_dir")
     found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
 
@@ -112,11 +115,9 @@ def fixed_names(spec):
         for entry in entries:
             with contextlib.suppress(OSError):
                 if entry.is_dir():   # also through a link, as the copy
-                    if depth < 3 and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
+                    if (depth < 3 or depth < 6 and not entry.is_symlink()) and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
                         look(entry.path, f"{rel}{entry.name}/", depth + 1)
-                elif _SOURCE_SCRIPT.search(entry.name) and entry.stat().st_size <= 1 << 18:
-                    sources.append((rel + entry.name, entry.path))
-                elif _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
+                elif depth <= 3 and _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
                     text = _HASH_LINE.sub("", small_text(entry.path))
                     if local_things.can_hold(rel + entry.name):
                         texts.append((rel + entry.name, text))
@@ -126,10 +127,10 @@ def fixed_names(spec):
                         found.append(rel + entry.name)
                         if _USES_FIXED.search(rel + entry.name):
                             users.append(rel + entry.name)
-                        if not _OF_CI.search(rel + entry.name) and (_FIXES.search(text) or _TOP_NAME.search(text)):
+                        if not _OF_CI.search(rel + entry.name) and (_FIXES.search(_OWN_AGAIN.sub("", text)) or _TOP_NAME.search(text)):
                             # compose reads the .env beside its file, or in the folder where it starts
                             (aside if rel and ".env" in entry.name and not root_inside.compose_in(folder) else named).append(entry.name)
-                    if not services and not _RUNS_NOTHING.search(rel + entry.name) and not _OF_CI.search(rel + entry.name):
+                    if not services and (entry.name == ".justfile" or not _RUNS_NOTHING.search(rel + entry.name)) and not _OF_CI.search(rel + entry.name):
                         uses(rel + entry.name, text)
                     block = ("compose" in entry.name or _TOP_SERVICES.search(text)) and _TOP_VOLUMES.search(text)
                     block = _END_COMMENT.sub("", block[0]) if block else ""   # the half of the cure without a name is none
@@ -141,6 +142,9 @@ def fixed_names(spec):
                         if _IS_EXTERNAL.search("".join(own)):   # it stays that for the person: their `down -v` spares it
                             volumes[1] = '. In place of its external: write external: "${OWN_VOLUME:-true}", and set OWN_VOLUME = "false" under [env] of trial.toml, not in .env'
                         volumes.append(rel + entry.name)
+                elif entry.is_file() and (depth > 3 or not _SETTING_FILE.search(entry.name)) and entry.stat().st_size <= 1 << 18 and not any(
+                        kind.search(rel + entry.name) for kind in (_NO_CODE, _RUNS_NOTHING, _OF_CI)):
+                    sources.append(rel + entry.name)
     if fixture:
         look(os.path.realpath(fixture), "", 0)
     trial = os.path.dirname(str(spec["path"]))
@@ -152,10 +156,20 @@ def fixed_names(spec):
             uses("a command of the trial", run)
         for file in waysback._files_run(str(fixture or trial), run.replace("$AJX_TRIAL_DIR", trial).replace("${AJX_TRIAL_DIR}", trial)):   # a script beside the trial file
             if not fixture or not specmod._inside(os.path.realpath(file), os.path.realpath(fixture)):
-                uses(os.path.basename(file), _HASH_LINE.sub("", small_text(file)))
-    if named and not docker:
-        docker += [rel for rel, path in sources if "docker" in small_text(path).lower()][:1]
-    if named or aside and any(".env" in text for text in texts_of) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
+                name, text = os.path.basename(file), _HASH_LINE.sub("", small_text(file))
+                if _FIXES.search(text):
+                    for names in (found, users, named):
+                        names.append(name)
+                uses(name, text)
+    for name in sources:   # a script can have the name itself; of the others the first counts
+        first = (named or aside) and not docker
+        if (first or _SOURCE_SCRIPT.search(name) and name.count("/") <= 3) and "docker" in (text := small_text(os.path.join(fixture, name))).lower():
+            if _FIXES.search(text):
+                for names in (found, users, named):
+                    names.append(name)
+            elif first:
+                uses(name, text)
+    if named or aside and any(map(_NAMES_ENV.search, texts_of)) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
         users += docker
     found, users = list(dict.fromkeys(found)), list(dict.fromkeys(users))
     found.sort(key=lambda path: path.endswith((".yml", ".yaml")))   # a script that can use the name comes first: three are told

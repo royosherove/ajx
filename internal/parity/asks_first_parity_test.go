@@ -62,6 +62,9 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 		{map[string]string{"docker/compose.yml": "services:\n  db:\n    image: pg\n", "Makefile": "include .env\nup:\n\tdocker compose -f docker/compose.yml up\n\tsudo apt install docker-compose\n"}, false},
 		{map[string]string{".github/workflows/ci.yml": "x:\n  run: docker compose -p shop down -v\n", "Makefile": "up:\n\tsudo docker compose up\n"}, false},
 		{map[string]string{"old/.env": env, "Makefile": "up:\n\tdocker compose up\n"}, false},
+		{map[string]string{"dev.yml": "services:\n  db:\n    image: pg\n    environment:\n      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}\n", "Makefile": "up:\n\tdocker compose up\n"}, false},
+		{map[string]string{"azure-pipelines/ci.yml": "x: docker compose -p ci up\n", "buildspec.yml": "x: docker compose -p ci up\n", "Makefile": "up:\n\tdocker compose up\n"}, false},
+		{map[string]string{"app.py": "import docker\nparser.add_argument('-p')\n"}, false},
 		// a name that something can use
 		{map[string]string{"Makefile": "up:\n\tCOMPOSE_PROJECT_NAME=shop docker compose up\n"}, true}, {map[string]string{"Taskfile.yml": "tasks:\n  down: docker compose -p shop down -v\n"}, true},
 		{map[string]string{"lefthook.yml": "pre-push:\n  run: docker compose -p shop down -v\n"}, true}, {map[string]string{"tox.ini": "commands = docker compose -p shop down\n"}, true},
@@ -73,6 +76,11 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 		{map[string]string{"old/.env": env, "Makefile": "down:\n\t. old/.env && docker compose down\n"}, true},
 		{map[string]string{"compose.override.yml": "name: shop\nservices:\n  db:\n    image: pg\n", "reset.sh": "sudo docker compose down -v\n"}, true},
 		{map[string]string{"docker/compose.yml": "services:\n  db:\n    image: pg\n", "reset.sh": "cd docker && sudo -n docker compose down -v\n"}, true},
+		{map[string]string{".env": env, "packages/api/scripts/db/reset.sh": "docker compose down -v\n"}, true}, {map[string]string{".env": env, "Procfile.dev": "db: docker compose up\n"}, true}, {map[string]string{".env": env, "scripts/reset.local": ". ./.env\ndocker compose down -v\n"}, true},
+		{map[string]string{".env": env, "build.gradle": "exec { commandLine 'docker', 'compose', 'down' }\n"}, true}, {map[string]string{".env": env, ".justfile": "set dotenv-override\ndown:\n  docker compose down\n"}, true},
+		{map[string]string{"tasks.py": "os.system('docker compose -p shop down -v')\n"}, true}, {map[string]string{"scripts/reset.js": "run('docker', ['compose', '-p', 'shop', 'down'])\n"}, true},
+		{map[string]string{"backend/.env": env, "reset.py": "load_dotenv('backend/.env', override=True)\nrun('docker compose down')\n"}, true},
+		{map[string]string{"docker/compose.yml": "services:\n  db:\n    image: pg\n", "reset.sh": "sudo --user app DOCKER_BUILDKIT=1 \\\n  docker compose -f docker/compose.yml down -v\n"}, true},
 	} {
 		for file, text := range c.files {
 			put(t, dir+"fixture/"+file, text)
@@ -89,11 +97,12 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 			_ = os.Remove(dir + "fixture/" + file)
 		}
 	} // The commands of the trial: plain ones do nothing with the name in .env, others can.
-	for run, used := range map[string]bool{"docker compose up -d && until curl -s localhost:1; do sleep 1; done": false, "npm test": false, "docker compose down -v": false,
+	for run, used := range map[string]bool{"docker compose up -d && until curl -s localhost:1; do sleep 1; done": false, "npm test": false, "docker compose up -d >/dev/null 2>&1": false, "echo hi & sudo docker compose down -v": true, "test -z \"$(sudo docker compose down -v)\"": true, "sh $AJX_TRIAL_DIR/other.sh": true, "docker compose down -v": false,
 		". ./.env && docker compose down -v": true, "sudo docker compose down": true, "sh $AJX_TRIAL_DIR/reset.sh": true, "docker compose -p shop down": true} {
 		dir := printedTrial(t, "true", run, "true", "")
 		put(t, dir+"fixture/.env", env)
 		put(t, dir+"reset.sh", ". ./.env\ndocker compose down -v\n")
+		put(t, dir+"other.sh", "docker compose -p shop down -v\n")
 		var said [2]string
 		for i, which := range []string{"py", "go"} {
 			said[i] = strings.Join(marked(t, which, dir, true), "\n")
