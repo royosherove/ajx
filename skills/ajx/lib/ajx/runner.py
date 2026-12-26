@@ -1583,6 +1583,18 @@ def _remove_own_tree(path):
     shutil.rmtree(path)
 
 
+# In the cache folder, the workspace of a named environment until all starting files are in it. A kill leaves it there.
+_COPY_BEGUN = ".ajx-starting-files"
+
+
+def _holds_files(at):
+    """A folder that is not empty, or that cannot be read."""
+    try:
+        return os.path.isdir(at) and bool(os.listdir(at))
+    except OSError:
+        return True
+
+
 def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
     link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
@@ -1789,6 +1801,8 @@ class Run(held_sign_in.Holder):
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _told_open = False     # that others can read the workspace now: see _open_home
     _compared = False      # with the note of the last command: see _compare_workspace
+    _copied_here = False   # this process copied the starting files: nobody else was in the copy
+    _kept_named = False    # _keeps has said where the workspace of an earlier run stays
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_took = 0        # seconds of compose_left.containers
     docker_silent = False  # docker gave no answer about a check
@@ -2310,6 +2324,10 @@ class Run(held_sign_in.Holder):
             cleaned["of_earlier"] = True   # it does not answer for what a preflight makes from now on
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
+        if gone and _holds_files(gone) and (self.state.get("archived") or {}).get("workspace") in (None, gone) \
+                and not self.copied and not self._kept_named:   # else _keeps names it
+            self.log(f"[{self.run_id}] this attempt is prepared again, in a new folder. The one of the try before stays at {gone}, with "
+                     "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
@@ -2349,8 +2367,9 @@ class Run(held_sign_in.Holder):
                 environment_fixture(self.spec, paths["workspace"])
             into = paths["workspace"]
             if self.environment_profile:   # it is closed itself then, and never open before that
-                into = os.path.join(paths["cache_dir"], "workspace")
+                into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
+            self._copied_here = True
             shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
@@ -4233,8 +4252,8 @@ class Run(held_sign_in.Holder):
         home, changed = self._waits_at(), self.state.get("workspace_changed") or []
         if not home or changed is True:
             return changed
-        if seen is None:   # nobody worked there before prepare was done, but a [[setup]]
-            return bool(changed or self.status("execute") or self.done("prepare") or self.state.get("setup_started"))
+        if seen is None:
+            return True
         had = set(changed)
         try:
             return [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
@@ -4398,7 +4417,7 @@ class Run(held_sign_in.Holder):
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
-            if key == "workspace" and first_place.their_folder(self.state):
+            if key == "workspace" and (first_place.their_folder(self.state) or _holds_files(src or "") and not self._live_root(key)):   # or killed before it was noted as ajx's
                 self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
                          "tell, so it is yours. Keep what you need of it, then delete it")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
@@ -4489,10 +4508,15 @@ class Run(held_sign_in.Holder):
                     left.append(f"{src} ({reason}; copy: {target})")
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
-            try:
-                _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
-            except OSError:
-                pass
+            half = os.path.join(paths["cache_dir"], _COPY_BEGUN)
+            if not os.path.isdir(half) and self.status("prepare") == "interrupted":
+                half = os.path.join(paths["cache_dir"], "workspace")   # as an older ajx named it
+            if _holds_files(half) and not self._copied_here:
+                self.log(f"[{self.run_id}] ajx did not finish the copy of your starting files. What it had copied stays at {half}, with "
+                         "all that you changed there. It can hold secrets; keep what you need of it, then delete it")
+            else:
+                with suppress(OSError):
+                    _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
         self._drop_workspace_parent()
         self._remove_host_context()
         if not os.path.lexists(paths.get("workspace") or ""):   # what comes there now is the person's
@@ -4961,6 +4985,7 @@ class Run(held_sign_in.Holder):
                 way = "The attempt is prepared again, in a new folder"
             elif held:
                 way = f"First do what {held} says"
+            self._kept_named = True
             self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
         return True
 
