@@ -34,7 +34,7 @@ func OwnCopy(sp M, workspace string, links bool) error {
 	if err := takeOut(sp, workspace); err != nil {
 		return err
 	}
-	return ownCopy{links: links, rest: true}.of(sp, workspace)
+	return ownCopy{links: links, rest: true, leaveOut: FixtureLeavesOut(sp)}.of(sp, workspace)
 }
 
 // OwnLinks makes only the links that OwnCopy left out.
@@ -70,7 +70,11 @@ func (c ownCopy) settled() error {
 			}
 		}
 	}
-	for _, top := range c.made.repos {
+	for _, repo := range c.made.repos {
+		top := repo.at
+		if c.rest {
+			c.trackedCaches(repo.from, top)
+		}
 		if c.links {
 			args := []string{"-c", "core.hooksPath=" + os.DevNull}
 			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
@@ -95,9 +99,29 @@ func (c ownCopy) settled() error {
 	return nil
 }
 
+// trackedCaches brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them deleted.
+// What cannot be brought is said by ChangedByTheCopy.
+func (c ownCopy) trackedCaches(from, top string) {
+	missing, _ := askGit(top, soon(), "", "ls-files", "-d", "-z")
+	for _, name := range strings.Split(missing, "\x00") {
+		cache, other := false, false // on the way to it: a folder of that name, another one that the copy leaves out
+		for dir := filepath.Dir(name); name != "" && dir != "."; dir = filepath.Dir(dir) {
+			if filepath.Base(dir) == pythonCache {
+				cache = true
+			} else if c.leaveOut(filepath.Join(from, dir)) {
+				other = true
+			}
+		}
+		if st, err := os.Lstat(filepath.Join(from, name)); err == nil && st.Mode().IsRegular() && cache && !other {
+			_ = os.MkdirAll(filepath.Join(top, filepath.Dir(name)), 0o755)
+			_ = copyOne(filepath.Join(from, name), filepath.Join(top, name), st)
+		}
+	}
+}
+
 type madeInCopy struct {
 	links []struct{ at, text string } // with the text of the link that it is a copy of
-	repos []string                    // the folders with a .git
+	repos []struct{ from, at string } // the folders with a .git
 }
 
 type ownCopy struct {
@@ -105,6 +129,7 @@ type ownCopy struct {
 	typed              string // the fixture as the trial names it
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
 	links, rest        bool   // what to settle: links; repositories and Python environments
+	leaveOut           func(path string) bool
 	made               *madeInCopy
 }
 
@@ -162,7 +187,7 @@ func (c ownCopy) walk(src, dst string) error {
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if e.Name() == ".git" {
-			c.made.repos = append(c.made.repos, dst)
+			c.made.repos = append(c.made.repos, struct{ from, at string }{src, dst})
 		}
 		if e.Name() == ".git" && !e.IsDir() {
 			if !c.rest {
