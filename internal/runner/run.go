@@ -1926,25 +1926,43 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 	return carry, owed
 }
 
-// notEndedWell are the commands of a cleanup that did not end well at their last run, or never ran.
-func (r *Run) notEndedWell(now []M, owed []string) []any {
-	open := []any{}
+// endedWellOnce are the commands that ended well at some run of this cleanup: a removal that is repeated can fail
+// because it had worked.
+func (r *Run) endedWellOnce() []string {
 	before := util.MapOr(r.State["teardown"])
-	if before["status"] == "ok" && before["not_run"] == nil || r.nothingStarted() {
-		return open
+	if before["status"] == "ok" { // the next one is about something else
+		return nil
 	}
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-	records := util.Maps(saved)
-	slices.Reverse(records)
-	for _, cmd := range now {
-		i := slices.IndexFunc(records, func(rec M) bool {
-			return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] && (r.EnvironmentProfile == nil || rec["location"] == cmd["location"])
-		})
-		if i < 0 || !exitZero(records[i]) || util.Truthy(records[i]["timed_out"]) || util.Truthy(records[i]["auth_errors"]) {
-			open = append(open, cmd["run"])
+	var well, bad []string
+	for _, rec := range util.Maps(saved) {
+		if run := util.S(spec.AsToday(r.Spec, rec["cmd"])); exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"]) {
+			well = append(well, run)
+		} else {
+			bad = append(bad, run)
 		}
 	}
-	return append(open, anyList(owed)...)
+	well = append(slices.DeleteFunc(well, func(run string) bool { return slices.Contains(bad, run) }), util.Strings(before["ended_well"])...)
+	slices.Sort(well)
+	return slices.Compact(well)
+}
+
+// notEndedWell are the commands of a cleanup that never ended well, or never ran.
+func (r *Run) notEndedWell(now []M, owed []string) []any {
+	if r.nothingStarted() {
+		return []any{}
+	}
+	before, well := util.MapOr(r.State["teardown"]), r.endedWellOnce()
+	open := append(util.Strings(before["not_run"]), owed...)
+	byHand := util.Strings(before["by_hand_for"])
+	for _, cmd := range now {
+		run := util.S(cmd["run"])
+		if before["status"] != "ok" && !slices.Contains(well, run) || before["status"] == "ok" && !slices.Contains(byHand, run) && !r.allRan([]M{cmd}) {
+			open = append(open, run)
+		}
+	}
+	slices.Sort(open)
+	return anyList(slices.Compact(open))
 }
 
 // ownCleanupDone: the attempt's own commands had ended well once, or the person
@@ -2050,6 +2068,7 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	if len(teardown) > 0 {
+		well := r.endedWellOnce()
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
 		// (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -2057,6 +2076,9 @@ func (r *Run) stageTeardown() error {
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 		if len(beside) > 0 {
 			util.Map(r.State["teardown"])["still_running"] = slices.Clone(beside)
+		}
+		if len(well) > 0 {
+			util.Map(r.State["teardown"])["ended_well"] = anyList(well)
 		}
 		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
@@ -2165,6 +2187,9 @@ func (r *Run) stageTeardown() error {
 			}
 			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s", r.RunID, left))
 		}
+	}
+	if summary["status"] != "ok" {
+		summary["ended_well"], summary["each_ended_well"] = anyList(r.endedWellOnce()), len(teardown) > 0 && len(r.notEndedWell(teardown, nil)) == 0
 	}
 	r.State["teardown"] = summary
 	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile

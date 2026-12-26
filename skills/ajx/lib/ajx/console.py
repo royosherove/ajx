@@ -1291,6 +1291,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         if worker_may_run(st):
             return f"{rid}: task cleanup is not confirmed: the worker may still run"
+        if note := envcheck.not_run(st.get("teardown")):
+            return f"{rid}: task cleanup was {note.removeprefix('its cleanup was ')}"
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
                                            "skipped": "did not run"}.get(td, "had nothing to do")
@@ -2201,7 +2203,7 @@ def since(trial, cursor=0, touch=True):
                                                    "run_again")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),
-                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
+                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"], "cleanup_note": r.get("teardown_note") or None,
                   "exit_code": (r.get("result") or {}).get("exit_code"),
                   "stop_reason": (r.get("result") or {}).get("stop_reason"),
                   "error": (r.get("result") or {}).get("error"),

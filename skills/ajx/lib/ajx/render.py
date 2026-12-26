@@ -338,9 +338,11 @@ def client_cut(state):
 
 def by_hand(state):
     """" --cleaned-by-hand" when only the person's word is missing after client_cut. Not while the teardown itself failed, was
-    cut or never ran: with the flag it would not run again. Else ""."""
+    cut or never ran: with the flag it would not run again. (One that had ended well before can fail when it is repeated: what
+    it removes is gone.) Else ""."""
     record = state.get("teardown") or {}
-    still_open = record.get("status") not in ("failed", "ok") or any(record.get(key) for key in ("failed", "auth_errors", "owed", "left_behind"))
+    still_open = record.get("status") not in ("failed", "ok") or record.get("failed") or record.get("auth_errors")
+    still_open = still_open and record.get("each_ended_well") is not True or record.get("owed") or record.get("left_behind")
     return " --cleaned-by-hand" if client_cut(state) and not still_open else ""
 
 
@@ -352,9 +354,7 @@ def cleanup_way(state, command):
     if by_hand(state):
         return f"When that is gone, and nothing that it used is left: {hand}"
     if client_cut(state):
-        holds = (" and remove its container (`docker ps -a` shows also one that has ended or never started: it holds its network and volumes)"
-                 if any(not stray["pid"] and not stray.get("of") for stray in state["still_running"]) else "")
-        return (f"First end what may still run{holds}. Then `{command}` runs the teardown again and names the last step. Only if it cannot end well, remove what "
+        return (f"First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `{command}` runs the teardown again and names the last step. Only if it cannot end well, remove what "
                 f"is left yourself and type {hand}: no teardown runs then, and what you did not remove stays")
     return f"`{command}`"
 
@@ -437,7 +437,8 @@ def teardown_record(state, spec):
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
-            | {k: summary[k] for k in ("owed", "by_hand", "not_run", "still_running", "left_behind") if summary.get(k)})
+            | {k: summary[k] for k in ("owed", "by_hand", "still_running", "left_behind") if summary.get(k)}
+            | ({"not_run": len(summary["not_run"])} if summary.get("not_run") else {}))   # no text of a command: reports are shared
 
 
 def credential_limitations(env, verify, teardown, redo):
@@ -825,7 +826,7 @@ def _cell_row(run_dir):
         "extraction_status": asks.get("extraction_status"),
         "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in stages.items()},
         "errors": [f"{k}: {v.get('error')}" for k, v in stages.items() if v.get("status") == "error"],
-        "teardown": teardown, "teardown_not_run": cleanup.get("not_run"),
+        "teardown": teardown, "teardown_not_run": len(left) if isinstance(left := cleanup.get("not_run"), list) else left,
         "cleanup_not_confirmed": _teardown_words(teardown, cleanup) if teardown in TEARDOWN_PROBLEMS else leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),

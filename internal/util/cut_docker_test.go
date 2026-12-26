@@ -100,7 +100,7 @@ func standInDocker(t *testing.T) map[string]string {
 
 func TestACutDockerRunIsNamed(t *testing.T) {
 	env := standInDocker(t)
-	const look = "look with `docker ps`"
+	const look = "look with `docker ps"
 	for command, named := range map[string]bool{"docker -H tcp://u:pass-word@h run --rm x": true, "docker run x | cat": true, "docker run x & wait": true, "docker logs -f x": true, "docker build x": false} {
 		var said []Stray
 		res := RunShell(context.Background(), command, t.TempDir(), time.Second, ShellOpts{Env: env, Stray: func(s Stray) { said = append(said, s) }})
@@ -142,7 +142,7 @@ func TestEndNowNamesWhatTheRunItselfCut(t *testing.T) {
 	RunShell(context.Background(), "docker run x", t.TempDir(), time.Second, ShellOpts{Env: standInDocker(t)})
 	ending.mu.Lock()
 	defer ending.mu.Unlock()
-	if !strings.Contains(ending.cut, "look with `docker ps`") {
+	if !strings.Contains(ending.cut, "look with `docker ps") {
 		t.Errorf("not noted: %q", ending.cut)
 	}
 }

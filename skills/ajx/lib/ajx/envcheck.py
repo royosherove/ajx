@@ -792,8 +792,10 @@ def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
 
 
 def not_run(teardown):
-    """Which [[teardown]] commands had not ended well when the person confirmed the cleanup; "" for none."""
-    names = ", ".join(f"`{one_line(run, 200)}`" for run in (teardown or {}).get("not_run") or ())
+    """Which [[teardown]] commands had not ended well when the person confirmed the cleanup; "" for none. not_run is their
+    list, or how many there are where the text of a command does not belong (a report)."""
+    left = (teardown or {}).get("not_run") or ()
+    names = f"{left} command(s), which `ajx status` names" if isinstance(left, int) else ", ".join(f"`{one_line(run, 200)}`" for run in left)
     return (f"its cleanup was confirmed by hand, and this [[teardown]] had not ended well and was not run again: {names}. What it removes is still there, "
             "unless you removed it") if names else ""
 

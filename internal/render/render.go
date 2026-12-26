@@ -123,13 +123,13 @@ func ClientCut(state M) bool {
 }
 
 // ByHand is " --cleaned-by-hand" when only the person's word is missing after ClientCut. Not while the teardown
-// itself failed, was cut or never ran: with the flag it would not run again. Else "".
+// itself failed, was cut or never ran: with the flag it would not run again. (One that had ended well before can fail
+// when it is repeated: what it removes is gone.) Else "".
 func ByHand(state M) string {
 	td := rec(state["teardown"])
 	open := td["status"] != "failed" && td["status"] != "ok"
-	for _, k := range []string{"failed", "auth_errors", "owed", "left_behind"} {
-		open = open || util.Truthy(td[k])
-	}
+	open = open || util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"])
+	open = open && td["each_ended_well"] != true || util.Truthy(td["owed"]) || util.Truthy(td["left_behind"])
 	if open || !ClientCut(state) {
 		return ""
 	}
@@ -144,11 +144,7 @@ func CleanupWay(state M, command string) string {
 	case ByHand(state) != "":
 		return "When that is gone, and nothing that it used is left: " + hand
 	case ClientCut(state):
-		holds := ""
-		if slices.ContainsFunc(util.Maps(state["still_running"]), func(s M) bool { return util.Int(s["pid"], 0) == 0 && util.S(s["of"]) == "" }) {
-			holds = " and remove its container (`docker ps -a` shows also one that has ended or never started: it holds its network and volumes)"
-		}
-		return "First end what may still run" + holds + ". Then `" + command + "` runs the teardown again and names the last step. Only if it cannot end well, remove what is left " +
+		return "First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `" + command + "` runs the teardown again and names the last step. Only if it cannot end well, remove what is left " +
 			"yourself and type " + hand + ": no teardown runs then, and what you did not remove stays"
 	}
 	return "`" + command + "`"
@@ -855,10 +851,13 @@ func TeardownRecord(state, sp M) M {
 	}
 	record := M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
 		"auth_error_lines": int64(len(util.List(summary["auth_errors"])))}
-	for _, k := range []string{"owed", "by_hand", "not_run", "still_running", "left_behind"} {
+	for _, k := range []string{"owed", "by_hand", "still_running", "left_behind"} {
 		if util.Truthy(summary[k]) {
 			record[k] = summary[k]
 		}
+	}
+	if n := len(util.List(summary["not_run"])); n > 0 {
+		record["not_run"] = int64(n) // no text of a command: reports are shared
 	}
 	return record
 }
@@ -1550,6 +1549,10 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		cleanup = rec(state["teardown"])
 		teardown = cleanup["status"]
 	}
+	notRun := cleanup["not_run"]
+	if list := util.List(notRun); len(list) > 0 { // from the state
+		notRun = int64(len(list))
+	}
 	var notConfirmed any
 	if status := util.S(teardown); TeardownProblems[status] != "" {
 		notConfirmed = teardownWords(status, cleanup)
@@ -1582,7 +1585,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"extraction_status":     asks["extraction_status"],
 		"review_status":         run["review_status"], "stages": stages,
 		"errors":   errs,
-		"teardown": teardown, "cleanup_not_confirmed": notConfirmed, "teardown_not_run": cleanup["not_run"],
+		"teardown": teardown, "cleanup_not_confirmed": notConfirmed, "teardown_not_run": notRun,
 		"artifacts":          ProfileArtifacts(runDir),
 		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
 		"verify_auth_errors": int64(authErrors), "verify_without_program": int64(len(checksWithoutProgram(verify, state))),

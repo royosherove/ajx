@@ -414,6 +414,8 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		}
 		if util.WorkerMayRun(st) {
 			w = "is not confirmed: the worker may still run"
+		} else if note := envcheck.NotRun(util.MapOr(st["teardown"])); note != "" {
+			w = "was " + strings.TrimPrefix(note, "its cleanup was ")
 		}
 		return rid + ": task cleanup " + w
 	case "narrate":

@@ -1320,15 +1320,19 @@ func TeardownSummary(results []M, defined int, ran bool) M {
 }
 
 // NotRun says which [[teardown]] commands had not ended well when the person confirmed the cleanup; "" for none.
+// not_run is their list, or how many there are where the text of a command does not belong (a report).
 func NotRun(teardown M) string {
 	var names []string
 	for _, run := range util.Strings(teardown["not_run"]) {
 		names = append(names, "`"+util.OneLine(run, 200)+"`")
 	}
-	if len(names) == 0 {
+	what := strings.Join(names, ", ")
+	if n := util.Int(teardown["not_run"], 0); n > 0 {
+		what = fmt.Sprintf("%d command(s), which `ajx status` names", n)
+	} else if what == "" {
 		return ""
 	}
-	return "its cleanup was confirmed by hand, and this [[teardown]] had not ended well and was not run again: " + strings.Join(names, ", ") +
+	return "its cleanup was confirmed by hand, and this [[teardown]] had not ended well and was not run again: " + what +
 		". What it removes is still there, unless you removed it"
 }
 

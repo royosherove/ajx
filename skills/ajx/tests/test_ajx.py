@@ -632,7 +632,7 @@ harness = "fake"
         for flag_alone in (True, False):
             with self.subTest(flag_alone=flag_alone), tempfile.TemporaryDirectory() as tmp:
                 free = Path(tmp).resolve() / "free"
-                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "exit 3"\n[[teardown]]\nrun = "true"\n[[teardown]]\nrun = "test -e {free}"\n')
+                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "exit 3"\n[[teardown]]\nrun = "mkdir {tmp}/once"\n[[teardown]]\nrun = "test -e {free}"\n')
                 spec, logs = specmod.load(Path(tmp) / "trial.toml"), []
 
                 def go(stages=None, by_hand=False):
@@ -653,6 +653,7 @@ harness = "fake"
                     for _ in range(2):   # typed twice
                         teardown = go(["teardown", "render"], True)["teardown"]
                         self.assertEqual((teardown["status"], teardown["not_run"]), ("ok", [f"test -e {free}"]))
+                        spec["teardown"] = []   # out of the trial file since: it is still not run
                     self.assertIn("was not run again", "\n".join(logs))
                     continue
                 free.touch()

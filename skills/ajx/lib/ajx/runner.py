@@ -3552,32 +3552,39 @@ class Run(held_sign_in.Holder):
             return False
         return self._all_ran()
 
-    def _all_ran(self):
-        """Each [[teardown]] command that the trial has now is on record."""
-        try:
-            saved = read_json(self.run_dir / "teardown.json", []) or []
-        except (OSError, ValueError):
-            saved = []
-        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
+    def _all_ran(self, commands=None):
+        """Each [[teardown]] command that the trial has now (or each of commands) is on record."""
         by_hand = [specmod.as_today(self.spec, text) for text in (self.state.get("teardown") or {}).get("by_hand_for") or ()]
-        return all(cmd["run"] in (*ran, *by_hand) for cmd in self.spec["teardown"])
+        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in self._teardown_records()]
+        return all(cmd["run"] in (*ran, *by_hand) for cmd in (self.spec["teardown"] if commands is None else commands))
 
-    def _not_ended_well(self, owed):
-        """The commands of a cleanup that did not end well at their last run, or never ran."""
-        before = self.state.get("teardown") or {}
-        if before.get("status") == "ok" and not before.get("not_run") or self._nothing_started():
-            return []
+    def _teardown_records(self):
         try:
-            saved = [rec for rec in read_json(self.run_dir / "teardown.json", []) or [] if isinstance(rec, dict)]
+            return [rec for rec in read_json(self.run_dir / "teardown.json", []) or [] if isinstance(rec, dict)]
         except (OSError, ValueError):
-            saved = []
-        still_open = []
+            return []
+
+    def _ended_well_once(self):
+        """The commands that ended well at some run of this cleanup: a removal that is repeated can fail because it had worked."""
+        before = self.state.get("teardown") or {}
+        if before.get("status") == "ok":   # the next one is about something else
+            return []
+        well, bad = set(), set()
+        for rec in self._teardown_records():
+            good = rec.get("exit_code") == 0 and not rec.get("timed_out") and not rec.get("auth_errors")
+            (well if good else bad).add(specmod.as_today(self.spec, rec.get("cmd")))
+        return sorted(well - bad | set(before.get("ended_well") or ()))
+
+    def _not_ended_well(self, owed=()):
+        """The commands of a cleanup that never ended well, or never ran."""
+        if self._nothing_started():
+            return []
+        before, well = self.state.get("teardown") or {}, self._ended_well_once()
+        still_open = {*(before.get("not_run") or ()), *owed}
         for cmd in self.spec["teardown"]:
-            last = next((rec for rec in reversed(saved) if specmod.as_today(self.spec, rec.get("cmd")) == cmd["run"]
-                         and (not self.environment_profile or rec.get("location") == cmd.get("location"))), {})
-            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
-                still_open.append(cmd["run"])
-        return still_open + list(owed)
+            if not self._all_ran([cmd]) if before.get("status") == "ok" else cmd["run"] not in well:
+                still_open.add(cmd["run"])
+        return sorted(still_open)
 
     def _asked_again(self, ctx):
         """Docker is asked again, and no command is repeated."""
@@ -3671,11 +3678,12 @@ class Run(held_sign_in.Holder):
         earlier = self.state.get("teardown")
         beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
+            well = self._ended_well_once()
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra, **({"ended_well": well} if well else {}),
                                       **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
@@ -3734,6 +3742,8 @@ class Run(held_sign_in.Holder):
             if left:
                 summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
                 self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
+        if summary["status"] != "ok":
+            summary.update(ended_well=self._ended_well_once(), each_ended_well=bool(self.spec["teardown"]) and not self._not_ended_well())
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile

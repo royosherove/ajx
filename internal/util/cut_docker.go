@@ -102,7 +102,7 @@ func cutDocker(pids []int, ended bool) (cut []Stray) {
 				asked += " " + found[5]
 			}
 			s.Name = "a container of a `" + asked + "` command" + away + " that was cut at " + at + " (ajx cannot tell whether it still runs: look with `" + tool +
-				" ps` at the docker that the command used, and end it)"
+				" ps -a` at the docker that the command used, and end it)"
 		}
 		if found[5] == "exec" {
 			where := "a container (`" + tool + " ps` shows which there are)"

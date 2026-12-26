@@ -70,7 +70,7 @@ def named(pids, ended=False):
             of = "looks"   # it started nothing: a repeated cleanup counts
         elif not of:   # docker is never asked about it: another container can have the same image, words and name
             asked = f"{client} {found[5]}" if _SAID.fullmatch(found[5]) else client   # else it can be a value of the person's
-            text = (f"a container of a `{asked}` command{away} that was cut at {at} (ajx cannot tell whether it still runs: look with `{tool} ps` at the docker "
+            text = (f"a container of a `{asked}` command{away} that was cut at {at} (ajx cannot tell whether it still runs: look with `{tool} ps -a` at the docker "
                     "that the command used, and end it)")
         if found[5] == "exec":
             where = f"a container (`{tool} ps` shows which there are)"
