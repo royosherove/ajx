@@ -95,7 +95,10 @@ type result struct {
 func env(extra ...string) []string {
 	e := []string{"HOME=" + home, "PATH=" + fakeBin + ":" + testenv.SystemPath(), "COLUMNS=80", "CI=1", "AJX_DEMO_PACE=0",
 		"LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1",
-		"AJX_PARITY_SECRET=" + paritySecret, "AJX_PARITY_PIN=" + parityPin}
+		"AJX_PARITY_SECRET=" + paritySecret, "AJX_PARITY_PIN=" + parityPin,
+		// As in testenv.Guard: no upkeep of a repository in the background.
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0"}
 	return append(e, extra...)
 }
 
