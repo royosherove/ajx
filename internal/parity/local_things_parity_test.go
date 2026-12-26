@@ -111,6 +111,26 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		}
 		diff(t, c.reset, said[0], said[1])
 	}
+	// The new name goes when the file comes back from git. In a copy without .git nothing brings it back.
+	const typed = "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml'\n"
+	for _, c := range []struct{ git, more, told string }{
+		{"/.git/HEAD", "", "keeps its data. But the new name in supabase/config.toml holds only until"}, {"/.git/HEAD", typed, "cell a: the new name in supabase/config.toml holds only until"},
+		{"/supabase/.git", typed, "a copy of the project without any .git in it and"},
+		{"/a", typed, ""}, {"/a", typed + "[[setup]]\nrun = 'git init -q'\n", ""}, {"/a", "[[setup]]\nrun = 'git init -q'\n" + typed, "To be sure, write that [[setup]] before the one with `git init`."},
+	} {
+		dir := printedTrial(t, "true", "true", "true", c.more)
+		put(t, dir+"fixture/"+config, "project_id = \"shop\"\n")
+		put(t, dir+"fixture"+c.git, "ref: refs/heads/main\n")
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
+			said[i] = regexp.MustCompile(`cell a: .*holds only until.*`).FindString(r.stdout + r.stderr)
+			if (said[i] != "") != (c.told != "") || !strings.Contains(said[i], c.told) {
+				t.Errorf("%s %+v: %q\n%s", which, c, said[i], r.stdout+r.stderr)
+			}
+		}
+		diff(t, c.more, said[0], said[1])
+	}
 	// One line, with that of a compose volume, in each command that comes before a start.
 	dir := printedTrial(t, "true", "true", "true", "")
 	put(t, dir+"fixture/compose.yml", "services:\n  web:\n    image: x\nvolumes:\n  data:\n    name: shop_pgdata\n")

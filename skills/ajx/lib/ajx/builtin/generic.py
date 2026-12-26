@@ -485,6 +485,8 @@ class DockerRunner(Runner):
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
         options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
+        files = _line_files(_list_of(self.conf.get("args")))
+        _refuse_wrong_line(files)   # before the pull, and before docker can repeat the line
         if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
@@ -504,6 +506,10 @@ class DockerRunner(Runner):
             if code is None and "did not finish" in err:
                 err += (". If docker still makes the container, nothing starts it: look for one with status "
                         "Created in `docker ps -a` and remove it")
+            if code and files:
+                unread = _refuse_wrong_line(files)   # a file that was changed since
+                if _REPEATS_LINE.search(err) or unread and len(err) >= 600:   # the end of a longer answer
+                    err = _hidden_answer(files)
             if code != 0 or not _DOCKER_ID.fullmatch(cid):
                 raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
             self._launch_env = env
@@ -666,6 +672,63 @@ def _without_removal(argv, args, image):
         if argv[i:i + len(args) + 1] == [*args, image]:
             return argv[:i] + [arg for arg in args if arg != "--rm" and not arg.startswith("--rm=")] + argv[i + len(args):]
     return argv
+
+
+# Docker's words for a line of an --env-file or --label-file that it does not take. They repeat the line, value and all.
+_REPEATS_LINE = re.compile("contains whitespaces|no variable name on line|invalid utf8 bytes|poorly formatted")
+_RIGHT_LINE = "A line reads NAME=VALUE or NAME, with no space in or behind the name, and a value ends with its line"
+
+
+def _line_files(words):
+    """The files that --env-file and --label-file name in these words of a docker command."""
+    out = []
+    for i, word in enumerate(words):
+        option, one, value = word.partition("=")
+        if option in ("--env-file", "--label-file") and (one or i + 1 < len(words)):
+            out.append(value if one else words[i + 1])
+    return out
+
+
+def _hidden_answer(files):
+    return f"docker may not take a line of {' or '.join(files)}: its answer can repeat the line, so ajx does not show it. {_RIGHT_LINE}"
+
+
+def _refuse_wrong_line(files):
+    """Raise for the first line that docker does not take, by docker's own rules (opts/file.go, pkg/kvfile of its client), and
+    without a word of the line. True: ajx cannot read one of the files, which docker may (a pipe, or docker is a script with other rights)."""
+    unread = False
+    for name in files:
+        try:
+            if not stat.S_ISREG(os.stat(name).st_mode):   # a pipe can be read once, and that is docker's
+                unread = True
+                continue
+            lines = Path(name).read_bytes().split(b"\n")
+        except FileNotFoundError:   # docker says so, and reads no further
+            return True
+        except (OSError, ValueError):
+            unread = True
+            continue
+        for number, line in enumerate(lines, 1):
+            wrong = ""
+            try:
+                text = line.decode()
+            except UnicodeDecodeError:
+                text, wrong = "", "it is not UTF-8 text"
+            text = re.sub(r"\A[^\S\x1c-\x1f]+", "", text.removeprefix("\ufeff") if number == 1 else text)   # what is a space to docker
+            key, equals, _ = text.partition("=")
+            if len(line) >= 65536:
+                wrong = "it is longer than 65535 bytes"
+            elif text and text[0] != "#":
+                if not key:
+                    wrong = "it has no name before the `=`"
+                elif equals and "\0" in key:
+                    wrong = "it has a zero byte in the name (is the file UTF-16?)"
+                elif " " in key or "\t" in key:
+                    wrong = "it has a space or a tab before the first `=`" if equals else "it has a space or a tab, and no `=`"
+            if wrong:
+                raise RuntimeError(f"docker does not take line {number} of {name}: {wrong}. {_RIGHT_LINE}. "
+                                   "ajx does not show the line, because it can hold a secret")
+    return unread
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")
