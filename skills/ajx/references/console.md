@@ -276,7 +276,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   an attempt stopped once its `[[setup]]` began never runs its worker. One stopped before that, in a
   `[[preflight]]`, is prepared again by **Resume**. When the ajx of a run was killed, its worker
   can go on with no time limit: the Live tab says so and offers **Stop it and clean up**, which ends the
-  worker, runs task cleanup and archives the evidence, with no model call.
+  worker, runs task cleanup and archives the evidence, with no model call. While another run goes on beside such
+  a worker, Stop ends only that run: the question names the worker, and the button comes when the run has ended.
   A run of an older ajx (1.2.3 and before) has no proof of its folder, and a copy of a folder (`cp -r`) holds the same
   records. The Live tab then says that the run may belong to another folder and which trial file its records name. Stop,
   Restart and the cleanup buttons ask once more before they end it.

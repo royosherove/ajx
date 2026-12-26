@@ -3522,7 +3522,9 @@
       checks.length ? `${checks.join(", ")}: the success checks are running. Stopping now ends them for good, so there is no verdict.` : "",
       cleaning.length ? `${cleaning.join(", ")}: task cleanup is running. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and, where that is still possible, offers to run the cleanup again.` : "",
     ].filter(Boolean);
-    const ask = (...lines) => [...lines, ...cut].join("\n\n");
+    // Beside the run, a worker that an ajx killed before it left: this stop is not for it (a restart ends it).
+    const gone = leftRunning(s), left = gone.length ? [`${gone.map((r) => r.id).join(", ")}: an ajx that was killed before left ${leftWords(gone)}. Stop does not end that while this run is on. When this run has ended, this page shows how to end it${gone.some((r) => !r.worker_may_run) ? ": press \u201cStop it and clean up\u201d" : ""}.`] : [];
+    const ask = (...lines) => [...lines, ...left, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
     if (!waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
       return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };

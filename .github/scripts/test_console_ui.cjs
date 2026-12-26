@@ -422,6 +422,10 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   preflight.runs[0].after_stop = true;   // no [[setup]] began: a start prepares it again
   assert.match(ui.stopWords(preflight).ask, /No worker yet: a-r1\. A stop now keeps it so, and Resume on the Plan tab starts it later/);
   assert.doesNotMatch(ui.stopWords(preflight).ask, /never starts/);
+  const beside = running({ "a-r2": "execute" });
+  beside.runs.push({ id: "a-r1", planned: true, current: "execute", stages: [], abandoned: { worker: "runs", may_run: true } });
+  assert.match(ui.stopWords(beside).ask, /a-r1: an ajx that was killed before left a worker that still runs\. Stop does not end that while this run is on\. .*press \u201cStop it and clean up\u201d/);
+  assert.ok(!ui.stopWords(beside).cut.length, "a restart ends it");
   const only = running({ "a-r3": "execute" }, ["a-r2"]);
   only.process.runs = ["a-r3"];
   assert.match(ui.stopWords(only).ask, /No worker yet: a-r2\./, "left before this run: Resume starts it too");
