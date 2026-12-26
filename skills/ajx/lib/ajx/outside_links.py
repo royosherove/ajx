@@ -9,7 +9,7 @@ import shlex
 import stat
 import time
 
-from . import spec as specmod
+from . import asks, spec as specmod
 from .owncopy import IN_SHELL, _git_common, ask_git, git_dir_of, hooks_in, hooks_path, is_venv, small_text
 from .spec import _inside
 from .waysback import PAST_FILES
@@ -135,16 +135,16 @@ def warnings(spec):
                 when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
             elif not os.path.islink(path) or os.readlink(path) != text:
                 when = "Your folder does not have it now, but after `git reset --hard` or `git checkout .` in the workspace"
-            tracked.append(f"starting files: git tracks the link {os.path.join(rel, name)} with a full path ({text}). {when} the link leads to your own files, "
-                           f"and the worker can change them. {cure}")
+            tracked.append(asks.first(f"starting files: git tracks the link {os.path.join(rel, name)} with a full path ({text}). {when} the link leads to your own files, "
+                           f"and the worker can change them. {cure}"))
     out = [text if i < _NAMED else f"starting files: {text} of these links" for kind in (shared, tracked) for i, text in enumerate(_first_of(kind))]
     for why, (words, way_out) in _UNSEEN.items():
         if why in unseen:
-            out.append(f"starting files: ajx could not look for all links with a full path in the git repository {', '.join(_first_of(unseen[why]))}: {words}. "
-                       f"When the worker checks such a link out, it leads to your own files, and the worker can change them. {way_out}")
+            out.append(asks.first(f"starting files: ajx could not look for all links with a full path in the git repository {', '.join(_first_of(unseen[why]))}: {words}. "
+                       f"When the worker checks such a link out, it leads to your own files, and the worker can change them. {way_out}"))
     if hooks:
-        out.append(f"starting files: git takes its hooks from {', '.join(_first_of(hooks))} (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "
-                   f"and it then runs for you too. {way}")
+        out.append(asks.first(f"starting files: git takes its hooks from {', '.join(_first_of(hooks))} (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "
+                   f"and it then runs for you too. {way}"))
     return out + _shared_repositories(spec, links)
 
 
@@ -194,7 +194,7 @@ def _shared_repositories(spec, links):
             if settled or not made and re.search(rf"\b{program}\s", run, re.A):
                 break   # a cure after a command that uses the person's comes too late
         if place and not settled:
-            what = f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there." if full else f"In the workspace {program} does not find it."
+            what = asks.first(f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there.") if full else f"In the workspace {program} does not find it."
             run = (into + cure).replace("\\", "\\\\").replace('"', '\\"')
             out.append(f'starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} To give each workspace its own, add before any other [[setup]]: run = "{run}"')
     return out

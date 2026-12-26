@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import compose_name, doctor_compose, erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
+from . import asks, compose_name, doctor_compose, erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe, withheld_from
 from .util import child_env, env_name_matches, run_shell
@@ -569,8 +569,8 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
 def warnings(report, auth, view):
     out = [f"could not model the worker's env: {e}" for e in report.get("errors") or []]
     out += [override_text(f, report["tool_shell"]) for f in report["overrides"]]
-    out += [f"the shell of the agent's tool commands sets a path in your own folder of starting files again: {name}. Commands of the worker "
-            "that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell"
+    out += [asks.first(f"the shell of the agent's tool commands sets a path in your own folder of starting files again: {name}. Commands of the worker "
+            "that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell")
             for name in report.get("shell_leads_back") or ()]
     if report["collisions"]:
         out.append(collision_text(report["collisions"], auth, view))

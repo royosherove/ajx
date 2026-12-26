@@ -228,9 +228,9 @@ func workspaceInRepository(sp util.M) string {
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
 	for dir := root; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			return fmt.Sprintf("trial.workspace_root (%s) is inside the git repository %s. If the runner's prefix does not pass "+
+			return util.AsksFirst(fmt.Sprintf("trial.workspace_root (%s) is inside the git repository %s. If the runner's prefix does not pass "+
 				"variables on (sudo and ssh do not), git commands of the worker change that repository: set "+
-				"trial.workspace_root to a folder outside it", root, dir)
+				"trial.workspace_root to a folder outside it", root, dir))
 		}
 		if dir == filepath.Dir(dir) {
 			return ""
