@@ -6,10 +6,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 
-from .outside_links import _IN_GIT, _first_of
-from .owncopy import ask_git
+from .outside_links import _first_of, _same_thing, _stat
+from .owncopy import ask_git, is_venv
 
 _GIT_FOR = re.compile(r"(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-z-]*)", re.A)
 _ELSEWHERE = re.compile(r"--no-index|--git-dir|\bGIT_DIR=|\bgit\s+(?:init|clone)\b", re.A)
@@ -170,23 +171,44 @@ def judge(spec, run, passed, names):
 
 
 def changed_by_the_copy(spec, workspace):
-    """The links that git calls changed in a new workspace: they could not stay as they are. Git only lists them: a
-    command that compares writes the index of a repository, and starts its filters."""
+    """The files and folders that git calls changed in a new workspace: they could not stay as they are, or the copy leaves
+    them out. Git only lists what it tracks: a command that compares writes the index of a repository, and starts its filters."""
     if not _repository_above(spec)[1] or not _asks_change(spec):
         return []
+    return _changed_in(os.path.realpath(spec["task"]["fixture_dir"]), str(workspace))
 
-    def text(root, name):
-        return os.readlink(path) if os.path.islink(path := os.path.join(root, name)) else ""
-    links = [m[2] for m in map(_IN_GIT.match, ask_git(str(workspace), None, "", "ls-files", "-s", "-z")[0].split("\0")) if m]
-    return [name for name in links if (was := text(spec["task"]["fixture_dir"], name)) and was != text(workspace, name)]
+
+def _changed_in(fixture, workspace):
+    out = []
+    for listed in filter(None, ask_git(workspace, None, "", "ls-files", "-s", "-z")[0].split("\0")):
+        about, _, name = listed.partition("\t")
+        a, b = os.path.join(fixture, name), os.path.join(workspace, name)
+        was, now = _stat(a, name), _stat(b, name)
+        if was is None:
+            continue
+        if about.startswith("160000"):   # a submodule
+            if not os.path.lexists(f"{b}/.git") or not _changed_in(a, b):
+                continue
+        elif now and (stat.S_ISREG(was.st_mode) and stat.S_ISREG(now.st_mode) and (was.st_size, was.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
+                      or _same_thing(a, b, was, now, 0)):
+            continue
+        folder = os.path.dirname(name)   # one name for a folder that is not there, or a Python environment
+        while folder:
+            if not os.path.lexists(f"{workspace}/{folder}") or is_venv(f"{workspace}/{folder}"):
+                name = folder
+            folder = os.path.dirname(folder)
+        if name not in out:
+            out.append(name)
+    return out
 
 
 def changed_says(names):
     """The line before the worker, and the note on a check that asks git."""
     leave = "".join(f" ':!{name}'" for name in names[:3]) + (" ..." if len(names) > 3 else "")
     return (f"git calls {', '.join(_first_of(names))} changed in the workspace before the worker starts: a link with a full path, or one that "
-            "leads out of the project, cannot stay as it is in a copy. A check that asks git what changed sees that too. Commit a relative link to a place in "
-            f"the project instead, or leave it out of the check (`git diff --exit-code -- .{leave}`)")
+            "leads out of the project, cannot stay as it is in a copy, a Python environment gets the paths of the workspace, and reports of ajx and what leads "
+            "a tool to your own folder are left out. A check that asks git what changed sees that too. Commit a relative link to a place in "
+            f"the project instead, take the rest out of git (`git rm -r --cached`), or leave it out of the check (`git diff --exit-code -- .{leave}`)")
 
 
 def note(run, check, res, log):

@@ -148,11 +148,11 @@ func copyTree(src, dst string, leaveOut func(path string) bool) error {
 			continue
 		}
 		info, err := os.Stat(s) // follow symlinks (copytree symlinks=False)
+		if (e.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
+			continue
+		}
 		if err != nil {
 			return err
-		}
-		if (info.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
-			continue
 		}
 		if info.IsDir() {
 			if err := copyTree(s, d, leaveOut); err != nil {

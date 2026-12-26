@@ -257,6 +257,13 @@ func tokenWarning(sp, cell util.M) string {
 		`the prefix, as in ["ssh", "me@host", "cd {workspace} && env ` + name + `={run_token}"] or ["sudo", "-u", "agent", "env", "` + name + `={run_token}"]`
 }
 
+func dockerWorker(where string, words any) string {
+	if said := util.DockerWorker(util.Strings(words)); said != "" {
+		return where + " " + said
+	}
+	return ""
+}
+
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
 // worker's command on in a way ajx cannot tell, or may let git leave the workspace,
 // those with an adapter in which a shell may read the task text,
@@ -269,7 +276,10 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	var order []string
 	cells := map[string][]string{}
 	beside := sync.OnceValue(func() string { return rootSays(sp, false) })
-	fixed := sync.OnceValues(func() (names, volumes []string) { return fixedNames(sp) })
+	var names, volumes []string
+	var texts [][2]string
+	look := sync.OnceFunc(func() { names, volumes, texts = fixedNames(sp) })
+	fixed := func() ([]string, []string, [][2]string) { look(); return names, volumes, texts }
 	for _, c := range util.Maps(sp["cells"]) {
 		prefix, err := wrapperPrefix(sp, c)
 		if err != nil || !planned[util.Str(c["id"])] {
@@ -288,7 +298,12 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 			texts = append(texts, deeperWorkspace(sp))
 		}
 		if prefix != nil {
-			texts = append([]string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)}, texts...)
+			conf := util.Or(c["runner"], sp["runner"])
+			texts = append([]string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp), dockerWorker("runner.prefix", util.Get(conf, "prefix"))}, texts...)
+		}
+		if profile := EnvironmentFor(sp, c); profile == nil || util.S(profile["backend"]) == "local" {
+			key := util.S(c["harness"])
+			texts = append(texts, dockerWorker("[adapters."+key+"] execute", util.Get(sp, "adapters", key, "execute")))
 		}
 		for _, text := range texts {
 			if text == "" {

@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1726,9 +1726,12 @@ def copied_attempt(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _gone = ()             # those of _cut that docker said do not run
     _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
+    _told_open = False     # that others can read the workspace now: see _open_home
     _keeping = False       # the folders stay where they are in this run: see _keeps
+    docker_took = 0        # seconds of compose_left.containers
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
     first_place = ""  # where the person put an archived workspace back: see first_place.use
@@ -2130,7 +2133,7 @@ class Run(held_sign_in.Holder):
         if held_sign_in.note_of(self.run_dir):
             return   # that note names it, and comes first
         if src and self.status("execute") and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
-                and src != (self.state.get("archived") or {}).get("workspace"):
+                and src != (self.state.get("archived") or {}).get("workspace") and not first_place.their_folder(self.state):
             self.log(f"[{self.run_id}] the worker's files are still in {src}; run the same command again to move them into "
                      "the run folder")
 
@@ -2221,6 +2224,7 @@ class Run(held_sign_in.Holder):
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
             self._refuse_when_held()
             self._leave_no_sign_in()
+            self._close_home()
         self._watch_sign_ins()
         if "setup_started" not in self.state:
             self.state["commands_started"] = False  # its absence marks an older ajx
@@ -2263,10 +2267,12 @@ class Run(held_sign_in.Holder):
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
-        self.state.pop("first_place", None)
+        for key in ("first_place", "first_place_mode", "workspace_left"):
+            self.state.pop(key, None)
         self.first_place = ""
         self.state["root_asked"] = root_inside.starts_here(self.spec, self.environment_profile)   # nobody asks for a container
         self.state.pop("workspace_mode", None)
+        self.state.pop("home_closed", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
@@ -2288,7 +2294,9 @@ class Run(held_sign_in.Holder):
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
-            owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
+            self.state.pop("helpers_left_out", None)
+            if left := owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile):
+                self.state["helpers_left_out"] = left   # only for who wonders where they are
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
             if not self.environment_profile:   # else its links come later
@@ -2502,6 +2510,7 @@ class Run(held_sign_in.Holder):
                 "checked_in": "agent environment"}
 
     def stage_execute(self):
+        self._open_home()
         ctx = self.ctx()
         try:
             self._files_gone(ctx, "The worker was not started")
@@ -2599,6 +2608,8 @@ class Run(held_sign_in.Holder):
 
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
+        if not stray["pid"] and any(known["name"] == stray["name"] for known in self.state.get("still_running") or ()):
+            return
         self.state.setdefault("still_running", []).append(stray)
         if not stray["pid"]:   # cut_docker.named
             self._cut = [*self._cut, stray["name"]]
@@ -2614,11 +2625,30 @@ class Run(held_sign_in.Holder):
 
     def _strays(self):
         """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
-        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
+        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that. A
+        command inside a container is not: a cleanup that ended well says nothing about it, only docker or the person (--cleaned-by-hand)."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
-        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
+        kept, lines = [], ""   # not asked yet
+        for stray in self.state.pop("still_running", ()):
+            runs = stray["pid"] and stray_runs(stray)
+            if not stray["pid"]:
+                of = stray.get("of") or ""
+                still_open = of.startswith("exec")
+                if of not in ("", "exec "):   # docker can be asked. Only what it showed once can be gone: else it is elsewhere
+                    lines = compose_left.containers(self) if lines == "" else lines
+                    seen = stray.get("seen") or ""
+                    there = compose_left.in_docker(self, lines, of, seen)
+                    if lines is not None and seen and not there:
+                        self._gone = [*self._gone, stray["name"]]
+                        continue
+                    if there:
+                        stray["seen"] = there
+                    still_open = still_open or bool(there) or lines is None
+                runs = stray["name"] not in self._told or not self.cleaned_by_hand and still_open
+            if runs:
+                kept.append(stray)
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -2894,7 +2924,45 @@ class Run(held_sign_in.Holder):
         root = os.path.dirname(parent)
         os.makedirs(root, exist_ok=True)
         other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-        closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+        closed_folder.make(parent, *closed_folder.mode_in(root, bool(other)))
+
+    def _close_home(self):
+        """Close a workspace that stays at its first place without a closed folder around it: the folders above are closed
+        now, and a person can open them later. What runs there again opens it. A folder that was put back gets the mode back
+        that it had."""
+        paths = self.state.get("paths") or {}
+        home = paths.get("workspace")
+        if not home or os.path.islink(home) or not os.path.isdir(home) or self.copied:
+            return
+        with suppress(OSError):
+            if "first_place_mode" in self.state:
+                os.chmod(home, self.state["first_place_mode"])
+                del self.state["first_place_mode"]
+                self.save()
+                return
+            if self.environment_profile or paths.get("workspace_parent") or not self.status("prepare") or self._live_root("workspace") != home or util.worker_may_run(self.state):
+                return
+            now_open = stat.S_IMODE(os.stat(home).st_mode)
+            mode, group = closed_folder.mode_in(os.path.dirname(home), False)
+            if self.state.get("home_closed") == now_open & 0o777:
+                return
+            self.state.pop("home_closed", None)
+            self.state["workspace_mode"] = now_open
+            too_open, mode = now_open & 0o077 & ~mode, mode & now_open
+            if too_open:
+                self.state["home_closed"] = mode
+            with suppress(OSError):   # no room: it is closed all the same
+                self.save()   # first: a cut in between must not lose it
+            if not too_open:
+                return
+            try:
+                closed_folder.make(home, mode, group)
+                self.state["home_closed"] = os.lstat(home).st_mode & 0o777   # less than asked for with a group that the caller is not in
+            except OSError:
+                del self.state["home_closed"]
+                self.log(f"[{self.run_id}] {home} belongs to another user, so ajx cannot close it: who can get to the folder above it can read it. "
+                         f"To close it: `{self._take_back(home)}`, then `chmod 700 {shlex.quote(home)}`")
+            self.save()
 
     def _links_changed(self, workspace):
         """Say which links could not stay as they are in the copy."""
@@ -2964,6 +3032,8 @@ class Run(held_sign_in.Holder):
                     or not self._closes_saved():
                 return
             self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
+            if path == self.state.get("paths", {}).get("workspace"):   # see _open_home
+                self.state["home_closed"] = info.st_mode & 0o700
             with suppress(OSError):   # no room: it is closed all the same
                 self.save()   # first: a cut in between must not lose it
             try:
@@ -2977,6 +3047,28 @@ class Run(held_sign_in.Holder):
         if mode := self.state.get("workspace_mode"):
             with suppress(OSError):
                 os.chmod(path, mode)
+
+    def _open_home(self):
+        """Open a workspace at its first place again that _close_home closed (or an archive that was cut),
+        before the worker or a command runs there: it can work as another user, and would fail for that alone. Another mode
+        than ajx gave it is the person's or the worker's."""
+        paths = self.state.get("paths") or {}
+        home = paths.get("workspace") or ""
+        if os.path.islink(home) or not os.path.isdir(home) or self.copied or first_place.saved_apart(self):
+            return
+        if "home_closed" in self.state:
+            if os.lstat(home).st_mode & 0o777 == self.state["home_closed"]:
+                self._open_workspace(home)
+            del self.state["home_closed"]   # after the change: cut in between, _close_home finds the mode that it has
+            with suppress(OSError):
+                self.save()
+        above = os.path.dirname(home)
+        if self._told_open or paths.get("workspace_parent") or not closed_folder.admits(above)[1] or not os.lstat(home).st_mode & 0o077:
+            return
+        self._told_open = True
+        how = f". To keep them out: `chmod o-rwx,g-rwx {shlex.quote(above)}`" if closed_folder.own(above) else ""
+        self.log(f"[{self.run_id}] WARNING other users of this machine can read {home} until this command ends: {above} is open to them, and what the "
+                 f"trial runs there can need it open (a container of another user){how}")
 
     def _checks_owed(self):
         """This attempt goes into the reports before its checks were made, and a later command makes them in the saved
@@ -3013,8 +3105,8 @@ class Run(held_sign_in.Holder):
         names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
         folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
-        if not saved:   # an ajx was killed while it moved it: it is still in its closed folder
-            self._open_workspace((self.state.get("paths") or {}).get("workspace") or "")
+        if saved in ("", (self.state.get("paths") or {}).get("workspace")):   # it is still where it was: see _close_home, or an ajx was killed while it moved it
+            self._open_home()
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
             if other or "run_dir_mode" in self.state or any(compose_left.ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
@@ -3176,10 +3268,13 @@ class Run(held_sign_in.Holder):
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
                     self.state["worker_left_running"] = True  # a check that is asked later may miss it
                     self.save()
+                cut = cut_docker.of_record(self.process_record)   # by a repair, else the stop of the run told it
                 try:  # the run may have moved; the record lies beside its state
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
                     self._worker_unconfirmed(str(exc))
+                for one in cut:
+                    self._note_stray(one)
                 if recovery:
                     self._stop_environment_worker(ex)
                 if (self.run_dir / "runner.container.json").exists():
@@ -3531,6 +3626,8 @@ class Run(held_sign_in.Holder):
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
+                if len(self.state.get("still_running") or ()) > len(beside):   # told just now by a repair: docker is asked before the commands too
+                    self._strays()
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
@@ -3568,7 +3665,9 @@ class Run(held_sign_in.Holder):
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
-            more = [name for name in self._strays() if name not in beside]
+            more = self._strays()
+            beside[:] = [name for name in beside if name not in self._gone]
+            more = [name for name in more if name not in beside]
             beside.extend(more)
             if beside:
                 summary["still_running"] = beside
@@ -3662,6 +3761,7 @@ class Run(held_sign_in.Holder):
         self.save()
 
     def stage_narrate(self):
+        self._open_home()
         self.remade = True
         ctx = self.ctx()
         tel = read_json(self.run_dir / "telemetry.execute.json")
@@ -3998,8 +4098,7 @@ class Run(held_sign_in.Holder):
         paths = self.state.get("paths") or {}
         workspace = paths.get("workspace")
         self.state.pop("workspace_waits", None)
-        if not workspace or not os.path.isdir(workspace) or os.path.islink(workspace) \
-                or workspace not in (self.state.get("owned_paths") or [workspace]):
+        if not self._live_root("workspace") or not os.path.isdir(workspace) or os.path.islink(workspace):
             return False
         origins = {f".ajx-mounts/{i}": mount["source"]
                    for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
@@ -4108,14 +4207,16 @@ class Run(held_sign_in.Holder):
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
         old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
-        stays = not (older_tried and moved.get("workspace") == old_copy) \
+        stays = not (moved.get("workspace") == old_copy and os.path.isdir(old_copy) and not os.path.islink(old_copy)) \
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
-            owned = self.state.get("owned_paths")
+            if key == "workspace" and first_place.their_folder(self.state):
+                self.log(f"[{self.run_id}] archive: {src} stays as it is. It is not the folder that ajx took into the reports, or ajx cannot "
+                         "tell, so it is yours. Keep what you need of it, then delete it")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
                 self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
-            if not src or not (owned is None or src in owned):
+            if not src or not self._live_root(key):
                 continue
             target = str(self.run_dir / dest)
             if not Path(src).exists():
@@ -4185,6 +4286,8 @@ class Run(held_sign_in.Holder):
             if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)
+                if key == "workspace" and copied:   # see first_place.their_folder
+                    self.state["workspace_left"] = first_place._mark(src)
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
             if copied and not _tree_covers(target, src, same=True):
                 differs.append(f"{src} (copy: {target})")
@@ -4205,6 +4308,8 @@ class Run(held_sign_in.Holder):
                 pass
         self._drop_workspace_parent()
         self._remove_host_context()
+        if not os.path.lexists(paths.get("workspace") or ""):   # what comes there now is the person's
+            self.state.pop("workspace_left", None)
         self.state["archived"] = moved
         self.save()
         # evidence pointers recorded before the move
@@ -4315,6 +4420,8 @@ class Run(held_sign_in.Holder):
         self._take_over_older()
         for record in [] if self.copied else self.run_dir.glob("*.process.json"):
             if record != self.process_record:   # a model call that a killed ajx left at work: this one would run beside it
+                for one in cut_docker.of_record(record):
+                    self._note_stray(one)
                 end_call(record, self.ctx())
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
@@ -4424,6 +4531,7 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
+                    self._close_home()
                     if (names := self._beside_new()) or self.state.get("left_beside") and self._beside_before is not None:
                         self.state["left_beside"] = names
                         with suppress(OSError):
@@ -4475,6 +4583,10 @@ class Run(held_sign_in.Holder):
             if unknown:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
+        self._close_home()   # left open by an ajx that was killed
+        if "workspace_left" in self.state and not os.path.lexists(self.state["paths"]["workspace"]):   # the person removed the original: what comes there now is theirs
+            del self.state["workspace_left"]
+            self.save()
         first_place.use(self, stages)
         self._keeping = keep_workspace = self._keeps(stages, keep_workspace)
         self._cleanup_counts(stages, keep_workspace)
@@ -4650,7 +4762,7 @@ class Run(held_sign_in.Holder):
             return keep
         held = held_sign_in.note_of(self.run_dir)
         at = (self.state.get("paths") or {}).get("workspace")
-        if at and os.path.exists(at) and (not stages or "archive" in stages):
+        if at and os.path.exists(at) and not first_place.their_folder(self.state) and (not stages or "archive" in stages):
             way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
             if not stages and not self._skip("prepare") and not self._setup_cut():

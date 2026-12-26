@@ -2,11 +2,13 @@ package spec
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,23 +31,28 @@ import (
 // error the workspace may still lead there: no worker may start in it.
 //
 // An environment profile takes no link in its starting folder: there links is
-// false, and OwnLinks makes them once the environment is prepared.
-func OwnCopy(sp M, workspace string, links bool) error {
+// false, and OwnLinks makes them once the environment is prepared. left: the records of the person's running helpers, which it left out.
+func OwnCopy(sp M, workspace string, links bool) (left []string, err error) {
 	if err := takeOut(sp, workspace); err != nil {
-		return err
+		return nil, err
 	}
-	return ownCopy{links: links, rest: true}.of(sp, workspace)
+	made := &madeInCopy{}
+	err = ownCopy{links: links, rest: true, made: made, leaveOut: FixtureLeavesOut(sp)}.of(sp, workspace)
+	sort.Strings(made.left)
+	return made.left, err
 }
 
 // OwnLinks makes only the links that OwnCopy left out.
-func OwnLinks(sp M, workspace string) error { return ownCopy{links: true}.of(sp, workspace) }
+func OwnLinks(sp M, workspace string) error {
+	return ownCopy{links: true, made: &madeInCopy{}}.of(sp, workspace)
+}
 
 func (c ownCopy) of(sp M, workspace string) error {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return nil
 	}
-	c.fixture, c.workspace, c.typed, c.made = Resolve(fixture), Resolve(workspace), filepath.Clean(fixture), &madeInCopy{}
+	c.fixture, c.workspace, c.typed = Resolve(fixture), Resolve(workspace), filepath.Clean(fixture)
 	if err := c.walk(c.fixture, c.workspace); err != nil {
 		return err
 	}
@@ -70,7 +77,11 @@ func (c ownCopy) settled() error {
 			}
 		}
 	}
-	for _, top := range c.made.repos {
+	for _, repo := range c.made.repos {
+		top := repo.at
+		if c.rest {
+			c.trackedCaches(repo.from, top)
+		}
 		if c.links {
 			args := []string{"-c", "core.hooksPath=" + os.DevNull}
 			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
@@ -95,9 +106,30 @@ func (c ownCopy) settled() error {
 	return nil
 }
 
+// trackedCaches brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them deleted.
+// What cannot be brought is said by ChangedByTheCopy.
+func (c ownCopy) trackedCaches(from, top string) {
+	missing, _ := askGit(top, soon(), "", "ls-files", "-d", "-z")
+	for _, name := range strings.Split(missing, "\x00") {
+		cache, other := false, false // on the way to it: a folder of that name, another one that the copy leaves out
+		for dir := filepath.Dir(name); name != "" && dir != "."; dir = filepath.Dir(dir) {
+			if filepath.Base(dir) == pythonCache {
+				cache = true
+			} else if c.leaveOut(filepath.Join(from, dir)) {
+				other = true
+			}
+		}
+		if st, err := os.Lstat(filepath.Join(from, name)); err == nil && st.Mode().IsRegular() && cache && !other {
+			_ = os.MkdirAll(filepath.Join(top, filepath.Dir(name)), 0o755)
+			_ = copyOne(filepath.Join(from, name), filepath.Join(top, name), st)
+		}
+	}
+}
+
 type madeInCopy struct {
 	links []struct{ at, text string } // with the text of the link that it is a copy of
-	repos []string                    // the folders with a .git
+	repos []struct{ from, at string } // the folders with a .git
+	left  []string                    // see OwnCopy
 }
 
 type ownCopy struct {
@@ -105,6 +137,7 @@ type ownCopy struct {
 	typed              string // the fixture as the trial names it
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
 	links, rest        bool   // what to settle: links; repositories and Python environments
+	leaveOut           func(path string) bool
 	made               *madeInCopy
 }
 
@@ -159,10 +192,11 @@ func (c ownCopy) walk(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	var record os.FileInfo // of a process of the person's, in this folder
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if e.Name() == ".git" {
-			c.made.repos = append(c.made.repos, dst)
+			c.made.repos = append(c.made.repos, struct{ from, at string }{src, dst})
 		}
 		if e.Name() == ".git" && !e.IsDir() {
 			if !c.rest {
@@ -196,18 +230,50 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.pdmPython(src, dst, to); err != nil {
 				return err
 			}
-		} else if c.rest && !e.IsDir() && strings.HasSuffix(to, "/project/target/active.json") {
-			_ = os.Chmod(dst, 0o755)
-			if err := os.Remove(to); err != nil { // sbt's client goes to the server that it names
+		} else if c.rest && !e.IsDir() && (strings.HasSuffix(to, "/project/target/active.json") || e.Name() == ".nrepl-port" && !tracked(from)) {
+			if err := c.leave(dst, to); err != nil { // sbt's client, and what talks to a Clojure REPL, goes to the server that it names
 				return err
 			}
-		} else if c.rest && !linked && serverOf(to, "") > 0 && !inGit(from) {
+		} else if c.rest && !linked && e.Name() == "kernel.json" {
+			if err := c.kernel(src, dst, to); err != nil {
+				return err
+			}
+		} else if pid := helperOf(to); c.rest && !linked && pid > 0 && !tracked(from) {
+			record, _ = os.Stat(to)
+			if err := c.leave(dst, to); err != nil {
+				return err
+			}
+		} else if pid := serverOf(to, ""); c.rest && !linked && pid > 0 && !inGit(from) {
+			record, _ = os.Stat(to)
 			if err := rewrite(to, map[bool]string{true: "pid: "}[e.Name() == "puma.state"]+noProcess+"\n"); err != nil { // there still, for a [[setup]] that removes it
 				return err
 			}
 		}
 	}
+	for _, e := range entries {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if st, err := os.Lstat(to); record != nil && dst != c.workspace && portName.MatchString(e.Name()) && err == nil && st.Mode().IsRegular() &&
+			st.ModTime().Sub(record.ModTime()).Abs() < time.Minute && helperPort.MatchString(smallText(to)) && !tracked(from) {
+			if err := c.leave(dst, to); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// leave removes path, a file in dir, which may be read-only, and notes it.
+func (c ownCopy) leave(dir, path string) error {
+	c.made.left = append(c.made.left, path[len(c.workspace)+1:])
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, st.Mode().Perm()|0o700); err != nil {
+		return err
+	}
+	defer os.Chmod(dir, st.Mode().Perm())
+	return os.Remove(path)
 }
 
 // relink makes to, the copy of what the link from leads to, a link again when
@@ -233,6 +299,12 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 	step := text
 	if !filepath.IsAbs(step) {
 		step = filepath.Join(filepath.Dir(from), step)
+	}
+	for at := filepath.Clean(step); at != c.fixture && inside(at, c.fixture); at = filepath.Dir(at) {
+		if bazelLink(at) || millOutput(at) { // dist -> bazel-bin/dist: it leads nowhere until the tool builds here
+			link, _ := filepath.Rel(filepath.Dir(from), step)
+			return true, replaceByLink(to, link)
+		}
 	}
 	for _, target := range []string{Resolve(from), filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step)), step} {
 		own := c.counterpart(target)
@@ -327,6 +399,60 @@ func (c ownCopy) pdmPython(src, dst, path string) error {
 	}
 }
 
+// kernel points a Jupyter kernel that was made from the project's environment at the workspace's: a notebook would run the person's source.
+// shortcut: such a kernel stops working when the workspace is archived.
+func (c ownCopy) kernel(src, dst, path string) error {
+	text := smallText(path)
+	paths := newPathMap([]string{c.fixture, c.typed}, c.workspace, func(string) bool { return false })
+	old, own := kernelEnv(text), ""
+	if old == "" || tracked(filepath.Join(src, "kernel.json")) {
+		return nil
+	}
+	if _, ok := paths.below(old); !ok { // the place that a link leads to, or one from before a copy by hand
+		own = c.counterpart(Resolve(old))
+		for at, to := src, dst; to != c.workspace && at != c.linked && own == ""; {
+			at, to = filepath.Dir(at), filepath.Dir(to)
+			if name := sameVenv(at, old); name != "" && isVenv(filepath.Join(to, name)) {
+				own = filepath.Join(to, name)
+			}
+		}
+	}
+	settled := jsonString.ReplaceAllStringFunc(text, func(quoted string) string {
+		var said string
+		if json.Unmarshal([]byte(quoted), &said) != nil {
+			return quoted
+		}
+		now := paths.value(said)
+		if own != "" && inside(now, old) {
+			now = own + now[len(old):]
+		}
+		if now != said {
+			out, _ := json.Marshal(now)
+			quoted = string(out)
+		}
+		return quoted
+	})
+	return rewrite(path, settled)
+}
+
+var jsonString = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+
+// kernelEnv is the Python environment that the text of a kernel.json names, "" for none.
+func kernelEnv(text string) string {
+	var spec struct {
+		Argv []string `json:"argv"`
+	}
+	_ = json.Unmarshal([]byte(text), &spec)
+	for _, word := range spec.Argv {
+		if filepath.IsAbs(word) && envPython.MatchString(word) {
+			return filepath.Dir(filepath.Dir(filepath.Clean(word)))
+		} else if m := kernelHome.FindStringSubmatch(word); m != nil && isVenv(m[1]) {
+			return filepath.Clean(m[1])
+		}
+	}
+	return ""
+}
+
 // pidFile: a server that runs keeps its process id in such a file: a start in
 // the copy would say that it runs already, and a stop there would end the person's.
 var (
@@ -346,6 +472,72 @@ func serverOf(path, at string) int {
 		}
 	}
 	return 0
+}
+
+// A helper that a tool keeps running for the project (mypy's daemon, eslint_d, shadow-cljs, Mill) writes down how it is
+// reached. With a copy of that record the tool in the workspace asks the person's helper, which works in the person's folder: broken
+// work passes there. No tool needs a name here: the record holds the number of a process that lived when it was written and lives still.
+var (
+	helperKey = regexp.MustCompile(`"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]`)
+	// where it is reached; an object with a pid alone is a record too, other JSON with a pid can be the person's own notes
+	helperPlace = regexp.MustCompile(`[_"](?:port|sock|socket|socketPath|socket_path|address|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Endpoint)"\s*:|\A\{[^,]*\}\z`)
+	helperPort  = regexp.MustCompile(`\A(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*\z`) // all that a file beside it holds
+	portName    = regexp.MustCompile(`(?:\A|[^A-Za-z])(?i:port)\z|[a-z]Port\z`)
+	helperName  = regexp.MustCompile(`(?i)pid|process|daemon|server|lock`)
+	kernelHome  = regexp.MustCompile(`(/[^\s"'` + "`" + `;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'` + "`" + `;]|$)`) // in a command
+)
+
+// helperOf is the process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four words
+// with a port among them or in a file whose name tells,
+// its id among them, from the time when it began: another number is that of a living process by chance too.
+// shortcut: a record of another form, one written anew later, or with a port alone, is not seen; add its file name beside .nrepl-port when a tool has one.
+func helperOf(path string) int {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > 4096 {
+		return 0
+	}
+	text := strings.Trim(smallText(path), " \t\r\n")
+	if strings.HasPrefix(text, "{") {
+		if !helperPlace.MatchString(text) {
+			return 0
+		}
+		for _, m := range helperKey.FindAllStringSubmatch(text, -1) {
+			if pid, _ := strconv.Atoi(m[1]); beganWith(pid, st) && json.Valid([]byte(text)) {
+				return pid
+			}
+		}
+		return 0
+	}
+	words := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == '\t' })
+	named := helperName.MatchString(filepath.Base(path))
+	if len(words) > 4 || strings.Contains(text, "\n") || pidFile.MatchString(filepath.Base(path)) || !named && !slices.ContainsFunc(words, helperPort.MatchString) {
+		return 0 // a number alone can be anything
+	}
+	for _, word := range words {
+		if pid, err := strconv.Atoi(word); err == nil && pid > 100 && strings.Trim(word, "0123456789") == "" && beganWith(pid, st) { // in a container each small number is a process
+			if named || len(words) > 2 {
+				return pid
+			}
+		}
+	}
+	return 0
+}
+
+// beganWith: the file is from the first minutes of the process pid, which still runs and which the person may end: none of the system, whose
+// numbers are low, and not ajx itself.
+func beganWith(pid int, st os.FileInfo) bool {
+	if pid < 2 || pid == os.Getpid() || syscall.Kill(pid, 0) != nil || !util.SameProcess(pid, "", util.FormatTS(st.ModTime())) {
+		return false
+	}
+	_, since := util.ProcessStart(pid)
+	return !since.IsZero() && st.ModTime().After(since.Add(-2*time.Second)) && st.ModTime().Before(since.Add(5*time.Minute))
+}
+
+// tracked reports whether git has the file, changed or not, or cannot tell.
+func tracked(path string) bool {
+	path = Resolve(path)
+	said, problem := askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "--literal-pathspecs", "ls-files", "--", filepath.Base(path))
+	return said != "" || problem == "owner" || problem == "time"
 }
 
 // inGit reports whether the last commit has the file just as it is: the index can hide a change. From "/", for askGit looks for no repository above its folder.

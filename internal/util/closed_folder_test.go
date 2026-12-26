@@ -26,7 +26,8 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		{0o755, false, 0o700},
 		{0o777 | fs.ModeSticky, false, 0o700},
 		{0o755, true, 0o711},
-		{0o700, false, 0o755}, // the way to it is closed already
+		{0o700, false, 0o700}, // closed already, and can be opened later
+		{0o700, true, 0o711},
 		{0o775 | fs.ModeSetgid, false, 0o750},
 		{0o777 | fs.ModeSetgid, false, 0o700},
 	} {
@@ -35,13 +36,13 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		if err := os.Chmod(root, c.root); err != nil {
 			t.Fatal(err)
 		}
-		got := ClosedMode(root, c.other)
+		got, group := ClosedMode(root, c.other)
 		if got != c.want {
 			t.Errorf("%v %v: %o, want %o", c.root, c.other, got, c.want)
 		}
 		path := filepath.Join(root, "new")
 		for range 2 { // also one that is there already
-			if err := MakeClosed(path, got); err != nil {
+			if err := MakeClosed(path, got, group); err != nil {
 				t.Fatal(err)
 			}
 			if st, err := os.Stat(path); err != nil || st.Mode().Perm() != c.want {
@@ -66,7 +67,7 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 	if err := os.Symlink(top, link); err != nil {
 		t.Fatal(err)
 	}
-	if MakeClosed(link, 0o700) == nil {
+	if MakeClosed(link, 0o700, -1) == nil {
 		t.Error("a link was taken for a folder of ours")
 	}
 }

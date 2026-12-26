@@ -31,11 +31,11 @@ class ClosedFolderTests(unittest.TestCase):
             os.chmod(tmp, 0o755)
             root = Path(tmp) / "root"
             root.mkdir()
-            for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o700, False, 0o755),
+            for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o700, False, 0o700), (0o700, True, 0o711),
                                       (0o2775, False, 0o750), (0o2777, False, 0o700)):
                 with self.subTest(root=oct(mode), other=other):
                     root.chmod(mode)
-                    self.assertEqual(closed_folder.mode_in(root, other), want)
+                    self.assertEqual(closed_folder.mode_in(root, other), (want, -1))
                     for _ in range(2):   # also one that is there already
                         closed_folder.make(root / "new", want)
                         self.assertEqual((root / "new").stat().st_mode & 0o777, want)

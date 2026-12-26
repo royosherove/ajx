@@ -62,6 +62,7 @@ type Run struct {
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
+	toldOpen        bool   // that others can read the workspace now: see openHome
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
@@ -72,6 +73,8 @@ type Run struct {
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
 	dockerSilent    bool               // docker gave no answer about a check
 	cut, told       []string           // the containers that commands stopped by this process may have left; those of an earlier cleanup's record
+	gone            []string           // those of them that docker said do not run
+	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
@@ -821,6 +824,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.leaveNoSignIn()
+		r.closeHome()
 	}
 	if err := r.watchSignIns(); err != nil {
 		return err
@@ -902,8 +906,11 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "first_place")
+	delete(r.State, "first_place_mode")
+	delete(r.State, "workspace_left")
 	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
+	delete(r.State, "home_closed")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -941,8 +948,12 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
+		left, err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil)
+		if err != nil {
 			return err
+		}
+		if delete(r.State, "helpers_left_out"); len(left) > 0 {
+			r.State["helpers_left_out"] = anyList(left) // only for who wonders where they are
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 		r.State["link_copies"] = spec.LinkCopies(r.Spec)
@@ -1360,6 +1371,7 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 }
 
 func (r *Run) stageExecute() error {
+	r.openHome()
 	ctx := r.Ctx()
 	if err := r.filesGone(ctx, "The worker was not started"); err != nil {
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true, "reason": "the workspace was gone before the worker started"}
@@ -1469,7 +1481,13 @@ func (r *Run) stopCheckLeftovers() {
 
 // noteStray keeps what a stopped command left running, for the teardown's answer.
 func (r *Run) noteStray(s util.Stray) {
-	r.State["still_running"] = append(util.List(r.State["still_running"]), M{"pid": int64(s.PID), "id": s.ID, "name": s.Name})
+	row := M{"pid": int64(s.PID), "id": s.ID, "name": s.Name}
+	if s.PID == 0 {
+		if row["of"] = s.Of; slices.ContainsFunc(util.Maps(r.State["still_running"]), func(known M) bool { return known["name"] == s.Name }) {
+			return
+		}
+	}
+	r.State["still_running"] = append(util.List(r.State["still_running"]), row)
 	if s.PID == 0 { // a container: util.EndCommand
 		r.cut = append(r.cut, s.Name)
 		r.Log(fmt.Sprintf("[%s] a command was stopped, but this may still run: %s. End it yourself", r.RunID, s.Name))
@@ -1487,7 +1505,8 @@ func (r *Run) noteStray(s util.Stray) {
 
 // strays names those of them that run now, and forgets the others. Nobody can ask about a
 // container: it is forgotten when the record of an earlier cleanup named it, because the
-// person was told there to look before they repeat that.
+// person was told there to look before they repeat that. A command inside a container is not:
+// a cleanup that ended well says nothing about it, only docker or the person does (--cleaned-by-hand).
 func (r *Run) strays() []any {
 	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
 		r.told = []string{""}
@@ -1496,9 +1515,33 @@ func (r *Run) strays() []any {
 		r.told = append(r.told, "")
 	}
 	kept, names := []any{}, []any{}
+	var list []string
+	var asked, answered bool
 	for _, s := range util.Maps(r.State["still_running"]) {
-		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() || util.Int(s["pid"], 0) == 0 && !slices.Contains(r.told, util.S(s["name"])) {
-			kept, names = append(kept, s), append(names, util.S(s["name"]))
+		name, of := util.S(s["name"]), util.S(s["of"])
+		runs := util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}.Runs()
+		if util.Int(s["pid"], 0) == 0 {
+			open := strings.HasPrefix(of, "exec")
+			if of != "" && of != "exec " { // docker can be asked. Only what it showed once can be gone: else it is elsewhere
+				if !asked {
+					list, answered = r.dockerList()
+					asked = true
+				}
+				seen := util.S(s["seen"])
+				there := r.inDocker(list, of, seen)
+				if answered && there == "" && seen != "" {
+					r.gone = append(r.gone, name)
+					continue
+				}
+				if there != "" {
+					s["seen"] = there
+				}
+				open = open || there != "" || !answered
+			}
+			runs = !slices.Contains(r.told, name) || !r.cleanedByHand && open
+		}
+		if runs {
+			kept, names = append(kept, s), append(names, name)
 		}
 	}
 	delete(r.State, "still_running")
@@ -1955,6 +1998,9 @@ func (r *Run) stageTeardown() error {
 		}
 		return cut(err)
 	}
+	if len(util.List(r.State["still_running"])) > len(beside) { // told just now by a repair: docker is asked before the commands too
+		r.strays()
+	}
 	if len(teardown) > 0 {
 		_ = r.signInHeld() // before these commands: what they change is no agent's doing
 		defer r.trialCommands()()
@@ -2028,7 +2074,9 @@ func (r *Run) stageTeardown() error {
 	}
 	r.State["teardown"] = summary
 	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile
-		for _, name := range r.strays() {
+		now := r.strays()
+		beside = slices.DeleteFunc(beside, func(name any) bool { return util.Contains(r.gone, util.S(name)) })
+		for _, name := range now {
 			if !util.Contains(util.Strings(beside), util.S(name)) {
 				beside, more = append(beside, name), true
 			}
@@ -2174,6 +2222,7 @@ func (r *Run) writeJourney(text, provenance string) error {
 }
 
 func (r *Run) stageNarrate() error {
+	r.openHome()
 	r.remade = true
 	ctx := r.Ctx()
 	telV, err := ReadJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), nil)
@@ -2540,8 +2589,12 @@ func (r *Run) stageRender() error {
 }
 
 // ownedPath reports whether p may be touched: owned_paths absent (old
-// states) or listing it.
+// states) or listing it. The folder that a person put back at the first place of the
+// workspace is not ajx's any more, whatever the list says.
 func (r *Run) ownedPath(p string) bool {
+	if p != "" && p == util.S(r.paths()["workspace"]) && TheirFolder(r.State) {
+		return false
+	}
 	owned, present := r.State["owned_paths"]
 	if !present || owned == nil {
 		return true
@@ -2945,7 +2998,8 @@ func (r *Run) stageArchive() error {
 	}
 	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
-	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
+	st, _ := os.Lstat(oldCopy)
+	if !(util.S(moved["workspace"]) == oldCopy && st != nil && st.IsDir()) && !holds(oldCopy, util.S(paths["workspace"])) {
 		found := r.found // just now, before ajx's own copy went
 		if found == nil {
 			now, err := r.signInCopies(copied)
@@ -2963,6 +3017,10 @@ func (r *Run) stageArchive() error {
 		src := util.S(paths[key])
 		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
+		}
+		if key == "workspace" && TheirFolder(r.State) {
+			r.Log(fmt.Sprintf("[%s] archive: %s stays as it is. It is not the folder that ajx took into the reports, or ajx cannot tell, so it is "+
+				"yours. Keep what you need of it, then delete it", r.RunID, src))
 		}
 		if src == "" || !r.ownedPath(src) {
 			continue
@@ -3050,6 +3108,9 @@ func (r *Run) stageArchive() error {
 		if util.S(moved[key]) != target {
 			moved[key] = target
 			r.State["archived"] = util.Copy(moved)
+			if dev, ino := util.FileID(src); key == "workspace" && copied { // see TheirFolder
+				r.State["workspace_left"] = M{"dev": dev, "ino": ino}
+			}
 			if err := r.save(); err != nil { // Keep moved evidence findable even if a later cleanup step fails.
 				return err
 			}
@@ -3072,6 +3133,9 @@ func (r *Run) stageArchive() error {
 	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {
 		return err
+	}
+	if !lexists(util.S(paths["workspace"])) { // what comes there now is the person's
+		delete(r.State, "workspace_left")
 	}
 	r.State["archived"] = moved
 	if err := r.save(); err != nil {

@@ -17,7 +17,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import leftout, util
+from . import first_place, leftout, util
 
 HELD_FILE = "SIGN-IN-MOVED.txt"
 AT_WORK = "at-work.json"   # in the folder of a report call: what its killed ajx knew of the person's sign-ins
@@ -807,7 +807,7 @@ class Holder:
 
     def _live_root(self, key):
         path, owned = (self.state.get("paths") or {}).get(key) or "", self.state.get("owned_paths")
-        return path if owned is None or path in owned else ""
+        return path if (owned is None or path in owned) and not (key == "workspace" and first_place.their_folder(self.state)) else ""
 
     def _sign_in_away(self):
         if self._sign_ins is not None:

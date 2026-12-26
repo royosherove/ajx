@@ -1342,7 +1342,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
 class OwnedWorker:
     """A worker started through an owner, for run_streaming."""
 
-    def __init__(self, path, argv, cwd, env, stdin, stdout, stderr, container=None):
+    def __init__(self, path, argv, cwd, env, stdin, stdout, stderr, container=None, own_docker=False):
         self.path = str(path)
         if os.path.lexists(self.path):
             raise WorkerStopError("refusing to replace an existing worker launch record")
@@ -1358,7 +1358,9 @@ class OwnedWorker:
                        "socket": os.path.join(self.folder, "control.sock"), "stopped": False,
                        "record": os.path.realpath(self.path),
                        # While this ajx runs, nothing of it is left over.
-                       "by": {"pid": os.getpid(), "started": process_start(os.getpid())[0], "at": _stamp()}}
+                       "by": {"pid": os.getpid(), "started": process_start(os.getpid())[0], "at": _stamp()},
+                       # A docker client below it is the trial's, not the one through which ajx reaches its own container (cut_docker.of_record).
+                       **({"own_docker": True} if own_docker else {})}
         self.worker_pid = 0
         own = None
         mine, its = socket.socketpair()

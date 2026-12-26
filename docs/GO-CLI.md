@@ -382,7 +382,7 @@ name a check's program that is not on this machine's `PATH` now, unless a `[[set
 or `[[preflight]]` command may install it; a check inside an environment is not looked at.
 AJX reads the everyday shapes of a shell line, not every one: no warning is no proof.
 They warn, as `doctor` and `run` do, of what leads out of the copy to real things: a Terraform or OpenTofu
-state or shared backend among the starting files, and a variable of your shell such as `KUBECONFIG`,
+state or shared backend or a Vagrant machine among the starting files, and a variable of your shell such as `KUBECONFIG`,
 `TF_WORKSPACE`, `DOCKER_HOST` or `DATABASE_URL` when a command, the prompt or a starting file names its tool
 ([the list](../skills/ajx/assets/real-things.json)). `terraform destroy` in a workspace then destroys your real
 resources: AJX runs commands as you and does not stop them. Start from files without the state, or remove it in a
@@ -395,6 +395,8 @@ a `.env` or `.env.*` among the starting files (`apps/api/.env (DATABASE_URL)`): 
 ignores it. Most `.env` loaders keep a value that `[env]` sets; one told to override, and a script that
 sources the file (`. ./.env`), do not: start without the file there. Not seen: `.env` when all cells run in a container, a database on
 this machine that only your source code reads, other names, `.envrc`, `~/.kube/config`.
+They also name what has [one name in every folder](../skills/ajx/references/artifacts.md#each-attempt-has-its-own-docker-compose-project) of this machine:
+your local Supabase stack (`project_id`), and a container or volume that a script starts with `docker run`.
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the
 warning names the harness and its cells. For a harness declared in the trial
@@ -614,9 +616,14 @@ with `0` at once:
   writes its result first and then waits until the agent has ended, 6 seconds at
   most. An agent that obeys `TERM` ends in a moment;
 - what `ajx ci` could not see end is named (reason `still_running`), with its
-  number or its container and the command that ends it. A command that is itself
-  `docker run` or `docker compose run` can leave its container at work: ajx says
-  so, and to look with `docker ps`, because it cannot tell which one it was;
+  number or its container and the command that ends it. Only the client of
+  `docker run`, `docker compose up` or `docker exec` is a process of a command:
+  its container, or the command in it, can stay at work. ajx says so, and to look
+  with `docker ps`, because it cannot tell which container it was. After
+  `docker exec` it names the container, and a repeated cleanup confirms only
+  when docker says that this container does not run any more: else end the
+  command in there, then add `--cleaned-by-hand`. After `docker compose` ajx
+  asks docker the same about the containers of this attempt;
 - the reason `cleanup_not_confirmed` names each attempt whose cleanup did not
   finish. The reason `interrupted` has the command that goes on: this one with
   `--allow-reuse`. It runs such a cleanup from its start, so write `[[teardown]]`
@@ -1132,14 +1139,18 @@ mkdir -m 700 <workspace_root>/<folder> && mkdir -m 700 <first place> && cp -a <r
 
 The copy is closed to other users of the machine from its first moment to its last; the rights inside it are the saved ones. Each
 `mkdir` stops at a folder that is there already, so nothing is copied into one that somebody else made in between. (The line names
-only the folders that are missing. When the saved folder is open and no closed folder is above the first place, as in an attempt of
-an older ajx, it copies with `find`, so that the new folder stays closed. A command that works there as another user, such as
-`docker run -u`, then needs a `chmod` of yours first.)
+only the folders that are missing. When the saved folder is open and the first place has no closed folder of ajx around it, as in
+an attempt of an older ajx, it copies with `find`, so that the new folder stays closed, also when you open a folder above it later.
+Where others can get to `workspace_root`, a command that works there as another user, such as `docker run -u`, then needs a `chmod`
+of yours first.)
 
 Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself
 copies, moves and removes nothing for this, and leaves that folder, with all that the commands write, to you: delete it when
-you need it no more. A folder there that lacks files of the saved one, or has fewer than the last command left, is not used.
+you need it no more. No later command of ajx takes, changes or removes anything in it, whatever comes first: a cleanup, `--cleaned-by-hand`,
+`archive`, a plain run. (ajx knows an original that it could not remove itself. When it cannot tell, it leaves the folder and
+says so.) A folder there that lacks files of the saved one, or has one of another size, or has fewer than the last command left, is
+not used. ajx then says why, and its command renames that folder to `<first place>.old-1` first, with all that is in it.
 A cleanup that is confirmed is not run again from the reports, unless the trial has a command now that this attempt never ran, or a
 `[[preflight]]` ran again since.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A

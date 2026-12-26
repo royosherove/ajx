@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: E402
-from ajx import closed_folder, first_place, runner, spec as specmod  # noqa: E402
+from ajx import first_place, runner, spec as specmod  # noqa: E402
 
 TRIAL = """[trial]
 id = "t"
@@ -158,8 +158,7 @@ class FirstPlaceTests(unittest.TestCase):
                     continue
                 self.assertEqual(done.returncode, 0, line + done.stderr)
                 self.assertTrue((top / "during").read_text().startswith("drwx------"), line)
-                # in a folder that others cannot get to, a container of another user can need the mode
-                want = 0o700 if not inside and closed_folder.admits(str(root))[1] else mode
+                want = mode if inside else 0o700   # a folder above that is closed now can be opened later
                 for path, bits in ((home, want), (saved, mode), (home / "open", 0o775),
                                    (home / "open/.env", 0o664), (parent, 0o700 if inside else 0o755)):
                     self.assertEqual(oct(path.stat().st_mode & 0o777), oct(bits), f"{path}: {line}")

@@ -982,7 +982,7 @@ def _token_warning(spec, cell):
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, adapters in which a shell may read the task text, and workspaces that stay open to other users, each with its cells."""
-    from . import compose_name
+    from . import compose_name, cut_docker
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
@@ -992,6 +992,10 @@ def runner_warnings(spec, plan):
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
+        docker = [cut_docker.worker((c.get("runner") or spec.get("runner"))["prefix"])] if prefix else [""]
+        if (environment_for(spec, c) or {}).get("backend", "local") == "local":
+            docker.append(cut_docker.worker(((spec.get("adapters") or {}).get(c["harness"]) or {}).get("execute")))
+        texts += [f"{where} {said}" for where, said in zip(("runner.prefix", f"[adapters.{c['harness']}] execute"), docker) if said]
         line = harness_for(spec, c["harness"]).prompt_line(c["args"]) if c["harness"] in (spec.get("adapters") or {}) else ""
         for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), line,
                                    *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
@@ -1467,6 +1471,7 @@ def run_plan(spec, only_cells=None):
 # folder of a trial that is itself inside the fixture (another trial of the same repo, an earlier
 # `ajx ci --output`), known by its matrix-plan.json. Folders named __pycache__ are left out too: Python
 # rebuilds them, and it writes them beside a trial's plugins and checks while a run is going.
+# Only what git tracks in them is brought afterwards (owncopy.tracked_caches), and does not count in the plan id.
 #
 # The plan id (console.plan_info) covers what is copied, by this same rule.
 
@@ -1566,8 +1571,9 @@ def fixture_problem(spec, copying=False):
 def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
     inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
-    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), and dst, the copy's
-    own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), what Mill builds (its
+    notes name the person's folder in full, and a build in the copy would remove the classes there), the links
+    that Bazel makes, and dst, the copy's own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
     target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
@@ -1584,13 +1590,14 @@ def _fixture_rule(spec, fixture, dst=None):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
                 or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
+                or mill_output(real)
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if git_lock(path):
+            if git_lock(path) or bazel_link(path):
                 out.append(name)
                 continue
             link = os.path.islink(path)
@@ -1604,6 +1611,25 @@ def _fixture_rule(spec, fixture, dst=None):
         return out
 
     return left_out, ignore
+
+
+def mill_output(folder):
+    """Whether Mill builds the project beside the folder in it. One that git tracks stays."""
+    from .owncopy import tracked   # it imports this module
+    return os.path.isfile(folder + "/mill-runner-state.json") and any(
+        os.path.isfile(f"{os.path.dirname(folder)}/{name}") for name in ("build.mill", "build.sc", "build.mill.scala", "build.mill.yaml")) and not tracked(folder)
+
+
+# Where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.
+BAZEL_PLACE = re.compile(r"(/.+)/execroot/[^/]+(?:/bazel-out(?:/[^/]+/(?:bin|testlogs|genfiles))?)?/?")
+
+
+def bazel_link(path):
+    """Whether Bazel made the link path (with --symlink_prefix it has another name). It makes new ones for each folder it
+    builds in, but not where a real folder has the name: with a copy of what the link leads to, `./bazel-bin/app` in the
+    workspace would run the person's old build."""
+    m = BAZEL_PLACE.fullmatch(os.readlink(path)) if os.path.islink(path) else None
+    return bool(m) and (os.path.basename(path).startswith("bazel-") or os.path.isfile(m[1] + "/DO_NOT_BUILD_HERE"))
 
 
 def git_lock(path):
@@ -1652,7 +1678,7 @@ def fixture_filter(spec, dst=None):
                         if not entry.is_dir():
                             continue
                         target = os.path.realpath(entry.path, strict=True)
-                        if _own_above(target, fixture):
+                        if _own_above(target, fixture) or bazel_link(entry.path):
                             continue
                     elif not entry.is_dir():
                         continue

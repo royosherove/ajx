@@ -3,6 +3,8 @@ package spec
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -24,7 +26,8 @@ import (
 // of a trial that is itself inside the fixture (another trial of the same
 // repo, an earlier `ajx ci --output`), known by its matrix-plan.json. Folders
 // named __pycache__ are left out too: Python rebuilds them, and it writes them
-// beside a trial's plugins and checks while a run is going.
+// beside a trial's plugins and checks while a run is going. Only what git tracks
+// in them is brought afterwards (trackedCaches), and does not count in the plan id.
 //
 // The plan id (console.PlanInfo) covers what is copied, by this same rule.
 
@@ -128,7 +131,8 @@ func fixtureProblem(sp M, copying bool) string {
 // out: ajx's own folders when they are inside the fixture or a link in it
 // leads to them or into them, Python's caches, Nx's record of the daemon that
 // runs for the person (nx in the copy would ask that one, and `nx reset` end
-// it), and dst, the copy's own target.
+// it), what Mill builds (its notes name the person's folder in full, and a build in the copy would
+// remove the classes there), the links that Bazel makes, and dst, the copy's own target.
 // leftOut takes the resolved path of a folder or of a link's target; leaveOut
 // takes a folder or link as the copy meets it.
 func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string) bool) {
@@ -167,9 +171,12 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 		}
 		name := filepath.Base(real)
 		return name == consoleState || name == demoWorkspaces || name == pythonCache ||
-			name == "d" && isFile(filepath.Join(real, "server-process.json")) || outputOfTrialIn(real, fixture)
+			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || outputOfTrialIn(real, fixture)
 	}
 	return leftOut, func(path string) bool {
+		if bazelLink(path) {
+			return true
+		}
 		real, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return false
@@ -179,6 +186,23 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 		}
 		return leftOut(real)
 	}
+}
+
+// millOutput: Mill builds the project beside dir in it. One that git tracks stays.
+func millOutput(dir string) bool {
+	return isFile(dir+"/mill-runner-state.json") && slices.ContainsFunc([]string{"build.mill", "build.sc", "build.mill.scala", "build.mill.yaml"},
+		func(name string) bool { return isFile(filepath.Join(filepath.Dir(dir), name)) }) && !tracked(dir)
+}
+
+// bazelPlace is where bazel-out, bazel-bin, bazel-testlogs and bazel-<project> lead: into the folder where Bazel works for this one project folder.
+var bazelPlace = regexp.MustCompile(`\A(/.+)/execroot/[^/]+(?:/bazel-out(?:/[^/]+/(?:bin|testlogs|genfiles))?)?/?\z`)
+
+// bazelLink: Bazel made the link path (with --symlink_prefix it has another name). It makes new ones for each folder it builds in, but not where
+// a real folder has the name: with a copy of what the link leads to, `./bazel-bin/app` in the workspace would run the person's old build.
+func bazelLink(path string) bool {
+	to, _ := os.Readlink(path)
+	m := bazelPlace.FindStringSubmatch(to)
+	return m != nil && (strings.HasPrefix(filepath.Base(path), "bazel-") || isFile(m[1]+"/DO_NOT_BUILD_HERE"))
 }
 
 // GitLock: path, a file of the starting files, is the lock of a git command that is at
@@ -232,7 +256,7 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 				if err != nil || !st.IsDir() {
 					continue
 				}
-				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) {
+				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) || bazelLink(path) {
 					continue
 				}
 			} else if !e.IsDir() {

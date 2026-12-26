@@ -463,6 +463,9 @@ func endLeft(left []LeftWorker, log func(string)) (ended, failed int) {
 		if !util.RecordedFamilyEnded(record) {
 			line += ": " + util.UnprovenReason(record)
 		}
+		for _, s := range util.CutOnRecord(record) {
+			line += ". " + s.Name + " may still run: end it yourself"
+		}
 		if l.comparison() {
 			line += ". The ajx that started it is gone, and nothing used its answer"
 		} else if l.OnRecord != "" && l.contained() {
