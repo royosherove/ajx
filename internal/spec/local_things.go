@@ -38,8 +38,10 @@ var (
 	theCommand = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*`)
 	itsOwn     = regexp.MustCompile(`(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|$)|--mount[= \t]+\S*?(?:source|src)=(\w[\w.-]+)`)
 	saysDocker = regexp.MustCompile(`(?i)docker|podman|nerdctl|container_`)
-	hasCure    = regexp.MustCompile(`AJX_RUN_TOKEN(?:-\}|\}?-)(\w[\w.-]+)`)
-	doneTo     = regexp.MustCompile(aDocker + `(?:rm|remove|ps|stop|kill|start|restart|exec|cp|rename)[ \t][^\n;|&]*`)
+	hasCure    = regexp.MustCompile(`\$AJX-\}?["']?(\w[\w.-]+)`)
+	doneTo     = regexp.MustCompile(aDocker + `(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*):|ps[ \t][^\n;|&]*?name=[\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))`)
+	eachOf     = regexp.MustCompile(`\bfor[ \t]+(\w+)[ \t]+in[ \t]+([\w. \t-]+?)[ \t]*(;|\n)`)
+	noCure     = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
 	aCache     = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)
 )
 
@@ -66,28 +68,42 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 	if !saysDocker.MatchString(text) {
 		return nil, ""
 	}
-	for _, m := range hasCure.FindAllStringSubmatch(text, -1) {
-		out = append(out, "container or volume "+m[1])
-	}
 	if taskFile.MatchString(name) {
 		text = taskValue.ReplaceAllString(text, "$1=$2")
 	}
 	text = braces.ReplaceAllString(text, "$${$1}") // of just and Task
 	make, text := makeFile.MatchString(name) || strings.Contains(strings.ToLower(name), "just"), strings.NewReplacer("\r\n", "\n", "\\\r\n", " ", "\\\n", " ", `\"`, `"`).Replace(text)
+	if makeFile.MatchString(name) { // make takes a single $ for its own: the cure is not there then
+		text = noCure.ReplaceAllString(text, "$1")
+	}
 	if make {
 		text = strings.ReplaceAll(text, "$$", "$")
 	}
-	text = lineComment.ReplaceAllString(hereText.ReplaceAllString(text, "\n"), "$1") // text for a person, or for another machine
+	text = lineComment.ReplaceAllString(hereText.ReplaceAllString(eachOf.ReplaceAllString(text, `$1="$2"$3`), "\n"), "$1") // text for a person, or for another machine
 	text, _ = withValues(text, make, func(name string) string {
-		if slices.Contains(chosen, name) {
+		if name == "AJX_RUN_TOKEN" {
+			return "$AJX"
+		} else if slices.Contains(chosen, name) {
 			return "$" // ajx or the trial sets it: no name of the script's own
 		}
 		return ""
 	}, map[string]string{"DOCKER": "docker", "PODMAN": "podman"}) // whatever finds the program
+	for _, m := range hasCure.FindAllStringSubmatch(text, -1) {
+		out = append(out, "container or volume "+m[1])
+	}
+	lineTo := func(at int) string {
+		before := text[max(0, at-1000):at]
+		return before[strings.LastIndex(before, "\n")+1:]
+	}
+	for _, at := range doneTo.FindAllStringSubmatchIndex(text, -1) { // the container of an exec or cp, not what is done in it
+		for i := 2; i < len(at) && !notRun.MatchString(lineTo(at[0])); i += 2 {
+			if at[i] >= 0 {
+				done += " " + unquoted.Replace(text[at[i]:at[i+1]]) + "\n"
+			}
+		}
+	}
 	for _, at := range dockerRun.FindAllStringIndex(text, -1) {
-		before := text[max(0, at[0]-1000):at[0]]
-		before = before[strings.LastIndex(before, "\n")+1:]
-		if notRun.MatchString(before) || !leadsIn.MatchString(before[strings.LastIndexAny(before, "|;&(){`\"'=")+1:]) {
+		if before := lineTo(at[0]); notRun.MatchString(before) || !leadsIn.MatchString(before[strings.LastIndexAny(before, "|;&(){`\"'=")+1:]) {
 			continue
 		}
 		command := theCommand.FindString(text[at[1]:min(len(text), at[1]+4000)])
@@ -99,7 +115,7 @@ func runsIn(name, text string, chosen []string) (out []string, done string) {
 			}
 		}
 	}
-	return util.Uniq(out), strings.Join(doneTo.FindAllString(text, -1), "\n")
+	return util.Uniq(out), done
 }
 
 // canHoldLocal reports whether localThings looks into this starting file.
@@ -129,7 +145,7 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 		}
 	}
 	for _, thing := range util.Uniq(slices.Concat(slices.Collect(maps.Values(starts))...)) {
-		used := regexp.MustCompile(`(?m)[\s"'=^/]` + regexp.QuoteMeta(thing[strings.LastIndex(thing, " ")+1:]) + `(?:[\s"':$)]|$)`)
+		used := regexp.MustCompile(`(?m)\s` + regexp.QuoteMeta(thing[strings.LastIndex(thing, " ")+1:]) + `(?:[\s:$)]|$)`)
 		var uses, makes []string
 		for path := range dones {
 			if used.MatchString(dones[path]) {

@@ -40,6 +40,7 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		{config, "project_id = \"shop\"\n", "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"x\\\"/\" web/supabase/config.toml'\n", stack},
 		{"db.sh", "docker run --rm curl -v http://web:80/x\ndocker run --rm -v cargo-registry:/r -v bundle:/b x\nssh h \"cd /x && docker run -v shop_data:/d pg\"\n", "", ""},
 		{"Taskfile.yml", "tasks:\n  db: docker run -v shop_data:/d pg\n", "", "(volume shop_data), so"}, {"GNUmakefile", "DOCKER := $(shell command -v podman || command -v docker)\ndb:\n\t$(DOCKER) run -v shop_data:/d pg\n", "", "(volume shop_data), so"},
+		{"Makefile", "db:\n\tdocker rm -f ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db\n\tdocker run --name ${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}shop-db pg\n", "", "(container shop-db), so"}, // one $: make drops it
 		{"db.sh", "docker run --name shop-db postgres\n", "", ""}, // yours is there: it fails and changes nothing
 		{"db.sh", "docker rm -f shop-db\ndocker run --rm --name shop-db postgres\n", "", ""},
 		{"db.sh", "docker run --rm -v \"$PWD\":/a -v ./x:/b -v /c:/c -v ~/d:/d -v c:/e --mount type=bind,source=/f,target=/f x\n", "", ""},
@@ -73,6 +74,12 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker volume rm shop_data\n", "(container or volume shop_data), so"},
 		{"docker run -d --name " + cured + "shop-db -v " + cured + "shop_data:/d pg\n", "docker rm -f \"" + cured + "shop-db\"; docker volume rm " + cured + "shop_data\n", ""},
 		{"docker run -d --name shop-db pg\n", "docker rm -f shop-db2 my-shop-db\n", ""},
+		{"NAME=shop-db\nVOL=shop_data\ndocker run -d --name " + cured + "$NAME -v \"" + cured + "\"$VOL:/d pg\n", "docker rm -f shop-db; docker volume rm shop_data\n", "(container or volume shop-db, container or volume shop_data), so"},
+		{"NAME=shop-db\ndocker rm -f $NAME\ndocker run -d --name " + cured + "$NAME pg\n", "", "(container or volume shop-db), so"},
+		{"docker run -d --name " + cured + "shop pg\n", "docker exec -it -e X=\"shop b\" -u shop " + cured + "shop psql -U shop shop\ndocker cp " + cured + "shop:/d ./b/shop\ndocker rm -f \"" + cured + "\"shop\n", ""},
+		{"docker run -d --name app pg\n", "docker exec api app; docker cp app tmpc:/app; log 'docker stop app'; ssh h \"docker stop app\"\n", ""},
+		{"docker run -d --name shop-db pg\n", "docker exec -u me shop-db psql\n", "(container shop-db), so"}, {"docker run -d --name shop-db pg\n", "docker cp a.sql shop-db:/d\n", "(container shop-db), so"},
+		{"docker run -d --name shop-db pg\n", "for c in shop-db shop-redis; do docker rm -f $c; done\n", "(container shop-db), so"},
 	} {
 		dir := printedTrial(t, "true", "true", "true", "")
 		put(t, dir+"fixture/start.sh", c.start)

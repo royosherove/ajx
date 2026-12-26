@@ -26,8 +26,10 @@ _PLAIN = re.compile(r"^\w[\w.-]*\Z", re.A)
 _COMMAND = re.compile(r"""^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&"'\n])*""", re.A)
 _OWN = re.compile(r"""(?:(--name)|\B-[dit]*v|--volume)[= \t]+["']?(\w[\w.-]+)["']?(?:[ \t]|(:/?[^/\s]\S*)|\Z)|--mount[= \t]+\S*?(?:source|src)=(\w[\w.-]+)""", re.A)
 _SAYS_DOCKER = re.compile(r"docker|podman|nerdctl|container_", re.I)
-_HAS_CURE = re.compile(r"AJX_RUN_TOKEN(?:-\}|\}?-)(\w[\w.-]+)", re.A)
-_DONE = re.compile(_DOCKER + r"(?:rm|remove|ps|stop|kill|start|restart|exec|cp|rename)[ \t][^\n;|&]*", re.A)
+_HAS_CURE = re.compile(r"""\$AJX-\}?["']?(\w[\w.-]+)""", re.A)
+_DONE = re.compile(_DOCKER + r"""(?:exec(?:[ \t]+(?:-[dit]*[euw]|--(?:env|user|workdir|env-file|detach-keys))[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\S+)|[ \t]+-\S+)*[ \t]+(\S+)|cp[ \t](?:[^\n;|&]*?[ \t])?["']?(\w[\w.-]*):|ps[ \t][^\n;|&]*?name=[\^/]*(\w[\w.-]*)|(?:rm|remove|stop|kill|start|restart|rename)[ \t]([^\n;|&(]*))""", re.A)
+_EACH_OF = re.compile(r"""\bfor[ \t]+(\w+)[ \t]+in[ \t]+([\w. \t-]+?)[ \t]*(;|\n)""", re.A)
+_NO_CURE = re.compile(r"""(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}""")
 _CACHE = re.compile(r"cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix", re.I)
 
 
@@ -49,15 +51,22 @@ def _runs(name, text, chosen):
     ("container or volume x"), and what its other docker commands say. Not a container that is gone at its end (--rm), not a cache."""
     if not _SAYS_DOCKER.search(text):
         return set(), ""
-    out = {"container or volume " + name for name in _HAS_CURE.findall(text)}
     if re.search(r"^\.?taskfile", name, re.I):
         text = _TASK_VALUE.sub(r"\1=\2", text)
     text = _BRACES.sub(r"${\1}", text)   # of just and Task
     make, text = bool(_MAKE.search(name)) or "just" in name.lower(), re.sub(r"\\\r?\n", " ", text).replace("\r\n", "\n").replace('\\"', '"')
-    text = _HERE_TEXT.sub("\n", text.replace("$$", "$") if make else text)   # text for a person, or for another machine
-    text = waysback._with_values(waysback.LINE_COMMENT.sub(r"\1", text), make, dict.fromkeys(chosen, "$"), {"DOCKER": "docker", "PODMAN": "podman"})[0]   # "$": ajx or the trial sets it, no name of the script's own
+    if _MAKE.search(name):   # make takes a single $ for its own: the cure is not there then
+        text = _NO_CURE.sub(r"\1", text)
+    text = _HERE_TEXT.sub("\n", _EACH_OF.sub(r'\1="\2"\3', text.replace("$$", "$") if make else text))   # text for a person, or for another machine
+    text = waysback._with_values(waysback.LINE_COMMENT.sub(r"\1", text), make, {**dict.fromkeys(chosen, "$"), "AJX_RUN_TOKEN": "$AJX"}, {"DOCKER": "docker", "PODMAN": "podman"})[0]   # "$": ajx or the trial sets it, no name of the script's own
+    out = {"container or volume " + own for own in _HAS_CURE.findall(text)}
+
+    def line_to(at):
+        return text[max(0, at - 1000):at].rpartition("\n")[2]
+    done = "".join(f" {waysback._unquoted(said)}\n" for found in _DONE.finditer(text) if not _NOT_RUN.search(line_to(found.start()))
+                   for said in found.groups() if said is not None)   # the container of an exec or cp, not what is done in it
     for run in _RUN.finditer(text):
-        before = text[max(0, run.start() - 1000):run.start()].rpartition("\n")[2]
+        before = line_to(run.start())
         if _NOT_RUN.search(before) or not _LEADS_IN.search(_BREAK.split(before)[-1]):
             continue
         command = _COMMAND.search(text[run.end():run.end() + 4000])[0]
@@ -66,7 +75,7 @@ def _runs(name, text, chosen):
                 out.add("volume " + (own[4] or own[2]))
             elif own[1] and not own[3] and "--rm" not in command:
                 out.add("container " + own[2])
-    return out, "\n".join(_DONE.findall(text))
+    return out, done
 
 
 def can_hold(path):
@@ -86,7 +95,7 @@ def warning(spec, env, texts):
         else:
             runs[path] = _runs(path[path.rfind("/") + 1:], text, chosen)
     for thing in sorted({thing for starts, _ in runs.values() for thing in starts}):
-        used = re.compile(rf"""[\s"'=^/]{re.escape(thing.rpartition(" ")[2])}(?:[\s"':$)]|$)""", re.A | re.M)
+        used = re.compile(rf"""\s{re.escape(thing.rpartition(" ")[2])}(?:[\s:$)]|$)""", re.A | re.M)
         its = [path for path, (_, done) in runs.items() if used.search(done)]
         # A container that no docker command works on: the name is taken, and nothing happens. A volume is written into by its start.
         if its or thing.startswith("volume "):
