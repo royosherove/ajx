@@ -1742,6 +1742,7 @@ class Run(held_sign_in.Holder):
     worker_ran = False  # by this process
     extracted = False  # this call got asks from the reporter
     retold = False  # this call wrote a journey
+    _older_owes = False  # an older ajx left the mark `preflight_made` to this one
     remade = False  # this call did narrate or extract again
 
     def __init__(self, spec, cell, rep, log, read_only=False):
@@ -1773,10 +1774,10 @@ class Run(held_sign_in.Holder):
         if older.setup_began(self.state, spec, self.run_dir):
             self.state["setup_started"] = self.state["setup_by_older"] = True
             older.drop_teardown(self.state, self.run_dir)
-        elif _older_preflight_owes(self.state, spec, self.run_dir):
+        elif not specmod.environment_for(spec, cell) and _older_preflight_owes(self.state, spec, self.run_dir):   # a named environment has its own way
             self.state.pop("teardown", None)   # of an earlier prepare, or one that did not end well
             self.state["stages"].pop("teardown", None)
-            self.state["setup_started"] = self.state["preflight_made"] = True
+            self.state["setup_started"] = self.state["preflight_made"] = self._older_owes = True
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
@@ -4299,7 +4300,7 @@ class Run(held_sign_in.Holder):
         if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
             self.state["archive_error"] = self.state["stages"]["archive"].get("error")
-        if not older.key_known(self.state, "preflight_made"):
+        if not self._older_owes and not older.key_known(self.state, "preflight_made"):
             self.state.pop("preflight_made", None)   # it may have run [[setup]] since
         if self.state.get("run_token"):
             self.state["prepare_token"] = self.state["run_token"]

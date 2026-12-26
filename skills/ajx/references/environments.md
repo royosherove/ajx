@@ -188,8 +188,8 @@ while a trial runs.
 
 What a preflight makes under `$AJX_RUN_TOKEN` is removed by the `[[teardown]]` of its attempt. `doctor` has no attempt and
 runs no `[[teardown]]`, so it leaves such a preflight to the run, also when it only looks. AJX sees the token in the text of the
-preflight and of a script or makefile that it names, not deeper: a script behind that one is run by `doctor`, with the
-token `doctor`, and what it makes stays. To have a check asked by `doctor`, put it in a `[[preflight]]` of its own without the token.
+preflight and of a script or makefile that it names by a path, not deeper: a preflight whose token stands only in a script behind
+that one, or in a program on the `PATH`, is run by `doctor`, with the token `doctor`, and what it makes stays. To have a check asked by `doctor`, put it in a `[[preflight]]` of its own without the token.
 With several cells, a run comes to the preflight of a later cell after the workers of earlier ones were paid for.
 
 A `NOT CHECKED` line makes the verdict `NOT FULLY CHECKED` (exit code 4), not

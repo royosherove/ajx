@@ -1928,7 +1928,8 @@ class DoctorValidateTest(unittest.TestCase):
         (self.tmp / "pre.sh").write_text('mkdir "$1/script-$AJX_RUN_TOKEN"\n')
         body = "".join(f"[[preflight]]\nname = '{name}'\nrun = '{run}'\n" for name, run in {
             "early": "exit 0", "makes": f'mkdir "{made}/$AJX_RUN_TOKEN"', "script": f'sh "{self.tmp}/pre.sh" "{made}"',
-            "needs": f'test -n "$(ls "{made}")"', "plain": "true"}.items()) + f"[[teardown]]\nrun = 'touch \"{made}/teardown\"'\n"
+            "named": f'sh $SCRIPTS/pre.sh "{made}"', "folder": f'cd "$SCRIPTS" && sh pre.sh "{made}"',
+            "needs": f'test -n "$(ls "{made}")"', "plain": "true"}.items()) + f"[[teardown]]\nrun = 'touch \"{made}/teardown\"'\n[env]\nSCRIPTS = '{self.tmp}'\n"
         cell = '[[cells]]\nid = "%s"\nharness = "fake"\n'
         for cells in (cell % "a", cell % "a" + cell % "b"):
             code, out = self._doctor_with(body, cells)

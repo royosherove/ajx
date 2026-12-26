@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 import _testenv  # noqa: F401  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import runner
+from ajx import runner, spec as specmod
 from ajx.util import read_json
 
 HERE = Path(__file__).resolve().parent
@@ -119,7 +119,7 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                 "prepared": ("done", makes, makes, 0, False)}.items():
             with self.subTest(name):
                 self.trial.write_text(text[:start] + f"[[preflight]]\nrun = '{now}'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n" + text[end:])
-                state = {"run_token": "0ldt0ken", "owned_paths": [], "paths": {}, "stages": {"prepare": {"status": prepare, "at": "2026-12-01T10:00:05.000Z"}}}
+                state = {"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": False, "owned_paths": [], "paths": {}, "stages": {"prepare": {"status": prepare, "at": "2026-12-01T10:00:05.000Z"}}}
                 if cleaned:
                     state["teardown"] = {"status": "ok"}
                     state["stages"]["teardown"] = {"status": "done", "at": f"2026-12-01T10:00:0{cleaned}.000Z"}
@@ -127,6 +127,11 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                 (run_dir / "preflight.json").write_text(json.dumps([{"cmd": ran, "passed": False}] if ran else []))
                 said = self.cli("status", self.trial).stdout
                 self.assertEqual("a-r1: its worker does not start yet" in said and "under the token 0ldt0ken" in said, owed, said)
+                if owed:   # the mark is not dropped as one of that earlier try
+                    spec = specmod.load(self.trial)
+                    run = runner.Run(spec, spec["cells"][0], 1, lambda line: None)
+                    run._detect_interrupted()
+                    self.assertEqual(run.why_not_started(), runner.PREFLIGHT_OPEN)
 
     def cli(self, *args, fail=""):
         return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180,

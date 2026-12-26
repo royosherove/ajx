@@ -473,7 +473,7 @@ func TestWhatAFailedPreflightOfAnOlderAjxMadeIsCleanedUpFirst(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp := loadSpec(t, writeTrial(t, resolvePath(t.TempDir()), "[[preflight]]\nrun = '"+c.now+"'\n[[teardown]]\nrun = 'rmdir made-$AJX_RUN_TOKEN'\n", ""))
-			state := M{"run_token": "0ldt0ken", "owned_paths": []any{}, "paths": M{}, "stages": M{"prepare": M{"status": c.prepare, "at": at(5)}}}
+			state := M{"run_token": "0ldt0ken", "prepare_token": "of a try of this ajx before", "setup_started": false, "owned_paths": []any{}, "paths": M{}, "stages": M{"prepare": M{"status": c.prepare, "at": at(5)}}}
 			if c.cleaned > 0 {
 				state["teardown"] = M{"status": "ok"}
 				state["stages"].(M)["teardown"] = M{"status": "done", "at": at(c.cleaned)}
@@ -490,6 +490,9 @@ func TestWhatAFailedPreflightOfAnOlderAjxMadeIsCleanedUpFirst(t *testing.T) {
 			waits := WhyNotStarted(sp, cell, 1)
 			if owed := waits != nil && strings.Contains(waits.Text(), "does not start yet") && strings.Contains(waits.Text(), "under the token 0ldt0ken"); owed != c.owed {
 				t.Fatalf("owed %v: %+v", owed, waits)
+			}
+			if run := newRun(t, sp, nil); c.owed && (run.detectInterrupted() != nil || !strings.Contains(run.whyNotStarted(), "[[preflight]] that uses")) {
+				t.Fatalf("the mark is lost: %v", run.State)
 			}
 		})
 	}

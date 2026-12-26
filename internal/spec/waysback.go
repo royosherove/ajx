@@ -1256,12 +1256,24 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 }
 
 // UsesRunToken: a command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN.
-// A path counts whatever variable stands before it. shortcut: what that file runs in turn is not read.
+// A path counts whatever variable stands before it. shortcut: what that file runs in turn is not read, nor a program that
+// the command names without its path.
 func UsesRunToken(sp M, command, workspace string) bool {
 	const name = "AJX_RUN_TOKEN"
 	trial := util.S(sp["path"])
 	dir := filepath.Dir(trial)
-	files := filesRun(workspace, strings.NewReplacer("${AJX_TRIAL_DIR}", dir, "$AJX_TRIAL_DIR", dir).Replace(command))
+	var files []string
+	for _, cell := range append(util.Maps(sp["cells"]), nil) { // each cell can have other variables
+		text, _ := withValues(command, false, func(name string) string {
+			if name == "AJX_TRIAL_DIR" {
+				return dir
+			} else if otherVars[name] {
+				return ""
+			}
+			return cmp.Or(util.S(util.Get(cell, "env", name)), util.S(util.Get(sp, "env", name)), os.Getenv(name))
+		}, nil)
+		files = append(files, filesRun(workspace, text)...)
+	}
 	for _, path := range pathWord.FindAllString(variableOrQuote.ReplaceAllString(command, ""), -1) {
 		files = append(files, path, filepath.Join(dir, path), filepath.Join(workspace, path))
 	}
