@@ -81,6 +81,9 @@ var ourCommand = regexp.MustCompile("`ajx (?:run|ci|status) [^`\n]*`")
 func mdMessage(s string) string {
 	var b strings.Builder
 	left := 2 * summaryText
+	if strings.Contains(s, "--cleaned-by-hand`") { // the words between the commands are their order
+		left = len(s)
+	}
 	for s != "" {
 		at := ourCommand.FindStringIndex(s)
 		if at == nil {

@@ -204,19 +204,19 @@ func HeldNote(runDir string) string {
 	return ""
 }
 
-// CleanupAgain is the command that repeats a cleanup which is on record as not
-// confirmed; "" when none can: nothing is recorded, or something else comes first.
+// CleanupAgain is the way on (render.CleanupWay) for a cleanup which is on record as not
+// confirmed; "" when there is none: nothing is recorded, or something else comes first.
 func CleanupAgain(state M, runDir string) string {
 	runID := filepath.Base(runDir)
 	_, problem := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]
 	ended := util.S(util.Get(state, "stages", "teardown", "status"))
-	if !problem || ended != "done" && ended != "interrupted" || render.TeardownGone(state) || util.WorkerMayRun(state) || HeldNote(runDir) != "" {
+	if !problem || ended != "done" && ended != "interrupted" || util.WorkerMayRun(state) || HeldNote(runDir) != "" {
 		return ""
 	}
-	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + render.ByHand(state)
+	return render.CleanupWay(state, "ajx run <trial> --runs "+runID+" --stages "+cleanupStages(state))
 }
 
-const teardownFirst = ". But its own teardown commands did not end well, and that flag does not run them: repeat them first"
+const teardownFirst = ". Its own teardown commands did not end well: repeat them first"
 
 // LeftCleanup says why the cleanup of an attempt that nobody works on is not confirmed, and
 // names the command that goes on with it: none when these words have it, or when they name a
@@ -228,15 +228,19 @@ func LeftCleanup(state M, runDir string) (why, again string) {
 	}
 	status := util.S(util.Get(state, "teardown", "status"))
 	if _, problem := render.TeardownProblems[status]; problem && (ended == "done" || ended == "interrupted") {
-		why, again = render.TeardownProblem(status, state), CleanupAgain(state, runDir)
-		if retry, hand := strings.CutSuffix(again, " --cleaned-by-hand"); hand && (status != "failed" || len(util.List(util.Get(state, "teardown", "failed"))) > 0) {
-			why, again = why+teardownFirst, retry
+		why = render.TeardownProblem(status, state)
+		if way := CleanupAgain(state, runDir); way != "" && !render.TeardownGone(state) {
+			hand := render.ByHand(state)
+			again = "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state) + hand
+			if render.ClientCut(state) && (hand == "" || util.Truthy(util.Get(state, "teardown", "failed")) || util.Truthy(util.Get(state, "teardown", "auth_errors"))) { // more than one step
+				why += ". " + way
+			}
 		}
 	} else if problem && ended == "running" && AbandonedAttempt(runDir, state) == nil {
 		return "its cleanup is running now, says the lock " + filepath.Join(filepath.Dir(filepath.Dir(runDir)), ".lock"), ""
 	} else if why = cleanupLeft(runDir, state); why != "" && util.OlderWorker(state, runDir) == "" {
 		again = "ajx run <trial> --runs " + runID + " --stages " + StopStages
-		if strings.Contains(why, "--cleaned-by-hand") {
+		if render.ClientCut(state) {
 			why += teardownFirst
 		}
 	}
@@ -244,7 +248,10 @@ func LeftCleanup(state M, runDir string) (why, again string) {
 		if why != "" {
 			why += ". Its "
 		}
-		why, again = why+box, ""
+		why += box
+		if !render.ClientCut(state) { // else those words have no command
+			again = ""
+		}
 	}
 	if note := HeldNote(runDir); note != "" && why != "" {
 		return why + ". First do what " + note + " says", ""

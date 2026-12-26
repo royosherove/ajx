@@ -660,7 +660,7 @@ func (r *Run) notKept(ctx context.Context, workspace string) ([]string, error) {
 // leave out (a mended .env, a commit), is not deleted at the archive: it goes into the folder
 // ChangedFolder names. So at the end of each command ajx notes how these files look, and the next
 // one compares before it runs anything: what a cleanup command changes is not taken for the
-// person's. Without a note (an older ajx, a kill) all of it counts as changed.
+// person's. Without a note (an older ajx, a kill at any moment) all of it counts as changed.
 
 // ChangedFolder is where that goes, beside the workspace: the first name that is free, or that
 // is a folder of the person's own, closed to others. In a shared workspace_root another user can
@@ -768,7 +768,7 @@ func (r *Run) compareWorkspace(stages []string) {
 	seen, noted := r.State["workspace_seen"].(M)
 	delete(r.State, "workspace_seen")
 	home := r.waitsAt()
-	if home == "" || r.State["workspace_changed"] == true || !noted && r.Status("execute") == "" && !r.done("prepare") && !r.setupStarted() { // nobody worked there
+	if home == "" || r.State["workspace_changed"] == true {
 		return
 	}
 	names, err := []string(nil), error(nil)
@@ -809,6 +809,12 @@ func (r *Run) noteWorkspace() {
 	}
 	r.State["workspace_seen"] = seen
 	_ = r.save()
+}
+
+// holdsFiles: a folder that is not empty, or that cannot be read.
+func holdsFiles(at string) bool {
+	in, err := os.ReadDir(at)
+	return isDir(at) && (err != nil || len(in) > 0)
 }
 
 func setOf(names []string) map[string]bool {

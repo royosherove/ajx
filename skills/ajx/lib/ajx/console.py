@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, asks, base, cut_docker, envcheck, export as exportmod, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, root_inside, runner, spec as specmod
+from . import abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, render, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -1108,6 +1108,14 @@ def _analysis_confirm(rid, attempts):
             "At most 2 model calls. The other attempts' files are not changed.")
 
 
+def _cleanup_way(st, run_dir):
+    """What a person does in a terminal when no retry can confirm the cleanup; "" else."""
+    if not (render.client_cut(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
+            or (st.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS or ((st.get("stages") or {}).get("teardown") or {}).get("status") not in ("done", "interrupted"):
+        return ""
+    return render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
+
+
 def _recovery(run_dir, marks, teardown, env_cleanup):
     """The commands the page offers for one attempt. Each acts on that attempt only, and names the exact command."""
     out = []
@@ -1275,6 +1283,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         if worker_may_run(st):
             return f"{rid}: task cleanup is not confirmed: the worker may still run"
+        if note := envcheck.not_run(st.get("teardown")):
+            return f"{rid}: task cleanup was {note.removeprefix('its cleanup was ')}"
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
                                            "skipped": "did not run"}.get(td, "had nothing to do")
@@ -1548,7 +1558,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "kept_pages": kept_pages(d),
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
-        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
+        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
+        "cleanup_way": _cleanup_way(st, d),
     }
     return view
 
@@ -2188,7 +2199,7 @@ def since(trial, cursor=0, touch=True):
         "left_cleanups": snap["left_cleanups"],
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),
-                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
+                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"], "cleanup_note": r.get("teardown_note") or None,
                   "exit_code": (r.get("result") or {}).get("exit_code"),
                   "stop_reason": (r.get("result") or {}).get("stop_reason"),
                   "error": (r.get("result") or {}).get("error"),

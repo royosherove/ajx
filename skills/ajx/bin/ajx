@@ -1594,11 +1594,12 @@ def cmd_status(args):
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
-                    if (by := render.by_hand(st)) and not (copied or held or lost or render.teardown_gone(st)):
-                        line, again = f"{line}. When it is gone: `ajx run <trial> --runs {d.name} --stages {first_place.cleanup_stages(st)}{by}`", False
+                    hand = render.client_cut(st) and not (copied or held or lost or render.teardown_gone(st) or util.worker_may_run(st))
+                    if hand:
+                        line, again = f"{line}. {render.cleanup_way(st, leftover.cleanup_command(st, d.name))}", False
                     cleanup.append(line)
                     redo = redo or again
-                    if again and (step := leftover.before_cleanup(trial, d.name)):   # the command below is refused before this
+                    if (again or hand and not render.by_hand(st)) and (step := leftover.before_cleanup(trial, d.name)):   # the command below is refused before this
                         first.append(step)
             marks.append(mark)
             # a stage that was cut, the worker's too: the attempt is not a whole one, also when a rerun finished the rest
@@ -1684,6 +1685,8 @@ def cmd_status(args):
             for cell, rep in specmod.run_plan(trial):
                 if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused()))):
                     print(f"  {never}")
+        if note := envcheck.not_run(st.get("teardown")):
+            print(f"  {d.name}: {note}")
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
         if waits and not older_worker and not held_sign_in.note_of(d):
