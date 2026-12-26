@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2564,6 +2564,8 @@ class Run(held_sign_in.Holder):
 
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
+        if not stray["pid"] and any(known["name"] == stray["name"] for known in self.state.get("still_running") or ()):
+            return
         self.state.setdefault("still_running", []).append(stray)
         if not stray["pid"]:   # cut_docker.named
             self._cut = [*self._cut, stray["name"]]
@@ -2579,11 +2581,13 @@ class Run(held_sign_in.Holder):
 
     def _strays(self):
         """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
-        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
+        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that. A
+        command inside a container is not: a cleanup that ended well says nothing about it, only the person (--cleaned-by-hand)."""
         if self._told is None:
             before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
             self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
-        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
+        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told
+                                                                        or not self.cleaned_by_hand and (stray.get("of") or "").startswith("exec"))]
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -3141,10 +3145,13 @@ class Run(held_sign_in.Holder):
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
                     self.state["worker_left_running"] = True  # a check that is asked later may miss it
                     self.save()
+                cut = cut_docker.of_record(self.process_record)   # by a repair, else the stop of the run told it
                 try:  # the run may have moved; the record lies beside its state
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
                     self._worker_unconfirmed(str(exc))
+                for one in cut:
+                    self._note_stray(one)
                 if recovery:
                     self._stop_environment_worker(ex)
                 if (self.run_dir / "runner.container.json").exists():
@@ -3302,8 +3309,8 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
-    def _teardown_commands(self, ctx, results):
-        """Run each [[teardown]] command. False: no workspace."""
+    def _teardown_commands(self, ctx, results, beside):
+        """Run each [[teardown]] command. False: no workspace. What one of them plainly ended leaves `beside`."""
         ran = Path(ctx["workspace"]).exists()
         if self._lost(ctx["workspace"]) and ran:
             self.state["files_gone"] = "for good"  # what is in the folder from now on is not the worker's
@@ -3311,6 +3318,7 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
+            held = [one for one in self.state.get("still_running") or () if not one["pid"]]
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3338,6 +3346,9 @@ class Run(held_sign_in.Holder):
                     write_record(self.run_dir / "teardown.json", results)  # each finished command is on record
                 except OSError:  # it does not hold up the rest: the write after the last command decides
                     pass
+                for name in [one["name"] for one in held if res["exit_code"] == 0 and cut_docker.ends_with(one, cmd["run"])]:
+                    beside[:] = [told for told in beside if told != name]
+                    self.state["still_running"] = [one for one in self.state["still_running"] if one["name"] != name]
         return ran
 
     def _teardown_settled(self):
@@ -3505,7 +3516,7 @@ class Run(held_sign_in.Holder):
                                        f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
                                        "made, and add --cleaned-by-hand to that command")
                 with self._trial_commands():
-                    ran = self._teardown_commands(ctx, results)
+                    ran = self._teardown_commands(ctx, results, beside)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
                 self._teardown_not_run(exc)

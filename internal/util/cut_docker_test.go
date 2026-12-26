@@ -14,15 +14,37 @@ func TestWhichWordsStartAContainer(t *testing.T) {
 		"docker run --rm x": "docker ps", "/usr/bin/docker container run x": "docker ps", "docker -H unix:///a run x": "docker ps",
 		"docker --context=b -D run x": "docker ps", "docker compose -f run.yml run --rm s": "docker ps", "docker-compose run s": "docker ps",
 		"/x/docker-compose compose -p a run s": "docker ps", "sudo docker run x": "docker ps", "/bin/sh /x/docker run x": "docker ps", "podman --url u run x": "podman ps",
-		"docker exec c npm run x": "", "docker ps": "", "docker build run": "", "docker compose up": "", "docker compose exec s run": "", "docker start -a run": "",
-		"npm run docker": "", "docker logs -f run": "",
+		"docker compose up --exit-code-from t": "docker ps", "docker start -a x": "docker ps", "docker compose -f a.yml down": "docker ps", "docker unknown x": "docker ps", "docker logs -f run": "docker ps",
+		"docker exec -it -u me -e A=b box npm run x": "docker top box", "docker compose exec s sh": "docker top CONTAINER", "sudo -u me docker exec -iu me box x": "docker top box", "podman --url u exec box x": "podman top box",
+		"docker ps": "", "docker build run": "", "docker compose build": "", "docker compose -f a pull": "", "npm run docker": "", "grep docker run": "", "docker --help": "",
 	} {
-		got := ""
-		if found := dockerRun.FindStringSubmatch(strings.ReplaceAll(line, " ", "\x00") + "\x00"); found != nil {
-			got = found[1] + " ps"
+		wordsOf = func([]int) []string { return []string{strings.ReplaceAll(line, " ", "\x00") + "\x00"} }
+		if cut := cutDocker(nil, false); (len(cut) == 1) != (look != "") || look != "" && !strings.Contains(cut[0].Name, "`"+look+"`") {
+			t.Errorf("%s: %v, not %q", line, cut, look)
 		}
-		if got != look {
-			t.Errorf("%s: %q, not %q", line, got, look)
+	}
+	wordsOf = func([]int) []string { return []string{"docker\x00logs\x00-f\x00x\x00"} }
+	if cut := cutDocker(nil, true); len(cut) != 0 {
+		t.Errorf("a log that a command left open: %v", cut)
+	}
+	wordsOf = processWords
+}
+
+func TestWhichCleanupPlainlyEndsIt(t *testing.T) {
+	for command, of := range map[string]string{"docker compose down -v": "compose|exec compose", "docker-compose -f a.yml down": "compose|exec compose", "docker compose logs; docker rm -f x": "",
+		"docker rm -f box": "exec box", "true && docker stop -t 1 'box'": "exec box", "docker rm -f box2": "", "echo cleaned": "", "docker exec box rm -rf /x": "", "docker logs box": ""} {
+		for _, one := range []string{"", "compose", "exec compose", "exec box", "exec "} {
+			if got, want := (Stray{Of: one}).EndsWith(command), one != "" && strings.Contains("|"+of+"|", "|"+one+"|"); got != want {
+				t.Errorf("%s ends %q: %v", command, one, got)
+			}
+		}
+	}
+}
+
+func TestWhichWorkerStartsThroughDocker(t *testing.T) {
+	for words, said := range map[string]bool{"docker exec -i c": true, "sudo docker exec c": true, `ssh h docker exec c "$@"`: true, "docker run --rm x": true, "nice": false, "ssh docker": false, "docker build .": false} {
+		if got := DockerWorker(strings.Fields(words)); (got != "") != said {
+			t.Errorf("%s: %q", words, got)
 		}
 	}
 }
@@ -39,7 +61,7 @@ func standInDocker(t *testing.T) map[string]string {
 func TestACutDockerRunIsNamed(t *testing.T) {
 	env := standInDocker(t)
 	const look = "look with `docker ps`"
-	for command, named := range map[string]bool{"docker -H tcp://u:pass-word@h run --rm x": true, "docker run x | cat": true, "docker run x & wait": true, "docker logs -f x": false} {
+	for command, named := range map[string]bool{"docker -H tcp://u:pass-word@h run --rm x": true, "docker run x | cat": true, "docker run x & wait": true, "docker logs -f x": true, "docker build x": false} {
 		var said []Stray
 		res := RunShell(context.Background(), command, t.TempDir(), time.Second, ShellOpts{Env: env, Stray: func(s Stray) { said = append(said, s) }})
 		if res["timed_out"] != true || len(said) > 1 || (len(said) == 1) != named || named && (said[0].PID != 0 || !strings.Contains(said[0].Name, look) || named && strings.Contains(said[0].Name, "pass-word")) {

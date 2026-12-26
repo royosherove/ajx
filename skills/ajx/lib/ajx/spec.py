@@ -960,7 +960,7 @@ def _token_warning(spec, cell):
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, adapters in which a shell may read the task text, and workspaces that stay open to other users, each with its cells."""
-    from . import compose_name
+    from . import compose_name, cut_docker
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
@@ -970,6 +970,10 @@ def runner_warnings(spec, plan):
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
+        docker = [cut_docker.worker((c.get("runner") or spec.get("runner"))["prefix"])] if prefix else [""]
+        if (environment_for(spec, c) or {}).get("backend", "local") == "local":
+            docker.append(cut_docker.worker(((spec.get("adapters") or {}).get(c["harness"]) or {}).get("execute")))
+        texts += [f"{where} {said}" for where, said in zip(("runner.prefix", f"[adapters.{c['harness']}] execute"), docker) if said]
         line = harness_for(spec, c["harness"]).prompt_line(c["args"]) if c["harness"] in (spec.get("adapters") or {}) else ""
         for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), line,
                                    *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),

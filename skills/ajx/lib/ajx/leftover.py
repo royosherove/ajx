@@ -5,7 +5,7 @@ import os
 import socket
 from pathlib import Path
 
-from . import abandoned, first_place, inputfiles, left_worker, older, render, runner, spec as specmod, util
+from . import abandoned, cut_docker, first_place, inputfiles, left_worker, older, render, runner, spec as specmod, util
 
 
 def cleanup_owed(run_dir, state):
@@ -24,6 +24,8 @@ def cleanup_owed(run_dir, state):
         owed.append("no finished teardown is on record")
     if not finished or not state.get("teardown"):   # a container (Run._note_stray), else the ended cleanup names it
         owed += [f"{stray['name']} may still run" for stray in state.get("still_running") or () if not stray["pid"]]
+    if not util.worker_settled(state):   # a stop that no run made told only the launch record
+        owed += [text for one in cut_docker.on_record(Path(run_dir) / "execute.process.json") if (text := f"{one['name']} may still run") not in owed]
     if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
     if box := left_worker.container_left(run_dir):

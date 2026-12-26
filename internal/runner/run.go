@@ -1460,7 +1460,13 @@ func (r *Run) stopCheckLeftovers() {
 
 // noteStray keeps what a stopped command left running, for the teardown's answer.
 func (r *Run) noteStray(s util.Stray) {
-	r.State["still_running"] = append(util.List(r.State["still_running"]), M{"pid": int64(s.PID), "id": s.ID, "name": s.Name})
+	row := M{"pid": int64(s.PID), "id": s.ID, "name": s.Name}
+	if s.PID == 0 {
+		if row["of"] = s.Of; slices.ContainsFunc(util.Maps(r.State["still_running"]), func(known M) bool { return known["name"] == s.Name }) {
+			return
+		}
+	}
+	r.State["still_running"] = append(util.List(r.State["still_running"]), row)
 	if s.PID == 0 { // a container: util.EndCommand
 		r.cut = append(r.cut, s.Name)
 		r.Log(fmt.Sprintf("[%s] a command was stopped, but this may still run: %s. End it yourself", r.RunID, s.Name))
@@ -1478,7 +1484,8 @@ func (r *Run) noteStray(s util.Stray) {
 
 // strays names those of them that run now, and forgets the others. Nobody can ask about a
 // container: it is forgotten when the record of an earlier cleanup named it, because the
-// person was told there to look before they repeat that.
+// person was told there to look before they repeat that. A command inside a container is not:
+// a cleanup that ended well says nothing about it, only the person does (--cleaned-by-hand).
 func (r *Run) strays() []any {
 	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
 		r.told = []string{""}
@@ -1488,7 +1495,7 @@ func (r *Run) strays() []any {
 	}
 	kept, names := []any{}, []any{}
 	for _, s := range util.Maps(r.State["still_running"]) {
-		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() || util.Int(s["pid"], 0) == 0 && !slices.Contains(r.told, util.S(s["name"])) {
+		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() || util.Int(s["pid"], 0) == 0 && (!slices.Contains(r.told, util.S(s["name"])) || !r.cleanedByHand && strings.HasPrefix(util.S(s["of"]), "exec")) {
 			kept, names = append(kept, s), append(names, util.S(s["name"]))
 		}
 	}
@@ -1971,6 +1978,7 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
+		held := util.Maps(r.State["still_running"]) // before these commands, so they can be what ended it
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -1998,6 +2006,12 @@ func (r *Run) stageTeardown() error {
 			// Each finished command is on record before the next starts. One that cannot
 			// be written does not hold up the rest: the write below decides.
 			_ = r.writeJSON("teardown.json", mapsList(results))
+			for _, s := range held {
+				if name := util.S(s["name"]); util.Int(s["pid"], 0) == 0 && exitZero(res) && (util.Stray{Of: util.S(s["of"])}).EndsWith(util.S(cmd["run"])) {
+					beside = slices.DeleteFunc(beside, func(told any) bool { return told == name })
+					r.State["still_running"] = slices.DeleteFunc(util.List(r.State["still_running"]), func(one any) bool { return util.Get(one, "name") == name })
+				}
+			}
 		}
 	}
 	err := r.writeJSON("teardown.json", mapsList(results))

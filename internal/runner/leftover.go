@@ -38,6 +38,13 @@ func CleanupOwed(runDir string, state M) string {
 			owed = append(owed, util.S(s["name"])+" may still run")
 		}
 	}
+	if !util.WorkerSettled(state) { // a stop that no run made told only the launch record
+		for _, s := range util.CutOnRecord(filepath.Join(runDir, "execute.process.json")) {
+			if !util.Contains(owed, s.Name+" may still run") {
+				owed = append(owed, s.Name+" may still run")
+			}
+		}
+	}
 	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
 		owed = append(owed, "its container "+name+" may still run")
 	}

@@ -33,6 +33,7 @@ type Stray struct {
 	PID  int
 	ID   string // with the pid the same process, "" when not known
 	Name string
+	Of   string // without a number: "compose", "exec CONTAINER", "exec compose" or ""
 }
 
 func strayOf(pid int) Stray {
@@ -199,9 +200,11 @@ func EndSession(session int) (left []Stray) {
 
 // EndCommand is EndSession for a command of the trial: it also gives the container that may
 // outlive a docker client in there.
-func EndCommand(session int) []Stray {
+func EndCommand(session int) []Stray { return endCommand(session, false) }
+
+func endCommand(session int, ended bool) []Stray {
 	left, cut := endSession(session, func(pids []int) []Stray {
-		cut := cutDocker(pids)
+		cut := cutDocker(pids, ended)
 		noteCut(cut) // before their end: EndNow can come in between
 		return cut
 	})

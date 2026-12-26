@@ -1,8 +1,10 @@
-"""What ajx says when a stop or a time limit cuts a `docker run` (or `docker compose run`).
+"""What ajx says when a stop or a time limit cuts a docker client: `docker run`, `docker compose up`, `docker exec`, any.
 
-Only docker's client is a process of the command, so its end leaves the container at work. ajx cannot tell which container it
-was: other people's start in the same seconds. So it says that one may still run and where to look, and ends none.
-shortcut: a client that ended before the stop is not seen. (Go: internal/util/cut_docker.go.)"""
+Only the client is a process of the command, so its end leaves the container, or the command in it, at work. ajx cannot tell
+which container it was: other people's start in the same seconds. So whatever the client was asked, ajx says that something may
+still run and where to look, and ends none.
+shortcut: a client that ended before the stop is not seen, nor a program that speaks to docker without a client.
+(Go: internal/util/cut_docker.go.)"""
 import os
 import re
 import subprocess
@@ -12,8 +14,17 @@ from . import worker_owner
 
 _OPTIONS = (r"(?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|"
             r"parallel|ansi|progress|url|connection|root|runroot))\0[^\0]*\0|-[^\0]*\0)*")
-# The words of a process up to `run`, each with a \0 behind it. One can stand before docker: sudo, or the shell of a script of that name.
-_RUN = re.compile(r"(?:[^\0]*\0)?(?:[^\0]*/)?(docker|podman|nerdctl|com\.docker\.cli)(?:-compose)?\0" + _OPTIONS + r"(?:(?:container|compose)\0" + _OPTIONS + ")*run\0")
+# A client with what it was asked (4) and what is behind that (5), each word with a \0 behind it. sudo can stand before it, or the
+# shell of a script of that name.
+_WORDS = (r"(?:[^\0]*/)?(docker|podman|nerdctl|com\.docker\.cli)(-compose)?\0" + _OPTIONS + r"((?:(?:container|compose)\0" + _OPTIONS + r")*)([^\0]+)\0((?s:.*))")
+_CLIENT = re.compile(r"(?:(?:[^\0]*/)?(?:sudo\0(?:-[ug]\0[^\0]*\0|-[^\0]*\0)*|(?:env|sh|bash|dash|zsh|python[0-9.]*)\0))?" + _WORDS)
+_INSIDE = re.compile(r"(?:^|\0)" + _WORDS)
+# Nothing runs on after these. Any other word is told, one that ajx does not know too.
+_LEAVES_NOTHING = re.compile(r"-.*|build|buildx|builder|pull|push|images?|search|login|logout|version|info|ps|ls|inspect|history|config|cp|diff|save|load|"
+                             r"export|import|commit|tag|manifest|context|volumes?|network|system|plugin|scout|help|compose|container", re.S)
+_ONLY_LOOKS = re.compile("logs|events|stats|top|port|wait|attach")   # at a container that runs without it
+_CONTAINER = re.compile(r"(?a)(?:-\w*[euw]\0[^\0]*\0|--(?:env|env-file|user|workdir|detach-keys)\0[^\0]*\0|-[^\0]*\0)*([A-Za-z0-9][\w.-]*)\0")
+_COMPOSE_DOWN = re.compile(r"(?a)\bcompose\b[^\n;&|]*\sdown\b")
 
 
 def _words(pids):
@@ -33,15 +44,68 @@ def _words(pids):
         yield from ("\0".join(line.split()) + "\0" for line in out.splitlines())
 
 
-def named(pids):
-    """What may still run once these processes of a command have ended, as strays of util.end_session. It repeats nothing of
-    their words: an address can hold a password."""
+def named(pids, ended=False):
+    """What may still run once these processes of a command have ended, as strays of util.end_session, one for all of them. It
+    repeats nothing of their words but the container of an exec: an address can hold a password. `ended`: the command itself
+    had ended, and this is what it left in the background. `of`: "compose", "exec CONTAINER", "exec compose" or ""."""
+    cut, at = [], worker_owner._stamp()
     for words in _words(list(pids)):
-        if found := _RUN.match(words):
-            tool = found[1].replace("com.docker.cli", "docker")
-            return [{"pid": 0, "id": "", "name": f"a container of `{tool} run`, cut at {worker_owner._stamp()} (ajx cannot tell which one: look with `{tool} ps` "
-                                                 "at the docker that the command used)"}]
-    return []
+        found = _CLIENT.match(words)
+        if not found or _LEAVES_NOTHING.fullmatch(found[4]) or ended and _ONLY_LOOKS.fullmatch(found[4]):
+            continue
+        tool, of = found[1].replace("com.docker.cli", "docker"), "compose" if found[2] or "compose\0" in found[3] else ""
+        if found[4] == "exec":
+            where, box = f"a container (`{tool} ps` shows which there are)", "CONTAINER"
+            if not of and (name := _CONTAINER.match(found[5])):
+                where, box, of = f"the container {name[1]}", name[1], name[1]
+            return [{"pid": 0, "id": "", "of": f"exec {of}",
+                     "name": f"a command inside {where}, whose `{tool} exec` was cut at {at} (an agent there can go on working and spending: `{tool} top {box}` "
+                             f"shows it, `{tool} restart {box}` ends it and all else in there. Then repeat the cleanup with --cleaned-by-hand)"}]
+        cut = cut or [{"pid": 0, "id": "", "of": of,
+                       "name": f"a container of a `{tool}` command that was cut at {at} (ajx cannot tell which one: look with `{tool} ps` "
+                               "at the docker that the command used)"}]
+    return cut
+
+
+def ends_with(stray, command):
+    """Whether a cleanup with this command, which ended well, plainly ended what the stray names: `docker compose down` for what
+    compose started, `docker rm -f NAME` for a command in that container."""
+    kind, _, name = (stray.get("of") or "").rpartition(" ")
+    if kind == "exec" and name and name != "compose":
+        return bool(re.search(rf"(?a)\b(?:docker|podman|nerdctl)\s+(?:container\s+)?(?:rm|stop|kill|restart)\s(?:[^\n;&|]*\s)?[\"']?{re.escape(name)}[\"']?(?:[\s;&|]|$)", command))
+    return name == "compose" and bool(_COMPOSE_DOWN.search(command))
+
+
+def worker(words):
+    """What a stop does not end when these words start the worker through docker, for before the start; else ""."""
+    found = isinstance(words, (list, str)) and _INSIDE.search("\0".join((words if isinstance(words, str) else " ".join(map(str, words))).split()) + "\0")
+    if not found or _LEAVES_NOTHING.fullmatch(found[4]):
+        return ""
+    return (f"starts the worker through {found[1]}, so a stop or a time limit ends only the client here, and the agent in the container can go on working and "
+            f"spending until you end it there (`{found[1]} restart CONTAINER`)")
+
+
+def on_record(path):
+    """What of_record kept."""
+    try:
+        cut = worker_owner._load_record(path).get("cut")
+    except (OSError, ValueError, AttributeError):
+        cut = None
+    return [{"pid": 0, "id": "", "name": cut["name"], "of": cut.get("of") or ""}] if isinstance(cut, dict) and isinstance(cut.get("name"), str) else []
+
+
+def of_record(path):
+    """What `named` says of the worker of a launch record, asked once, before its first stop, and kept there."""
+    try:
+        record = worker_owner._read_record(path)
+        if not record.get("cut") and record.get("own_docker") and record.get("stopped") is not True and record["pid"] > 1 \
+                and worker_owner.recorded_worker(path) == worker_owner.RUNS:
+            for one in named(below(record["pid"])):
+                record["cut"] = {"name": one["name"], "of": one["of"]}
+                worker_owner._save_record(path, record)
+    except (OSError, worker_owner.WorkerStopError):
+        pass   # the stop says it; a full disk does not stop a stop
+    return on_record(path)
 
 
 def below(top):
