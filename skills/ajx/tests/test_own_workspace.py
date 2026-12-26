@@ -75,6 +75,8 @@ class OwnWorkspaceTests(unittest.TestCase):
                 setup = json.loads(next(self.root.glob("trial/ajx-reports/p/t/runs/*/setup.json")).read_text())
                 self.assertEqual([s["exit_code"] for s in setup], [0], setup)
                 self.assertEqual(self.sh(snapshot).stdout, before)
+                state = json.loads(next(self.root.glob("trial/ajx-reports/p/t/runs/*/state.json")).read_text())
+                self.assertEqual(state.get("helpers_left_out"), case.get("left"))
                 self.doCleanups()
 
     def test_a_dependency_list_in_a_read_only_folder_is_settled(self):

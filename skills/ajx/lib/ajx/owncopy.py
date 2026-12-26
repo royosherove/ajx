@@ -577,6 +577,8 @@ def server_of(path, wrote=False):
 # copy of that record the tool in the workspace asks the person's helper, which works in the person's folder: broken work passes there. No
 # tool needs a name here: the record holds the number of a process that lived when it was written and lives still.
 HELPER_KEY = re.compile(r'"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]', re.A)
+# Where it is reached; an object with a pid alone is a record too, other JSON with a pid can be the person's own notes.
+HELPER_PLACE = re.compile(r'[_"](?:port|sock|socket|socketPath|socket_path|address|url|host|hostname|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Url|URL|Host|Endpoint)"\s*:|\A\{[^,]*\}\Z', re.A)
 HELPER_PORT = re.compile(r"(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*", re.A)   # all that a file beside it holds
 
 
@@ -589,8 +591,10 @@ def helper_of(path):
         return 0
     text = small_text(path).strip(" \t\r\n")
     if text.startswith("{"):
+        if not HELPER_PLACE.search(text):
+            return 0
         with suppress(ValueError, RecursionError):
-            return next((int(pid) for pid in HELPER_KEY.findall(text) if _began_with(int(pid), path) and json.loads(text)), 0)
+            return next((int(pid) for pid in HELPER_KEY.findall(text) if _began_with(int(pid), path) and json.loads(text, parse_constant=int)), 0)   # int: NaN is no JSON
         return 0
     words = re.findall(r"[^ \t]+", text)
     if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)):
@@ -599,11 +603,16 @@ def helper_of(path):
 
 
 def _began_with(pid, path):
-    """Whether the file is from the first minutes of the process, which still runs. Not of ajx itself."""
+    """Whether the file is from the first minutes of the process, which still runs and which the person may end: none of the system,
+    whose numbers are low, and not ajx itself."""
     from .worker_owner import process_start
     wrote = os.path.getmtime(path)
     at = datetime.datetime.fromtimestamp(int(wrote), datetime.timezone.utc).isoformat()
     if pid < 2 or pid >= 1 << 31 or pid == os.getpid() or not same_process({"pid": pid, "at": at}):
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
         return False
     began, since = process_start(pid)
     return bool(began) and since - 2 < wrote < since + 300

@@ -87,6 +87,7 @@ def starting_files(spec, texts=True):
     look.walk()
     look.say_names()
     if texts:
+        look.old_build(spec)
         look.pythons(spec)
     return look.found
 
@@ -567,6 +568,16 @@ class _WaysBack:
                 "If none is used, all is well. Else install your project in an environment inside the project folder and give its path "
                 "(.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own")))
 
+    def old_build(self, spec):
+        """Names a command that uses what Bazel or Mill built before, when no command of the trial builds: the copy is without it."""
+        runs = "".join(str(command.get("run") or "") + "\n" for command in [*spec["setup"], *(spec.get("verify") or [])])
+        for used, folder in OLD_OUTPUT.findall(runs) if not BUILDS.search(runs) else ():
+            if specmod.bazel_link(at := f"{self.fixture}/{folder}") or specmod.mill_output(at):
+                self.found.append(StartingFile(folder, (
+                    f"starting files: a command of the trial uses {used}, which Bazel or Mill built in your folder. The workspace starts without {folder}, for an old build would hide what the worker changed. "
+                    "If the worker does not build it, the command fails: add a [[setup]] that builds it")))
+                return
+
     def name_of(self, venv):
         """The environment, one of the project, as seen from there."""
         for path, root in ((os.path.normpath(venv), os.path.normpath(self.typed)), (os.path.realpath(venv), self.fixture)):
@@ -630,6 +641,8 @@ class _WaysBack:
 
 
 USES_NOTEBOOKS = re.compile(r"\b(?:jupyter|jupytext|nbconvert|nbmake|nbval|papermill|quarto)\b", re.A)
+OLD_OUTPUT = re.compile(r"""(?:^|[\s"'=;&|(]|\./)((bazel-(?:bin|out|testlogs)|out)/[^\s"';&|)]*)""", re.A)
+BUILDS = re.compile(r"\b(?:bazel|bazelisk|mill|make|just)(?:\s|\Z)|\.sh\b", re.A)
 TEXT_NOTEBOOK = re.compile(r"(?:# )?---\r?\n(?:[^\n]*\n){0,30}?(?:# )?[ \t]*(?:kernelspec|jupyter):")   # as jupytext and Quarto keep one
 
 

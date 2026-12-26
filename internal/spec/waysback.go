@@ -126,6 +126,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	b.look(b.root)
 	b.sayNames()
 	if texts {
+		b.oldBuild(sp)
 		b.pythons(sp)
 	}
 	return b.found
@@ -1013,6 +1014,26 @@ func (b *waysBack) pythons(sp M) {
 		b.found = append(b.found, StartingFile{File: known[0], Text: fmt.Sprintf("your project (or another copy of it, or one of the same name) is installed in editable mode (pip install -e) "+
 			"in Python environments outside it: %s. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. If none is used, all is well. "+
 			"Else install your project in an environment inside the project folder and give its path (.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own", all)})
+	}
+}
+
+var (
+	oldOutput = regexp.MustCompile(`(?:^|[\s"'=;&|(]|\./)((bazel-(?:bin|out|testlogs)|out)/[^\s"';&|)]*)`)
+	builds    = regexp.MustCompile(`\b(?:bazel|bazelisk|mill|make|just)(?:\s|$)|\.sh\b`)
+)
+
+// oldBuild names a command that uses what Bazel or Mill built before, when no command of the trial builds: the copy is without it.
+func (b *waysBack) oldBuild(sp M) {
+	runs := ""
+	for _, cmd := range append(util.Maps(sp["setup"]), util.Maps(sp["verify"])...) {
+		runs += util.S(cmd["run"]) + "\n"
+	}
+	for _, m := range oldOutput.FindAllStringSubmatch(runs, -1) {
+		if at := filepath.Join(b.fixture, m[2]); !builds.MatchString(runs) && (bazelLink(at) || millOutput(at)) {
+			b.found = append(b.found, StartingFile{File: m[2], Text: fmt.Sprintf("starting files: a command of the trial uses %s, which Bazel or Mill built in your folder. The workspace starts without %s, for an old build would hide what the worker changed. "+
+				"If the worker does not build it, the command fails: add a [[setup]] that builds it", m[1], m[2])})
+			return
+		}
 	}
 }
 

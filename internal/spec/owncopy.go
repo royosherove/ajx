@@ -452,10 +452,12 @@ func serverOf(path, at string) int {
 // reached. With a copy of that record the tool in the workspace asks the person's helper, which works in the person's folder: broken
 // work passes there. No tool needs a name here: the record holds the number of a process that lived when it was written and lives still.
 var (
-	helperKey  = regexp.MustCompile(`"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]`)
-	helperPort = regexp.MustCompile(`\A(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*\z`) // all that a file beside it holds
-	portName   = regexp.MustCompile(`(?i)port\z`)
-	kernelHome = regexp.MustCompile(`(/[^\s"'` + "`" + `;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'` + "`" + `;]|$)`) // in a command
+	helperKey = regexp.MustCompile(`"(?:(?:\w*(?:_p|P)|p)(?:id|ID)|PID|(?:\w*_)?[pP]rocess_?[iI]d|\w+ProcessId)"\s*:\s*"?([0-9]{1,9})"?\s*[,}]`)
+	// where it is reached; an object with a pid alone is a record too, other JSON with a pid can be the person's own notes
+	helperPlace = regexp.MustCompile(`[_"](?:port|sock|socket|socketPath|socket_path|address|url|host|hostname|connection|connection_\w+|endpoint|pipe)"\s*:|[a-z](?:Port|Socket|Address|Url|URL|Host|Endpoint)"\s*:|\A\{[^,]*\}\z`)
+	helperPort  = regexp.MustCompile(`\A(?:\S*:)?(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-5][0-9]{3})\s*\z`) // all that a file beside it holds
+	portName    = regexp.MustCompile(`(?i)port\z`)
+	kernelHome  = regexp.MustCompile(`(/[^\s"'` + "`" + `;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'` + "`" + `;]|$)`) // in a command
 )
 
 // helperOf is the process whose record the file at path is, 0 for none: one small JSON object that names its id, or a line of at most four words,
@@ -468,6 +470,9 @@ func helperOf(path string) int {
 	}
 	text := strings.TrimSpace(smallText(path))
 	if strings.HasPrefix(text, "{") {
+		if !helperPlace.MatchString(text) {
+			return 0
+		}
 		for _, m := range helperKey.FindAllStringSubmatch(text, -1) {
 			if pid, _ := strconv.Atoi(m[1]); beganWith(pid, st) && json.Valid([]byte(text)) {
 				return pid
@@ -487,9 +492,10 @@ func helperOf(path string) int {
 	return 0
 }
 
-// beganWith: the file is from the first minutes of the process pid, which still runs. Not of ajx itself.
+// beganWith: the file is from the first minutes of the process pid, which still runs and which the person may end: none of the system, whose
+// numbers are low, and not ajx itself.
 func beganWith(pid int, st os.FileInfo) bool {
-	if pid < 2 || pid == os.Getpid() || !util.SameProcess(pid, "", util.FormatTS(st.ModTime())) {
+	if pid < 2 || pid == os.Getpid() || syscall.Kill(pid, 0) != nil || !util.SameProcess(pid, "", util.FormatTS(st.ModTime())) {
 		return false
 	}
 	_, since := util.ProcessStart(pid)
