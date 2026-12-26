@@ -2182,6 +2182,7 @@ def cmd_console(args):
         left, same, fresh, _ = consolemod.starts(args.trial)
         print(f"run again ({mode}): this starts {consolemod.agents(same if args.same_folder else fresh)}; "
               "checking readiness first (ajx validate, then ajx doctor)...", flush=True)
+        print("" if args.same_folder else consolemod.left_says(args.trial), end="", flush=True)
         entry = consolemod.run_again(args.trial, actor="agent", via="chat", mode=mode, plan=args.plan,
                                      quote=args.quote, accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); earlier attempts are kept as they were")
