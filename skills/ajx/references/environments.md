@@ -256,7 +256,7 @@ option of your own agent sets, or that a prefix such as `env -u` takes away.
 It holds for a login too. When a sign-in such as `claude-subscription` takes your shell's key away but not the `ANTHROPIC_BASE_URL` beside it, your
 Claude login would go to that address: AJX refuses, and `unset = ["ANTHROPIC_BASE_URL"]` in the sign-in is the way out. Any other login (Claude,
 ChatGPT, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_ACCESS_TOKEN`) that goes to an address which is not its own, as with a gateway that takes your Claude
-login, gets one line. An `OPENAI_BASE_URL` in your shell or in `[env]` gets none beside a ChatGPT login: only a Codex before 0.119.0 reads it.
+login, gets one line. So does a key of the trial's own that would go to the gateway your shell names for another key. An `OPENAI_BASE_URL` in your shell or in `[env]` gets none beside a ChatGPT login: only a Codex before 0.119.0 reads it.
 
 A refusal names the setting and the file, never a value. Give the reporter a sign-in of its own, as a copy of the old one with the address
 added; a finished attempt gets its report that way too:

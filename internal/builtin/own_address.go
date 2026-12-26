@@ -59,6 +59,8 @@ type Call struct {
 	h       plugin.Harness
 	args    []string          // those that each of its calls gets
 	execute []string          // the command of an [adapters.*] agent
+	taken   []string          // what the sign-in takes away of the caller's own
+	helper  bool              // a command in the starting files gives the key
 	fixture string            // the starting files
 	places  map[string]string // where the trial names an address
 	claude, codex,
@@ -75,7 +77,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		return c
 	}
 	cell, reporter := c.Cell, isReporter(c.Cell)
-	c.h, c.places = h, map[string]string{}
+	c.h, c.places, c.taken = h, map[string]string{}, c.Drop
 	if c.Boxed {
 		c.Drop = NoCallersKey
 	}
@@ -116,7 +118,7 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		c.execute = util.Strings(adapter["execute"])
 		c.args = slices.Concat(c.execute, util.Strings(cell["args"]), c.args)
 		// one that gives the agent a folder of its own is as a clean cell
-		give(wordsGive(util.Strings(adapter["execute"])), own, true)
+		give(c.wordsGive(util.Strings(adapter["execute"])), own, true)
 		isolated := func(name, program, other string) bool {
 			return !c.starts(other) && strings.Contains(c.Env[name], "{config_dir}") || c.starts(program) && strings.Contains(c.Env["HOME"], "{config_dir}")
 		}
@@ -131,12 +133,22 @@ func NewCall(sp M, c Call, h plugin.Harness) Call {
 		return c
 	}
 	runner := util.MapOr(util.Or(cell["runner"], sp["runner"]))
-	give(wordsGive(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"]))), "the runner", true)
+	words := c.wordsGive(slices.Concat(util.Strings(runner["prefix"]), util.Strings(runner["args"])))
+	for name, value := range words {
+		place := "the runner"
+		if was := c.Env[name]; was == value && was != "" {
+			place = c.places[name] // it only hands this on
+		} else if value == strings.TrimSpace(os.Getenv(name)) {
+			place = "your shell"
+		}
+		give(map[string]string{name: value}, place, true)
+	}
 	if c.fixture = util.S(util.Get(sp, "task", "fixture_dir")); c.fixture != "" && c.claude && !c.unsure {
 		for _, name := range []string{"settings.json", "settings.local.json"} {
 			text, _ := ownSettings(filepath.Join(c.fixture, ".claude", name))
 			if v, err := newScope().decode([]byte(text)); err == nil { // it wins over all of these
 				give(util.StrMap(util.MapOr(util.MapOr(v)["env"])), startingFile+name, true)
+				c.helper = c.helper || settingsEnv(v)[keyHelper] == true
 			}
 		}
 	}
@@ -152,16 +164,18 @@ var (
 	noUser    = regexp.MustCompile(`(?m)^--setting-sources[=\n](.*)$`)
 )
 
-func wordsGive(words []string) map[string]string {
+// wordsGive are the variables that these words set: docker takes the value that
+// its own caller has, and so does a shell for $NAME.
+func (c Call) wordsGive(words []string) map[string]string {
 	out := map[string]string{}
 	give := func(word string, named bool) {
 		for _, at := range wordGiven.FindAllStringSubmatch(word, -1) {
 			out[at[1]] = at[2]
 			if of := shellRef.FindStringSubmatch(at[2]); of != nil { // else it keeps its $, and ajx cannot tell
-				out[at[1]] = util.OrStr(os.Getenv(of[1]+of[2]), of[3])
+				out[at[1]] = util.OrStr(givenKey(of[1]+of[2], c.Env, c.taken), of[3])
 			}
 		}
-		if v := os.Getenv(word); named && v != "" && wordNamed.MatchString(word) { // docker takes the caller's
+		if v := givenKey(word, c.Env, c.taken); named && v != "" && wordNamed.MatchString(word) {
 			out[word] = v
 		}
 	}
@@ -173,7 +187,9 @@ func wordsGive(words []string) map[string]string {
 		if option == "--env-file" {
 			text, _ := ownSettings(value)
 			for _, line := range strings.Split(text, "\n") {
-				give(strings.TrimSpace(line), true)
+				if line = strings.TrimSpace(line); !strings.HasPrefix(line, "#") {
+					give(line, true)
+				}
 			}
 			continue
 		}
@@ -226,7 +242,7 @@ func (c Call) loginElsewhere() (why, note string) {
 		login := "your Claude login"
 		if givenKey(claudeToken, c.Env, c.Drop) != "" {
 			login = "the login in " + claudeToken
-		} else if file == "" || c.Boxed {
+		} else if (file == "" || c.Boxed) && len(claudeKeysOf(M{}, c.Env, c.Drop)) == 0 {
 			return "", "" // there is none
 		}
 		place := util.OrStr(c.places[claudeBase], "your shell")
@@ -237,10 +253,14 @@ func (c Call) loginElsewhere() (why, note string) {
 		}
 		own = both(own, given)
 		address := util.OrStr(util.S(own[claudeBase]), givenKey(claudeBase, c.Env, c.Drop))
-		if !elsewhere(address, anthropicAddress) || len(claudeKeysOf(own, c.Env, c.Drop)) > 0 || claudeInCloud(c.Env, c.Drop, own) || own[keyHelper] == true {
+		keys, shell := claudeKeysOf(own, c.Env, c.Drop), claudeKeysOf(M{}, nil, nil)
+		if len(keys) > 0 && elsewhere(address, anthropicAddress) && place == "your shell" && len(shell) > 0 && sameKey(keys, shell) == "" && !claudeInCloud(c.Env, c.Drop, own) {
+			return "", "the key of auth " + c.Auth.Base().Profile + " (" + sameKey(keys, keys) + ")" + goes + claudeBase + " in your shell, which is there for another key" + fine
+		}
+		if !elsewhere(address, anthropicAddress) || len(keys) > 0 || claudeInCloud(c.Env, c.Drop, own) || own[keyHelper] == true || c.helper {
 			return "", ""
 		}
-		if name := sameKey(claudeKeysOf(M{}, nil, nil), claudeKeysOf(M{}, nil, nil)); place == "your shell" && name != "" {
+		if name := sameKey(shell, shell); place == "your shell" && name != "" {
 			at, how := "[auth."+c.Auth.Base().Profile+"]", ` and unset = ["`+claudeBase+`"]`
 			if util.Truthy(c.Auth.Base().Conf["unset"]) {
 				how = ` and "` + claudeBase + `" added to its unset`
@@ -257,7 +277,13 @@ func (c Call) loginElsewhere() (why, note string) {
 		}
 		return "", login + goes + claudeBase + " in " + place + fine
 	}
-	if _, api := c.Auth.(*OpenAIAPI); !isCodex && !c.starts("codex") || api || givenKey(codexKey, c.Env, c.Drop) != "" {
+	_, api := c.Auth.(*OpenAIAPI)
+	key, name, _ := c.codexKeyOf()
+	if shell := strings.TrimSpace(os.Getenv(openaiKey)); isCodex && api && key != "" && shell != "" && shell != key && c.Env[openaiBase] == "" &&
+		elsewhere(givenKey(openaiBase, c.Env, c.taken), openaiAddress) {
+		return "", "the key of auth " + c.Auth.Base().Profile + " (" + name + ")" + goes + openaiBase + " in your shell, which is there for another key" + fine
+	}
+	if !isCodex && !c.starts("codex") || api || givenKey(codexKey, c.Env, c.Drop) != "" {
 		return "", ""
 	}
 	reads := c.reads || !isCodex && !c.codex
@@ -320,7 +346,8 @@ func (c Call) CodexAddress() string {
 		return ""
 	}
 	base := strings.TrimSpace(c.Auth.Env()[openaiBase])
-	if key, _, _ := c.codexKeyOf(); key == "" || !plainAddress.MatchString(base) {
+	beside := strings.TrimSpace(c.Auth.Env()[openaiKey]) // another key than Codex's: the address is for that one
+	if key, _, _ := c.codexKeyOf(); key == "" || beside != "" && beside != key || !plainAddress.MatchString(base) {
 		return ""
 	}
 	return base
@@ -447,6 +474,8 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 	return setting, names, keys, own
 }
 
+var profileArg = regexp.MustCompile(`^(?:--profile(?:=|$)|-p=?)(.*)$`)
+
 // codexArgs is conf with what the options of a command line set over it.
 func codexArgs(conf M, args []string) M {
 	for i, arg := range args {
@@ -458,6 +487,11 @@ func codexArgs(conf M, args []string) M {
 			}
 		} else if !one && strings.HasPrefix(arg, "-c") {
 			value, one = strings.TrimPrefix(arg[2:], "="), true
+		}
+		if of := profileArg.FindStringSubmatch(arg); of != nil {
+			if value, one = "profile="+of[1], true; of[1] == "" && i+1 < len(args) {
+				value += args[i+1]
+			}
 		}
 		name, text, _ := strings.Cut(value, "=")
 		var set M
@@ -717,7 +751,9 @@ func claudeKeysOf(own M, env map[string]string, drop []string) map[string]string
 
 // sameKey is the name in a of a key that b has too; "" for none.
 func sameKey(a, b map[string]string) string {
-	for _, name := range util.SortedKeys(a) {
+	names := util.SortedKeys(a)
+	slices.Reverse(names) // the token of Claude Code goes before its key
+	for _, name := range names {
 		if a[name] != "" && slices.Contains(slices.Collect(maps.Values(b)), a[name]) {
 			return name
 		}

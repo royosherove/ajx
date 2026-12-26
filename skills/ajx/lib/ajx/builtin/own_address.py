@@ -141,6 +141,9 @@ def _deep(old, new):
                       for name, value in new.items()}}
 
 
+_PROFILE_ARG = re.compile(r"(?:--profile(?:=|\Z)|-p=?)(.*)")
+
+
 def _codex_args(conf, args):
     """conf with what the options of a command line set over it."""
     for i, arg in enumerate(args):
@@ -150,6 +153,8 @@ def _codex_args(conf, args):
             value = arg.removeprefix("--config=")
         elif arg.startswith("-c"):
             value = arg[2:].removeprefix("=")
+        elif of := _PROFILE_ARG.fullmatch(arg):
+            value = "profile=" + (of[1] or (args[i + 1] if i + 1 < len(args) else ""))
         else:
             continue
         found = _toml(value)
@@ -185,8 +190,8 @@ def _claude_keys(own, env, drop):
 
 
 def _same_key(mine, theirs):
-    """The name in mine of a key that theirs has too; "" for none."""
-    return next((name for name in sorted(mine) if mine[name] and mine[name] in theirs.values()), "")
+    """The name in mine of a key that theirs has too; "" for none. The token of Claude Code goes before its key."""
+    return next((name for name in sorted(mine, reverse=True) if mine[name] and mine[name] in theirs.values()), "")
 
 
 def _settings_option(args, folder):
@@ -218,28 +223,6 @@ _FILE_NAME = re.compile(r"[\w./~ -]+", re.ASCII)   # else it can be a text with 
 _STARTING_FILE = "the starting files, .claude/"
 
 
-def _words_give(words):
-    out = {}
-
-    def give(word, named):
-        for name, value in _WORD_GIVEN.findall(word):
-            of = _SHELL_REF.fullmatch(value)   # else it keeps its $, and ajx cannot tell
-            out[name] = os.environ.get(of[1] or of[2]) or of[3] or "" if of else value
-        if named and re.fullmatch(_NAMES, word) and os.environ.get(word):
-            out[word] = os.environ[word]   # docker takes the caller's
-    for i, word in enumerate(words):
-        option, one, value = word.partition("=")
-        if not one and i:
-            option, value = words[i - 1], word
-        if option == "--env-file":
-            for line in _own_settings(value)[0].split("\n") if value else ():
-                give(line.strip(), True)
-            continue
-        give(word, False)
-        give(value, option in ("-e", "--env"))
-    return out
-
-
 class Call:
     """One agent as the trial starts it (the worker with its account call, or the reporter), and what it gets: env from the
     trial, but for drop the caller's own variables too. direct: it runs here, so that its command line and its variables get
@@ -255,6 +238,7 @@ class Call:
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
         self.codex, self.claude, self.reads, self.unsure = self.is_codex, self.is_claude, False, False
         self.places, self.args, self.reporter, self.fixture = {}, list(auth.extra_args()), _is_reporter(cell), ""
+        self.taken, self.helper = drop, False   # what the sign-in takes away; whether a command in the starting files gives the key
         if not self.reporter:
             name = cell.get("environment") or _table(spec.get("trial")).get("environment") or ""
             self._give(_env(_table(_table(spec.get("environments")).get(name)).get("env")), f"[environments.{name}]")
@@ -276,7 +260,7 @@ class Call:
                 self._give(_env(harness.conf.get("clean_env")), table, True)
             self.args = [*self.execute, *_strings(cell.get("args")), *self.args]
             # one that gives the agent a folder of its own is as a clean cell
-            self._give(_words_give(self.execute), table, True)
+            self._give(self._words_give(self.execute), table, True)
             at_home = "{config_dir}" in self.env.get("HOME", "")
             codex, claude = self._starts("codex"), self._starts("claude")
             self.codex = "{config_dir}" in self.env.get("CODEX_HOME", "") and not claude or codex and (at_home or "--ignore-user-config" in self.args)
@@ -287,14 +271,44 @@ class Call:
         if self.reporter:
             return
         runner = _table(cell.get("runner") or spec.get("runner"))
-        self._give(_words_give(_strings(runner.get("prefix")) + _strings(runner.get("args"))), "the runner", True)
+        for name, value in self._words_give(_strings(runner.get("prefix")) + _strings(runner.get("args"))).items():
+            place = "the runner"
+            if value and self.env.get(name) == value:
+                place = self.places.get(name, "")   # it only hands this on
+            elif value == os.environ.get(name, "").strip():
+                place = "your shell"
+            self._give({name: value}, place, True)
         self.fixture = fixture = _table(spec.get("task")).get("fixture_dir") or ""
         for name in ("settings.json", "settings.local.json") if fixture and self.claude and not self.unsure else ():
             try:   # it wins over all of these
                 found = json.loads(_own_settings(os.path.join(fixture, ".claude", name))[0])
                 self._give(_env(_table(found).get("env")), _STARTING_FILE + name, True)
+                self.helper = self.helper or _KEY_HELPER in _settings_env(found)
             except (ValueError, RecursionError):
                 continue
+
+    def _words_give(self, words):
+        """The variables that these words set: docker takes the value that its own caller has, and so does a shell for $NAME."""
+        out = {}
+
+        def give(word, named):
+            for name, value in _WORD_GIVEN.findall(word):
+                of = _SHELL_REF.fullmatch(value)   # else it keeps its $, and ajx cannot tell
+                out[name] = _given(of[1] or of[2], self.env, self.taken) or of[3] or "" if of else value
+            if named and re.fullmatch(_NAMES, word) and (value := _given(word, self.env, self.taken)):
+                out[word] = value
+        for i, word in enumerate(words):
+            option, one, value = word.partition("=")
+            if not one and i:
+                option, value = words[i - 1], word
+            if option == "--env-file":
+                for line in _own_settings(value)[0].split("\n") if value else ():
+                    if not line.strip().startswith("#"):
+                        give(line.strip(), True)
+                continue
+            give(word, False)
+            give(value, option in ("-e", "--env"))
+        return out
 
     def _give(self, env, place, over=False):
         """Later ones win. Not over: self.env has it already, or it is weaker."""
@@ -327,15 +341,19 @@ class Call:
             login = "your Claude login"
             if _given("CLAUDE_CODE_OAUTH_TOKEN", self.env, self.drop):
                 login = "the login in CLAUDE_CODE_OAUTH_TOKEN"
-            elif not file or self.boxed:
+            elif (not file or self.boxed) and not _claude_keys({}, self.env, self.drop):
                 return "", ""   # there is none
             place = "--settings" if _text(given.get(_CLAUDE_BASE)) else file if _text(own.get(_CLAUDE_BASE)) else self.places.get(_CLAUDE_BASE) or "your shell"
             own = {**own, **given}
             address = _text(own.get(_CLAUDE_BASE)) or _given(_CLAUDE_BASE, self.env, self.drop)
-            if (not _elsewhere(address, _ANTHROPIC_ITSELF) or _claude_keys(own, self.env, self.drop) or _claude_in_cloud(self.env, self.drop, own)
-                    or own.get(_KEY_HELPER)):
+            keys, shell = _claude_keys(own, self.env, self.drop), _claude_keys({}, {}, ())
+            if (keys and shell and _elsewhere(address, _ANTHROPIC_ITSELF) and place == "your shell" and not _same_key(keys, shell)
+                    and not _claude_in_cloud(self.env, self.drop, own)):
+                return "", (f"the key of auth {self.auth.profile} ({_same_key(keys, keys)}){goes}{_CLAUDE_BASE} in your shell, which is there "
+                            f"for another key{fine}")
+            if (not _elsewhere(address, _ANTHROPIC_ITSELF) or keys or _claude_in_cloud(self.env, self.drop, own)
+                    or own.get(_KEY_HELPER) or self.helper):
                 return "", ""
-            shell = _claude_keys({}, {}, ())
             if place == "your shell" and shell:
                 at, conf = f"[auth.{self.auth.profile}]", self.auth.conf
                 how = f' and "{_CLAUDE_BASE}" added to its unset' if conf.get("unset") else f' and unset = ["{_CLAUDE_BASE}"]'
@@ -345,6 +363,11 @@ class Call:
                 return (f"{login} would go to the {_CLAUDE_BASE} of your shell, which is there for its {_same_key(shell, shell)}: auth "
                         f'{self.auth.profile} takes only that key away. Write {at} with type = "{self.auth.plugin_name}"{how}'), ""
             return "", f"{login}{goes}{_CLAUDE_BASE} in {place}{fine}"
+        key, name, _ = self._codex_key()
+        shell = os.environ.get("OPENAI_API_KEY", "").strip()
+        if (self.is_codex and isinstance(self.auth, OpenAIApi) and key and shell and shell != key and not self.env.get("OPENAI_BASE_URL")
+                and _elsewhere(_given("OPENAI_BASE_URL", self.env, self.taken), _OPENAI_ITSELF)):
+            return "", f"the key of auth {self.auth.profile} ({name}){goes}OPENAI_BASE_URL in your shell, which is there for another key{fine}"
         if (not self.is_codex and not self._starts("codex") or isinstance(self.auth, OpenAIApi)
                 or _given("CODEX_API_KEY", self.env, self.drop)):
             return "", ""
@@ -391,8 +414,9 @@ class Call:
         if (isinstance(self.auth, OpenAIApi) or not self.is_codex or self.reads or not self.direct   # openai-api does so itself
                 or self._chooses_provider()):
             return ""
-        base = str(self.auth.env().get("OPENAI_BASE_URL", "")).strip()
-        return base if _PLAIN_ADDRESS.fullmatch(base) and self._codex_key()[0] else ""
+        base, key = str(self.auth.env().get("OPENAI_BASE_URL", "")).strip(), self._codex_key()[0]
+        beside = str(self.auth.env().get("OPENAI_API_KEY", "")).strip()   # another key than Codex's: the address is for that one
+        return base if _PLAIN_ADDRESS.fullmatch(base) and key and beside in ("", key) else ""
 
     def _codex_has_address(self):
         """ajx hands this call the address of its key."""
