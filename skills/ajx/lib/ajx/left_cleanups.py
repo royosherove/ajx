@@ -6,7 +6,7 @@ import contextlib
 import shlex
 from pathlib import Path
 
-from . import leftover, spec as specmod
+from . import leftover, spec as specmod, util
 
 
 def in_folder(trial, out, state_of):
@@ -37,15 +37,32 @@ def in_folder(trial, out, state_of):
     return left
 
 
+def way(trial, out):
+    """How the journal names a folder that is left: by its way from the trial's folder when it lies in there, so that it is
+    found after both were moved, and a copy names its own."""
+    out, home = Path(out), Path(trial).parent
+    return str(out.relative_to(home) if out.is_relative_to(home) else out)
+
+
+def _anothers(trial, out):
+    """The attempts in out are those of another trial file here, which shares the journal."""
+    try:
+        file = Path(util.read_json(Path(out) / "matrix-plan.json", {})["trial_file"]).name
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return file != Path(trial).name and (Path(trial).parent / file).is_file()
+
+
 def folders(trial, out, entries, state_of):
     """The output folders that a restart or a fresh folder left with such attempts."""
     left, seen = [], {"", str(out)}
     for e in entries:
         folder = e.get("from")
-        if not isinstance(folder, str) or folder in seen or e.get("kind") not in ("fresh_output", "restart_requested"):
+        folder = str(Path(trial).parent / folder) if folder and isinstance(folder, str) else ""
+        if folder in seen or e.get("kind") not in ("fresh_output", "restart_requested"):
             continue
         seen.add(folder)
-        if attempts := in_folder(trial, folder, state_of):
+        if (attempts := in_folder(trial, folder, state_of)) and not _anothers(trial, folder):
             left.append({"dir": folder, "attempts": attempts})
     return left
 
@@ -56,13 +73,13 @@ def says(trial, out, state_of):
     return f"Not confirmed: the cleanup of {named} in {out}. Why, and how to finish it: ajx status {shlex.quote(str(out))}\n" if ids else ""
 
 
-def tell_logs(folder, out, said, entries, finished):
-    """The commands that a run in out printed name no folder, so they act on the fresh one from now on. Its log says so
+def tell_logs(folder, left, said, entries, finished):
+    """The commands that a run in the folder left printed name no folder, so they act on the fresh one from now on. Its log says so
     at its end, once its own last line was read (_finish_job)."""
     logs, since = [], []   # since: of runs in the folder after it
     for e in entries:
         if e.get("kind") == "fresh_output":
-            logs, since = since if e.get("from") == str(out) else logs, []
+            logs, since = since if e.get("from") == left else logs, []
         elif e.get("kind") == "job_started" and e.get("n") in finished and e.get("log"):
             since.append(Path(str(e["log"])).name)
     for name in logs if said else ():

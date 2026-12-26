@@ -65,6 +65,11 @@ def left_cleanup(state, run_dir):
         why = render.teardown_problem(status, state)
         if not render.teardown_gone(state) and not util.worker_may_run(state):
             again = f"ajx run <trial> --runs {run_dir.name} --stages {first_place.cleanup_stages(state)}{render.by_hand(state)}"
+        if again.endswith(" --cleaned-by-hand") and (status != "failed" or state["teardown"].get("failed")):
+            why += ". But its own teardown commands did not end well, and that flag does not run them: repeat them first"
+            again = again.removesuffix(" --cleaned-by-hand")
+    elif status in render.TEARDOWN_PROBLEMS and _mark(state, "teardown") == "running" and not abandoned.look(run_dir, state):
+        return "its cleanup is running now", ""
     elif (why := cleanup_left(run_dir, state)) and not older.worker(state, run_dir):
         again = f"ajx run <trial> --runs {run_dir.name} --stages {abandoned.STOP_STAGES}"
     if box := render.left_container(state, run_dir.name):

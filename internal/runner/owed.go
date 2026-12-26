@@ -227,6 +227,11 @@ func LeftCleanup(state M, runDir string) (why, again string) {
 	status := util.S(util.Get(state, "teardown", "status"))
 	if _, problem := render.TeardownProblems[status]; problem && (ended == "done" || ended == "interrupted") {
 		why, again = render.TeardownProblem(status, state), CleanupAgain(state, runDir)
+		if retry, hand := strings.CutSuffix(again, " --cleaned-by-hand"); hand && (status != "failed" || len(util.List(util.Get(state, "teardown", "failed"))) > 0) {
+			why, again = why+". But its own teardown commands did not end well, and that flag does not run them: repeat them first", retry
+		}
+	} else if problem && ended == "running" && AbandonedAttempt(runDir, state) == nil {
+		return "its cleanup is running now", ""
 	} else if why = cleanupLeft(runDir, state); why != "" && util.OlderWorker(state, runDir) == "" {
 		again = "ajx run <trial> --runs " + runID + " --stages " + StopStages
 	}

@@ -44,17 +44,35 @@ func cleanupsLeft(trial, out string) []any {
 	return left
 }
 
+// leftFolder is how the journal names a folder that is left: by its way from the trial's folder when it
+// lies in there, so that it is found after both were moved, and a copy names its own.
+func leftFolder(trial, out string) string {
+	if way, err := filepath.Rel(filepath.Dir(trial), out); err == nil && filepath.IsLocal(way) {
+		return way
+	}
+	return out
+}
+
+// anothers: the attempts in out are those of another trial file here, which shares the journal.
+func anothers(trial, out string) bool {
+	file := filepath.Base(util.S(readMap(filepath.Join(out, "matrix-plan.json"))["trial_file"]))
+	return file != filepath.Base(trial) && isFile(filepath.Join(filepath.Dir(trial), file))
+}
+
 // foldersLeft are the output folders that a restart or a fresh folder left with such attempts. The page
 // shows them until the cleanup is confirmed: nothing else there looks at a folder that is not the trial's.
 func foldersLeft(trial, out string, entries []M) []any {
 	left, seen := []any{}, map[string]bool{"": true, out: true}
 	for _, e := range entries {
 		from := util.S(e["from"])
+		if from != "" && !filepath.IsAbs(from) {
+			from = filepath.Join(filepath.Dir(trial), from)
+		}
 		if seen[from] || e["kind"] != "fresh_output" && e["kind"] != "restart_requested" {
 			continue
 		}
 		seen[from] = true
-		if attempts := cleanupsLeft(trial, from); len(attempts) > 0 {
+		if attempts := cleanupsLeft(trial, from); len(attempts) > 0 && !anothers(trial, from) {
 			left = append(left, M{"dir": from, "attempts": attempts})
 		}
 	}
@@ -69,11 +87,7 @@ func LeftSays(trial string) string {
 		return ""
 	}
 	sp, _ := load(trial)
-	out := outputDir(trial, sp)
-	if said := leftIn(trial, out); said != "" {
-		return "a fresh folder does not finish the cleanup of the old one. " + said
-	}
-	return ""
+	return leftIn(trial, outputDir(trial, sp))
 }
 
 func leftIn(trial, out string) string {
@@ -99,7 +113,7 @@ func tellOldLogs(trial, out string) {
 	var logs, since []string // since: of runs in the folder after it
 	for _, e := range entries {
 		if e["kind"] == "fresh_output" {
-			if util.S(e["from"]) == out {
+			if util.S(e["from"]) == leftFolder(trial, out) {
 				logs = since
 			}
 			since = nil

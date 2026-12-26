@@ -1033,7 +1033,7 @@
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
     const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
                       "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
-    const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
+    const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
     const freshAsks = ["Run again in a new, empty output folder?", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
                        "Use this after changing the task or settings. The current folder and its attempts stay where they are."].filter(Boolean).join("\n\n");
     return h("div", { class: "againbox" },

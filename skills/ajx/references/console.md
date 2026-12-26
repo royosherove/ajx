@@ -297,7 +297,7 @@ not copied, so they are not part of the plan and do not count toward its limit o
   tab shows those warnings as a note with nothing to tick.
 - **A cleanup that is left in an earlier folder.** A restart or a new run in a fresh folder starts also when the
   cleanup in the old folder failed or was cut. Every tab then shows a red box above the tabs: which attempts, in which folder, why,
-  and the commands that clean that folder up. It stays, also after a reload and in a new console, until the
+  and the commands that clean that folder up. It stays, also after a reload, in a new console and when the trial's folder was moved, until the
   cleanup is confirmed or that folder is gone. The log of the old run says so at its end, because the commands
   it printed before act on the folder that the trial file names now. A folder that you changed by hand in `trial.toml` is
   not watched like this: `ajx status <old folder>` tells about it.

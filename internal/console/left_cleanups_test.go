@@ -84,6 +84,64 @@ func TestAGoodCleanupLeavesNothingToSay(t *testing.T) {
 	}
 }
 
+// What the page says of the old folder follows its state, in both consoles.
+func TestTheWordsForALeftCleanupFollowItsState(t *testing.T) {
+	d := newDemo(t, "0")
+	old, _ := d.failedCleanup()
+	path := filepath.Join(old, "runs", "demo-r1", "state.json")
+	state := readMap(path)
+	stray := []any{M{"name": "a container (ajx cannot tell whether it still runs)", "pid": int64(0)}}
+	for name, c := range map[string]struct {
+		teardown M
+		stage    string
+		why, end string
+	}{
+		"only a cut client":     {M{"status": "failed", "still_running": []any{"a container (ajx cannot tell whether it still runs)"}}, "done", "a command that ajx stopped may still run", "render --cleaned-by-hand"},
+		"and a failed teardown": {M{"status": "failed", "failed": []any{int64(0)}}, "done", "repeat them first", "teardown,render"},
+		"and a cut teardown":    {M{"status": "unfinished"}, "interrupted", "repeat them first", "teardown,render"},
+	} {
+		state["teardown"], state["still_running"] = c.teardown, stray
+		util.MapOr(util.MapOr(state["stages"])["teardown"])["status"] = c.stage
+		writeJSONFile(t, path, state)
+		left := cleanupsLeft(d.trial, old)
+		if len(left) != 1 || !strings.Contains(util.S(util.Get(left[0], "why")), c.why) || !strings.HasSuffix(util.S(util.Get(left[0], "command")), c.end) {
+			t.Errorf("%s: %v", name, left)
+		}
+		got := python(t, `print(json.dumps(console.left_cleanups.in_folder(data["trial"], data["old"], console._run_state)))`, M{"trial": d.trial, "old": old})
+		if util.PyJSON(got) != util.PyJSON(snapshotJSON(t, left)) {
+			t.Errorf("%s: Python %v\nGo %v", name, got, left)
+		}
+	}
+}
+
+// The folder is found after the trial's folder was moved, and another trial file beside it has no part in it.
+func TestALeftFolderBelongsToItsTrial(t *testing.T) {
+	d := newDemo(t, "0")
+	d.failedCleanup()
+	if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(d.tmp, "moved")
+	if err := os.Rename(filepath.Dir(d.trial), moved); err != nil {
+		t.Fatal(err)
+	}
+	trial, other := filepath.Join(moved, "trial.toml"), filepath.Join(moved, "other.toml")
+	text, _ := os.ReadFile(trial)
+	if err := os.WriteFile(other, text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{trial: 1, other: 0} {
+		snap, err := Snapshot(path, SnapshotOpts{})
+		if err != nil || len(util.List(snap["left_cleanups"])) != want {
+			t.Errorf("%s: %v %v", path, snap["left_cleanups"], err)
+		}
+		got := python(t, `print(json.dumps(console.snapshot(data)["left_cleanups"]))`, path)
+		if util.PyJSON(got) != util.PyJSON(snapshotJSON(t, snap["left_cleanups"])) {
+			t.Errorf("Python %v\nGo %v", got, snap["left_cleanups"])
+		}
+	}
+}
+
 // The folder that the trial names now has its own cards, and a folder that nobody left by a restart is not looked at.
 func TestOnlyFoldersThatWereLeftAreNamed(t *testing.T) {
 	d := newDemo(t, "0")
