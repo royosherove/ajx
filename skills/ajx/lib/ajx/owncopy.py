@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -55,6 +56,7 @@ class _OwnCopy:
         self.links, self.rest, self.leaves_out = links, rest, leaves_out
         self.made, self.repos = [], []   # (link, the text of the one it is a copy of); (folder, its copy), with a .git
         self.left = []   # see own_copy
+        self.working = working_in(fixture) if rest else None
 
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
@@ -113,6 +115,8 @@ class _OwnCopy:
                 elif plain and server_of(entry.path) and not in_git(source):
                     record = os.path.getmtime(entry.path)
                     _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
+                elif plain and (settled := servers_in(entry.path, entry.path[len(self.workspace) + 1:], self.working))[1] and not in_git(source):
+                    _rewrite(entry.path, settled[0])
             for entry in entries if record is not None and dst != self.workspace else ():
                 if PORT_NAME.search(entry.name) and os.path.isfile(entry.path) and not os.path.islink(entry.path) and abs(os.path.getmtime(entry.path) - record) < 60 \
                         and HELPER_PORT.fullmatch(small_text(entry.path)) and not tracked(os.path.join(src, entry.name)):
@@ -623,6 +627,57 @@ def helper_of(path):
     if len(words) > 4 or "\n" in text or PID_FILE.search(os.path.basename(path)) or not named and (len(words) < 3 or not any(map(HELPER_PORT.fullmatch, words))):
         return 0   # a number alone can be anything
     return next((int(word) for word in words if re.fullmatch("[0-9]{3,18}", word) and int(word) > 100 and _began_with(int(word), path)), 0)   # in a container each small number is a process
+
+
+# A start script of the person's own notes its servers in a form of its own: .pids with a line for each, run/api with a bare number,
+# api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
+# such a number from any other.
+_SAID_PID = re.compile(r"""pids?["']?[ \t]*[=: \t][ \t]*["']?\Z""", re.A | re.I)   # before the number
+_NAMES_PIDS = re.compile(r"(?:\A|[^a-z])pids?(?:[^a-z]|\Z)", re.A | re.I)
+_NO_RECORD = re.compile(r"(?:\A|/)(?:logs?|node_modules)/|\.(?:log|out)(?:\.\d+)?\Z", re.A | re.I)   # a log says the number too, and no stop reads it there
+
+
+def working_in(folder):
+    """Finds the numbers of the processes that work in folder, the project, in a text; None when none does.
+    shortcut: a server that works in a folder above the project, or that left it (a daemon in "/"), is not seen."""
+    pids = [str(pid) for pid in _processes_in(folder) if pid > 1 and pid != os.getpid()]
+    return re.compile("|".join(sorted(pids, key=len, reverse=True))) if pids else None   # 1234 is not 123
+
+
+def _processes_in(folder):
+    if sys.platform == "darwin":
+        import ctypes
+        from . import worker_owner
+        info = ctypes.create_string_buffer(2352)   # struct proc_vnodepathinfo, pvi_cdir
+        for pid in worker_owner._all_pids() or ():
+            if worker_owner._calls().proc_pidinfo(pid, 9, 0, info, 2352) == 2352 and _inside(os.fsdecode(info.raw[152:1176].split(b"\0")[0]), folder):
+                yield pid
+        return
+    with suppress(OSError):
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            with suppress(OSError):
+                if _inside(os.readlink(f"/proc/{name}/cwd"), folder):
+                    yield int(name)
+
+
+def servers_in(path, rel, working):
+    """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, and the
+    first of them, 0 for none. One of them is from the time when the file was written, or the file calls it a pid."""
+    if not working or not os.path.isfile(path) or os.path.getsize(path) > 4096 or _NO_RECORD.search(rel):
+        return "", 0
+    text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
+    before, after = " \t\r\n=:,;|\"'", " \t\r\n:,;|\"'"
+    if text.lstrip(" \t\r\n").startswith(("{", "[")):   # elsewhere "[123]" is how a log says it
+        before, after = before + "{[", after + "}]"
+    settled, done, first, sure = "", 0, 0, False
+    for m in working.finditer(text):
+        if text[:m.start()][-1:] not in before or text[m.end():m.end() + 1] not in after:
+            continue
+        pid, said = int(m[0]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 20):m.start()]))
+        if (pid > 100 or said) and same_process({"pid": pid, "at": at}):   # in a container each small number is a process
+            settled, done, first = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or pid
+            sure = sure or said or _began_with(pid, path)
+    return (settled + text[done:], first) if sure and "\0" not in text else ("", 0)
 
 
 def _began_with(pid, path):

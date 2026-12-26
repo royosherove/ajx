@@ -1,6 +1,7 @@
 package util
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
 	"os/exec"
@@ -81,6 +82,21 @@ func processFolder(pid int) string {
 		}
 	}
 	return ""
+}
+
+// ProcessesIn are the processes that work in folder, a resolved path, or below it. It reads pvi_cdir of struct proc_vnodepathinfo.
+func ProcessesIn(folder string) (pids []int) {
+	all, _ := allPids()
+	for _, pid := range all {
+		info := make([]byte, 2352)
+		if !tell(int(pid), 9, 0, info) {
+			continue
+		}
+		if at, _, _ := bytes.Cut(info[152:1176], []byte{0}); strings.HasPrefix(string(at)+"/", folder+"/") {
+			pids = append(pids, int(pid))
+		}
+	}
+	return pids
 }
 
 func markedProcesses(mark string) (pids []int) {

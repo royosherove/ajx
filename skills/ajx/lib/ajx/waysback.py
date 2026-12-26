@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import doctor_compose, spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, site_entries, site_files, site_links, small_text, tracked, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, NO_PROCESS, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -52,6 +52,9 @@ SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/confi
 PAST_FILES = re.compile(
     r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+# Databases of tools that only read a path in them.
+QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
+SQLITE = "SQLite format 3\0"   # what such a database begins with
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
     r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|"
@@ -86,6 +89,7 @@ def starting_files(spec, texts=True):
     look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]), texts)
     look.walk()
     look.say_names()
+    look.say_running()
     if texts:
         look.old_build(spec)
         look.pythons(spec)
@@ -141,6 +145,9 @@ class _WaysBack:
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
         self.notebook = ""   # the first Jupyter notebook
+        self.running = ([], [])   # the files with the number of a process of the person's that runs: left out of the copy, changed in it
+        self.working = working_in(self.fixture) if texts else None
+        self.process = 0    # the first of those
         self.naming = []    # the files that name the person's folder, and the path they name
         homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
         self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
@@ -336,10 +343,19 @@ class _WaysBack:
         source = SOURCE_FILES.search(rel) and not self.links
         if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
             return
-        if server_of(path) and not in_git(path) or (helper_of(path) or rel.endswith("/kernel.json") and kernel_env(small_text(path))) and not tracked(path):
+        helper = helper_of(path)
+        if server_of(path) and not in_git(path) or (helper or rel.endswith("/kernel.json") and kernel_env(small_text(path))) and not tracked(path):
+            self.runs(0, rel, helper)
             self.database(path, rel)
             return   # owncopy settles it
+        pid = servers_in(path, rel, self.working)[1]
+        if pid and not in_git(path):
+            self.runs(1, rel, pid)
         text = small_text(path)
+        if not text or text.startswith(SQLITE):
+            if stored := _database_head(path):
+                self.stored(path, rel, stored)
+                return
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
@@ -359,6 +375,43 @@ class _WaysBack:
                 elif self.texts and not self.tool_made(path, rel, text):
                     self.naming.append((rel, m[2].replace('"', "")))
                 return
+
+    def runs(self, how, rel, pid):
+        if pid:
+            self.running[how].append(rel)
+            self.process = self.process or pid
+
+    def say_running(self):
+        """Says it once for all the files that the copy does not have as they are: one of them can be the person's own."""
+        left, changed = (sorted(files, key=os.fsencode) for files in self.running)
+        if left or changed:
+            how = (f"starts without {_some_of(left)}, and has {NO_PROCESS} instead in {_some_of(changed)}" if left and changed
+                   else f"has {NO_PROCESS} there instead" if changed else "starts without that")
+            self.found.append(StartingFile((left + changed)[0], (
+                f"starting files: the number of a process of yours that runs now ({self.process}) is in {_some_of(left + changed)}. The copy {how}, so that a stop in a workspace does not end yours. "
+                "If you need such a file as it is, commit it, or stop the process before you start ajx")))
+
+    def stored(self, path, rel, data):
+        """An SQLite database that holds the person's folder. In MLflow's store that is where the files of each run lie: a run that
+        goes on in the copy overwrites them there. data has the values of a row one after the other, with nothing between them."""
+        from .real_things import _settled  # it imports this module
+        if QUIET_STORES.search(rel) or _settled(self.setup, rel):
+            return
+        if os.path.isfile(f"{path}-wal"):
+            data += os.fsencode(small_text(f"{path}-wal"))
+        for folder in dict.fromkeys((self.fixture, self.typed)):
+            holds = b"|".join(re.escape(os.fsencode(name)) for name in (folder, folder.replace(" ", "%20")))
+            if folder == "/" or not re.search(b"(?:" + holds + rb")[^\w.-]", data):
+                continue
+            if b"artifact_location" not in data or b"artifact_uri" not in data:
+                self.naming.append((rel, folder))
+                return
+            self.found.append(StartingFile(rel, (
+                f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {folder} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
+                "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = "
+                f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
+                "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
+            return
 
     def database(self, path, rel):
         """A copy of the files that a database writes to is no good one."""
@@ -390,8 +443,7 @@ class _WaysBack:
         files = [rel for rel, _ in self.naming]
         who = f"{files[0]} names {self.naming[0][1]}"
         if len(files) > 1:
-            first, last = (files[:3], f"{len(files) - 3} more files") if len(files) > 3 else (files[:-1], files[-1])
-            who = f"{', '.join(first)} and {last} name {self.fixture}"
+            who = f"{_some_of(files)} name {self.fixture}"
         self.found.append(StartingFile(files[0], (
             f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
@@ -715,6 +767,23 @@ def _plain(text, file):
         return json.loads(f'"{text}"') if file.endswith(".json") else text
     except ValueError:
         return text
+
+
+def _some_of(files):
+    """Names the first files."""
+    first, last = (files[:3], f" and {len(files) - 3} more files") if len(files) > 3 else (files[:-1], f" and {files[-1]}") if len(files) > 1 else (files, "")
+    return ", ".join(first) + last
+
+
+def _database_head(path):
+    """The first 8 MB of an SQLite database, b"" for another file. MLflow's paths are among the first that it writes.
+    shortcut: a path that stands only further on is not seen."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(len(SQLITE))
+            return head + handle.read(8 << 20) if head == SQLITE.encode() else b""
+    except OSError:
+        return b""
 
 
 def _shell_path(rel):

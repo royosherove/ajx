@@ -2,10 +2,12 @@ package spec
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -283,5 +285,35 @@ func TestAnArchivedWorkspaceDoesNotLeadToWhereItWas(t *testing.T) {
 	}
 	if found := StartingFiles(sp); len(found) != 1 {
 		t.Errorf("found %+v", found)
+	}
+}
+
+// It can be the person's own: a fixture that was taken from a server that runs.
+func TestAFileThatTheCopyChangesOrLeavesOutIsNamed(t *testing.T) {
+	root := Resolve(t.TempDir())
+	if err := errors.Join(os.MkdirAll(root+"/proj/tests", 0o755), os.Mkdir(root+"/proj/run", 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	server := exec.Command("sleep", "60")
+	server.Dir = root + "/proj"
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
+	pid := strconv.Itoa(server.Process.Pid)
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	var said []string
+	for _, file := range [][2]string{{"run/api", pid + "\n"}, {"tests/status.json", `{"pid": ` + pid + `, "port": 5000}`}} {
+		if err := os.WriteFile(root+"/proj/"+file[0], []byte(file[1]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		said = append(said, StartingFileWarnings(sp)...)
+	}
+	start := "starting files: the number of a process of yours that runs now (" + pid + ") is in "
+	const end = ", so that a stop in a workspace does not end yours. If you need such a file as it is, commit it, or stop the process before you start ajx"
+	want := []string{start + "run/api. The copy has 999999999 there instead" + end,
+		start + "tests/status.json and run/api. The copy starts without tests/status.json, and has 999999999 instead in run/api" + end}
+	if !slices.Equal(said, want) {
+		t.Fatalf("%q", said)
 	}
 }
