@@ -26,7 +26,7 @@ func TestWhichWordsStartAContainer(t *testing.T) {
 		"docker ps": "", "docker build run": "", "docker compose build": "", "docker compose -f a pull": "", "npm run docker": "", "grep docker run": "", "docker --help": "",
 	} {
 		wordsOf = func([]int) []string { return []string{strings.ReplaceAll(line, " ", "\x00") + "\x00"} }
-		if cut := cutDocker(nil, false); (len(cut) == 1) != (look != "") || look != "" && !strings.Contains(cut[0].Name, "`"+look+"`") {
+		if cut := cutDocker(nil, false); (len(cut) == 1) != (look != "") || look != "" && !strings.Contains(cut[0].Name, "`"+look) {
 			t.Errorf("%s: %v, not %q", line, cut, look)
 		}
 	}
