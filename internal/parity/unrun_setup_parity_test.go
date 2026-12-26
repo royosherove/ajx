@@ -12,17 +12,14 @@ import (
 const renamesStack = "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml'\n"
 
 // TestParityACleanupAfterASetupThatNeverRan: an attempt ends before the [[setup]] that takes the way to the person's servers and
-// data out of its workspace. ajx runs that first when it only touches files; else no [[teardown]] command starts.
+// data out of its workspace. No [[teardown]] command starts then, and the line's own way on works.
 func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 	const early, note = "[[setup]]\nrun = \"false\"\n", "[[setup]]\nrun = \"rm -f .pids\"\n"
-	for _, c := range []struct {
-		name, setup string
-		ran         int // of the protecting commands; -1: no teardown
-	}{
-		{"an earlier [[setup]] fails", early + note + renamesStack, 2},
-		{"a [[preflight]] fails", "[[preflight]]\nrun = 'false \"$AJX_RUN_TOKEN\"'\n" + note + renamesStack, 2},
-		{"they had run", note + renamesStack + early, 0},
-		{"one does more", early + renamesStack + "[[setup]]\nrun = \"touch HERE/more; ./x; rm -f .pids\"\n", -1},
+	for _, c := range []struct{ name, setup, leads string }{
+		{"an earlier [[setup]] fails", early + note, ".pids"},
+		{"a [[preflight]] fails", "[[preflight]]\nrun = 'false \"$AJX_RUN_TOKEN\"'\n" + note, ".pids"},
+		{"the Supabase stack", note + early + renamesStack, "supabase/config.toml"},
+		{"they had run", note + renamesStack + early, ""},
 	} {
 		dir := printedTrial(t, "true", "true", `cat .pids supabase/config.toml >> HERE/saw 2>&1; true`, c.setup)
 		put(t, dir+"fixture/supabase/config.toml", "project_id = \"shop\"\n")
@@ -39,24 +36,19 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 			r := runCLI(t, which, dir, "run", dir+"trial.toml")
 			out := r.stdout + r.stderr
 			saw, _ := os.ReadFile(dir + "saw")
-			held := strings.Count(out, "WARNING no [[teardown]] command was started: .pids in the workspace still leads")
-			if c.ran < 0 && (held != 1 || len(saw) > 0) || c.ran >= 0 && (held != 0 || strings.Count(out, "before the cleanup ajx runs the [[setup]]") != c.ran ||
-				strings.Contains(string(saw), strconv.Itoa(server.Process.Pid)) || !regexp.MustCompile(`project_id = "ajx-\w+"`).Match(saw)) {
+			held := strings.Count(out, "WARNING no [[teardown]] command was started: "+c.leads+" in the workspace still leads")
+			if c.leads == "" && (held != 0 || !strings.Contains(string(saw), `project_id = "ajx-`)) || c.leads != "" && (held != 1 || len(saw) > 0) {
 				t.Errorf("%s %s: %s\n%s", which, c.name, saw, out)
 			}
-			if _, err := os.Stat(dir + "more"); err == nil {
-				t.Errorf("%s %s: a [[setup]] that does more ran in a cleanup", which, c.name)
-			}
-			said[i] = regexp.MustCompile(`cd \S+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* (?:before the cleanup ajx|WARNING no \[\[tear).*`).FindAllString(out, -1), "\n"), "X")
-			if c.ran >= 0 {
+			said[i] = regexp.MustCompile(`[(]cd \S+|In \S+|ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
+			if c.leads != ".pids" {
 				continue
 			}
-			// The line's own way on: typed as it stands, the teardown runs and finds the note gone.
 			way := regexp.MustCompile("Type `([(]cd [^`]*)`, then `ajx run <trial>( [^`]*)`").FindStringSubmatch(out)
 			if way == nil {
 				t.Fatalf("%s: no way on: %s", which, out)
 			}
-			typed(t, which, dir, way[1]+" && cd "+dir+" && ajx run trial.toml"+way[2])
+			typed(t, which, dir, way[1]+" && ajx run trial.toml"+way[2])
 			if saw, _ := os.ReadFile(dir + "saw"); len(saw) == 0 || strings.Contains(string(saw), strconv.Itoa(server.Process.Pid)) {
 				t.Errorf("%s: after the way on: %s", which, saw)
 			}

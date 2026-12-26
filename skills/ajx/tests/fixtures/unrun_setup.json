@@ -1,5 +1,5 @@
 {
- "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. only_files: commands that ajx may run in a cleanup.",
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well.",
  "cases": [
   {
    "name": "notes of servers",
@@ -15,7 +15,7 @@
     ".pids",
     "run/api"
    ],
-   "step": "rm -f ./.pids ./run/api"
+   "step": "Type `(cd @W@ && rm -f ./.pids ./run/api)`"
   },
   {
    "name": "a note in one command with more",
@@ -28,7 +28,7 @@
    "live": [
     ".pids"
    ],
-   "step": "rm -f ./.pids"
+   "step": "Type `(cd @W@ && rm -f ./.pids)`"
   },
   {
    "name": "a note after a way to another folder and back",
@@ -186,7 +186,7 @@
    "live": [
     "main.tf"
    ],
-   "step": "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF"
+   "step": "In @W@ do only that part of `cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF` which changes it"
   },
   {
    "name": "a Terraform backend, changed already",
@@ -235,7 +235,7 @@
    "live": [
     "supabase/config.toml"
    ],
-   "step": "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml"
+   "step": "In @W@ do only that part of `sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml` which changes it"
   },
   {
    "name": "a Supabase stack with its new name",
@@ -357,7 +357,7 @@
    "live": [
     "main.tf"
    ],
-   "step": ""
+   "step": "In @W@ do only that part of `printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply` which changes it"
   },
   {
    "name": "a Terraform backend in a file that an earlier setup changed",
@@ -447,79 +447,126 @@
    "workspace": {
     "terraform.tfstate": "{\"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
    }
+  },
+  {
+   "name": "a setup that ended well had removed it: the new one is the attempt's own",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform",
+    "terraform init"
+   ],
+   "done": [
+    "rm -rf .terraform",
+    "terraform init"
+   ],
+   "live": []
+  },
+  {
+   "name": "what terraform init wrote with another key",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"ajx-1\"}, \"hash\": 1}}\n"
+   }
+  },
+  {
+   "name": "what terraform init wrote with the same",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "terraform init",
+    "rm -rf .terraform"
+   ],
+   "live": [
+    ".terraform/terraform.tfstate"
+   ],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}\n"
+   }
+  },
+  {
+   "name": "another Terraform workspace",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init && terraform workspace new x && terraform apply"
+   ],
+   "live": [],
+   "workspace": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n ",
+    ".terraform/environment": "x"
+   }
+  },
+  {
+   "name": "a .env of its own whose address begins the person's",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop_prod\n"
+   },
+   "setup": [
+    "rm -f .env && make env"
+   ],
+   "live": [],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   }
+  },
+  {
+   "name": "a backend with other white space",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "sed x",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "workspace": {
+    "main.tf": "terraform {\n  backend    \"s3\" {}\n}\n\n"
+   }
+  },
+  {
+   "name": "an override of the person's own that an earlier setup changed",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "my_override.tf": "terraform {\n  backend \"s3\" {}\n}\n"
+   },
+   "setup": [
+    "sed x",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf",
+    "my_override.tf"
+   ],
+   "workspace": {
+    "my_override.tf": "terraform {\n  backend \"s3\" {}\n}\n# x\n"
+   }
+  },
+  {
+   "name": "a line after a cd that ended well elsewhere",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd web\nrm -f .pids"
+   ],
+   "done": [
+    "cd web\nrm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
   }
- ],
- "only_files": {
-  "rm -f .pids": true,
-  "cd web && rm -f .pids; cd ..": true,
-  "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml": true,
-  "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF": true,
-  "printf 'terraform { backend \"local\" {} }' > o_override.tf 2>/dev/null": true,
-  "[ -f .env ] || echo none >&2\nmv .env .env.off": true,
-  "rm -f a \\\n  b": false,
-  "npm ci && rm -f .pids": false,
-  "rm -f terraform.tfstate && terraform init && terraform apply": false,
-  "rm -f .pids; ./start.sh": false,
-  "echo $(terraform apply)": false,
-  "echo `x`": false,
-  "rm -f a | sh": false,
-  "cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF\nterraform init": false,
-  "cat <(x)": false,
-  "X=1 npm ci": false,
-  "sh -c 'rm a'": false,
-  "printf \"terraform {\\n backend \\\"local\\\" {}\\n}\\n\" > backend_override.tf": true,
-  "printf \"terraform {\\n backend \\\"local\\\" {}\\n}\\n\" > backend_override.tf && terraform init && terraform apply -auto-approve -var \"env=test\"": false,
-  "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml && supabase start --workdir \"$PWD\"": false,
-  "cat <<< 'x'\nterraform apply": false,
-  "cat > a <<'END-VARS'\nx\nEND-VARS\nterraform apply": false,
-  "cat > a <<EOF\nx\nEOF\nterraform apply": false,
-  "cat > a <<-EOF\n\tx\n\tEOF": false,
-  "cat > a <<EOF\n$(terraform apply)\nEOF": false,
-  "cat > a <<EOF\nit's\nEOF\nrm b": true,
-  "echo a \\\\\nterraform apply": false,
-  "echo a # b \\\nterraform apply": false,
-  "# why\nrm -f .pids # it's old": true,
-  "sed '1e terraform apply' a": false,
-  "sed -i 's/a/terraform apply/e' a": false,
-  "sed -n 'w b' a": false,
-  "sed -e s/a/b/ -e '1e x' a": false,
-  "sed -f x a": false,
-  "sed -i 's|a|b|g; /x/d' a": true,
-  "sed -i '' 's/a/b/' a": true,
-  "rm -f a & npm ci": false,
-  "rm -f a &": false,
-  "rm -f a || exit 1": true,
-  "$X a": false,
-  "\"$X\" a": false,
-  "r\\m a": false,
-  "'npm' ci": false,
-  "rm -f 'a;b' \"c && d\"": true,
-  "rm 'a": false,
-  "echo a >& b": false,
-  "echo a >(sh)": false,
-  "(cd web && rm -f a)": false,
-  "f() { rm a; }": false,
-  "echo $'a\\'; npm ci #'": false,
-  "rm\u000bnpm": false,
-  "cat a | xargs npm": false,
-  "eval rm": false,
-  "": false,
-  ">cat npm ci": false,
-  "rm a; 2>rm npm": false,
-  "rm>b npm ci": true,
-  "echo a 2>/dev/null>b": true,
-  "cat > a <<EOF\nEOF\nterraform apply\nEOF": false,
-  "cat > a <<EOF\nx\\\nEOF\nrm b": true,
-  "rm -f .env\necho \"X0=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X1=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X2=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X3=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X4=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X5=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X6=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X7=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X8=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X9=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X10=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X11=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X12=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X13=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X14=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X15=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X16=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X17=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X18=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X19=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X20=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X21=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X22=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X23=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X24=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X25=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X26=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X27=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X28=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X29=shop_$AJX_RUN_TOKEN\" >> .env\n": true,
-  "rm -f .env\necho \"X0=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X1=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X2=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X3=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X4=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X5=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X6=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X7=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X8=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X9=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X10=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X11=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X12=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X13=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X14=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X15=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X16=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X17=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X18=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X19=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X20=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X21=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X22=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X23=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X24=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X25=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X26=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X27=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X28=shop_$AJX_RUN_TOKEN\" >> .env\necho \"X29=shop_$AJX_RUN_TOKEN\" >> .env\nnpx prisma migrate deploy": false,
-  "rm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\n": true,
-  "rm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nrm -f a 2>/dev/null\nnpm run build": false,
-  "rm a;\nrm b": true,
-  "rm -f a 2>&1": true,
-  "echo $A$B ${C}x \"$D-${E}\"": true,
-  "echo ${A:-x}": false,
-  "echo ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\necho ${ABC}def \n \t\nnpm ci": false,
-  "sed '  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;  s/a/b/ ;!' f": false,
-  "sed '3 s/a/b/; /x/ d' f": true
- }
+ ]
 }

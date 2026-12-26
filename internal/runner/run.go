@@ -1947,46 +1947,28 @@ func (r *Run) nothingStarted() bool {
 		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
 }
 
-// protect runs, before the first [[teardown]] command, a [[setup]] that the attempt ended before and that takes the way to the
-// person's own things out of the workspace, when it only touches files. stays: why no [[teardown]] command may run, "" when they may.
-func (r *Run) protect(ctx *plugin.Ctx, retry string) (stays string, err error) {
+// protect is why no [[teardown]] command may run, "" when they may: the attempt ended before a [[setup]] that takes the way to
+// the person's own things out of the workspace, and it still leads there. ajx runs no [[setup]] in a cleanup.
+func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
 	if r.done("prepare") {
-		return "", nil
+		return ""
+	}
+	var done []string
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
+	for _, rec := range util.Maps(saved) {
+		if exitZero(rec) {
+			done = append(done, util.S(rec["cmd"]))
+		}
 	}
 	since, _ := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
-	live := func() []spec.Undone { return spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since) }
-	undone, ran := live(), map[string]bool{}
-	for _, one := range undone {
-		run := util.S(one.Setup["run"])
-		if ran[run] || !slices.ContainsFunc(undone, func(now spec.Undone) bool { return now.File == one.File }) || !spec.OnlyFiles(run) || ctx.RunToken == "" && strings.Contains(run, envcheck.RunTokenVar) {
-			continue
-		}
-		ran[run] = true
-		r.Log(fmt.Sprintf("[%s] before the cleanup ajx runs the [[setup]] `%s`: the attempt ended before it, and %s in the workspace still leads to your own servers or data", r.RunID, run, one.File))
-		res, err := r.command(one.Setup, ctx, "environment")
-		if err != nil {
-			return "", err
-		}
-		if !exitZero(res) {
-			undone = []spec.Undone{one}
-			break
-		}
-		undone = live()
-	}
+	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, done)
 	if len(undone) == 0 {
-		return "", nil
+		return ""
 	}
-	way := fmt.Sprintf("In %s do only that part of `%s` which changes it", ctx.Workspace, util.S(undone[0].Setup["run"]))
-	if step := spec.StepFor(undone, ctx.RunToken); step != "" {
-		if strings.ContainsAny(step, "\n#") { // the last line can be a remark, or end what is written into a file
-			step += "\n"
-		}
-		way = fmt.Sprintf("Type `(cd %s && %s)`", util.ShellQuote(ctx.Workspace), step)
-	}
-	stays = fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. %s, then `ajx run <trial> --runs %s --stages %s`. "+
-		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, way, r.RunID, retry)
+	stays := fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. %s, then `ajx run <trial> --runs %s --stages %s`. "+
+		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, spec.StepFor(undone, ctx.Workspace, ctx.RunToken), r.RunID, retry)
 	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
-	return "ajx did not run this command: " + stays, nil
+	return "ajx did not run this command: " + stays
 }
 
 func (r *Run) stageTeardown() error {
@@ -2131,10 +2113,7 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
-		stays, err := r.protect(ctx, retry)
-		if err != nil {
-			return cut(err)
-		}
+		stays := r.protect(ctx, retry)
 		for _, cmd := range teardown {
 			var res M
 			var err error

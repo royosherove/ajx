@@ -1,5 +1,4 @@
-"""Which files of the workspace still lead to the person's own things though a [[setup]] changes that, and what a cleanup may
-run. The cases are shared with the Go suite (internal/spec)."""
+"""Which files of the workspace still lead to the person's own things though a [[setup]] changes that. The cases are shared with the Go suite (internal/spec)."""
 
 import json
 import os
@@ -20,10 +19,6 @@ SHARED = json.loads((HERE / "fixtures" / "unrun_setup.json").read_text())
 
 
 class UnrunSetupTests(unittest.TestCase):
-    def test_a_cleanup_runs_only_commands_that_touch_files(self):
-        for run, want in SHARED["only_files"].items():
-            self.assertEqual(unrun_setup.only_files(run), want, run)
-
     def test_what_still_leads_to_the_persons_own_things(self):
         for case in SHARED["cases"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
@@ -47,10 +42,10 @@ class UnrunSetupTests(unittest.TestCase):
                         if case.get("yours_old"):
                             os.utime(project / name, (since, since - 7200))
                     spec = {"task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "setup": [{"run": run} for run in case["setup"]]}
-                    undone = unrun_setup.still_leads(spec, {"id": "a", "harness": "sh1"}, str(workspace), since)
+                    undone = unrun_setup.still_leads(spec, {"id": "a", "harness": "sh1"}, str(workspace), since, case.get("done", []))
                     self.assertEqual(sorted(one[0] for one in undone), case["live"])
                     if "step" in case:
-                        self.assertEqual(unrun_setup.step_for(undone, "t0k"), case["step"])
+                        self.assertEqual(unrun_setup.step_for(undone, str(workspace), "t0k"), case["step"].replace("@W@", str(workspace)))
                 finally:
                     server.kill()
                     server.wait()

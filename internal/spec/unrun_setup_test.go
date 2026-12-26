@@ -13,27 +13,21 @@ import (
 	"time"
 )
 
-// Which files of the workspace still lead to the person's own things though a [[setup]] changes that, and what a cleanup may run.
+// Which files of the workspace still lead to the person's own things though a [[setup]] changes that.
 func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json") // the Python CLI has the same cases
 	var shared struct {
 		Cases []struct {
-			Name             string
-			Files, Links     map[string]string
-			Workspace        map[string]*string
-			Setup, Live, Old []string
-			Step             *string
-			YoursOld         bool `json:"yours_old"`
+			Name                   string
+			Files, Links           map[string]string
+			Workspace              map[string]*string
+			Setup, Live, Old, Done []string
+			Step                   *string
+			YoursOld               bool `json:"yours_old"`
 		}
-		OnlyFiles map[string]bool `json:"only_files"`
 	}
-	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 || len(shared.OnlyFiles) == 0 {
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 {
 		t.Fatal(err)
-	}
-	for run, want := range shared.OnlyFiles {
-		if OnlyFiles(run) != want {
-			t.Errorf("only files is %v: %s", !want, run)
-		}
 	}
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -79,15 +73,15 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 				setup = append(setup, M{"run": run})
 			}
 			live := []string{}
-			undone := StillLeads(M{"task": M{"fixture_dir": project}, "setup": setup}, M{"harness": "claude-code"}, workspace, since)
+			undone := StillLeads(M{"task": M{"fixture_dir": project}, "setup": setup}, M{"harness": "claude-code"}, workspace, since, c.Done)
 			for _, one := range undone {
 				live = append(live, one.File)
 			}
 			if slices.Sort(live); !slices.Equal(live, c.Live) {
 				t.Fatalf("%q", live)
 			}
-			if c.Step != nil && StepFor(undone, "t0k") != *c.Step {
-				t.Errorf("%q", StepFor(undone, "t0k"))
+			if c.Step != nil && StepFor(undone, workspace, "t0k") != fill(*c.Step) {
+				t.Errorf("%q", StepFor(undone, workspace, "t0k"))
 			}
 		})
 	}

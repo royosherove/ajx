@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,8 +24,9 @@ type Undone struct {
 	Remove bool
 }
 
-// StillLeads are such files in the workspace now. since: when the attempt began, zero when that is not known.
-func StillLeads(sp, cell M, workspace string, since time.Time) (out []Undone) {
+// StillLeads are such files in the workspace now. since: when the attempt began, zero when that is not known. done: the
+// commands of [[setup]] that ended well.
+func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (out []Undone) {
 	fixture, setup := util.S(util.Get(sp, "task", "fixture_dir")), util.Maps(sp["setup"])
 	if fixture == "" || len(setup) == 0 {
 		return nil
@@ -50,31 +52,41 @@ func StillLeads(sp, cell M, workspace string, since time.Time) (out []Undone) {
 		if i < 0 {
 			return
 		}
+		run := util.S(setup[i]["run"])
+		remove := removedIn(besideCd(run), rel)
+		if remove && besideCd(run) == run && slices.Contains(done, run) {
+			return // it was gone: what is there now is the attempt's own
+		}
 		// The copy keeps the time of a file, and the person can have changed theirs since.
 		text, theirs := smallText(path), smallText(yours)
 		copied := text != "" && (text == theirs || wroteAt(path).Before(since) && !wroteAt(yours).Before(since))
 		still := func(part string) bool { // also when an earlier [[setup]] changed the file elsewhere
-			return copied || part != "" && strings.Contains(theirs, part)
+			return copied || holdsPart(theirs, part)
 		}
 		leads := serversIn(path, rel, working) > 0
 		if !list.Skip.MatchString(rel) {
 			for _, f := range list.Files {
-				part := strings.TrimSpace(f.Holds.FindString(text))
-				if f.What != "Terraform backend" {
+				part := f.Holds.FindString(text)
+				if environment := "/environment"; strings.HasSuffix(rel, ".terraform/terraform.tfstate") { // what `terraform init` wrote, and the workspace
+					if part = initConfig.FindString(text); smallText(filepath.Dir(path)+environment) != smallText(filepath.Dir(yours)+environment) {
+						continue
+					}
+				} else if f.What != "Terraform backend" {
 					part = lineage.FindString(text)
 				}
 				leads = leads || f.Name.MatchString(rel) && f.Holds.MatchString(text) && still(part)
 			}
+			their := list.Assignment.FindAllStringSubmatch(theirs, -1)
 			for _, m := range list.Assignment.FindAllStringSubmatch(text, -1) {
+				same := slices.ContainsFunc(their, func(t []string) bool { return t[1] == m[1] && t[2] == m[2] })
 				_, own := set[m[1]]
-				leads = leads || !own && list.Dotenv.MatchString(rel) && leadsElsewhere(m[1], m[2]) && still(m[2])
+				leads = leads || !own && list.Dotenv.MatchString(rel) && leadsElsewhere(m[1], m[2]) && (copied || same)
 			}
 		}
 		if store := bigDatabase(path); store != "" { // the attempt's own store has its files in another place
 			place := b.artifacts(store + smallText(path+"-wal"))
 			leads = place != "" && place == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}
-		remove := removedIn(besideCd(util.S(setup[i]["run"])), rel)
 		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Dir(yours))) {
 			out = append(out, Undone{rel, setup[i], remove})
 		}
@@ -110,50 +122,33 @@ func leadsElsewhere(name, value string) bool {
 	return false
 }
 
-// hasOverride: a file in dir, and not as it is in the person's folder theirs, gives Terraform another backend.
+// hasOverride: a file in dir gives Terraform another backend, not the one that it gives in the person's folder theirs.
 func hasOverride(dir, theirs string) bool {
 	entries, _ := os.ReadDir(dir)
 	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
 		text := smallText(filepath.Join(dir, e.Name()))
-		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) && text != smallText(filepath.Join(theirs, e.Name()))
+		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) && !holdsPart(smallText(filepath.Join(theirs, e.Name())), saysBackend.FindString(text))
 	})
+}
+
+// holdsPart: part stands in text, whatever the white space.
+func holdsPart(text, part string) bool {
+	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	return part != "" && strings.Contains(squeeze(text), squeeze(part))
 }
 
 var (
 	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
-	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b`)
+	initConfig   = regexp.MustCompile(`"config":\s*\{[^}]*\}`)
+	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)
-	// Each text fits in one way only: Python would search for very long else.
-	onlyFiles = func() *regexp.Regexp {
-		const word = "(?:[\\w./*=:,%+@~\\[\\]-]|\\$(?:\\{\\w+\\}|\\w)|'[^']*'|\"(?:[^\"`\\\\$]|\\\\.|\\$(?:\\{\\w+\\}|\\w))*\")+"
-		script := func(quote, text string) string { // of sed, which can start programs too: only `s` and `d` count
-			var by []string
-			for _, d := range []string{"/", `\|`, "#", ",", ":", "@"} {
-				by = append(by, "s"+d+strings.Repeat(`(?:[^`+d+text+")*"+d, 2)+"[gpI0-9]*")
-			}
-			one := `[ \t]*(?:(?:[0-9,]+|/(?:[^/` + text + `)*/)[ \t]*)?(?:d|` + strings.Join(by, "|") + `)[ \t]*`
-			return quote + one + "(?:;" + one + ")*" + quote
-		}
-		sed := `sed(?:[ \t]+(?:-[Enr]*i?|-i\.\w+|''|""))*[ \t]+(?:` + script("'", `\\\n']|\\.`) + "|" + script(`"`, "\\\\\\n\"`$]|\\\\[^\\\\\\n]|\\$\\{?AJX_RUN_TOKEN\\}?") + `)(?:[ \t]+[\w./*](?:` + word + ")?)*"
-		command := `(?:(?:rm|mv|cp|printf|echo|cat|mkdir|rmdir|touch|chmod|ls|test|\[|true|cd|set|exit)(?:[ \t]+` + word + `|[ \t]*(?:>>?|<)[ \t]*` + word + `|[ \t]*>&[0-9])*|` + sed + `)`
-		here := "(?:[ \\t]*<<[ \\t]*(?:'EOF'|EOF)[ \\t]*\\n(?:(?:[^E\\n$`][^\\n$`]*)?\\n)*EOF)?" // its text has no line that begins with E
-		note := `(?:[ \t]+#[^\n]*)?`
-		return regexp.MustCompile(`^[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*` + command + here + note + `(?:[ \t]*(?:(?:&&|\|\||\|)[ \t\n]*|;[ \t]*|(?:;[ \t]*)?\n[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*)` + command + here + note + `)*[ \t]*;?[ \t\n]*$`)
-	}()
 )
 
-// OnlyFiles reports whether a command does nothing but read and write files, so that it can run in a cleanup too. What it
-// does not know in full is a no.
-func OnlyFiles(run string) bool { return onlyFiles.MatchString(run) }
-
-// StepFor is what the person can type in the workspace in place of the [[setup]] of the first of them, "" when that does more.
-func StepFor(undone []Undone, token string) string {
-	run := util.S(undone[0].Setup["run"])
+// StepFor is what the person can do in the workspace in place of the [[setup]] of the first of them.
+func StepFor(undone []Undone, workspace, token string) string {
 	if !undone[0].Remove {
-		if !OnlyFiles(run) {
-			return ""
-		}
-		return strings.NewReplacer("${AJX_RUN_TOKEN}", token, "$AJX_RUN_TOKEN", token).Replace(run)
+		return fmt.Sprintf("In %s do only that part of `%s` which changes it", workspace,
+			strings.NewReplacer("${AJX_RUN_TOKEN}", token, "$AJX_RUN_TOKEN", token).Replace(util.S(undone[0].Setup["run"])))
 	}
 	step := "rm -f"
 	for _, one := range undone {
@@ -161,5 +156,5 @@ func StepFor(undone []Undone, token string) string {
 			step += " " + util.ShellQuote("./"+one.File)
 		}
 	}
-	return step
+	return fmt.Sprintf("Type `(cd %s && %s)`", util.ShellQuote(workspace), step)
 }
