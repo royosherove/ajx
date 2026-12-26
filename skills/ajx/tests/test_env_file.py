@@ -56,6 +56,25 @@ class WrongLineTest(unittest.TestCase):
         self.assertEqual(generic._line_files(["--env-file", "a", "-e", "X", "--env-file=b", "--label-file", "l", "--env-file"]), ["a", "b", "l"])
 
 
+class WrapperEnvFileTest(unittest.TestCase):
+    def test_what_docker_repeats_is_in_no_file_of_the_run(self):
+        said = "docker: poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces."
+        for script, limit in ((f'echo "{said}" >&2; exit 125', 60), (f'echo starting; echo "{said}"', 60), (f'echo "{said}" >&2; sleep 60', 2)):   # the last: the time limit
+            with self.subTest(script), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                (root / "w.sh").write_text(script)
+                trial = stand_in.write_trial(root, ["true"], extra=f"timeout_seconds = {limit}")
+                head, _, rest = trial.read_text().partition("[runner]")
+                trial.write_text(f'{head}[runner]\ntype = "wrapper"\nprefix = {json.dumps(["sh", str(root / "w.sh")])}\n[adapters{rest.partition("[adapters")[2]}')
+                spec = stand_in.specmod.load(trial)
+                run = stand_in.runner.Run(spec, spec["cells"][0], 1, lambda text: None)
+                run.stage_extract = lambda: None
+                run.go(["prepare", "execute", "teardown"])
+                found = {p.name: p.read_text(errors="replace") for p in Path(run.run_dir).rglob("*") if p.is_file()}
+                self.assertEqual([name for name, text in found.items() if "GSECRET73" in text], [])
+                self.assertIn("variable '<redacted>' contains whitespaces", found["execute.stderr.txt"] + found["execute.raw.jsonl"])
+
+
 class DockerRunnerEnvFileTest(stand_in.StandInDockerCase):
     def run_with(self, text, docker_says=""):
         file = self.root / "box.env"

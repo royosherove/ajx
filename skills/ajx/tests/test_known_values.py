@@ -107,6 +107,45 @@ class KnownValuesTest(unittest.TestCase):
                 specmod.note_typed({}, {name: value})
                 self.assertEqual(known_values.hide(f"it is {value} now"), want or f"it is {value} now", name)
 
+    def test_a_line_of_an_env_file_that_docker_repeats_is_hidden(self):
+        cases = json.loads((Path(__file__).parent / "fixtures" / "env-said.json").read_text())["cases"]   # known_test.go reads it too
+        for case in cases:
+            for name, value in ((None, None), ("K", "CANARY-0001")):   # with and without a value to hide
+                known_values._values, known_values._ready = set(), None
+                if name:
+                    known_values.note(name, value)
+                got = known_values.hide(case["text"], start=case.get("cut", False))
+                self.assertEqual(got, case["want"], case["name"])
+                self.assertEqual(known_values.hide(got, start=case.get("cut", False)), got, case["name"])
+        line = "docker: poorly formatted environment: no variable name on line '=" + "GSECRET73" * 300 + "'."
+        for keep in (*range(1, 40), 500, 2700, 2760, len(line)):   # the sentence begins before what is kept
+            self.assertNotRegex(known_values.hide_tail(line, keep), "SECRET", keep)
+            self.assertLessEqual(len(known_values.hide_tail("x" * 5000 + line, keep)), max(keep, 12))
+
+    def test_a_recorded_output_loses_such_a_line_and_nothing_else(self):
+        said = "docker: poorly formatted environment: variable '%s' contains whitespaces."
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "out"
+            other = b"\xff\xfe one\r\n\x1b[31m two\n variable x\n"
+            for text, want in ((other, other), (other + said.encode() % b"A: GSECRET73" + b"\nend", other + said.encode() % b"<redacted>" + b"\nend")):
+                file.write_bytes(text)
+                file.chmod(0o640)
+                before = file.stat()
+                self.assertEqual(known_values.hide_said(file), "")
+                self.assertEqual((file.read_bytes(), file.stat().st_mode), (want, before.st_mode))
+                self.assertEqual(file.stat().st_ino == before.st_ino, text == want)   # without such a line it is not written
+            event = json.dumps({"type": "tool", "text": said % "A: B"})
+            lines = [json.dumps({"at": "t", "line": line}) + "\n" for line in ("one", said % "A: GSECRET73", event)] + ['{"at": "t", "line": "variable']
+            file.write_text("".join(lines))
+            self.assertEqual(known_values.hide_said(file, records=True), "")
+            lines[1] = json.dumps({"at": "t", "line": said % "<redacted>"}) + "\n"
+            self.assertEqual(file.read_text(), "".join(lines))
+            file.write_text(said % "A: GSECRET73")
+            with mock.patch.object(os, "replace", side_effect=OSError(28, "No space left on device")):
+                self.assertIn("out can hold a line of an env file", known_values.hide_said(file))
+            self.assertEqual((file.read_text(), os.listdir(tmp)), (said % "A: GSECRET73", ["out"]))   # whole or not at all
+            self.assertEqual(known_values.hide_said(Path(tmp) / "none"), "")
+
     def test_a_private_key_in_json_is_hidden_line_by_line_and_wrapped_anew(self):
         body = "".join(f"M{i:03x}" for i in range(90))   # 360 characters
         lines = "\n".join(body[i:i + 64] for i in range(0, 360, 64))

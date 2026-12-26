@@ -26,7 +26,7 @@ so the flag name stays readable. An `env` value of 8 or more characters is hidde
 The limits: a value shorter than 8 characters is hidden in the profile's own `args`, and elsewhere only
 as a whole argument or as the end of one after `=`; other text typed as-is into the trial file (no `${VAR}`)
 can be recorded as typed; a value an auth plugin resolves by itself is hidden only when its `env()` also
-returns it; and what the worker itself prints stays in its transcript.
+returns it; and what the worker itself prints stays in its transcript (but for a line of an env file that docker repeats, below).
 
 The same values are hidden in what the trial's own commands print (`[[preflight]]`, `[[setup]]`, `[[verify]]`,
 `[[teardown]]`, the identity and version commands), in the terminal and in every file, also when they are
@@ -57,6 +57,14 @@ which often hold no secret, everything that looks like a name (`new-checkout-flo
 A variable that ends in `AUTH`, `LOGIN` or `CREDS` says so only with a colon in its value, or when the value looks like no name. A part of 4 to 7 characters, or one that looks like a
 name under 20 characters (`hunter22`, `my-secret-pw`), is hidden only as a word of its own, and
 one under 8 characters not in base64 or hex.
+
+Docker and compose repeat a line of an env file that they do not take, value and all (`variable 'PASSWORD: ...' contains whitespaces`,
+`no variable name on line '...'`, `invalid utf8 bytes at line 2: [80 61 ...]`; compose: `unexpected character "!" in variable name "..."`,
+`unterminated quoted value ...`, `Invalid template: "..."`). Whatever command said it, AJX puts `<redacted>` in the place of that line and leaves the
+rest of the sentence, which names the file and what is wrong. With a `wrapper` it does so in the worker's own output too, right after the worker
+ended and before anything is made of it. What stays: the one character that compose names; what the agent itself tells of such a sentence in
+its own JSON events; a rest of the line when the line holds a carriage return of its own; an answer longer than what AJX keeps of an output,
+when `docker exec` or compose gave it (nothing behind the line tells what it was); a sentence in other words, as podman's; and the output of a wrapper when AJX itself was killed (`kill -9`) before it could look.
 
 The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
@@ -98,7 +106,7 @@ The `docker` runner reads the left part of a mount as docker compose does. ajx n
 
 A path that does not exist is refused before anything starts. When the trial has `[[setup]]` or `[[preflight]]`, which may make it, `doctor` says `NOT CHECKED` and ajx looks again right before the worker starts. `doctor` prints what each mount is. The runner's settings are `type`, `image`, `mounts`, `args` and `local_transcripts`. Any other one (`network`, `read_only`, `user`, `memory`, `env`) is refused with the place it belongs to, because docker would never get it. So are a misspelt `environment`, `agent_configuration` or `runner`, a `runner` under `[trial]` (it is a table of its own, or a key of the cell) and a runner without `type`: the worker would run on your machine. An output folder that an older ajx made with a `./` or `../` mount takes no more attempts: its workers did not see that folder. `validate`, `doctor`, `run`, `ci` and the console's Start refuse; `status`, `results` and `report` still read such a trial.
 
-Docker repeats a line of an `--env-file` or `--label-file` that it does not take, value and all. So before the worker starts AJX reads the files that the runner's `args` name by docker's own rules, and stops with the file, the number of the line and what is wrong with it, but not the line. When AJX cannot find the line in docker's own answer (it cannot read the file), it names the file only. Docker's other errors are shown as they are. With a `wrapper` your own command starts docker: what docker says there about a wrong line stays in the record of the worker's output, value and all.
+Docker repeats a line of an `--env-file` or `--label-file` that it does not take, value and all. So before the worker starts AJX reads the files that the runner's `args` name by docker's own rules, and stops with the file, the number of the line and what is wrong with it, but not the line. When AJX cannot find the line in docker's own answer (it cannot read the file), it names the file only. Docker's other errors are shown as they are. With a `wrapper`, and in the trial's commands, your own command starts docker: there AJX takes the line out of docker's answer (see [Plugin model](#plugin-model)).
 
 If docker does not confirm that the container is gone (AJX tries for about 20 seconds, once per `ajx run`), AJX says so and names the `docker rm -f` command to run. The stage that hit it is recorded as failed (after a cancel: teardown and archive), verification, task cleanup and archiving are not run against a worker that may still be live, and the next `ajx run` of the same trial tries the removal again. `state.json` keeps the result in `execute.runner_stop`.
 

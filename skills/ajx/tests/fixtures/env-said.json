@@ -1,0 +1,144 @@
+{
+ "about": "What ajx keeps of a text in which docker or compose repeats a line of an env file. The Go and the Python tests both read this. cut: the text is the end of a longer output.",
+ "cases": [
+  {
+   "name": "docker 25",
+   "text": "docker: poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces.\nSee 'docker run --help'.\n",
+   "want": "docker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\n"
+  },
+  {
+   "name": "docker exec",
+   "text": "poorly formatted environment: variable 'PASSWORD: GSECRET73' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>' contains whitespaces"
+  },
+  {
+   "name": "docker 28, a quote in the line",
+   "text": "docker: invalid env file (/x/e): variable 'A: it's GSECRET73' contains whitespaces\n\nRun 'docker run --help' for more information\n",
+   "want": "docker: invalid env file (/x/e): variable '<redacted>' contains whitespaces\n\nRun 'docker run --help' for more information\n"
+  },
+  {
+   "name": "no name",
+   "text": "x\ndocker: poorly formatted environment: no variable name on line '=GSECRET73'y'.\nSee",
+   "want": "x\ndocker: poorly formatted environment: no variable name on line '<redacted>'.\nSee"
+  },
+  {
+   "name": "bytes",
+   "text": "env file /x/e contains invalid utf8 bytes at line 2: [80 61 71 233].\nSee",
+   "want": "env file /x/e contains invalid utf8 bytes at line 2: [<redacted>].\nSee"
+  },
+  {
+   "name": "compose, a name",
+   "text": "failed to read /x/e: line 3: unexpected character \"!\" in variable name \"MY\\\"K!=GSECRET73\"\n",
+   "want": "failed to read /x/e: line 3: unexpected character \"!\" in variable name \"<redacted>\"\n"
+  },
+  {
+   "name": "an older compose",
+   "text": "unexpected character \"+\" in variable name near \"GSECRET73=1\\nB=2\\n\"\n",
+   "want": "unexpected character \"+\" in variable name near \"<redacted>\"\n"
+  },
+  {
+   "name": "compose, a quote without an end",
+   "text": "failed to read /x/e: line 1: unterminated quoted value \"GSECRET73 x\nnext",
+   "want": "failed to read /x/e: line 1: unterminated quoted value <redacted>\nnext"
+  },
+  {
+   "name": "compose, a template",
+   "text": "failed to read /x/e: Invalid template: \"pa$GSECRET73$\"\nnext",
+   "want": "failed to read /x/e: Invalid template: \"<redacted>\"\nnext"
+  },
+  {
+   "name": "runc",
+   "text": "error during container init: invalid environment variable \"GSECRET73\\x00B\": contains nul byte (\\x00): unknown.",
+   "want": "error during container init: invalid environment variable \"<redacted>\": contains nul byte (\\x00): unknown."
+  },
+  {
+   "name": "twice and between other lines",
+   "text": "one\ndocker: poorly formatted environment: variable 'GSECRET73' contains whitespaces.\nSee 'docker run --help'.\ntwo\ndocker: poorly formatted environment: variable 'GSECRET73' contains whitespaces.\nSee 'docker run --help'.\nthree",
+   "want": "one\ndocker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\ntwo\ndocker: poorly formatted environment: variable '<redacted>' contains whitespaces.\nSee 'docker run --help'.\nthree"
+  },
+  {
+   "name": "colours",
+   "text": "\u001b[31mdocker:\u001b[0m variable '\u001b[1mPASS\u001b[0mWORD: GSECRET73\u001b[0m' contains whitespaces\u001b[0m",
+   "want": "\u001b[31mdocker:\u001b[0m variable '\u001b[1m<redacted>\u001b[0m' contains whitespaces\u001b[0m"
+  },
+  {
+   "name": "a line that a sign in it broke",
+   "text": "poorly formatted environment: variable 'A: GSECRET73\nB' contains whitespaces",
+   "want": "poorly formatted environment: variable '<redacted>\nB' contains whitespaces"
+  },
+  {
+   "name": "left as it is",
+   "text": "config.yaml is poorly formatted: a name contains whitespaces\n",
+   "want": "config.yaml is poorly formatted: a name contains whitespaces\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "the variable 'x' is not set\n",
+   "want": "the variable 'x' is not set\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "invalid env file (settings.env): missing key API_URL\n",
+   "want": "invalid env file (settings.env): missing key API_URL\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "docker: open /x/e: no such file or directory.\nSee 'docker run --help'.\n",
+   "want": "docker: open /x/e: no such file or directory.\nSee 'docker run --help'.\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "invalid utf8 bytes at line 3\n[1 2 3]\n",
+   "want": "invalid utf8 bytes at line 3\n[1 2 3]\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "docker: bufio.Scanner: token too long.\n",
+   "want": "docker: bufio.Scanner: token too long.\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "no variable name on line 7\n",
+   "want": "no variable name on line 7\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "line 4: key cannot contain a space\n",
+   "want": "line 4: key cannot contain a space\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "\u001b[31mred\u001b[0m \u001b[broken\n",
+   "want": "\u001b[31mred\u001b[0m \u001b[broken\n"
+  },
+  {
+   "name": "left as it is",
+   "text": "12 34 56\n",
+   "want": "12 34 56\n"
+  },
+  {
+   "name": "cut: name",
+   "text": "ORD: GSECRET73' contains whitespaces.\nSee",
+   "want": "<redacted>' contains whitespaces.\nSee",
+   "cut": true
+  },
+  {
+   "name": "cut: bytes",
+   "text": "1 71 233].\nSee",
+   "want": "<redacted>].\nSee",
+   "cut": true
+  },
+  {
+   "name": "cut: no name",
+   "text": "GSECRET73'.\nSee 'docker run --help'.\n",
+   "want": "<redacted>'.\nSee 'docker run --help'.\n",
+   "cut": true
+  },
+  {
+   "name": "cut, but no such line",
+   "text": "it's here'.\nnext\n",
+   "want": "it's here'.\nnext\n",
+   "cut": true
+  }
+ ]
+}

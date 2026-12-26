@@ -9,6 +9,7 @@ internal/util/known.go is the same code."""
 
 import base64
 import bisect
+import contextlib
 import html
 import itertools
 import json
@@ -499,9 +500,13 @@ def _through(text, gaps, find):
     return [(place(a), place(b - 1) + 1) for a, b in find("".join(parts) + text[end:])] if gaps else []
 
 
+def _through_colours(text, find):
+    return _through(text, [m.span() for m in _COLOUR.finditer(text)], find) if "\x1b" in text else find(text)
+
+
 def _hidden(text, find):
     """`text` without the spans that find(text) gives. Colour codes are looked through: a value can have one in it."""
-    return _without(text, _through(text, [m.span() for m in _COLOUR.finditer(text)], find) if "\x1b" in text else find(text))
+    return _without(text, _through_colours(text, find))
 
 
 _OFFSET_FIRST = re.compile("^([0-9a-f]{4,8}): ", re.M)
@@ -536,10 +541,88 @@ def _line_ends(text):
     return gaps
 
 
+# How docker and compose repeat a line of an env file that they do not take, value and all: what stands before the line and what
+# behind it. "": it goes to the end of the output's line. (docker/cli opts/file.go and pkg/kvfile, compose-go dotenv, runc.)
+_SAID = (("variable '", "' contains whitespaces"), ("no variable name on line '", "'"), ("invalid utf8 bytes at line ", "]"),
+         ("unterminated quoted value ", ""), ('in variable name "', '"'), ('in variable name near "', '"'), ('Invalid template: "', '"'),
+         ('invalid environment variable "', '": contains nul byte'))
+_CUT_SAID = (re.compile(r"([0-9 ]+)\]\.?(?:\n|\Z)"), re.compile(r"([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker "))   # the end of one, at the start of an output
+
+
+def _said(text, start=False):
+    """Where `text` holds a line of an env file, in the words of docker or compose. `start`: it can begin inside such a line."""
+    found, first_end = [], text.find("\n") if "\n" in text else len(text)
+    for first, last in _SAID:
+        if start and len(last) > 1 and 0 < (b := text.find(last, 0, first_end)) and first not in text[:b]:
+            found.append((0, b))
+        at, stop = text.find(first), 0
+        while at >= 0:
+            a = at + len(first)
+            if a > stop:
+                stop = b if (b := text.find("\n", a)) >= 0 else len(text)
+            if last == "]":   # the bytes of the line, as numbers
+                a = text.find("[", a, min(a + 12, stop)) + 1 or stop
+            b = text.find(last, a, stop) if len(last) > 1 else text.rfind(last, a, stop) if last else stop
+            if b < 0 and text[max(at - 3, 0):at] in ("t: ", "): "):   # docker's own, and a sign in it ended the line
+                b = stop
+            if b > a:
+                found.append((a, b))
+            at = text.find(first, b if b >= a else stop)
+    if start and not found and (m := _CUT_SAID[0].match(text) or _CUT_SAID[1].match(text)) and m[1]:
+        found.append(m.span(1))
+    return found
+
+
+def _said_in(text, start=False):
+    return _through_colours(text, lambda text: _said(text, start))
+
+
+_MAY_SAY = re.compile(rb"variable |utf8 bytes|unterminated quoted|Invalid template|\x1b|\\u001b")   # a look at a raw line, before it is read as JSON
+
+
+def hide_said(path, records=False):
+    """Take the lines of env files out of a recorded output, line by line: a new file in its place, or nothing is changed. `records`:
+    the lines are {"at", "line"}; one that is JSON itself is the agent's own event and stays. Returns why it could not, or ""."""
+    def clean(raw):
+        if not _MAY_SAY.search(raw):
+            return raw
+        try:
+            record = json.loads(raw) if records else {}
+        except ValueError:   # cut by a full disk
+            return raw
+        text = record["line"] if records else raw.decode("utf-8", "surrogateescape")
+        spans = [] if records and text.lstrip()[:1] == "{" else _said_in(text)
+        now = _without(text, spans)
+        return raw if now == text else (json.dumps({**record, "line": now}) + "\n").encode() if records else now.encode("utf-8", "surrogateescape")
+    new = f"{path}.new"
+    try:
+        with open(path, "rb") as old:
+            if all(clean(raw) is raw for raw in old):
+                return ""
+            old.seek(0)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(new)   # of an ajx that was killed
+            with open(new, "xb") as out:
+                os.fchmod(out.fileno(), os.fstat(old.fileno()).st_mode & 0o7777)
+                out.writelines(map(clean, old))
+        os.replace(new, path)
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"{os.path.basename(path)} can hold a line of an env file that docker did not take, and ajx could not take it out: {exc}"
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(new)
+    return ""
+
+
 def hide(text, start=False, end=False, line=False):
-    """`text` without the noted values. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
+    """`text` without the noted values and without what _said finds. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
     line of a value that has several."""
-    if not isinstance(text, str) or not text or not _values:
+    if not isinstance(text, str) or not text:
+        return text
+    text = _without(text, _said_in(text, start))
+    if not _values:
         return text
     found, short, lines, probes, plain_short, keys, plain = _compiled()
     found = [*found, *lines] if line else found
@@ -582,7 +665,9 @@ def _cut_end(text, found):
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
-    return hide(text[-keep:], start=len(text.encode("utf-8", "replace")) >= keep)
+    cut = max(len(text) - keep, 0)
+    said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text) if b > cut]   # looked for in all that is there: a line can be longer
+    return hide(_without(text[cut:], said), start=len(text.encode("utf-8", "replace")) >= keep)
 
 
 def hide_cut(text):

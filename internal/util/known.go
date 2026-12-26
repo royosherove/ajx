@@ -1,9 +1,12 @@
 package util
 
 import (
+	"bufio"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"iter"
 	"maps"
 	"os"
@@ -1026,14 +1029,18 @@ func without(text string, spans []span) string {
 // hidden is text without the spans that find gives. Colour codes are looked
 // through: a value can have one in it (grep --color).
 func hidden(text string, find func(string) []span) string {
+	return without(text, throughColours(text, find))
+}
+
+func throughColours(text string, find func(string) []span) []span {
 	if !strings.Contains(text, "\x1b") {
-		return without(text, find(text))
+		return find(text)
 	}
 	var codes []span
 	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
 		codes = append(codes, span{m[0], m[1]})
 	}
-	return without(text, through(text, codes, find))
+	return through(text, codes, find)
 }
 
 // through is what find gives for text without gaps, as it stands in text.
@@ -1095,7 +1102,142 @@ func lineEnds(text string) (gaps []span) {
 	}
 }
 
-// Hide is text without the noted values.
+// envSaid is how docker and compose repeat a line of an env file that they do
+// not take, value and all: what stands before the line and what behind it. "":
+// it goes to the end of the output's line. (docker/cli opts/file.go and
+// pkg/kvfile, compose-go dotenv, runc.)
+var envSaid = [][2]string{{"variable '", "' contains whitespaces"}, {"no variable name on line '", "'"}, {"invalid utf8 bytes at line ", "]"},
+	{"unterminated quoted value ", ""}, {`in variable name "`, `"`}, {`in variable name near "`, `"`}, {`Invalid template: "`, `"`},
+	{`invalid environment variable "`, `": contains nul byte`}}
+
+// envSaidCut is the end of one, at the start of an output.
+var envSaidCut = []*regexp.Regexp{regexp.MustCompile(`^([0-9 ]+)\]\.?(?:\n|$)`), regexp.MustCompile(`^([^\n]*)'\.?\n{1,2}(?:See|Run) 'docker `)}
+
+// said tells where text holds a line of an env file, in the words of docker or
+// compose. start: it can begin inside such a line.
+func said(text string, start bool) (found []span) {
+	firstLine, _, _ := strings.Cut(text, "\n")
+	for _, words := range envSaid {
+		first, last := words[0], words[1]
+		if start && len(last) > 1 {
+			if b := strings.Index(firstLine, last); b > 0 && !strings.Contains(text[:b], first) {
+				found = append(found, span{0, b})
+			}
+		}
+		for from, stop := 0, 0; ; {
+			at := strings.Index(text[from:], first)
+			if at < 0 {
+				break
+			}
+			at += from
+			a := at + len(first)
+			if a > stop {
+				line, _, _ := strings.Cut(text[a:], "\n")
+				stop = a + len(line)
+			}
+			if last == "]" { // the bytes of the line, as numbers
+				if open := strings.IndexByte(text[a:min(a+12, stop)], '['); open >= 0 {
+					a += open + 1
+				} else {
+					a = stop
+				}
+			}
+			b := stop - a
+			if len(last) > 1 {
+				b = strings.Index(text[a:stop], last)
+			} else if last != "" {
+				b = strings.LastIndex(text[a:stop], last)
+			}
+			if before := text[max(at-3, 0):at]; b < 0 && (before == "t: " || before == "): ") { // docker's own, and a sign in it ended the line
+				b = stop - a
+			}
+			if b > 0 {
+				found = append(found, span{a, a + b})
+			}
+			if from = stop; b >= 0 {
+				from = a + b
+			}
+		}
+	}
+	for _, end := range envSaidCut {
+		if m := end.FindStringSubmatchIndex(text); start && len(found) == 0 && m != nil && m[3] > 0 {
+			found = append(found, span{0, m[3]})
+		}
+	}
+	return found
+}
+
+func saidIn(text string, start bool) []span {
+	return throughColours(text, func(text string) []span { return said(text, start) })
+}
+
+// maySay is a look at a raw line, before it is read as JSON.
+var maySay = regexp.MustCompile(`variable |utf8 bytes|unterminated quoted|Invalid template|\x1b|\\u001b`)
+
+// HideSaid takes the lines of env files out of a recorded output, line by line:
+// a new file in its place, or nothing is changed. records: the lines are {"at",
+// "line"}; one that is JSON itself is the agent's own event and stays.
+func HideSaid(path string, records bool) error {
+	clean := func(raw string) string {
+		if !maySay.MatchString(raw) {
+			return raw
+		} else if !records {
+			return without(raw, saidIn(raw, false))
+		}
+		var record M
+		_ = json.Unmarshal([]byte(raw), &record)
+		text := S(record["line"])
+		spans := saidIn(text, false)
+		if len(spans) == 0 || strings.HasPrefix(strings.TrimSpace(text), "{") {
+			return raw
+		}
+		record["line"] = without(text, spans)
+		return Compact(record) + "\n"
+	}
+	old, err := os.Open(path)
+	if err != nil {
+		return nil // nothing was recorded
+	}
+	defer old.Close()
+	each := func(to io.Writer) (changed bool, err error) { // a line at a time
+		_, err = old.Seek(0, io.SeekStart)
+		for in := bufio.NewReader(old); err == nil; {
+			var raw string
+			raw, err = in.ReadString('\n')
+			now := clean(raw)
+			changed = changed || now != raw
+			if _, failed := io.WriteString(to, now); failed != nil {
+				return changed, failed
+			}
+		}
+		if err == io.EOF {
+			err = nil
+		}
+		return changed, err
+	}
+	if changed, err := each(io.Discard); err != nil || !changed {
+		return err
+	}
+	fresh := path + ".new"
+	_ = os.Remove(fresh) // of an ajx that was killed
+	defer os.Remove(fresh)
+	info, err := old.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(fresh, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	to := bufio.NewWriter(out)
+	_, err = each(to)
+	if err = errors.Join(err, to.Flush(), out.Chmod(info.Mode().Perm()), out.Close()); err != nil {
+		return err
+	}
+	return os.Rename(fresh, path)
+}
+
+// Hide is text without the noted values and without what said finds.
 func Hide(text string) string { return hide(text, false, false, false) }
 
 // hide: start, end: the text can begin, or end, inside a value, and that part
@@ -1104,6 +1246,7 @@ func hide(text string, start, end, line bool) string {
 	if text == "" {
 		return text
 	}
+	text = without(text, saidIn(text, start))
 	forms, short, plain := knownSecrets()
 	if len(forms) == 0 && len(short) == 0 {
 		return text
@@ -1199,7 +1342,15 @@ func cutEnd(text string, forms []string) []span {
 // only from some point on: the value that was cut there is gone too. The cut
 // comes first, so that what is hidden cannot bring back what was dropped.
 func HideTail(text string, keep int) string {
-	return hide(Tail(text, keep), len(text) >= keep, false, false)
+	kept := Tail(text, keep)
+	cut := len(text) - len(kept)
+	var spans []span
+	for _, s := range saidIn(text, false) { // looked for in all that is there: a line can be longer
+		if s[1] > cut {
+			spans = append(spans, span{max(s[0]-cut, 0), s[1] - cut})
+		}
+	}
+	return hide(without(kept, spans), len(text) >= keep, false, false)
 }
 
 // HideCut is Hide for a text that can end inside a value: the part of the value
