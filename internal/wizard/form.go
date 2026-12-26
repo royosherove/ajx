@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -746,12 +747,18 @@ func Summary(o Options, color bool) string {
 		checks = strings.Join(parts, "\n"+strings.Repeat(" ", 13))
 	}
 	materials := orDefault(strings.Join(o.Materials, ", "), "none listed")
-	if left := o.materialsLeft(); o.TaskVerbatim && len(left) > 0 {
-		how := "added to the end of your task:\n" + materialsHead
-		if o.TaskFile != "" {
-			how = "NOT given to the worker, only recorded. Your task file does not name:"
+	if o.TaskVerbatim && len(o.Materials) > 0 { // what becomes of them stands first: a long list can leave the screen
+		var parts []string
+		left := o.materialsLeft()
+		if len(left) > 0 && o.TaskFile != "" {
+			parts = append(parts, "NOT given to the worker, only recorded. The task file does not name:", strings.Join(left, ", "))
+		} else if len(left) > 0 {
+			parts = append(parts, `added to the end of your task, under "`+materialsHead+`"`, strings.Join(left, ", "))
 		}
-		materials += strings.ReplaceAll("\n"+how+"\n- "+strings.Join(left, "\n- "), "\n", "\n"+strings.Repeat(" ", 13))
+		if named := slices.DeleteFunc(slices.Clone(o.Materials), func(m string) bool { return slices.Contains(left, m) }); len(named) > 0 {
+			parts = append(parts, "named in your task already: "+strings.Join(named, ", "))
+		}
+		materials = strings.Join(parts, "\n"+strings.Repeat(" ", 13))
 	}
 	where := "local (fresh directory; not a sandbox)"
 	if o.Environment == "container" {

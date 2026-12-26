@@ -85,13 +85,13 @@ func TestWizardMaterialsReachTheWorker(t *testing.T) {
 		prompt, asks, says string
 	}{
 		{"typed", Options{Task: task}, page, task + block + page + "\n", "AJX adds these to the end of your task, unless it names them already.",
-			"materials    " + page + "\n             added to the end of your task:\n             Materials you can use:\n             - " + page + "\nworker"},
-		{"several, one of them in the task", Options{Task: task}, "https://a.example/docs " + page, task + block + page + "\n", "", "you can use:\n             - " + page + "\nworker"},
-		{"from the flags", Options{Task: task, Materials: []string{"x --help"}}, "", task + block + "x --help\n", "", "you can use:\n             - x --help\nworker"},
+			"materials    added to the end of your task, under \"Materials you can use:\"\n             " + page + "\nworker"},
+		{"several, one of them in the task", Options{Task: task}, "https://a.example/docs " + page, task + block + page + "\n", "", "added to the end of your task, under \"Materials you can use:\"\n             " + page + "\n             named in your task already: https://a.example/docs\nworker"},
+		{"from the flags", Options{Task: task, Materials: []string{"x --help"}}, "", task + block + "x --help\n", "", "added to the end of your task, under \"Materials you can use:\"\n             x --help\nworker"},
 		{"none", Options{Task: task}, "", task, "", "materials    none listed\n"},
-		{"in the task already", Options{Task: task}, "https://a.example/docs", task, "", "materials    https://a.example/docs\nworker"},
+		{"in the task already", Options{Task: task}, "https://a.example/docs", task, "", "materials    named in your task already: https://a.example/docs\nworker"},
 		{"a task file", Options{Task: task, TaskFile: "t.md"}, page, task, "here AJX only records them.",
-			"NOT given to the worker, only recorded. Your task file does not name:\n             - " + page + "\nworker"},
+			"NOT given to the worker, only recorded. The task file does not name:\n             " + page + "\nworker"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
