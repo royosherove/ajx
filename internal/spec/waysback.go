@@ -790,6 +790,9 @@ func (b *waysBack) runs(how int, path, rel string, pid int) {
 	}
 	if pid > 0 && (how == 0 || !b.removed(rel)) {
 		b.running[how] = append(b.running[how], rel)
+		if b.process == nil {
+			b.process = map[string]int{}
+		}
 		b.process[rel] = pid
 	}
 }
@@ -955,16 +958,16 @@ func removedBy(commands, rel string) bool {
 		if strings.Contains(setup, emptyFolder(filepath.Dir(at))) {
 			return true
 		}
-		end := ""
+		end, flag := "", `(?:-\w*[rR]|--recursive)(?:[^;&|\n]*[ \t])?` // else a folder in it stays
 		if at == rel {
-			end = "(?:" + literal(filepath.Ext(rel)) + ")?"
+			end, flag = "(?:"+literal(filepath.Ext(rel))+")?", ""
 		}
-		all := `(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?["']?(?:\./)?` + literal(filepath.Dir(at)) + `["']?/\*` + end + `(?:[\s;&|]|$)`
+		all := `(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?` + flag + `["']?(?:\./)?` + literal(filepath.Dir(at)) + `["']?/\*` + end + `(?:[\s;&|]|$)`
 		if strings.Contains(setup, "*") && !strings.HasPrefix(filepath.Base(at), ".") && regexp.MustCompile(all).MatchString(setup) { // * leaves a hidden one
 			return true
 		}
 	}
-	return strings.Contains(setup, "rm") && settledIn(setup, rel)
+	return (strings.Contains(setup, "rm") || strings.Contains(setup, "backend")) && settledIn(setup, rel)
 }
 
 // emptyFolder is the command that leaves the folders, and what git keeps them with.

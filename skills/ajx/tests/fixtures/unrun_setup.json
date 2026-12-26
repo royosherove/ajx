@@ -677,6 +677,41 @@
    "live": [
     "tmp/cache/a.pid"
    ]
+  },
+  {
+   "name": "an override that is copied",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\n"
+   },
+   "setup": [
+    "cat ci/backend-local.txt > override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ]
+  },
+  {
+   "name": "notes in a folder below the one that a setup empties",
+   "files": {
+    "run/a/api.pid": "@PID@"
+   },
+   "setup": [
+    "rm -f run/*"
+   ],
+   "live": []
+  },
+  {
+   "name": "notes in a folder below, emptied with its folders",
+   "files": {
+    "run/a/api.pid": "@PID@",
+    "package.json": "{\"name\": \"x\", \"pid\": @PID@, \"port\": 3000}\n"
+   },
+   "setup": [
+    "rm -rf run/*"
+   ],
+   "live": [
+    "run/a/api.pid"
+   ]
   }
  ]
 }

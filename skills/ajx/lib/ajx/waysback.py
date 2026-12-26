@@ -468,11 +468,11 @@ class _WaysBack:
             folder, name = at.rsplit("/", 1)
             if _empty_folder(folder) in setup:
                 return True
-            end = f"(?:{re.escape(os.path.splitext(rel)[1])})?" if at == rel else ""
-            if "*" in setup and not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
+            end, flag = (f"(?:{re.escape(os.path.splitext(rel)[1])})?", "") if at == rel else ("", r"(?:-\w*[rR]|--recursive)(?:[^;&|\n]*[ \t])?")   # else a folder in it stays
+            if "*" in setup and not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?" + flag + r"[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
                 return True   # * leaves a hidden one
             at = folder
-        return "rm" in setup and _settled(setup, rel)
+        return ("rm" in setup or "backend" in setup) and _settled(setup, rel)
 
     def cured(self, path):
         """The removal of path stands before everything else."""
