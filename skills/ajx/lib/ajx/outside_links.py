@@ -148,11 +148,13 @@ def warnings(spec):
     return out + _shared_repositories(spec, links)
 
 
+# A [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
+_MADE_OWN = {".jj": re.compile(r"\.jj/repo|\brm\s[^;&|\n]*\.jj\b", re.A), ".hg": re.compile(r"\bunshare\b|\brm\s[^;&|\n]*\.hg\b", re.A)}
+
+
 def _shared_repositories(spec, links):
     """Lines for a second jj workspace, a jj repository with its commits in a git repository elsewhere, and `hg share`: only
     the way to the person's repository is copied. ajx makes no copy of these itself."""
-    out, setup, quote = [], "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]), shlex.quote
-
     def leads(start, file, own):
         """Where the text of file, seen from its folder, leads to; "" when a copy has that too, for it is in one of own. And
         whether the worker gets there."""
@@ -162,28 +164,28 @@ def _shared_repositories(spec, links):
         if not place or not os.path.isdir(place) or not os.path.isabs(text) and any(_inside(place, folder) for folder in own):
             return "", False
         return place, os.path.isabs(text)
-
-    def other(kind, program, place, full):
-        what = f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there." if full else f"In the workspace {program} does not find it."
-        return f"starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} "
+    out, quote = [], shlex.quote
     for rel, folder, name in links.others:
-        at, own = f"{folder}/{name}", (links.fixture, os.path.realpath(folder))
+        if any(_MADE_OWN[name].search(c.get("run") or "") for c in spec["setup"]):
+            continue
+        at, own, steps = f"{folder}/{name}", (links.fixture, os.path.realpath(folder)), [f"cd {quote(rel)}"] if rel else []
+        kind, program = ("Mercurial", "hg") if name == ".hg" else ("jj", "jj")
+        place, full = leads(at, "sharedpath" if name == ".hg" else "repo", own)
         if name == ".hg":
-            place, full = leads(at, "sharedpath", own)
-            if place and ".hg" not in setup and "unshare" not in setup:
-                out.append(other("Mercurial", "hg", place, full) + f"Take a clone as the starting files: `hg clone -u . {quote(folder)} <new folder>` makes one, of what is committed.")
-            continue
-        repo, full = leads(at, "repo", own)
-        git, full_git = leads(f"{repo or at + '/repo'}/store", "git_target", (repo,) if repo else own)
-        if not repo and not git or ".jj" in setup:
-            continue
-        steps = [f"cd {quote(rel)}"] if rel else []
-        if repo:
-            steps += ["rm .jj/repo", f"cp -a {quote(repo)} .jj/repo"]
-        if git:
-            steps += [f"cp -a {quote(git)} .jj/repo/store/git", "printf git > .jj/repo/store/git_target"]
-        run = " && ".join(steps).replace("\\", "\\\\").replace('"', '\\"')
-        out.append(other("jj", "jj", repo or git, full if repo else full_git) + f'To give each workspace its own, add [[setup]] run = "{run}"')
+            if place and not full:
+                steps.append(f"printf %s {quote(place)} > .hg/sharedpath")
+            steps += ["hg --config extensions.share= unshare", "rm -rf .hg/store", f"cp -a {quote(place + '/store')} .hg/store"]   # unshare makes hard links, and forgets which commits are drafts
+        else:
+            if place:
+                steps += ["rm .jj/repo", f"cp -a {quote(place)} .jj/repo"]
+            git, full_git = leads(f"{place or at + '/repo'}/store", "git_target", (place,) if place else own)
+            if git:
+                steps += [f"cp -a {quote(git)} .jj/repo/store/git", "printf git > .jj/repo/store/git_target"]
+                place, full = (place, full) if place else (git, full_git)
+        if place:
+            what = f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there." if full else f"In the workspace {program} does not find it."
+            run = " && ".join(steps).replace("\\", "\\\\").replace('"', '\\"')
+            out.append(f'starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} To give each workspace its own, add [[setup]] run = "{run}"')
     return out
 
 

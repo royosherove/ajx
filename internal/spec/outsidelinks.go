@@ -231,17 +231,19 @@ func OutsideLinkWarnings(sp M) []string {
 	return append(out, l.sharedRepositories(sp)...)
 }
 
+// madeOwn: a [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
+var madeOwn = map[string]*regexp.Regexp{".jj": regexp.MustCompile(`\.jj/repo|\brm\s[^;&|\n]*\.jj\b`), ".hg": regexp.MustCompile(`\bunshare\b|\brm\s[^;&|\n]*\.hg\b`)}
+
 // sharedRepositories are lines for a second jj workspace, a jj repository with its commits in a git repository elsewhere, and
 // `hg share`: only the way to the person's repository is copied. ajx makes no copy of these itself.
 func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
-	setup := ""
-	for _, c := range util.Maps(sp["setup"]) {
-		setup += util.S(c["run"]) + "\n"
-	}
 	for _, at := range l.others {
-		dir := filepath.Join(at.path, at.real)
+		dir, own := filepath.Join(at.path, at.real), []string{l.fixture, Resolve(at.path)}
+		if slices.ContainsFunc(util.Maps(sp["setup"]), func(c M) bool { return madeOwn[at.real].MatchString(util.S(c["run"])) }) {
+			continue
+		}
 		// leads: where the text of file, seen from its folder, leads to; "" when a copy has that too, for it is in one of own. full: the worker gets there.
-		leads := func(from, file string, own ...string) (place string, full bool) {
+		leads := func(from, file string) (place string, full bool) {
 			from = Resolve(from)
 			text := strings.TrimSpace(smallText(filepath.Join(from, file)))
 			if text == "" || strings.Contains(text, "\x00") {
@@ -253,45 +255,41 @@ func (l *outsideLinks) sharedRepositories(sp M) (out []string) {
 			}
 			return place, full
 		}
-		folder, own := at.path, []string{l.fixture, Resolve(at.path)}
-		if at.real == ".hg" {
-			if place, full := leads(dir, "sharedpath", own...); place != "" && !strings.Contains(setup, ".hg") && !strings.Contains(setup, "unshare") {
-				out = append(out, otherRepository(folder, "Mercurial", "hg", place, full)+fmt.Sprintf(
-					"Take a clone as the starting files: `hg clone -u . %s <new folder>` makes one, of what is committed.", util.ShellQuote(folder)))
-			}
-			continue
-		}
-		repo, full := leads(dir, "repo", own...)
-		if repo != "" {
-			own = []string{repo}
-		}
-		git, fullGit := leads(filepath.Join(util.OrStr(repo, filepath.Join(dir, "repo")), "store"), "git_target", own...)
-		if repo == "" && git == "" || strings.Contains(setup, ".jj") {
-			continue
-		}
 		var steps []string
 		if at.name != "" {
 			steps = append(steps, "cd "+util.ShellQuote(at.name))
 		}
-		if repo != "" {
-			steps = append(steps, "rm .jj/repo", "cp -a "+util.ShellQuote(repo)+" .jj/repo")
+		kind, program, place, full := "jj", "jj", "", false
+		if at.real == ".hg" {
+			kind, program = "Mercurial", "hg"
+			if place, full = leads(dir, "sharedpath"); place != "" && !full {
+				steps = append(steps, "printf %s "+util.ShellQuote(place)+" > .hg/sharedpath")
+			}
+			steps = append(steps, "hg --config extensions.share= unshare", "rm -rf .hg/store", "cp -a "+util.ShellQuote(place+"/store")+" .hg/store") // unshare makes hard links, and forgets which commits are drafts
+		} else {
+			store := filepath.Join(dir, "repo", "store")
+			if place, full = leads(dir, "repo"); place != "" {
+				own, store = []string{place}, filepath.Join(place, "store")
+				steps = append(steps, "rm .jj/repo", "cp -a "+util.ShellQuote(place)+" .jj/repo")
+			}
+			if git, fullGit := leads(store, "git_target"); git != "" {
+				if place == "" {
+					place, full = git, fullGit
+				}
+				steps = append(steps, "cp -a "+util.ShellQuote(git)+" .jj/repo/store/git", "printf git > .jj/repo/store/git_target")
+			}
 		}
-		if git != "" {
-			steps = append(steps, "cp -a "+util.ShellQuote(git)+" .jj/repo/store/git", "printf git > .jj/repo/store/git_target")
+		if place == "" {
+			continue
 		}
-		run := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(strings.Join(steps, " && "))
-		out = append(out, otherRepository(folder, "jj", "jj", util.OrStr(repo, git), full || repo == "" && fullGit)+
-			"To give each workspace its own, add [[setup]] run = \""+run+"\"")
+		what := "In the workspace " + program + " does not find it."
+		if full {
+			what = "What the worker commits with " + program + " lands in it, so in your own, and other attempts can meet it there."
+		}
+		out = append(out, fmt.Sprintf(`starting files: the %s repository of %s lies elsewhere (%s). %s To give each workspace its own, add [[setup]] run = "%s"`,
+			kind, at.path, place, what, strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(strings.Join(steps, " && "))))
 	}
 	return out
-}
-
-func otherRepository(folder, kind, program, place string, full bool) string {
-	what := "In the workspace " + program + " does not find it."
-	if full {
-		what = "What the worker commits with " + program + " lands in it, so in your own, and other attempts can meet it there."
-	}
-	return fmt.Sprintf("starting files: the %s repository of %s lies elsewhere (%s). %s ", kind, folder, place, what)
 }
 
 var unseenWhy = map[string][2]string{ // and the way out

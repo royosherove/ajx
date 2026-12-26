@@ -128,12 +128,14 @@ class _OwnCopy:
         """Brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them
         deleted. What cannot be brought is said by git_checks.changed_by_the_copy."""
         for name in filter(None, ask_git(top, None, "", "ls-files", "-d", "-z")[0].split("\0")):
-            left, folder, path = "", os.path.dirname(name), f"{source}/{name}"   # left: the outermost folder on the way that the copy leaves out
-            while folder:
-                if self.leaves_out(os.path.dirname(f"{source}/{folder}"), [os.path.basename(folder)]):
-                    left = folder
+            folder, path, cache, other = os.path.dirname(name), f"{source}/{name}", False, False
+            while folder:   # on the way to it: a folder of that name, another one that the copy leaves out
+                if os.path.basename(folder) == "__pycache__":
+                    cache = True
+                elif self.leaves_out(os.path.dirname(f"{source}/{folder}"), [os.path.basename(folder)]):
+                    other = True
                 folder = os.path.dirname(folder)
-            if os.path.basename(left) == "__pycache__" and os.path.isfile(path) and not os.path.islink(path):
+            if cache and not other and os.path.isfile(path) and not os.path.islink(path):
                 with suppress(OSError):
                     os.makedirs(os.path.dirname(f"{top}/{name}"), exist_ok=True)
                     shutil.copy2(path, f"{top}/{name}")

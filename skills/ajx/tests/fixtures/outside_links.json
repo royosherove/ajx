@@ -404,7 +404,7 @@
   {
    "name": "a second jj workspace",
    "make": "mkdir -p main/.jj/repo/store/git proj/.jj && printf git > main/.jj/repo/store/git_target && printf %s \"$PWD/main/.jj/repo\" > proj/.jj/repo",
-   "setup": "true",
+   "setup": "echo .jj >> .gitignore",
    "worker": "true",
    "check": "true",
    "warn": [
@@ -470,7 +470,7 @@
   {
    "name": "hg share",
    "make": "mkdir -p main/.hg proj/.hg && printf \"%s\\n\" \"$PWD/main/.hg\" > proj/.hg/sharedpath",
-   "setup": "true",
+   "setup": "echo .hg >> .hgignore",
    "worker": "true",
    "check": "true",
    "warn": [
@@ -486,7 +486,7 @@
    "worker": "true",
    "check": "true",
    "warn": [
-    "In the workspace hg does not find it. Take a clone as the starting files: `hg clone -u . "
+    "In the workspace hg does not find it. To give each workspace its own, add [[setup]] run = \"printf %s /"
    ],
    "note": "",
    "outcome": "succeeded"

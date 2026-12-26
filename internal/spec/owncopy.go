@@ -104,13 +104,15 @@ func (c ownCopy) settled() error {
 func (c ownCopy) trackedCaches(from, top string) {
 	missing, _ := askGit(top, soon(), "", "ls-files", "-d", "-z")
 	for _, name := range strings.Split(missing, "\x00") {
-		out := name // the outermost folder on the way that the copy leaves out
+		cache, other := false, false // on the way to it: a folder of that name, another one that the copy leaves out
 		for dir := filepath.Dir(name); name != "" && dir != "."; dir = filepath.Dir(dir) {
-			if c.leaveOut(filepath.Join(from, dir)) {
-				out = dir
+			if filepath.Base(dir) == pythonCache {
+				cache = true
+			} else if c.leaveOut(filepath.Join(from, dir)) {
+				other = true
 			}
 		}
-		if st, err := os.Lstat(filepath.Join(from, name)); err == nil && st.Mode().IsRegular() && out != name && filepath.Base(out) == pythonCache {
+		if st, err := os.Lstat(filepath.Join(from, name)); err == nil && st.Mode().IsRegular() && cache && !other {
 			_ = os.MkdirAll(filepath.Join(top, filepath.Dir(name)), 0o755)
 			_ = copyOne(filepath.Join(from, name), filepath.Join(top, name), st)
 		}
