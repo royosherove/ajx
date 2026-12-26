@@ -18,7 +18,7 @@ import shutil
 import urllib.parse
 from dataclasses import dataclass
 
-from . import doctor_compose, spec as specmod
+from . import asks, doctor_compose, spec as specmod
 from .owncopy import ABS_LITERAL, GIT_OWN, helper_of, imported, in_git, is_venv, kernel_env, link_target, paths_in, same_venv, server_of, servers_in, site_entries, site_files, site_links, small_text, tracked, venv_made_at, working_in
 from .spec import _inside
 
@@ -204,7 +204,7 @@ class _WaysBack:
                 there.visit(link, name)
                 build = next((f.file for f in there.found if not f.file.endswith("/Makefile")), "")   # node-gyp's works as it is
                 if build:
-                    self.found.append(StartingFile(name, (
+                    self.found.append(StartingFile(name, asks.first(
                         f"starting files: the link {name} leads to {to}, outside your project, and a build is there ({build}): what builds, tests or "
                         "installs through the link can work in that folder, not in a copy")))
 
@@ -394,8 +394,8 @@ class _WaysBack:
         if left:
             say(left, "The copy starts without that, so that a stop in a workspace does not end yours. If you need such a file as it is, stop what runs before you start ajx, or commit it (`git add -f` when git ignores it): then a stop script that reads it in a workspace ends yours")
         if kept:
-            say(kept, "The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
-                f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx")
+            say(kept, asks.first("The copy has it too. If that is a note of your servers, a stop script that reads it in a workspace ends them: add a [[setup]] with run = "
+                f"{json.dumps(' '.join(['rm -f', *map(_shell_path, kept)]), ensure_ascii=False)}, or stop them before you start ajx"))
 
     def removed(self, rel):
         """A [[setup]] removes the file. `cd sub && rm mlflow.db` removes another one."""
@@ -411,7 +411,7 @@ class _WaysBack:
             data += os.fsencode(small_text(f"{path}-wal"))
         if b"artifact_location" in data and b"artifact_uri" in data:
             if place := self.artifacts(data):
-                self.found.append(StartingFile(rel, (
+                self.found.append(StartingFile(rel, asks.first(
                     f"starting files: {rel}, a store of MLflow, keeps the files of its runs in {place} by the full path, and so does each copy: a worker or a check that goes on with one of these runs "
                     "overwrites your files, `mlflow gc` deletes them, and a new run adds its own there. Add a [[setup]] with run = "
                     f"{json.dumps('rm -f ' + _shell_path(rel), ensure_ascii=False)}: MLflow then makes a new store in the workspace. "
@@ -476,7 +476,7 @@ class _WaysBack:
         who = f"{files[0]} names {self.naming[0][1]}"
         if len(files) > 1:
             who = f"{_some_of(files)} name {self.fixture}"
-        self.found.append(StartingFile(files[0], (
+        self.found.append(StartingFile(files[0], asks.first(
             f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
 
@@ -495,7 +495,7 @@ class _WaysBack:
             cure = "Put it among the starting files if the task is about it"
             if any(_inside(real, os.path.realpath(root)) and self.copy_of(name, root) for name, root in _installs(folder)):   # copied by hand, and the environment does not name its place
                 cure = "If it is another copy of your project, install your project again in this folder"
-            self.found.append(StartingFile(rel, (
+            self.found.append(StartingFile(rel, asks.first(
                 f"starting files: the Python environment {rel} has an editable install that leads to {imported(place)}, which is not among "
                 f"the starting files: worker and checks use that folder itself, not a copy. {cure}")))
         to = next((to for to in links if made and _inside(to, made) and not self.among(to)), "")
@@ -610,7 +610,7 @@ class _WaysBack:
                 read.add(file)
                 place = self.name_of(venv)
                 install = f"{_shell_path(place + '/bin/python')} -m ipykernel install --sys-prefix --name {_shell_path(name)}"
-                self.found.append(StartingFile(file, (
+                self.found.append(StartingFile(file, asks.first(
                     f"the Jupyter kernel {name} ({file}) runs the Python of your project's own environment ({venv}). A notebook that asks for it runs your files in the workspace too, not the worker's: "
                     f"right work can fail and broken work can pass, and a %pip install changes your environment. Add a [[setup]] with run = {json.dumps(install, ensure_ascii=False)}. "
                     f"A jupyter that is not in {place} finds that kernel with JUPYTER_PATH={_shell_path(place + '/share/jupyter')} before its command")))
@@ -633,7 +633,7 @@ class _WaysBack:
             look(*call)
         if programs:
             more = f", {len(programs) - 3} more" if len(programs) > 3 else ""
-            self.found.append(StartingFile(programs[0][0], (
+            self.found.append(StartingFile(programs[0][0], asks.first(
                 f"programs on your PATH lead into your own project: {', '.join(f'{path} (to {to})' for path, to in programs[:3])}{more}. "
                 "A worker, a check or a script of the project that calls one by its name runs your files, not the workspace's, and can change them. "
                 f"Call it by its path as seen from the project ({_shell_path('./' + programs[0][1])}), in the project's scripts too. If nothing calls it by its name, all is well")))
