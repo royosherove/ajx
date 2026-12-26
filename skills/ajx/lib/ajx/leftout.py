@@ -311,6 +311,30 @@ def changed_folder(workspace):
     return f"{workspace}-changed"
 
 
+def move_out(source, target):
+    """Rename, also from a folder, or a folder, that nobody may write in (a package cache)."""
+    try:
+        os.rename(source, target)
+        return
+    except PermissionError:
+        parent = os.path.dirname(source)
+        above, info = stat.S_IMODE(os.stat(parent).st_mode), os.lstat(source)
+        os.chmod(parent, above | 0o300)
+    try:
+        if not stat.S_ISDIR(info.st_mode):
+            os.rename(source, target)
+            return
+        os.chmod(source, stat.S_IMODE(info.st_mode) | 0o300)
+        at = source
+        try:
+            os.rename(source, target)
+            at = target
+        finally:
+            os.chmod(at, stat.S_IMODE(info.st_mode))
+    finally:
+        os.chmod(parent, above)
+
+
 # Finishes an attempt whose container is gone before its teardown ended well.
 BY_HAND = "teardown,release,render,archive --cleaned-by-hand"
 

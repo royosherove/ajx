@@ -718,8 +718,8 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 	}
 	held := HeldNote(r.RunDir)
 	if at := util.S(r.paths()["workspace"]); exists(at) && !TheirFolder(r.State) && (len(stages) == 0 || names) {
-		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
-			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)
+		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted (what you change or add of them goes to %s): "+
+			"`ajx run <trial> --runs %s --stages archive,render`", ChangedFolder(at), r.RunID)
 		if len(stages) == 0 && !r.skip("prepare") {
 			way = "The attempt is prepared again, in a new folder"
 		} else if held != "" {

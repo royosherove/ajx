@@ -723,7 +723,7 @@ func (r *Run) compareWorkspace(stages []string) {
 	seen, noted := r.State["workspace_seen"].(M)
 	delete(r.State, "workspace_seen")
 	home := r.waitsAt()
-	if home == "" || r.State["workspace_kept"] == true || r.State["workspace_changed"] == true {
+	if home == "" || r.State["workspace_changed"] == true {
 		return
 	}
 	names, err := []string(nil), error(nil)
@@ -731,14 +731,15 @@ func (r *Run) compareWorkspace(stages []string) {
 		names, err = r.notKept(r.goctx, home)
 	}
 	if named := util.Truthy(r.State["workspace_waits"]) || util.Get(r.State, "environment_cleanup", "status") == "deferred_teardown" ||
-		r.archived()["workspace"] != nil; err != nil || !noted && named {
+		r.archived()["workspace"] != nil || r.State["workspace_kept"] == true || r.Status("archive") != ""; err != nil || !noted && named {
 		r.State["workspace_changed"] = true
 		_ = r.save()
 		return
 	}
 	changed := util.Strings(r.State["workspace_changed"])
+	had := setOf(changed)
 	for _, name := range names {
-		if key := inState(name); filepath.Base(name) != ".DS_Store" && seen[key] != look(home, name) && !slices.Contains(changed, key) {
+		if key := inState(name); filepath.Base(name) != ".DS_Store" && !had[key] && seen[key] != look(home, name) {
 			changed = append(changed, key)
 		}
 	}
@@ -751,7 +752,7 @@ func (r *Run) compareWorkspace(stages []string) {
 // noteWorkspace writes down how what is not kept looks when a command ends.
 func (r *Run) noteWorkspace() {
 	home := r.waitsAt()
-	if !r.compared || home == "" || r.keeping || r.Status("prepare") == "" || r.State["workspace_changed"] == true {
+	if !r.compared || home == "" || r.Status("prepare") == "" || r.State["workspace_changed"] == true {
 		return
 	}
 	names, err := r.notKept(context.WithoutCancel(r.goctx), home)
@@ -766,10 +767,44 @@ func (r *Run) noteWorkspace() {
 	_ = r.save()
 }
 
+func setOf(names []string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
+}
+
+// moveOut renames from to at, also from a folder, or a folder, that nobody may write in (a package cache).
+func moveOut(from, at string) error {
+	err := os.Rename(from, at)
+	if !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	parent := filepath.Dir(from)
+	up, _ := os.Stat(parent)
+	st, statErr := os.Lstat(from)
+	if up == nil || statErr != nil || os.Chmod(parent, up.Mode()|0o300) != nil {
+		return err
+	}
+	defer func() { _ = os.Chmod(parent, up.Mode()) }()
+	if !st.IsDir() {
+		return os.Rename(from, at)
+	}
+	if os.Chmod(from, st.Mode()|0o300) != nil {
+		return err
+	}
+	if err = os.Rename(from, at); err != nil {
+		at = from
+	}
+	_ = os.Chmod(at, st.Mode())
+	return err
+}
+
 // moveChanged takes what the person changed out of the workspace before the rest of names goes.
 // Not with the copies of a sign-in that the worker made there: they go first.
 func (r *Run) moveChanged(workspace string, names, copies []string) (rest []string, err error) {
-	changed, to := util.Strings(r.State["workspace_changed"]), ChangedFolder(workspace)
+	changed, to := setOf(util.Strings(r.State["workspace_changed"])), ChangedFolder(workspace)
 	if r.State["workspace_changed"] == nil {
 		return names, nil
 	}
@@ -783,7 +818,7 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(copies, name) })
 	var moved []string
 	for _, name := range names {
-		if r.State["workspace_changed"] != true && !slices.Contains(changed, inState(name)) {
+		if r.State["workspace_changed"] != true && !changed[inState(name)] {
 			rest = append(rest, name)
 			continue
 		}
@@ -794,7 +829,8 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 		if err := errors.Join(os.MkdirAll(to, 0o700), os.MkdirAll(filepath.Dir(at), 0o700)); err != nil {
 			return nil, err
 		}
-		if err := os.Rename(filepath.Join(workspace, name), at); err != nil {
+		if err := moveOut(filepath.Join(workspace, name), at); err != nil {
+			_ = os.Remove(to) // when nothing is in it
 			return nil, &fs.PathError{Path: filepath.Join(workspace, name), Err: errors.Unwrap(err)}
 		}
 		moved = append(moved, name)

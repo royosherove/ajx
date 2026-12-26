@@ -4124,17 +4124,18 @@ class Run(held_sign_in.Holder):
             self.state.pop("workspace_promised", None)
         seen, home = self.state.pop("workspace_seen", None), self._waits_at()
         changed = self.state.get("workspace_changed") or []
-        if not home or self.state.get("workspace_kept") is True or changed is True:
+        if not home or changed is True:
             return
         if seen is None:
-            if not self.state.get("workspace_waits") and not (self.state.get("archived") or {}).get("workspace") \
+            if not self.state.get("workspace_waits") and not self.state.get("workspace_kept") and not self.status("archive") and not (self.state.get("archived") or {}).get("workspace") \
                     and (self.state.get("environment_cleanup") or {}).get("status") != "deferred_teardown":
                 return   # no line of ajx had named it
             changed = True
         else:
             try:
+                had = set(changed)
                 changed = [*changed, *(key for name in self._not_kept(home) if os.path.basename(name) != ".DS_Store"
-                                       and (key := leftout.in_state(name)) not in changed and seen.get(key) != leftout.look(home, name))]
+                                       and (key := leftout.in_state(name)) not in had and seen.get(key) != leftout.look(home, name))]
             except (leftout.GitSilent, OSError):
                 changed = True
         if changed:
@@ -4145,7 +4146,7 @@ class Run(held_sign_in.Holder):
     def _note_workspace(self):
         """Write down how what is not kept looks when a command ends."""
         home = self._waits_at()
-        if not self._compared or not home or self._keeping or not self.status("prepare") or self.state.get("workspace_changed") is True:
+        if not self._compared or not home or not self.status("prepare") or self.state.get("workspace_changed") is True:
             return
         with suppress(leftout.GitSilent, OSError):
             self.state["workspace_seen"] = {leftout.in_state(name): leftout.look(home, name) for name in self._not_kept(home)}
@@ -4160,20 +4161,26 @@ class Run(held_sign_in.Holder):
         for name in copies:
             if os.path.lexists(os.path.join(workspace, name)):
                 _drop(os.path.join(workspace, name))
-        names = [name for name in names if name not in copies]
-        moved = [name for name in names if changed is True or leftout.in_state(name) in changed]
+        copies, changed = set(copies), changed if changed is True else set(changed)
+        moved = [name for name in names if name not in copies and (changed is True or leftout.in_state(name) in changed)]
         for name in moved:
             at = os.path.join(to, name)
             if os.path.lexists(at):
                 raise OSError(errno.EEXIST, "is there already", at)
             os.makedirs(to, 0o700, exist_ok=True)
             os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
-            os.rename(os.path.join(workspace, name), at)
+            try:
+                leftout.move_out(os.path.join(workspace, name), at)
+            except OSError:
+                with suppress(OSError):
+                    os.rmdir(to)   # when nothing is in it
+                raise
         if moved:
             why = "ajx cannot tell whether you changed it" if changed is True else "you or a program changed it there since ajx last worked in it"
             self.log(f"[{self.run_id}] not deleted, as {why}: {leftout.listing(moved)}. It is now in {to} and can hold secrets; "
                      "keep what you need of it, then delete that folder")
-        return [name for name in names if name not in moved]
+        gone = copies.union(moved)
+        return [name for name in names if name not in gone]
 
     def _leave_out(self, copies=(), alike=(), unread=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
@@ -4844,7 +4851,8 @@ class Run(held_sign_in.Holder):
         held = held_sign_in.note_of(self.run_dir)
         at = (self.state.get("paths") or {}).get("workspace")
         if at and os.path.exists(at) and not first_place.their_folder(self.state) and (not stages or "archive" in stages):
-            way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
+            way = ("To move it into the reports, without what git ignores and without .git, which are then deleted (what you change or add of "
+                   f"them goes to {leftout.changed_folder(at)}): "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
             if not stages and not self._skip("prepare") and not self._setup_cut():
                 way = "The attempt is prepared again, in a new folder"

@@ -2,6 +2,7 @@ package parity
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -69,6 +70,10 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 		"the cleanup writes":    {teardown: "echo x >> .env; echo x >> .git/log; echo x > dist/log; ", then: [][]string{cleanup}},
 		"stage by stage":        {first: []string{"--stages", "prepare,execute"}, act: mend, then: [][]string{{}}, aside: ".env .git/mine dist/note"},
 		"untouched by stage":    {first: []string{"--stages", "prepare,execute"}, then: [][]string{{"--stages", "verify,teardown"}, {"--stages", "archive,render"}}},
+		"kept":                  {first: []string{"--keep-workspace"}, act: mend, then: [][]string{{}, {"--runs", "a-r1", "--stages", "archive,render"}}, aside: ".env .git/mine dist/note"},
+		"kept, untouched":       {first: []string{"--keep-workspace"}, then: [][]string{{"--runs", "a-r1", "--stages", "archive,render"}}},
+		"a read-only folder":    {act: "closed", then: [][]string{cleanup}, aside: "dist/ro/note"},
+		"killed as it archived": {act: "killed", then: [][]string{{"--runs", "a-r1", "--stages", "teardown"}, {}}, aside: ".env .git/HEAD dist/b local.env"},
 		"an older ajx began it": {act: "older", then: [][]string{cleanup}, aside: ".env .git/HEAD dist/b local.env"},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
@@ -93,9 +98,20 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 				put(t, home+"/.env", "KEY=mine\n")
 				put(t, home+"/.git/mine", "a commit\n")
 				put(t, home+"/dist/note", "mine\n")
-			case "older":
+			case "closed":
+				put(t, home+"/dist/ro/note", "mine\n")
+				if err := errors.Join(os.Chmod(home+"/dist/ro", 0o555), os.Chmod(home+"/dist", 0o555)); err != nil {
+					t.Fatal(err)
+				}
+			case "older", "killed":
 				put(t, home+"/local.env", "KEY=mine\n")
-				editState(t, dir, func(state map[string]any) { delete(state, "workspace_seen") })
+				editState(t, dir, func(state map[string]any) {
+					delete(state, "workspace_seen")
+					if c.act == "killed" {
+						delete(state, "workspace_waits")
+						util.Map(util.Map(state["stages"])["archive"])["status"] = "running"
+					}
+				})
 			default:
 				put(t, home+"/"+c.act, "KEY=mine\n")
 			}
@@ -108,7 +124,7 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 				last = runCLI(t, order[1], dir, append([]string{"run", "trial.toml", "--no-synthesis"}, step...)...)
 			}
 			got := filesBelow(home + "-changed")
-			if name != "an older ajx began it" { // the whole folder goes, with what lay beside the change
+			if c.act != "older" && c.act != "killed" { // the whole folder goes, with what lay beside the change
 				got = strings.TrimSpace(strings.NewReplacer(".git/HEAD ", "", "dist/b ", "").Replace(got))
 			}
 			if util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "stages", "archive", "status") != "done" || here(home) || got != c.aside {
@@ -116,6 +132,11 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 			}
 			if saved := filesBelow(dir + "own/runs/a-r1/workspace"); strings.Contains(saved, ".env") || strings.Contains(saved, ".git/") || strings.Contains(saved, "dist") || !strings.Contains(saved, "a.txt") {
 				t.Errorf("%s %v: in the reports: %s", name, order, saved)
+			}
+			if c.act == "closed" { // or the test's own folder cannot be removed
+				if err := errors.Join(os.Chmod(home+"-changed/dist", 0o755), os.Chmod(home+"-changed/dist/ro", 0o755)); err != nil {
+					t.Error(err)
+				}
 			}
 			py, goes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
 			diff(t, name+", status", py.stdout, goes.stdout)
