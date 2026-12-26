@@ -50,6 +50,7 @@ type StartOpts struct {
 	AcceptWarnings          bool
 
 	runs []string // only these attempts; none = every attempt that is left
+	seen []string // the own_things that the page showed when AcceptWarnings was ticked; nil: those of the last check
 	gate *gate    // of the console that starts it
 }
 
@@ -61,6 +62,7 @@ type AgainOpts struct {
 
 	left bool     // also start the attempts that are left in this folder (Restart here)
 	told []string // what the page said it starts; nil: nobody was told
+	seen []string // as in StartOpts
 	gate *gate    // of the console that starts it
 }
 

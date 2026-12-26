@@ -111,4 +111,5 @@ def fixed_names(spec):
         look(os.path.realpath(fixture), "", 0)
     if any(_FIXES.search(_HASH_LINE.sub("", cmd.get("run") or "")) for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
         found.append("a command of the trial")
+    found.sort(key=lambda path: path.endswith((".yml", ".yaml")))   # a script that can use the name comes first: three are told
     return found, volumes, texts
