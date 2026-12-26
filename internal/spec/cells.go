@@ -358,7 +358,7 @@ func textWarnings(sp M, plan []PlanItem) (out []string) {
 				cure = "Write the value itself: the place where the agent runs has another one than your shell"
 			} else if err == nil && whole && EnvironmentFor(sp, cell) == nil && r.Name() == "local" && inShell && !(mine && forAll) &&
 				!notAsInShell.MatchString(name) && !util.Dropped(name, auth.Unset()) &&
-				!slices.Contains(plugin.Withheld(auth, sp, cell, nil, nil, nil), name) {
+				!slices.Contains(plugin.Withheld(auth, sp, cell, auth.Env(), nil, nil), name) {
 				cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell"
 			}
 			said.add(fmt.Sprintf("%s in %s is taken as written, so the agent and the checks get the text %s, not the value. %s",

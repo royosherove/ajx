@@ -850,11 +850,25 @@ func (q signInAsk) there() builtin.SignIn {
 // says what AJX knows about the agent's own sign-in. ready is false when the
 // profile already reports a problem: then that is the answer.
 func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
+	probe, in := q.asked(ready)
+	if in.State == builtin.SignInOut || in.State == builtin.SignInOpen && in.Text != "" {
+		in.Text += q.NotUsed(true)
+	}
+	return probe, in
+}
+
+func (q signInAsk) asked(ready bool) (plugin.CommandProbe, builtin.SignIn) {
+	if name := q.PaysFirst(); name != "" {
+		return plugin.CommandProbe{}, builtin.SignIn{State: builtin.SignInGiven, Text: name + " is set, and goes before the account that identity_cmd asks for"}
+	}
 	own := builtin.AsksOwnStatus(q.Auth)
 	if own {
 		known := q.SignInQuery
 		known.Run = nil
 		if in := builtin.SignInOf(known); in.State == builtin.SignInGiven {
+			if q.Harness.Name() == "kiro-cli" {
+				in = builtin.SignInOf(q.SignInQuery) // its saved login goes before a key
+			}
 			return plugin.CommandProbe{}, in // a key: the status command knows only the saved sign-in
 		}
 	}
@@ -1026,13 +1040,13 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	var reporterProblems []string
 	reporterProbe := plugin.CommandProbe{}
 	var reporterSignIn builtin.SignIn
+	reporterKept := ""
 	if offline {
 		r.skip("reporter", "sign_in", "model sign-in and credentials", nil)
 		r.skip("reporter", "model_identity", "model identity", nil)
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
 		reporterProblems = reporterAuth.Problems(nil)
-		env, _ := savedSignInEnv(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), reporterAuth.Unset()))
 		h, err := spec.HarnessFor(sp, util.S(rep["harness"]))
 		if err != nil {
 			return false, err
@@ -1041,17 +1055,20 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		bare := util.Copy(sp)
 		delete(bare, "env")
 		at := envcheck.PlaceholderCtx(bare, util.M{"config": "clean"}, reporterAuth, nil, filepath.Join(tmp, "reporter"))
+		withheld := plugin.WithheldFrom(at, at.Env)
+		env, _ := savedSignInEnv(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), append(withheld, reporterAuth.Unset()...)))
 		if err := os.MkdirAll(filepath.Join(tmp, "reporter"), 0o700); err != nil {
 			return false, err
 		}
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: h, Auth: reporterAuth, Clean: true, Env: envcheck.Effective(envcheck.WorkerView(bare, h, reporterAuth, at)),
-			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run}, identityEnv: env, identity: probeAuth}
+			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run, Kept: plugin.Kept(reporterAuth, withheld)}, identityEnv: env, identity: probeAuth}
 		if known := ask.SignInQuery; len(reporterProblems) > 0 && onlySavedSignInMissing(reporterAuth) {
 			if known.Run = nil; builtin.SignInOf(known).State == builtin.SignInGiven {
 				reporterProblems = nil // a key: it needs no saved sign-in
 			}
 		}
 		reporterProbe, reporterSignIn = ask.ask(len(reporterProblems) == 0)
+		reporterKept = ask.NotUsed(false)
 		r.prove("reporter", h.Name(), reporterSignIn)
 	}
 	reporterName, hostOnly := reporterAuth.Base().Profile, onlyEnvironments(sp)
@@ -1078,7 +1095,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 	case builtin.SignInGiven, builtin.SignInShown:
 		if text := util.OrStr(reporterProbe.Output, reporterSignIn.Text); text != "" {
-			r.line("    harness auth identity (model credentials): %s", text)
+			r.line("    harness auth identity (model credentials): %s", text+reporterKept)
 		}
 	}
 	if len(reporterProblems) > 0 {
@@ -1299,6 +1316,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		var signIn builtin.SignIn
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: harness, Auth: auth, Clean: util.S(cell["config"]) == "clean", Env: eff,
 			Args: util.Strings(cell["args"]), Binary: agentPath, Dir: ws, Run: run}, identityEnv: eff, identity: probeAuth}
+		if here && profile == nil {
+			ask.Kept = plugin.Kept(auth, plugin.WithheldFrom(pctx, pctx.Env))
+		}
 		if rn.Name() == "docker" { // the caller's own keys stay here
 			ask.Env = util.MergeEnv(map[string]string{"PATH": eff["PATH"], "HOME": eff["HOME"]}, envcheck.Intended(view))
 		}
@@ -1351,7 +1371,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		} else {
 			shown := authIdent
 			if signIn.State == builtin.SignInGiven || signIn.State == builtin.SignInShown {
-				shown = util.OrStr(authIdent, signIn.Text)
+				shown = util.OrStr(authIdent, signIn.Text) + ask.NotUsed(false)
 			}
 			r.line("    harness auth identity (model credentials): %s", util.OrStr(shown, "n/a"))
 		}

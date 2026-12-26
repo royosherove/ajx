@@ -265,6 +265,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		hide = []string{*o.StdinData}
 	}
 	proc["argv"] = toAny(b.SafeArgv(ctx, argv, hide))
+	noteKept(ctx, proc)
 	return proc, nil
 }
 
@@ -335,13 +336,21 @@ func ForAgent(auth Auth, env map[string]string, drop []string) map[string]string
 // another sign-in would count. What the trial itself hands over stays: in env,
 // or by name in the words of its runner (docker's -e NAME). state is the attempt's.
 func Withheld(auth Auth, sp, cell M, env map[string]string, state M, words []string) (out []string) {
+	if auth == nil {
+		return nil
+	}
+	names := outranked(auth, env)
 	if a, ok := auth.(interface {
 		Withhold(sp, cell, state M) []string
 	}); ok {
-		for _, name := range a.Withhold(sp, cell, state) {
-			if _, own := env[name]; !own && !strings.Contains(strings.Join(words, "\n"), name) {
-				out = append(out, name)
-			}
+		names = append(names, a.Withhold(sp, cell, state)...)
+	}
+	handed := strings.FieldsFunc(strings.Join(words, "\n"), func(r rune) bool {
+		return r != '_' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
+	})
+	for _, name := range names {
+		if _, own := env[name]; !own && !util.Contains(out, name) && !util.Contains(handed, name) {
+			out = append(out, name)
 		}
 	}
 	return out
@@ -570,7 +579,9 @@ type AuthBase struct {
 	PluginName       string
 	Conf             M
 	Profile          string
-	Harness          string // set by spec.AuthFor to the cell's harness
+	Harness          string   // set by spec.AuthFor to the cell's harness
+	Execute          []string // of an [adapters.*] agent
+	Named            bool     // the trial chose this sign-in: it is not the default of the agent
 	EnvironmentCheck func() []string
 	Harnesses        []string // harness plugin names this applies to ("*" = all)
 	Description      string
@@ -628,7 +639,10 @@ func (a *AuthBase) Unset() []string {
 	return util.Strings(a.Conf["unset"])
 }
 
-func (a *AuthBase) Prepare(ctx *Ctx) error { return nil }
+func (a *AuthBase) Prepare(ctx *Ctx) error {
+	noteKept(ctx, ctx.State)
+	return nil
+}
 func (a *AuthBase) Cleanup(ctx *Ctx) error { return nil }
 
 // Missing names the required variables that have no value. The profile can name some with any type
@@ -709,7 +723,7 @@ func (a *AuthBase) IdentityOf(argv []string, env map[string]string) (string, boo
 		a.identityProbe = &CommandProbe{}
 		return "", false
 	}
-	p := ProbeCommand(a.Stop, argv, 30*time.Second, env)
+	p := ProbeCommand(a.Stop, AskAWS(argv, env), 30*time.Second, env)
 	a.identityProbe = &p
 	out := Excerpt(p.Output, 400)
 	if !p.OK {

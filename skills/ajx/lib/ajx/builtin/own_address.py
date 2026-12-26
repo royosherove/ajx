@@ -2,6 +2,7 @@
 cell) would send a key to the provider's own address when only those settings name another one. No value of a settings
 file is told."""
 
+import contextlib
 import json
 import os
 import re
@@ -9,8 +10,9 @@ import stat
 import tomllib
 from pathlib import Path
 
+from .. import payers
 from ..base import withheld, withheld_from
-from ..util import env_name_matches, own_codex_home
+from ..util import env_name_matches, own_codex_home, read_json
 
 _ANTHROPIC_ITSELF = re.compile(r"(?i:https://api\.anthropic\.com)(:443)?(/.*)?")
 _CHOOSES_PROFILE = re.compile(r"(--profile(=|\Z)|-p|(-c=?|--config=)?\s*profile\s*=)")
@@ -252,7 +254,11 @@ class Call:
         from .generic import Declarative
         self.cell, self.auth, self.env, self.direct = cell, auth, {k: str(v) for k, v in env.items()}, direct
         runner = {} if _is_reporter(cell) else _table(cell.get("runner") or spec.get("runner"))
-        self.withheld = withheld(auth, spec, cell, env, state, runner)   # the caller's own that would count before the sign-in
+        given, handing = env, runner
+        if isinstance(harness, Declarative):   # it hands over what its table has
+            given = {**env, **_env(harness.conf.get("env")), **(_env(harness.conf.get("clean_env")) if cell.get("config") != "user" else {})}
+            handing = {**runner, "args": _strings(runner.get("args")) + _strings(harness.conf.get("execute"))}
+        self.withheld = withheld(auth, spec, cell, given, state, handing)   # the caller's own that would count before the sign-in
         drop = (*drop, *self.withheld)
         self.drop, self.boxed = NO_CALLERS_KEY if boxed else drop, boxed
         self.is_codex, self.is_claude, self.own = (isinstance(harness, kind) for kind in (Codex, ClaudeCode, Declarative))
@@ -353,11 +359,43 @@ class Call:
         if (isinstance(self.auth, CodexChatGPT) and not self.boxed and not self.mends and (self.codex or self._starts("codex"))
                 and (why := self.auth.no_account(self))):
             return why, ""
-        first = ""
-        if isinstance(self.auth, CodexChatGPT) and not self.boxed and (self.codex or self._starts("codex")):
-            first = self.auth.payer_changes(self.spec, self)
         why, note = self._key_elsewhere()
-        return why, "" if why else first or note
+        return why, "" if why else self.payer_changes() or note or self._only_login()
+
+    def _only_login(self):
+        """The trial names the login that the agent saved. ajx cannot tell whether there is one, and until now a key of the shell
+        paid."""
+        kept = payers.kept(self.auth, self.withheld)
+        if self.boxed or not kept or not payers.login_pays(self.auth, self.env):
+            return ""
+        return (f"auth {self.auth.profile}{payers.LOGIN_ALONE}{payers.not_used(kept)}. To use it, "
+                f"{payers.pay_with(self.auth, kept[0])}")
+
+    def payer_changes(self):
+        """An older ajx handed a credential of the caller's, which this call does not get, to calls like it in the trial's output
+        folder. What this ajx made says kept_from_agent."""
+        from .codex import CodexChatGPT, pay_with
+        names = payers.kept(self.auth, self.withheld)
+        if self.boxed or not names:
+            return ""
+        runs = os.path.join(_table(self.spec.get("trial")).get("output_dir") or os.devnull, "runs")
+        for run in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
+            if not self.reporter and not re.fullmatch(re.escape(f"{self.cell['id']}-r") + "[0-9]+", run):
+                continue
+            text = _own_settings(os.path.join(runs, run, "state.json"))[0]
+            if not text or '"kept_from_agent"' in text:
+                continue
+            with contextlib.suppress(OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):   # a damaged one says nothing
+                state = json.loads(text)
+                paid = (state["extract"]["harness"] == self.cell["harness"] if self.reporter else
+                        state["stages"]["execute"]["status"] in ("done", "error", "interrupted", "running"))
+                had = read_json(os.path.join(runs, run, "environment.json"), {}).get("caller_env_names", ())
+                if paid and (name := next((name for name in names if name in had), "")):
+                    who, cure = f"the sign-in that auth {self.auth.profile} names", f"go on with that one, start a new output folder and {payers.pay_with(self.auth, names[0] if name.endswith('_BASE_URL') else name)}"   # of a gateway that signs in: what says so stands first
+                    if isinstance(self.auth, CodexChatGPT) and not self.env.get("CODEX_API_KEY") and not self.env.get("CODEX_ACCESS_TOKEN"):
+                        who, cure = f"the ChatGPT account in {self.auth.sign_in_source().parent}", f"go on with the key, start a new output folder and {pay_with(name)}"
+                    return f"{payers.PAYER_CHANGES}{who} pays. Earlier calls of this trial ({run}) got {name} from your shell. To {cure}"
+        return ""
 
     def _key_elsewhere(self):
         why, note = self._codex_elsewhere() if self.codex else self._claude_elsewhere() if self.claude else ("", "")
