@@ -368,7 +368,7 @@ test("Restart on the Live tab asks for the acceptance the Start card no longer s
 
 const running = (runs, unstarted = [], teardown = []) => ({
   process: { state: "running", job: "run", since: "2026-01-01T00:00:00Z", log_tail: [] },
-  output: { unstarted }, readiness: { current: true }, plan: { sha: "a".repeat(64), approval: { state: "none" } }, journal: { entries: [] },
+  output: { unstarted }, readiness: { current: true, status: "ready" }, plan: { sha: "a".repeat(64), approval: { state: "none" } }, journal: { entries: [] },
   plan_model: { workers: [{ cli: "claude-code" }], reporter: { cli: "claude-code" }, account: { teardown } },
   runs: [...Object.entries(runs).map(([id, current]) => ({ id, planned: true, current, after_stop: false, stages: [{ name: current, status: "running", at: "2026-01-01T00:00:01Z" }] })),
     ...unstarted.map((id) => ({ id, planned: true, current: null, after_stop: true, stages: [] }))],
@@ -563,6 +563,22 @@ test("a stop is sent also while an earlier press still waits for its answer", as
   await act("/api/stop", {});
   assert.deepEqual(sent, ["/api/stop"]);
   assert.equal(page.inflight, true, "the earlier press still waits");
+});
+
+test("Stop looks once more, then asks and stops, also when only the worker of a killed ajx is left", async () => {
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const from = all.indexOf("  async function askStop("), source = all.slice(from, all.indexOf("\n  }\n", from) + 4);
+  const press = async (next, left) => {
+    const page = { snap: { process: { state: "running" }, words: "old" } }, out = [];
+    await vm.runInNewContext(`(${source.trim()})`, { ui: page, setTimeout() {}, ACTIVE: ["checking", "starting", "running", "stopping", "busy"],
+      stopWords: (s) => ({ ask: s.words }), leftRunning: () => left, refresh: async () => { page.snap = { process: { state: next }, words: "new" }; },
+      confirm: (q) => { out.push(q); return true; }, actStop: (to) => out.push(to), toast: (m) => out.push(m) })();
+    return out;
+  };
+  assert.deepEqual(await press("running", []), ["new", "/api/stop"]);
+  assert.deepEqual(await press("idle", [{}]), ["old", "/api/stop"], "its worker runs on");
+  assert.deepEqual(await press("checking", []), ["old", "/api/stop"], "a restart waits");
+  assert.deepEqual(await press("idle", []), ["Nothing was stopped: the run ended a moment ago."]);
 });
 
 test("a restart whose new attempt did not start says so until a run starts", () => {

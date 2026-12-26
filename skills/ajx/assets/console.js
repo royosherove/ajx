@@ -195,7 +195,7 @@
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
                                  s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete]), s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, s.readiness.current, restartPlan(s), restartFailed(s), s.start_dropped]),
+    live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.start_dropped]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
@@ -3489,7 +3489,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3535,10 +3535,13 @@
   async function askStop() {
     if (ui.askingStop) return;
     ui.askingStop = true;
+    let ask = stopWords(ui.snap).ask;
     try {
       await Promise.race([refresh(true), new Promise((done) => setTimeout(done, 2000))]);
-      if (!ACTIVE.includes(ui.snap.process.state)) return toast("Nothing was stopped: the run ended a moment ago.");
-      if (confirm(stopWords(ui.snap).ask)) actStop("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits.");
+      const s = ui.snap, now = s.process.state;
+      if (!ACTIVE.includes(now) && !leftRunning(s).length) return toast("Nothing was stopped: the run ended a moment ago.");
+      if (now === "running" || now === "stopping") ask = stopWords(s).ask;  // else a restart waits, or ajx was killed and its worker runs
+      if (confirm(ask)) actStop("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits.");
     } finally {
       ui.askingStop = false;
     }
@@ -3598,7 +3601,7 @@
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), s.output.run_again && !againIds(s, "same_folder").length ? " is off: this output folder has as many attempts as it can hold. "
           : ` starts ${agentsText(here)}${left.length ? `: the new attempt, and ${left.length} with no worker yet (${someIds(left)})` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. `
           + callsPer(s)),
-        s.readiness.current ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: "The setup was not checked here for this plan. That comes after the stop: if it fails, or has warnings for you to accept, nothing new starts." }),
+        s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current ? "The last setup check of this plan failed." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
