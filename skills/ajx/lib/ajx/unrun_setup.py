@@ -14,7 +14,7 @@ def still_leads(spec, cell, workspace, since, done):
     with that command, and whether it removes the file. since: when the attempt began, 0 when that is not known. done: the
     commands of [[setup]] that ended well."""
     fixture, out = spec["task"].get("fixture_dir"), []
-    setup = [cmd for cmd in spec["setup"] if _has(r"\brm\b|backend|project_id", cmd["run"])]   # else the whole workspace is read for nothing
+    setup = [cmd for cmd in spec["setup"] if _has(r"\brm\b|-delete|backend|project_id", cmd["run"])]   # else the whole workspace is read for nothing
     if not fixture or not setup:
         return out
     look = waysback._WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "")
@@ -28,10 +28,10 @@ def still_leads(spec, cell, workspace, since, done):
             if own and own == local_things.supabase_id(small_text(yours)) and not own.startswith("env("):
                 out.extend([(rel, cmd, False) for cmd in setup if local_things.settled(cmd["run"], rel, own)][:1])
             return
-        cmd = next((cmd for cmd in setup if _settled(_beside_cd(cmd["run"]), rel)), None)
+        cmd = next((cmd for cmd in setup if look.removed(rel, _beside_cd(cmd["run"]))), None)
         if not cmd:
             return
-        remove = _removed(_beside_cd(cmd["run"]), rel)
+        remove = _removed(_beside_cd(cmd["run"]), rel) or not _settled(_beside_cd(cmd["run"]), rel)   # else it writes an override
         text, theirs = small_text(path), small_text(yours)
         if remove and _beside_cd(cmd["run"]) == cmd["run"] and cmd["run"] in done and (text == "" or text != theirs):
             return   # it was gone: what is there now is the attempt's own, or git brought it back
@@ -59,7 +59,7 @@ def still_leads(spec, cell, workspace, since, done):
         if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))):
             out.append((rel, cmd, remove))
     text = "\n".join(cmd["run"] for cmd in setup)
-    look.seen, look.inner = seen, lambda rel: rel in text or _settled(text, rel)   # links in a ring make very many ways
+    look.seen, look.inner = seen, lambda rel: rel in text or look.removed(rel, text)   # links in a ring make very many ways
     look.walk()
     return out
 

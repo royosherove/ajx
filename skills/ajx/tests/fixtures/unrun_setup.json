@@ -652,6 +652,31 @@
    "live": [
     "a/c/d/.env"
    ]
+  },
+  {
+   "name": "notes in a folder that a setup empties by its kind",
+   "files": {
+    "run/api.pid": "@PID@",
+    "run/keep": ""
+   },
+   "setup": [
+    "rm -f run/*.pid"
+   ],
+   "live": [
+    "run/api.pid"
+   ]
+  },
+  {
+   "name": "notes in a folder that find empties",
+   "files": {
+    "tmp/cache/a.pid": "@PID@"
+   },
+   "setup": [
+    "find tmp/cache ! -type d ! -name .gitignore ! -name .gitkeep ! -name .keep -delete"
+   ],
+   "live": [
+    "tmp/cache/a.pid"
+   ]
   }
  ]
 }

@@ -36,7 +36,7 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 	for _, cmd := range setup {
 		text += util.S(cmd["run"]) + "\n"
 	}
-	named := func(rel string) bool { return strings.Contains(text, rel) || settledIn(text, rel) } // links in a ring make very many ways
+	named := func(rel string) bool { return strings.Contains(text, rel) || removedBy(text, rel) } // links in a ring make very many ways
 	list, set := realThings(), map[string]string{}
 	if auth, err := AuthFor(sp, cell, ""); err == nil {
 		set = WorkerEnv(sp, cell, auth)
@@ -54,12 +54,12 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 			}
 			return
 		}
-		i := slices.IndexFunc(setup, func(cmd M) bool { return settledIn(besideCd(util.S(cmd["run"])), rel) })
+		i := slices.IndexFunc(setup, func(cmd M) bool { return removedBy(besideCd(util.S(cmd["run"])), rel) })
 		if i < 0 {
 			return
 		}
 		run := util.S(setup[i]["run"])
-		remove := removedIn(besideCd(run), rel)
+		remove := removedIn(besideCd(run), rel) || !settledIn(besideCd(run), rel) // else it writes an override
 		text, theirs := smallText(path), smallText(yours)
 		if remove && besideCd(run) == run && slices.Contains(done, run) && (text == "" || text != theirs) {
 			return // it was gone: what is there now is the attempt's own, or git brought it back
@@ -144,8 +144,8 @@ func holdsPart(text, part string) bool {
 }
 
 var (
-	canCure      = regexp.MustCompile(`\brm\b|backend|project_id`) // else the whole workspace is read for nothing
-	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`)      // each new Terraform state has its own
+	canCure      = regexp.MustCompile(`\brm\b|-delete|backend|project_id`) // else the whole workspace is read for nothing
+	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`)              // each new Terraform state has its own
 	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)

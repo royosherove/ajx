@@ -31,7 +31,7 @@ class WaysBackTests(unittest.TestCase):
     def fill(self, text):
         for name, folder in (("@P@", "proj"), ("@OLD@", "old"), ("@FAR@", "far"), ("@ROOT@", "")):
             text = text.replace(name, str(self.root / folder))
-        return text.replace("@PID@", str(os.getpid()))
+        return text.replace("@J@", str(self.root / "proj").replace("/", "\\/")).replace("@PID@", str(os.getpid()))
 
     def write(self, name, text):
         path = Path(os.path.normpath(self.root / name))
@@ -67,6 +67,8 @@ class WaysBackTests(unittest.TestCase):
                 for name, to in case.get("links", {}).items():
                     (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                     (self.root / name).symlink_to(self.fill(to))
+                for args in (["init", "-q"], ["add", "-f", *case["git"]]) if "git" in case else ():
+                    subprocess.run(["git", "-C", str(self.root / "proj"), *args], check=True, capture_output=True)
                 env = {name: self.fill(value) for name, value in
                        {"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere", **case.get("env", {})}.items()}
                 if case.get("active"):
@@ -74,7 +76,7 @@ class WaysBackTests(unittest.TestCase):
                     self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")
                     env["VIRTUAL_ENV"] = str(self.root / "far/venv")
                 spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
-                        **{key: [{"run": self.fill(run)} for run in case.get(key, [])] for key in ("setup", "verify")},
+                        **{key: [{"name": "c", "type": "shell", "run": self.fill(run)} for run in case.get(key, [])] for key in ("setup", "verify", "preflight")},
                         "cells": json.loads(self.fill(json.dumps(case.get("cells", [])))),
                         "environments": {"box": {"backend": "container"}, "here": {"backend": "local"}},
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
