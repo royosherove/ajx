@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import abandoned, leftover, older, reporter, runner, util, worker_owner
+from . import abandoned, cut_docker, leftover, older, reporter, runner, util, worker_owner
 
 
 COMPARISON = "the model call that compares the attempts"
@@ -343,6 +343,7 @@ def _end(left, log):
                 problem = _docker(record, "rm", "-f", "-v")[1]
                 if problem and "no such container" not in problem.lower():
                     raise RuntimeError(f"docker did not remove its container {one['container'][:12]}: {problem}")
+            cut_docker.of_record(path)
             proven = worker_owner.stop_recorded(path)
         except (OSError, RuntimeError) as exc:
             failed += 1
@@ -350,6 +351,7 @@ def _end(left, log):
             continue
         ended += 1
         log(f"ended {name}" + ("" if proven else f": {worker_owner.unproven_reason(path)}")
+            + "".join(f". {one['name']} may still run: end it yourself" for one in cut_docker.on_record(path))
             + (". The ajx that started it is gone, and nothing used its answer" if _comparison(one)
                else ". Its reports are there: `ajx status` names the command that finishes it, but no cleanup can run in its container, which is removed"
                if one["on_record"] and one["container"] else ". Its reports are there: `ajx status` names the command that runs its cleanup" if one["on_record"]

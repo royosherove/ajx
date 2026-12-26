@@ -153,8 +153,10 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	// in a group of its own stays then: a server that `timeout` or `setsid` runs
 	// for the worker and the checks.
 	var strays []util.Stray
-	if result["exit_code"] == nil {
+	if result["exit_code"] == nil && argv[0] == "/bin/sh" {
 		strays = util.EndCommand(cmd.Process.Pid)
+	} else if result["exit_code"] == nil { // ajx's own docker client: the runner ends the command in the container
+		strays = util.EndSession(cmd.Process.Pid)
 	} else {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}

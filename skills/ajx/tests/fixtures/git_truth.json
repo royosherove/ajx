@@ -507,6 +507,90 @@
    "outcomes": [
     "succeeded"
    ]
+  },
+  {
+   "name": "git tracks __pycache__, and right work",
+   "make": "mkdir -p proj/pkg/__pycache__ && cd proj && echo 'v = 1' > pkg/a.py && echo c > pkg/__pycache__/a.pyc && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "echo 'v = 2' > pkg/a.py && git commit -qm two pkg/a.py",
+   "check": "git diff --exit-code && git diff-index --quiet HEAD && test -z \"$(git status --porcelain)\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "git tracks __pycache__, and nothing was done",
+   "make": "mkdir -p proj/pkg/__pycache__ && cd proj && echo 'v = 1' > pkg/a.py && echo c > pkg/__pycache__/a.pyc && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "! git diff --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "the work is to take __pycache__ out of git",
+   "make": "mkdir -p proj/pkg/__pycache__ && cd proj && echo 'v = 1' > pkg/a.py && echo c > pkg/__pycache__/a.pyc && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "git rm -rq --cached pkg/__pycache__ && git commit -qm two",
+   "check": "test -z \"$(git ls-files | grep pyc)\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "a submodule tracks __pycache__",
+   "make": "mkdir -p sub/__pycache__ proj && cd sub && echo c > __pycache__/a.pyc && git init -q -b main && git add -f . && git commit -qm i && cd ../proj && git init -q -b main && git -c protocol.file.allow=always submodule add -q ../sub s && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "test -z \"$(git status --porcelain)\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "git tracks the reports of a trial in the project",
+   "make": "mkdir -p proj/out/runs proj/__pycache__ && printf '{\"trial_file\": \"%s/proj/t.toml\"}' \"$PWD\" > proj/out/matrix-plan.json && cd proj && echo r > out/runs/r && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "git diff --exit-code",
+   "warn": "",
+   "note": "git calls out changed",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "the same, left out as the note says",
+   "make": "mkdir -p proj/out/runs proj/__pycache__ && printf '{\"trial_file\": \"%s/proj/t.toml\"}' \"$PWD\" > proj/out/matrix-plan.json && cd proj && echo r > out/runs/r && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "git diff --exit-code -- . ':!out'",
+   "warn": "",
+   "note": "git calls out changed",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "git tracks a Python environment",
+   "make": "mkdir -p proj/.venv/bin && cd proj && echo home > .venv/pyvenv.cfg && printf '#!%s/.venv/bin/python\\nx\\n' \"$PWD\" > .venv/bin/tool && git init -q -b main && git add -f . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "git diff --exit-code",
+   "warn": "",
+   "note": "git calls .venv changed",
+   "outcomes": [
+    "failed"
+   ]
   }
  ]
 }

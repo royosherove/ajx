@@ -116,6 +116,41 @@ func againRuns(sp M, out, mode string, entries []M) (int, []string) {
 // maxAttempts is the most attempts a worker can have in one output folder.
 const maxAttempts = 50
 
+// wouldStart is what the page's button starts when it is pressed now: "" is Start, else a mode of run again.
+// restart: the run is stopped first.
+func wouldStart(trial, mode string, restart bool) []string {
+	sp, _ := load(trial)
+	out := outputDir(trial, sp)
+	entries, _ := readEntries(trial, 0)
+	ids := []string{}
+	if mode != "" {
+		_, ids = againRuns(sp, out, mode, entries)
+	}
+	if mode == "" || restart && mode == "same-folder" {
+		key, left := "to_start", []string{}
+		if restart {
+			key = "after_stop"
+		}
+		for _, r := range runViews(sp, out, 0) {
+			if util.Truthy(r["planned"]) && util.Truthy(r[key]) {
+				left = append(left, pstr(r["id"]))
+			}
+		}
+		ids = append(left, ids...)
+	}
+	return ids
+}
+
+// toldOther refuses a press on a button whose page named other agents than it would start by now.
+// told nil: the caller named none. kept: what did not happen.
+func toldOther(told any, now []string, kept string) error {
+	if told == nil || util.PyJSON(told) == util.PyJSON(now) {
+		return nil
+	}
+	return &Error{Status: 409, Extra: M{"starts": now}, Msg: kept + "the attempts moved on since the page showed what this starts. " +
+		"It is now " + Agents(now) + ". Look at the numbers, then press again."}
+}
+
 func tooMany() error {
 	return Errorf("this output folder has no room for another attempt: %d per worker is the most. Run again in a fresh folder.", maxAttempts)
 }

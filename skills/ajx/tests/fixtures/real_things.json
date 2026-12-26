@@ -5,6 +5,7 @@
   {"name": "the state of a workspace", "files": {"terraform.tfstate.d/prod/terraform.tfstate": "{\"resources\": [{\"mode\": \"managed\", \"type\": \"x\"}]}"}, "says": ["terraform.tfstate.d/prod/terraform.tfstate (Terraform state)"]},
   {"name": "a state with nothing in it, or only with what was read", "files": {"terraform.tfstate": "{\"resources\": []}", "b.tfstate": "{\"resources\": [{\"mode\": \"data\"}]}"}, "says": []},
   {"name": "an encrypted state", "files": {"terraform.tfstate": "{\"serial\": 1, \"encrypted_data\": \"eA==\"}"}, "says": ["terraform.tfstate (Terraform state)"]},
+  {"name": "a machine of Vagrant, and one that is not made", "files": {"Vagrantfile": "", ".vagrant/machines/default/virtualbox/id": "0f1e", ".vagrant/machines/db/virtualbox/id": ""}, "says": ["through .vagrant/machines/default/virtualbox/id (Vagrant machine): "]},
   {"name": "a shared backend", "files": {"main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"b\"\n  }\n}\n"}, "says": ["main.tf (Terraform backend)"]},
   {"name": "another backend, HCP Terraform, JSON", "files": {"a.tf": "terraform {\n  backend \"gcs\" {}\n}", "b.tofu": "terraform {\n  cloud {\n", "c.tf.json": "{\"terraform\": {\"backend\": {\"s3\": {}}}}"}, "says": ["a.tf (Terraform backend)", "b.tofu (Terraform backend)", "c.tf.json (Terraform backend)"]},
   {"name": "a local backend with a full path", "files": {"main.tf": "terraform {\n  backend \"local\" {\n    path = \"/srv/s.tfstate\"\n  }\n}\n"}, "says": ["main.tf (Terraform backend)"]},
