@@ -301,10 +301,17 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			unsure = append(unsure, compare.Image)
 			warnings = append(warnings, "ajx cannot tell whether the image was the same: for some attempt only its name is recorded, and a name can be given to another image. Name it by its sha256 id to be sure.")
 		}
-		for _, what := range settings.Differ {
+		clean := func(names []string) (out []string) { // a cell's key is a word of the trial file
+			for _, name := range names {
+				out = append(out, cut(name, resultsTitleMax))
+			}
+			return out
+		}
+		same = append(same, clean(settings.Same)...)
+		for _, what := range clean(settings.Differ) {
 			differences = append(differences, util.M{"what": what, "before": []any{"as recorded"}, "after": []any{"another"}})
 		}
-		unchecked = append(unchecked, settings.Unknown...)
+		unchecked = append(unchecked, clean(settings.Unknown)...)
 		checked, starting := spec.CompareInputs(before, after)
 		for _, d := range []struct {
 			what string
@@ -518,6 +525,11 @@ func cmdCompare(ns *Namespace) (int, error) {
 		settled[what] = true
 	}
 	var same, conditions []string
+	oneOf := func(kinds ...string) bool {
+		return slices.ContainsFunc(util.Maps(doc["differences"]), func(d util.M) bool {
+			return slices.ContainsFunc(kinds, func(kind string) bool { return strings.HasPrefix(util.S(d["what"]), kind) })
+		})
+	}
 	differs := func(what string) bool {
 		return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what))
 	}
@@ -525,7 +537,8 @@ func cmdCompare(ns *Namespace) (int, error) {
 		spec.OwnFolders, spec.OtherInputs) {
 		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
 		if !settled[what] && !(what == "checks" && differs(compareCheckFiles)) &&
-			!(what == "agent settings" && (differs(compare.SkillsAndProfile) || differs(spec.OwnFolders))) {
+			!(what == "agent settings" && (differs(compare.SkillsAndProfile) || differs(spec.OwnFolders) || oneOf("[auth] ", "cell key "))) &&
+			!(what == "reporter" && oneOf("reporter's ")) {
 			if what == "checks" && commands > 0 { // what their commands read elsewhere can be another
 				what = "checks as the trial file has them"
 			}
