@@ -20,12 +20,12 @@ func TestLinksToOnePlaceOutsideAreTold(t *testing.T) {
 	}
 	var shared struct {
 		Cases []struct {
-			Name, Make, Setup, Worker, Check, Note, Outcome string
-			Warn                                            []string
-			Env                                             map[string]string
+			Name, Make, First, Setup, Worker, Check, Note, Outcome string
+			Warn                                                   []string
+			Env                                                    map[string]string
 		}
 	}
-	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) != 45 {
+	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) != 46 {
 		t.Fatal(err, len(shared.Cases))
 	}
 	for name, value := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -44,7 +44,7 @@ func TestLinksToOnePlaceOutsideAreTold(t *testing.T) {
 				}
 			}
 			sh(c.Make)
-			sp := loadSpec(t, writeTrial(t, root, "fixture_dir = \"proj\"\n[[setup]]\nrun = "+quote(c.Setup)+"\n[[verify]]\nname = \"c\"\nrun = "+quote(c.Check)+"\n"+
+			sp := loadSpec(t, writeTrial(t, root, "fixture_dir = \"proj\"\n[[setup]]\nrun = "+quote(util.OrStr(c.First, "true"))+"\n[[setup]]\nrun = "+quote(c.Setup)+"\n[[verify]]\nname = \"c\"\nrun = "+quote(c.Check)+"\n"+
 				"[adapters.sh1]\nversion = [\"true\"]\nexecute = [\"/bin/sh\", \"-c\", "+quote(c.Worker)+"]\n", "[[cells]]\nid = \"a\"\nharness = \"sh1\"\n"))
 			for name, value := range c.Env {
 				t.Setenv(name, strings.ReplaceAll(value, "@R@", root))

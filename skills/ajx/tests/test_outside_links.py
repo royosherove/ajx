@@ -29,7 +29,7 @@ class OutsideLinksTests(unittest.TestCase):
                 (self.root / "trial/task-prompt.md").write_text("x\n")
                 (self.root / "trial/trial.toml").write_text(
                     f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\n'
-                    f'fixture_dir = "../proj"\n[[setup]]\nrun = {json.dumps(case["setup"])}\n[[verify]]\nname = "c"\nrun = {json.dumps(case["check"])}\n'
+                    f'fixture_dir = "../proj"\n[[setup]]\nrun = {json.dumps(case.get("first", "true"))}\n[[setup]]\nrun = {json.dumps(case["setup"])}\n[[verify]]\nname = "c"\nrun = {json.dumps(case["check"])}\n'
                     f'[adapters.sh1]\nversion = ["true"]\nexecute = ["/bin/sh", "-c", {json.dumps(case["worker"])}]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
                 self.spec = specmod.load(self.root / "trial/trial.toml")
                 os.environ.update({k: v.replace("@R@", str(self.root)) for k, v in case.get("env", {}).items()})

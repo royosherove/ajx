@@ -1,5 +1,5 @@
 {
- "comment": "Used by the Go and the Python suite: links of the starting files to one place outside the project. `warn`: what each warning holds, in order. `note`: what the note on the check holds, \"\" for no note.",
+ "comment": "Used by the Go and the Python suite: links of the starting files to one place outside the project. `warn`: what each warning holds, in order. `note`: what the note on the check holds, \"\" for no note. `first`: a setup before the other one.",
  "cases": [
   {
    "name": "two links to one folder and the worker changes one copy",
@@ -442,7 +442,7 @@
    "worker": "true",
    "check": "true",
    "warn": [
-    "[[setup]] run = \"cp -a /"
+    "[[setup]]: run = \"cp -a /"
    ],
    "note": "",
    "outcome": "succeeded"
@@ -486,7 +486,7 @@
    "worker": "true",
    "check": "true",
    "warn": [
-    "In the workspace hg does not find it. To give each workspace its own, add [[setup]] run = \"printf %s /"
+    "In the workspace hg does not find it. To give each workspace its own, add before any other [[setup]]: run = \"printf %s /"
    ],
    "note": "",
    "outcome": "succeeded"
@@ -524,6 +524,19 @@
    ],
    "note": "",
    "outcome": "succeeded"
+  },
+  {
+   "name": "a cure after a setup that uses jj",
+   "make": "mkdir -p main/.jj/repo/store/git proj/.jj && printf git > main/.jj/repo/store/git_target && printf %s \"$PWD/main/.jj/repo\" > proj/.jj/repo",
+   "setup": "rm .jj/repo",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "/main/.jj/repo). What the worker commits with jj lands in it"
+   ],
+   "note": "",
+   "outcome": "succeeded",
+   "first": "true || jj new"
   }
  ]
 }

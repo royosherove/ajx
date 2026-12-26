@@ -149,8 +149,8 @@ def warnings(spec):
 
 
 # A [[setup]] that gives the workspace its own repository, or takes the copied way to the person's away.
-_MADE_OWN = {".jj": re.compile(r"""\brm\s[^;&|\n]*\.jj(?:/repo)?(?:["'\s;&|]|\Z)""", re.A),
-             ".hg": re.compile(r"""\bhg\s[^;&|\n]*\bunshare\b|\brm\s[^;&|\n]*\.hg(?:["'\s;&|]|\Z)""", re.A)}
+_MADE_OWN = {".jj": re.compile(r"""\brm\s[^;&|\n]*\.jj(?:/repo)?/?(?:["'\s;&|]|\Z)""", re.A),
+             ".hg": re.compile(r"""\bhg\s[^;&|\n]*\bunshare\b|\brm\s[^;&|\n]*\.hg/?(?:["'\s;&|]|\Z)""", re.A)}
 
 
 def _shared_repositories(spec, links):
@@ -186,11 +186,17 @@ def _shared_repositories(spec, links):
                 steps += [f"cp -a {quote(git)} .jj/repo/store/git", "printf git > .jj/repo/store/git_target"]
                 place, full = (place, full) if place else (git, full_git)
         cure = " && ".join(steps)
-        runs = [run[len(into):] for c in spec["setup"] if (run := (c.get("run") or "").strip()).startswith(into)]
-        if place and not any(run == cure or not run.startswith("cd ") and _MADE_OWN[name].search(run) for run in runs):
+        settled = False
+        for c in spec["setup"]:
+            run = (c.get("run") or "").strip()
+            made, here = _MADE_OWN[name].search(run), run.removeprefix(into)
+            settled = run.startswith(into) and (here == cure or bool(made) and not here.startswith("cd "))
+            if settled or not made and re.search(rf"\b{program}\s", run, re.A):
+                break   # a cure after a command that uses the person's comes too late
+        if place and not settled:
             what = f"What the worker commits with {program} lands in it, so in your own, and other attempts can meet it there." if full else f"In the workspace {program} does not find it."
             run = (into + cure).replace("\\", "\\\\").replace('"', '\\"')
-            out.append(f'starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} To give each workspace its own, add [[setup]] run = "{run}"')
+            out.append(f'starting files: the {kind} repository of {folder} lies elsewhere ({place}). {what} To give each workspace its own, add before any other [[setup]]: run = "{run}"')
     return out
 
 
