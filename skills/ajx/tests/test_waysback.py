@@ -119,6 +119,11 @@ class WaysBackTests(unittest.TestCase):
             'add a first [[setup]] with run = "rm -f run/api run/state run/web", or stop them before you start ajx'])
         spec["setup"] = [{"run": "rm -f run/api run/state run/web"}]
         self.assertEqual(len(waysback.starting_files(spec)), 1)
+        for run, want in {"./stop.sh && npm ci": 2, "make stop": 2, "npm ci": 1, "echo no stop": 1, "docker compose stop": 1}.items():
+            spec["setup"] = [{"run": run}, {"run": "rm -f run/api run/state run/web"}]
+            self.assertEqual(len(waysback.starting_files(spec)), want, run)
+        spec["setup"] = [{"run": "rm -f run/api run/state run/web"}, {"run": "./stop.sh"}]
+        self.assertEqual(len(waysback.starting_files(spec)), 1)
         for name in ("run/state", "tests/status.json"):
             (self.root / "proj" / name).unlink()
         many = " ".join(map(str, range(41)))

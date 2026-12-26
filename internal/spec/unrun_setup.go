@@ -16,7 +16,7 @@ import (
 // that setup is cleaned up all the same, and its [[teardown]] would then work on the person's. (Python: unrun_setup.py.)
 
 // newName is the name that a [[setup]] gives a Supabase stack.
-var newName = regexp.MustCompile(`project_id.*?([\w.-]*)\$\{?AJX_RUN_TOKEN\}?([\w.-]*)`)
+var newName = regexp.MustCompile(`project_id.*?([\w.-]*)['"]*\$\{?AJX_RUN_TOKEN\}?['"]*([\w.-]*)`)
 
 // BeforeTeardown does in the workspace what a [[setup]] of the trial says and has not done: it removes the copied note of a
 // server that runs and a store of MLflow, and gives a Supabase stack another name. done: the commands of [[setup]] that ended
@@ -26,14 +26,13 @@ func BeforeTeardown(sp M, workspace, token string, done []string) (said []string
 	for _, cmd := range util.Maps(sp["setup"]) {
 		run := util.S(cmd["run"])
 		all += run + "\n"
-		if slices.Contains(done, run) {
+		if slices.Contains(done, run) && !otherFolder.MatchString(run) { // one with cd can have removed another file
 			continue
 		}
 		for _, line := range strings.Split(run, "\n") {
-			if otherFolder.MatchString(line) { // from here on it can work elsewhere
-				break
+			if !otherFolder.MatchString(line) { // as removed() reads it: what is silent before the start is done here
+				open += line + "\n"
 			}
-			open += line + "\n"
 		}
 	}
 	if fixture == "" || !strings.Contains(all, "project_id") && !strings.Contains(open, "rm") {
@@ -54,10 +53,15 @@ func BeforeTeardown(sp M, workspace, token string, done []string) (said []string
 				return
 			}
 			name := "ajx-" + token
-			if m := newName.FindStringSubmatch(all); m != nil {
-				name = m[1] + token + m[2]
+			for _, line := range strings.Split(all, "\n") {
+				if m := newName.FindStringSubmatch(line); m != nil && strings.Contains(line, rel) {
+					name = m[1] + token + m[2]
+				}
 			}
-			text = regexp.MustCompile(`(project_id["']?[ \t]*[=:][ \t]*["'])`+regexp.QuoteMeta(strings.Trim(own, "'"))+`(["'])`).ReplaceAllString(text, "${1}"+name+"${2}")
+			text = regexp.MustCompile(`(project_id["']?\s*[=:]\s*["'])`+regexp.QuoteMeta(strings.Trim(own, "'"))+`(["'])`).ReplaceAllString(text, "${1}"+name+"${2}")
+			if st, err := os.Stat(path); err == nil {
+				_ = os.Chmod(path, st.Mode().Perm()|0o200) // `sed -i` writes a new file, whatever the old one allows
+			}
 			if supabaseID(text) == own || os.WriteFile(path, []byte(text), 0o644) != nil {
 				failed(rel)
 				return
@@ -69,9 +73,9 @@ func BeforeTeardown(sp M, workspace, token string, done []string) (said []string
 			return
 		}
 		leads := serversIn(path, rel, working) > 0
-		if store := bigDatabase(path); strings.Contains(store, "artifact_location") {
-			place := b.artifacts(store + smallText(path+"-wal"))
-			leads = place != "" && !inside(Resolve(place), b.root)
+		if store := bigDatabase(path); store != "" { // the attempt's own store has its files in another place
+			its, yours := b.artifacts(store+smallText(path+"-wal")), filepath.Join(b.fixture, rel)
+			leads = its != "" && its == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}
 		if leads && os.Remove(path) != nil {
 			failed(rel)
@@ -81,7 +85,7 @@ func BeforeTeardown(sp M, workspace, token string, done []string) (said []string
 	}
 	b.look(b.root)
 	if len(took) > 0 {
-		said = append(said, fmt.Sprintf("the [[setup]] that removes %s had not run. ajx removed that from the workspace before the cleanup, because it leads to your own servers or data", someOf(took)))
+		said = append(said, fmt.Sprintf("%s was still in the workspace, though a [[setup]] removes that. ajx removed it before the cleanup, because it leads to your own servers or data", someOf(took)))
 	}
 	return said, stays
 }

@@ -22,6 +22,7 @@ func TestACleanupDoesFirstWhatASetupHadNotDone(t *testing.T) {
 			Setup, Done      []string
 			After            map[string]*string
 			Said             string
+			Lines            int
 		}
 	}
 	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 {
@@ -64,7 +65,7 @@ func TestACleanupDoesFirstWhatASetupHadNotDone(t *testing.T) {
 				setup = append(setup, M{"run": run})
 			}
 			said, stays := BeforeTeardown(M{"task": M{"fixture_dir": project}, "setup": setup}, workspace, "t0k", c.Done)
-			if all := strings.Join(said, "\n"); len(said) > 1 || stays != "" || (all == "") != (c.Said == "") || !strings.Contains(all, c.Said) {
+			if all := strings.Join(said, "\n"); len(said) > max(1, c.Lines) || stays != "" || (all == "") != (c.Said == "") || !strings.Contains(all, c.Said) {
 				t.Errorf("said %q", said)
 			}
 			for name, want := range c.After {

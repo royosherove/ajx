@@ -321,6 +321,16 @@ func TestANoteOfAServerThatRunsIsNamed(t *testing.T) {
 	if said := StartingFileWarnings(sp); len(said) != 1 {
 		t.Fatalf("%q", said)
 	}
+	for run, want := range map[string]int{"./stop.sh && npm ci": 2, "make stop": 2, "npm ci": 1, "echo no stop": 1, "docker compose stop": 1} {
+		sp["setup"] = []any{M{"run": run}, M{"run": "rm -f run/api run/state run/web"}}
+		if said := StartingFileWarnings(sp); len(said) != want {
+			t.Errorf("%s first: %q", run, said)
+		}
+	}
+	sp["setup"] = []any{M{"run": "rm -f run/api run/state run/web"}, M{"run": "./stop.sh"}}
+	if said := StartingFileWarnings(sp); len(said) != 1 {
+		t.Errorf("%q", said)
+	}
 	// Nothing but the word tells in the first; a repository's own folder stays as it is.
 	many := strings.Repeat("1 ", 41)
 	err := errors.Join(os.Remove(root+"/proj/run/state"), os.Remove(root+"/proj/tests/status.json"), os.MkdirAll(root+"/proj/bare/objects", 0o755), os.Mkdir(root+"/proj/bare/refs", 0o755),

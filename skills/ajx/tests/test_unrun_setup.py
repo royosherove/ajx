@@ -36,7 +36,7 @@ class UnrunSetupTests(unittest.TestCase):
                     spec = {"task": {"fixture_dir": str(project)}, "setup": [{"run": run} for run in case["setup"]]}
                     said, stays = unrun_setup.before_teardown(spec, str(workspace), "t0k", case.get("done", []))
                     self.assertEqual(stays, "")
-                    self.assertEqual(len(said), 1 if "said" in case else 0, said)
+                    self.assertEqual(len(said), case.get("lines", 1) if "said" in case else 0, said)
                     self.assertIn(case.get("said", ""), "".join(said))
                     for name, want in case.get("after", {}).items():
                         self.assertEqual((workspace / name).read_text() if (workspace / name).exists() else None, want and fill(want), name)

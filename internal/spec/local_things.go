@@ -46,7 +46,7 @@ var (
 	argument     = regexp.MustCompile(`\s\$\{?[@*1-9]`)
 	oneLine      = strings.NewReplacer(`"`, "", "'", "", "\n", " ")
 	noCure       = regexp.MustCompile(`(^|[^$])\$\{AJX_RUN_TOKEN:\+\$AJX_RUN_TOKEN-\}`)
-	usesStack    = regexp.MustCompile(`\bsupabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop\b[^;&|\n]*--no-backup)`)
+	usesStack    = regexp.MustCompile(`(?m)(?:^|[;&|(])[ \t]*(?:(?:npx|pnpm|yarn|bunx|sudo|exec|dlx)[ \t]+(?:-\S+[ \t]+)*)*supabase[ \t]+(?:-\S+[ \t]+)*(?:start\b|db[ \t]+reset\b|stop[ \t]+--no-backup[ \t]*(?:$|[;&|)]))`)
 	renamesStack = regexp.MustCompile(`project_id`)
 	stopsStack   = regexp.MustCompile(`\bsupabase[ \t][^;&|\n]*?\bstop\b[^;&|\n]*?(?:(--all)\b(?:[^=]|$)|--project-id[= \t]+["']?([\w.-]+))[^;&|\n]*`)
 	aCache       = regexp.MustCompile(`(?i)cache|node_modules|\.m2|\.npm|cargo|pnpm|bundle|\.gradle|go/pkg|/nix`)

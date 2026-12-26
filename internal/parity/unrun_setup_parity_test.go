@@ -33,7 +33,7 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 			if err != nil || strings.Contains(string(saw), strconv.Itoa(server.Process.Pid)) || !regexp.MustCompile(`project_id = "ajx-\w+"`).Match(saw) {
 				t.Errorf("%s %s: %v %s\n%s", which, name, err, saw, r.stdout+r.stderr)
 			}
-			said[i] = regexp.MustCompile(`ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* (?:removes \.pids|had your own project_id).*`).FindAllString(r.stdout+r.stderr, -1), "\n"), "X")
+			said[i] = regexp.MustCompile(`ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* (?:\.pids was still in the workspace|had your own project_id).*`).FindAllString(r.stdout+r.stderr, -1), "\n"), "X")
 			if strings.Count(said[i], "\n") != 1 {
 				t.Errorf("%s %s: %q", which, name, said[i])
 			}
@@ -50,6 +50,7 @@ func TestParityACommandThatNamesThePersonsStack(t *testing.T) {
 		{"", "supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN", ""}, {"", "supabase stop --no-backup", ""},
 		{"", "supabase stop --all --no-backup", "`supabase stop --all --no-backup` in this trial stops your own"}, {"", "supabase stop --no-backup --project-id=shop", "`supabase stop --no-backup --project-id=shop` in this trial stops your own"},
 		{"", "supabase stop --project-id shop2", ""}, {"[[setup]]\nrun = \"npm ci\"\n", "true", ""},
+		{"[[setup]]\nrun = \"supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN; echo then: supabase start\"\n", "true", ""},
 		{"[[setup]]\nrun = \"supabase db reset\"\n", "true", "Give each attempt another stack: a first [[setup]] with"},
 	} {
 		dir := printedTrial(t, "true", "true", c.teardown, c.before+renamesStack)

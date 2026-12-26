@@ -795,9 +795,12 @@ func (b *waysBack) stored(rel, text string) {
 func (b *waysBack) removed(rel string) bool {
 	setup := ""
 	for _, line := range strings.Split(b.setup, "\n") {
-		if !otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
-			setup += line + "\n"
+		if otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
+			continue
+		} else if stopsServers.MatchString(line) && !settledIn(setup+line, rel) {
+			break // it reads the note before that is gone
 		}
+		setup += line + "\n"
 	}
 	return settledIn(setup, rel)
 }
@@ -837,8 +840,9 @@ func (b *waysBack) artifacts(text string) string {
 }
 
 var (
-	lifecycle  = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`) // and the end of the row, or of its value: a path can have the word too
-	experiment = regexp.MustCompile(`/[0-9]+$`)
+	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:[\w./-]+[ \t]+)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
+	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                    // and the end of the row, or of its value: a path can have the word too
+	experiment   = regexp.MustCompile(`/[0-9]+$`)
 )
 
 // database: a copy of the files that a database writes to is no good one.

@@ -37,6 +37,7 @@ RECORDS = (
 # A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
 PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
+_STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:[\w./-]+[ \t]+)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)", re.A)   # ./stop.sh, sh bin/stop, make stop
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -408,7 +409,14 @@ class _WaysBack:
     def removed(self, rel):
         """A [[setup]] removes the file. `cd sub && rm mlflow.db` removes another one."""
         from .real_things import _settled  # it imports this module
-        return _settled("".join(f"{line}\n" for line in self.setup.split("\n") if not re.search(r"\b(?:cd|pushd)\b", line, re.A)), rel)
+        setup = ""
+        for line in self.setup.split("\n"):
+            if re.search(r"\b(?:cd|pushd)\b", line, re.A):
+                continue
+            if _STOPS_SERVERS.search(line) and not _settled(setup + line, rel):
+                break   # it reads the note before that is gone
+            setup += f"{line}\n"
+        return _settled(setup, rel)
 
     def stored(self, path, rel, data):
         """An SQLite database that names the person's folder, or a store of MLflow that keeps the files of its runs in one of the

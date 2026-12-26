@@ -3,11 +3,12 @@ setup is cleaned up all the same, and its [[teardown]] would then work on the pe
 import os
 import re
 
-from . import local_things, spec as specmod, waysback
+from . import local_things, waysback
 from .owncopy import servers_in, small_text, working_in
 from .real_things import _settled
 
-_NEW_NAME = re.compile(r"project_id.*?([\w.-]*)\$\{?AJX_RUN_TOKEN\}?([\w.-]*)", re.A)   # what a [[setup]] gives a Supabase stack
+_CD = re.compile(r"\b(?:cd|pushd)\b", re.A)
+_NEW_NAME = re.compile(r"""project_id.*?([\w.-]*)['"]*\$\{?AJX_RUN_TOKEN\}?['"]*([\w.-]*)""", re.A)   # what a [[setup]] gives a Supabase stack
 
 
 def before_teardown(spec, workspace, token, done):
@@ -17,10 +18,10 @@ def before_teardown(spec, workspace, token, done):
     fixture, stays, said, took, left = spec["task"].get("fixture_dir"), [], [], [], ""
     every = "".join(f"{cmd.get('run') or ''}\n" for cmd in spec["setup"])
     for cmd in spec["setup"]:
-        for line in (cmd.get("run") or "").split("\n") if cmd.get("run") not in done else ():
-            if re.search(r"\b(?:cd|pushd)\b", line, re.A):   # from here on it can work elsewhere
-                break
-            left += f"{line}\n"
+        run = cmd.get("run") or ""
+        for line in run.split("\n") if run not in done or _CD.search(run) else ():   # one with cd can have removed another file
+            if not _CD.search(line):   # as _WaysBack.removed reads it: what is silent before the start is done here
+                left += f"{line}\n"
     if not fixture or "project_id" not in every and "rm" not in left:
         return said, ""
     root = os.path.realpath(workspace)
@@ -37,12 +38,15 @@ def before_teardown(spec, workspace, token, done):
             own = local_things.supabase_id(text)
             if not own or own != local_things.supabase_id(small_text(os.path.join(look.fixture, rel))) or own.startswith("env(") or not local_things.settled(every, rel, own):
                 return
-            m = _NEW_NAME.search(every)
-            name = f"{m[1]}{token}{m[2]}" if m else f"ajx-{token}"
-            text = re.sub(r"""(project_id["']?[ \t]*[=:][ \t]*["'])""" + re.escape(own.strip("'")) + r"""(?=["'])""", lambda m: m[1] + name, text)
+            name = f"ajx-{token}"
+            for line in every.split("\n"):
+                if rel in line and (m := _NEW_NAME.search(line)):
+                    name = f"{m[1]}{token}{m[2]}"
+            text = re.sub(r"""(project_id["']?\s*[=:]\s*["'])""" + re.escape(own.strip("'")) + r"""(?=["'])""", lambda m: m[1] + name, text)
             try:
                 if local_things.supabase_id(text) == own:
                     return failed(rel)
+                os.chmod(path, os.stat(path).st_mode & 0o777 | 0o200)   # `sed -i` writes a new file, whatever the old one allows
                 with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
                     handle.write(text)
             except OSError:
@@ -52,9 +56,9 @@ def before_teardown(spec, workspace, token, done):
         if not _settled(left, rel):
             return
         leads = servers_in(path, rel, working) > 0
-        if b"artifact_location" in (store := waysback._database_head(path)):
-            place = look.artifacts(store + os.fsencode(small_text(f"{path}-wal")))
-            leads = place != "" and not specmod._inside(os.path.realpath(place), root)
+        if waysback._database_head(path):   # the attempt's own store has its files in another place
+            place, yours = (look.artifacts(waysback._database_head(at) + os.fsencode(small_text(f"{at}-wal"))) for at in (path, os.path.join(look.fixture, rel)))
+            leads = place != "" and place == yours
         if leads:
             try:
                 os.remove(path)
@@ -64,5 +68,5 @@ def before_teardown(spec, workspace, token, done):
     look.seen, look.inner = seen, True
     look.walk()
     if took:
-        said.append(f"the [[setup]] that removes {waysback._some_of(took)} had not run. ajx removed that from the workspace before the cleanup, because it leads to your own servers or data")
+        said.append(f"{waysback._some_of(took)} was still in the workspace, though a [[setup]] removes that. ajx removed it before the cleanup, because it leads to your own servers or data")
     return said, stays[-1] if stays else ""

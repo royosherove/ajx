@@ -17,7 +17,7 @@
     "run/api": null,
     "a.txt": "a"
    },
-   "said": "the [[setup]] that removes .pids and run/api had not run"
+   "said": ".pids and run/api was still in the workspace, though a [[setup]] removes that"
   },
   {
    "name": "that command ended well, and a later one wrote a note",
@@ -82,7 +82,7 @@
    "after": {
     ".pids": null
    },
-   "said": "the [[setup]] that removes .pids had not run"
+   "said": ".pids was still in the workspace, though a [[setup]] removes that"
   },
   {
    "name": "a store of MLflow",
@@ -96,7 +96,7 @@
    "after": {
     "mlflow.db": null
    },
-   "said": "the [[setup]] that removes mlflow.db had not run"
+   "said": "mlflow.db was still in the workspace, though a [[setup]] removes that"
   },
   {
    "name": "a store of MLflow that the workspace made",
@@ -221,16 +221,81 @@
    "said": "ajx wrote ajx-t0k there"
   },
   {
-   "name": "a command that goes to another folder first",
+   "name": "a command that goes to another folder and back",
    "files": {
     ".pids": "@PID@\n"
    },
    "setup": [
-    "cd web\nrm -f .pids"
+    "set -e\ncd web\nnpm ci\ncd ..\nrm -f .pids"
    ],
    "after": {
-    ".pids": "@PID@\n"
+    ".pids": null
+   },
+   "said": ".pids was still in the workspace, though a [[setup]] removes that"
+  },
+  {
+   "name": "a store of MLflow whose tables are still in its log",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000",
+    "mlflow.db-wal": "artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "npm ci",
+    "rm -f mlflow.db"
+   ],
+   "after": {
+    "mlflow.db": null
+   },
+   "said": "mlflow.db was still in the workspace, though a [[setup]] removes that"
+  },
+  {
+   "name": "a store of MLflow that the attempt made, with its files elsewhere",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "workspace": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/../mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -f mlflow.db && make train"
+   ],
+   "after": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@W@/../mlruns/0active\u0003\u0000"
    }
+  },
+  {
+   "name": "two Supabase stacks, the variable in quotes",
+   "files": {
+    "a/supabase/config.toml": "project_id = \"a\"\n",
+    "b/supabase/config.toml": "project_id = \"b\"\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i '/project_id/s/\"a\"/\"a-'\"$AJX_RUN_TOKEN\"'\"/' a/supabase/config.toml",
+    "sed -i '/project_id/s/\"b\"/\"b-'\"$AJX_RUN_TOKEN\"'\"/' b/supabase/config.toml"
+   ],
+   "after": {
+    "a/supabase/config.toml": "project_id = \"a-t0k\"\n",
+    "b/supabase/config.toml": "project_id = \"b-t0k\"\n"
+   },
+   "said": "ajx wrote b-t0k there",
+   "lines": 2
+  },
+  {
+   "name": "a command that went to another folder and ended well",
+   "files": {
+    ".pids": "@PID@\n"
+   },
+   "setup": [
+    "cd web && npm ci && cd ..\nrm -f .pids"
+   ],
+   "done": [
+    "cd web && npm ci && cd ..\nrm -f .pids"
+   ],
+   "after": {
+    ".pids": null
+   },
+   "said": ".pids was still in the workspace"
   }
  ]
 }
