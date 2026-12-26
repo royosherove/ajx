@@ -180,7 +180,7 @@ def _not_used(run, home, saved):
     """Why a folder at the first place does not do, and what the command does with it."""
     if os.path.islink(home) or not os.path.isdir(home):
         return ""
-    if (run.state.get("first_place") or {}).get("ino") == str(os.stat(home).st_ino):
+    if _used_before(run, home):
         why = "it has fewer files than the last command left there"
     elif _anothers(run, home):
         why = "it belongs to another user of this machine, who has to remove it when the command may not"
@@ -237,18 +237,31 @@ def at_first_place(run):
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    known = run.state.get("first_place") or {}
-    if known.get("ino") == str(info.st_ino) and known.get("dev") == str(info.st_dev):
-        return known.get("entries") is None or _entries(home) >= known["entries"]
+    if _used_before(run, home):
+        known = run.state["first_place"].get("entries")
+        return known is None or _entries(home) >= known
     saved = run.state["archived"]["workspace"]
     return not _anothers(run, home) and (not os.path.exists(saved) or not _lacks(home, saved))
 
 
+def _used_before(run, home):
+    """Commands ran in this folder. A new one of another user can have got the same inode."""
+    known = run.state.get("first_place") or {}
+    return _mark(home) == {"dev": known.get("dev"), "ino": known.get("ino")} and known.get("uid") in (None, _owner(home))
+
+
+def _owner(folder):
+    try:
+        return str(os.lstat(folder).st_uid)
+    except OSError:
+        return ""
+
+
 def _anothers(run, home):
-    """Another user made the folder at the first place, so no command of the trial starts in it. The person's own command can
-    give it the owner that the saved one has, as a container left it."""
-    owner, saved = os.lstat(home).st_uid, run.state["archived"]["workspace"]
-    return owner not in (0, os.geteuid()) and not (os.path.lexists(saved) and os.lstat(saved).st_uid == owner)
+    """Another user made the folder at the first place, so no command of the trial starts in it. A container can have taken
+    over the original that ajx could not remove, and the person's own command can give the folder the owner that the saved
+    one has."""
+    return their_folder(run.state) and _owner(home) not in ("0", str(os.geteuid()), _owner(run.state["archived"]["workspace"]))
 
 
 def _entries(folder):
@@ -346,7 +359,7 @@ def noted(run):
         yield
     finally:
         if os.path.isdir(home):
-            run.state["first_place"] = {**mark, "entries": _entries(home)}
+            run.state["first_place"] = {**mark, "entries": _entries(home), "uid": _owner(home)}
         run.save()
         run.log(f"[{run.run_id}] the commands ran in {home}, and what they wrote is there. ajx leaves that folder to you: delete it "
                 "when you need it no more")

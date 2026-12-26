@@ -673,6 +673,11 @@ func ChangedFolder(workspace string) string {
 	return at
 }
 
+func dirHolds(folder string) bool {
+	names, _ := os.ReadDir(folder)
+	return len(names) > 0
+}
+
 func ownClosed(folder string) bool {
 	st, err := os.Lstat(folder)
 	return err == nil && util.CallersFolder(folder) && st.Mode().Perm()&0o077 == 0
@@ -694,7 +699,11 @@ func (r *Run) changedFolder(workspace string) (string, error) {
 	if err := os.Mkdir(at, 0o700); err != nil && !ownClosed(at) {
 		return "", err
 	}
-	if used := util.Strings(r.State["workspace_changed_in"]); !util.Contains(used, at) {
+	used := util.Strings(r.State["workspace_changed_in"])
+	if first := workspace + "-changed"; len(used) == 0 && first != at && util.CallersFolder(first) && dirHolds(first) {
+		used = []string{first} // an older ajx that was killed can have begun there
+	}
+	if !util.Contains(used, at) {
 		r.State["workspace_changed_in"] = anyList(append(used, at))
 		return at, r.save()
 	}

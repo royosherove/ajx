@@ -227,7 +227,7 @@ func (r *Run) notUsed(home, saved string) string {
 	} else {
 		why = lacks(home, saved) + " is missing there, or is not as it was saved (a copy that was cut looks the same; a change of yours counts after the first try there)"
 	}
-	if _, ino := util.FileID(home); util.Get(r.State, "first_place", "ino") == ino {
+	if r.usedBefore(home) {
 		why = "it has fewer files than the last command left there"
 	}
 	return "The folder that is there now is not used: " + why + ". The command renames it to " + freeName(home+".old-") + ", with all that is in it. "
@@ -289,22 +289,34 @@ func (r *Run) atFirstPlace() bool {
 	if st, err := os.Lstat(home); err != nil || !st.IsDir() {
 		return false
 	}
-	known := util.Map(r.State["first_place"])
-	if dev, ino := util.FileID(home); ino != "" && known["ino"] == ino && known["dev"] == dev {
-		return known["entries"] == nil || entries(home) >= util.Int(known["entries"], 0)
+	if r.usedBefore(home) {
+		known := util.Get(r.State, "first_place", "entries")
+		return known == nil || entries(home) >= util.Int(known, 0)
 	}
 	saved := util.S(r.archived()["workspace"])
 	return !r.anothers(home) && (!exists(saved) || lacks(home, saved) == "")
 }
 
-// anothers: another user made the folder at the first place, so no command of the trial starts in
-// it. The person's own command can give it the owner that the saved one has, as a container left it.
-func (r *Run) anothers(home string) bool {
-	var is, was syscall.Stat_t
-	if syscall.Lstat(home, &is) != nil || is.Uid == 0 || int(is.Uid) == os.Geteuid() {
-		return false
+// usedBefore: commands ran in this folder. A new one of another user can have got the same inode.
+func (r *Run) usedBefore(home string) bool {
+	known := util.Map(r.State["first_place"])
+	dev, ino := util.FileID(home)
+	return ino != "" && known["ino"] == ino && known["dev"] == dev && (known["uid"] == nil || known["uid"] == ownerOf(home))
+}
+
+func ownerOf(folder string) string {
+	var st syscall.Stat_t
+	if syscall.Lstat(folder, &st) != nil {
+		return ""
 	}
-	return syscall.Lstat(util.S(r.archived()["workspace"]), &was) != nil || was.Uid != is.Uid
+	return fmt.Sprint(st.Uid)
+}
+
+// anothers: another user made the folder at the first place, so no command of the trial starts in
+// it. A container can have taken over the original that ajx could not remove, and the person's own
+// command can give the folder the owner that the saved one has.
+func (r *Run) anothers(home string) bool {
+	return TheirFolder(r.State) && !util.Contains([]string{"0", fmt.Sprint(os.Geteuid()), ownerOf(util.S(r.archived()["workspace"]))}, ownerOf(home))
 }
 
 func entries(folder string) (n int) {
@@ -416,7 +428,7 @@ func (r *Run) inFirstPlace() (ended func()) {
 	_ = r.save()
 	return func() {
 		if isDir(r.firstPlace) {
-			r.State["first_place"] = M{"dev": dev, "ino": ino, "entries": entries(r.firstPlace)}
+			r.State["first_place"] = M{"dev": dev, "ino": ino, "entries": entries(r.firstPlace), "uid": ownerOf(r.firstPlace)}
 		}
 		_ = r.save()
 		r.Log(fmt.Sprintf("[%s] the commands ran in %s, and what they wrote is there. ajx leaves that folder to you: delete it when you need it no more",

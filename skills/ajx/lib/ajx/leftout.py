@@ -329,14 +329,19 @@ def changed_folders(state):
     return [at] if closed_folder.own(at) else []
 
 
-def make_changed_folder(workspace):
-    """Make the folder, or take the one of an earlier cleanup."""
+def make_changed_folder(workspace, state):
+    """Make the folder, or take the one of an earlier cleanup, and note it in `state`."""
     at = changed_folder(workspace)
     try:
         os.mkdir(at, 0o700)
     except FileExistsError:
         if not _own_closed(at):
             raise
+    used, first = state.get("workspace_changed_in") or [], f"{workspace}-changed"
+    if not used and first != at and closed_folder.own(first) and os.listdir(first):
+        used = [first]   # an older ajx that was killed can have begun there
+    if at not in used:
+        state["workspace_changed_in"] = [*used, at]
     return at
 
 

@@ -4209,10 +4209,8 @@ class Run(held_sign_in.Holder):
         copies, changed = set(copies), changed if changed is True else set(changed)
         moved = [name for name in names if name not in copies and (changed is True or leftout.in_state(name) in changed)]
         if moved:
-            to = leftout.make_changed_folder(workspace)
-            if to not in (used := self.state.get("workspace_changed_in") or []):
-                self.state["workspace_changed_in"] = [*used, to]
-                self.save()   # before anything is in it: a stop can come at any time
+            to = leftout.make_changed_folder(workspace, self.state)
+            self.save()   # before anything is in it: a stop can come at any time
         for name in moved:
             at = os.path.join(to, name)
             if os.path.lexists(at):
