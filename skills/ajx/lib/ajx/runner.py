@@ -3522,7 +3522,13 @@ class Run(held_sign_in.Holder):
         out of the workspace, and it still leads there: the attempt ended before that, or git brought the file back. ajx runs no [[setup]] in a cleanup."""
         done = [rec.get("cmd") for rec in read_json(self.run_dir / "setup.json", None) or () if rec.get("exit_code") == 0]
         began = self.state["stages"].get("prepare", {}).get("started_at")
-        undone = unrun_setup.still_leads(self.spec, self.cell, str(ctx["workspace"]), util.parse_ts(began).timestamp() if began else 0, done)
+        ended = 0
+        if self.done("prepare"):
+            try:
+                ended = os.stat(self.run_dir / "setup.json").st_mtime_ns   # written as the last one ended
+            except OSError:
+                return ""
+        undone = unrun_setup.still_leads(self.spec, self.cell, str(ctx["workspace"]), util.parse_ts(began).timestamp() if began else 0, ended, done)
         if not undone:
             return ""
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"

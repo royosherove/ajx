@@ -10,10 +10,10 @@ from .owncopy import ask_git, servers_in, small_text, working_in
 from .real_things import LIST, _has, _removed, _settled
 
 
-def still_leads(spec, cell, workspace, since, done):
+def still_leads(spec, cell, workspace, since, ended, done):
     """The files in the workspace that still lead to the person's own things, though a [[setup]] of the trial changes that: each
     with that command, and whether it removes the file. since: when the attempt began, 0 when that is not known. done: the
-    commands of [[setup]] that ended well."""
+    commands of [[setup]] that ended well. ended: when all had, 0 when not; then a live server counts, and what git brought back."""
     fixture, out = spec["task"].get("fixture_dir"), []
     setup = [cmd for cmd in spec["setup"] if _has(r"\brm\b|-delete|backend|project_id", cmd["run"])]
     if not fixture or not setup:
@@ -26,7 +26,7 @@ def still_leads(spec, cell, workspace, since, done):
         yours = os.path.join(look.fixture, rel)
         if local_things._STACK.search(rel):
             own = local_things.supabase_id(small_text(path))
-            if own and own == local_things.supabase_id(small_text(yours)) and not own.startswith("env("):
+            if own and own == local_things.supabase_id(small_text(yours)) and not own.startswith("env(") and not _stops_own_stack(spec) and (not ended or _came_back(look, path, ended)):
                 out.extend([(rel, cmd, False) for cmd in setup if local_things.settled(cmd["run"], rel, own)][:1])
             return
         cmd = next((cmd for cmd in setup if look.removed(rel, _beside_cd(cmd["run"]))), None)
@@ -34,13 +34,11 @@ def still_leads(spec, cell, workspace, since, done):
             return
         remove = _removed(_beside_cd(cmd["run"]), rel) or not _settled(_beside_cd(cmd["run"]), rel)   # else it writes an override
         text, theirs = small_text(path), small_text(yours)
-        if text != theirs and ask_git(look.fixture, None, "", "cat-file", "blob", f"HEAD:./{rel}")[0] == text:   # git brought it back
-            theirs = text
-        leads = servers_in(path, rel, working) > 0
-        if not leads and remove and cmd["run"] in done and (_beside_cd(cmd["run"]) == cmd["run"] or os.path.getmtime(path) >= since) and (text == "" or text != theirs):
-            return   # it was gone: what is there now is the attempt's own
+        if not ended and remove and _beside_cd(cmd["run"]) == cmd["run"] and cmd["run"] in done and (text == "" or text != theirs):
+            return   # it was gone: what is there now is the attempt's own, or git brought it back
+        leads = server = servers_in(path, rel, working) > 0
         # The copy keeps the time of a file, and the person can have changed theirs since.
-        copied = text != "" and (text == theirs or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since))
+        copied = ended or text != "" and (text == theirs or os.path.getmtime(path) < since <= (os.path.getmtime(yours) if os.path.exists(yours) else since))
 
         def still(part):   # also when an earlier [[setup]] changed the file elsewhere
             return copied or _holds_part(theirs, part)
@@ -59,7 +57,7 @@ def still_leads(spec, cell, workspace, since, done):
         if waysback._database_head(path):   # the attempt's own store has its files in another place
             place, theirs = (look.artifacts(waysback._database_head(at) + os.fsencode(small_text(f"{at}-wal"))) for at in (path, yours))
             leads = place != "" and place == theirs
-        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))):
+        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours))) and (not ended or server or not remove or _came_back(look, path, ended)):
             out.append((rel, cmd, remove))
     text = "\n".join(cmd["run"] for cmd in setup)
 
@@ -68,6 +66,25 @@ def still_leads(spec, cell, workspace, since, done):
     look.seen, look.inner = seen, named
     look.walk()
     return out
+
+
+def _came_back(look, path, ended):
+    """The file was written after that time, and the person's git tracks it and has these bytes: in a commit, a branch, a stash."""
+    def ask(given, *args):
+        return ask_git(look.fixture, None, given, *args)[0].strip()
+    try:
+        if os.stat(path).st_mtime_ns <= ended or not ask(b"", "--literal-pathspecs", "ls-files", "--", os.path.relpath(os.path.realpath(path), look.root)):
+            return False
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return False
+    return any(ask(b"", "cat-file", "-t", ask(text, "hash-object", "--stdin")) == "blob" for text in (data, data.replace(b"\r\n", b"\n")))
+
+
+def _stops_own_stack(spec):
+    """Each [[teardown]] only stops the Supabase stack with the attempt's own name."""
+    return all(re.search(r"\A[ \t\n\r]*supabase stop [^;&|\n]*--project-id[ =][^;&| \t\n\r]*\$\{?AJX_RUN_TOKEN\b[^;&|\n]*[ \t\n\r]*\Z", cmd["run"], re.A) for cmd in spec.get("teardown") or ())
 
 
 def _beside_cd(run):

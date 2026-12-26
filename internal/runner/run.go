@@ -2012,7 +2012,15 @@ func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
 		}
 	}
 	since, _ := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
-	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, done)
+	var ended time.Time
+	if r.done("prepare") {
+		st, err := os.Stat(filepath.Join(r.RunDir, "setup.json")) // written as the last one ended
+		if err != nil {
+			return ""
+		}
+		ended = st.ModTime()
+	}
+	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, ended, done)
 	if len(undone) == 0 {
 		return ""
 	}
