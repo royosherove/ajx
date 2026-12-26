@@ -189,14 +189,32 @@ func deeperWorkspace(sp M) string {
 	return ""
 }
 
+// groupWarning: the person let a group into the output folder, but a saved workspace is for the caller only.
+func groupWarning(sp, cell M) string {
+	output := util.S(util.Get(sp, "trial", "output_dir"))
+	if output == "" || EnvironmentFor(sp, cell) != nil {
+		return ""
+	}
+	group := util.ChosenGroup(output)
+	if group < 0 || group == os.Geteuid() { // the caller's own group, as Linux makes for each user
+		return ""
+	}
+	return fmt.Sprintf("the output folder (%s) is open to the group with the number %d: that group can read the reports at most, not the saved "+
+		"workspaces in them, which ajx closes to everybody but you. To let it into one after the run: `chgrp %d <run folder>/workspace && chmod 750 <run folder>/workspace`", output, group, group)
+}
+
 // openWorkspace warns of a workspace that other users of the machine can read.
 func openWorkspace(sp, cell M) string {
 	program, where := OtherUser(sp, cell)
 	root := util.S(util.Get(sp, "trial", "workspace_root"))
 	if others, _ := util.Admits(root); program == "" || !others {
-		return ""
+		return groupWarning(sp, cell)
+	}
+	also := groupWarning(sp, cell)
+	if also != "" {
+		also = ". Also: " + also
 	}
 	return program + " in " + where + " works as another user, who must get into the workspace, so ajx does not close it to the other users of " +
 		"this machine: they can read a file in it that is open to all, as most files are. To close it, set trial.workspace_root to a folder that " +
-		"only you and that user can enter"
+		"only you and that user can enter" + also
 }
