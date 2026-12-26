@@ -4648,7 +4648,7 @@ class Run(held_sign_in.Holder):
                 self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
-            if self.cleaned_by_hand and render.by_hand(self.state):   # what a cut preflight left; the rest is as ever
+            if self.cleaned_by_hand and self.state.get("still_running"):   # what a cut preflight left; the rest is as ever
                 self._safe_or_stop("teardown", keep_workspace)
             # As with failed preparation, release before archiving and purging credentials.
             # Retry unconfirmed cleanup against the same paths, even with --stages prepare.

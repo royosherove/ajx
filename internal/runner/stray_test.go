@@ -167,16 +167,19 @@ func TestThePersonConfirmsAlsoWithAnEnvironment(t *testing.T) {
 	path := writeTrial(t, t.TempDir(), "[auth.z]\ntype = \"env\"\nenv = { ZZ = \"1\" }\n[environments.e]\nbackend = \"local\"\n[[teardown]]\nrun = \"true\"\n",
 		"[[cells]]\nid = \"f\"\nharness = \"fake\"\nauth = \"z\"\nenvironment = \"e\"\n")
 	sp := loadSpec(t, path)
-	r := newRun(t, sp, nil)
-	r.stages()["prepare"] = M{"status": "interrupted"}
-	r.State["still_running"], r.State["teardown"] = []any{M{"pid": int64(0), "id": "", "of": "", "name": "it"}}, M{"status": "failed", "still_running": []any{"it"}}
-	if err := r.save(); err != nil {
-		t.Fatal(err)
-	}
-	r = newRun(t, sp, nil)
-	r.cleanedByHand = true
-	if _, err := r.Go(context.Background(), []string{"teardown", "release", "render", "archive"}, false); err != nil || util.Get(r.State, "teardown", "status") != "ok" {
-		t.Errorf("%v %v", r.State["teardown"], err)
+	for _, of := range []string{"", "exec box", "looks"} {
+		r := newRun(t, sp, nil)
+		r.stages()["prepare"] = M{"status": "interrupted"}
+		delete(r.stages(), "archive")
+		r.State["still_running"], r.State["teardown"] = []any{M{"pid": int64(0), "id": "", "of": of, "name": "it"}}, M{"status": "failed", "still_running": []any{"it"}}
+		if err := r.save(); err != nil {
+			t.Fatal(err)
+		}
+		r = newRun(t, sp, nil)
+		r.cleanedByHand = true
+		if _, err := r.Go(context.Background(), []string{"teardown", "release", "render", "archive"}, false); err != nil || util.Get(r.State, "teardown", "status") != "ok" {
+			t.Errorf("%q: %v %v", of, r.State["teardown"], err)
+		}
 	}
 }
 

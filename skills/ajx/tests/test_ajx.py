@@ -630,14 +630,15 @@ harness = "fake"
         with tempfile.TemporaryDirectory() as tmp:
             self._trial(Path(tmp), 'environment = "e"\nauth = "z"', '[auth.z]\ntype = "env"\nenv = { ZZ = "1" }\n[environments.e]\nbackend = "local"\n[[teardown]]\nrun = "true"\n')
             spec = specmod.load(Path(tmp) / "trial.toml")
-            run = runner.Run(spec, spec["cells"][0], 1, [].append)
-            run.state["stages"]["prepare"] = {"status": "interrupted"}
-            run.state.update(still_running=[{"pid": 0, "id": "", "of": "", "name": "it"}], teardown={"status": "failed", "still_running": ["it"]})
-            run.save()
-            run = runner.Run(spec, spec["cells"][0], 1, [].append)
-            run.cleaned_by_hand = True
-            run.go(["teardown", "release", "render", "archive"])
-            self.assertEqual(run.state["teardown"]["status"], "ok")
+            for of in ("", "exec box", "looks"):
+                run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                run.state["stages"] = {"prepare": {"status": "interrupted"}}
+                run.state.update(still_running=[{"pid": 0, "id": "", "of": of, "name": "it"}], teardown={"status": "failed", "still_running": ["it"]})
+                run.save()
+                run = runner.Run(spec, spec["cells"][0], 1, [].append)
+                run.cleaned_by_hand = True
+                run.go(["teardown", "release", "render", "archive"])
+                self.assertEqual(run.state["teardown"]["status"], "ok", of)
 
     def test_a_stop_while_docker_is_asked_forgets_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

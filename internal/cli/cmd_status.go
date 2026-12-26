@@ -418,8 +418,12 @@ func readRun(d string) (runRow, []string, error) {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ", as asked with --keep-workspace"
 			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
 				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
+				by := ""
+				if waits == "teardown" { // the flag goes with no checks
+					by = render.ByHand(state)
+				}
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
-					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render" + render.ByHand(state) + "`"
+					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render" + by + "`"
 			}
 		}
 	}

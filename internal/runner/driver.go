@@ -13,7 +13,6 @@ import (
 	"syscall"
 
 	"github.com/royosherove/ajx/internal/plugin"
-	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -489,7 +488,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, err
 	}
 	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" && !(r.cleanedByHand && r.setupStarted()) {
-		if r.cleanedByHand && render.ByHand(r.State) != "" { // what a cut preflight left; the rest is as ever
+		if r.cleanedByHand && len(util.List(r.State["still_running"])) > 0 { // what a cut preflight left; the rest is as ever
 			if err := r.safeOrInterrupt("teardown", keepWorkspace); err != nil {
 				return r.State, err
 			}
