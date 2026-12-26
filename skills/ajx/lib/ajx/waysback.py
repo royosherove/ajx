@@ -347,7 +347,7 @@ class _WaysBack:
             self.runs(0, rel, helper)
             self.database(path, rel)
             return   # owncopy settles it
-        _, pid, said = servers_in(path, rel, self.working)
+        _, pid, said = servers_in(path, rel, None if own else self.working)   # own: in a build of cargo the copy changes no number
         if pid and in_git(path):
             pass   # so in the last commit: the copy has it, and most such numbers are none of a process
         elif said:

@@ -637,7 +637,7 @@ def helper_of(path):
 # A start script of the person's own notes its servers in a form of its own: .pids with a line for each, run/api with a bare number,
 # api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
 # such a number from any other.
-_SAID_PID = re.compile(r"(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}\Z", re.A)   # before the number
+_SAID_PID = re.compile(r"(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PID[sS]?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}(?:[0-9]+[^\w\n]{1,5})*\Z", re.A)   # before the number
 _NAMES_PIDS = re.compile(r"(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\Z", re.A | re.I)
 
 
@@ -671,7 +671,7 @@ def _processes_in(folder):
 
 def servers_in(path, rel, working):
     """The text of the small file rel at path with NO_PROCESS for each number of a process that works in the project, the first of
-    them, 0 for none, and whether it calls one a pid, so that the copy gets that text; any other file is only named, for small numbers
+    them, 0 for none, and whether it calls each of them a pid, so that the copy gets that text; any other file is only named, for small numbers
     are those of processes by chance too. It must hold nothing but such numbers, or few with one that is too large for a port or whose
     process had just begun."""
     from .waysback import PAST_FILES  # it imports this module
@@ -679,16 +679,16 @@ def servers_in(path, rel, working):
         return "", 0, False
     text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
     numbers = list(re.finditer("[0-9]+", text))
-    settled, done, first, said, sure, every = "", 0, 0, False, False, True
+    settled, done, first, said, sure, every = "", 0, 0, True, False, True
     for m in numbers:
         if re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"\.?\w|-", text[m.end():m.end() + 2], re.A):
             continue
-        pid, called = int(m[0][:19]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 20):m.start()]))
+        pid, called = int(m[0][:19]), bool(_NAMES_PIDS.search(os.path.basename(path)) or _SAID_PID.search(text[max(0, m.start() - 200):m.start()]))
         if pid not in working or m[0][0] == "0" or pid <= 100 and not called or not same_process({"pid": working[pid], "at": at}):
             every = False
             continue
         settled, done, first = f"{settled}{text[done:m.start()]}{NO_PROCESS}", m.end(), first or pid
-        said = said or called
+        said = said and called
         sure = sure or len(numbers) <= 40 and (pid > 65535 or _began_with(working[pid], path))
     return (settled + text[done:], first, said) if first and (said or sure or every) and "\0" not in text else ("", 0, False)
 

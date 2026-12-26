@@ -540,7 +540,7 @@ func helperOf(path string) int {
 // api_PID=123, {"api": 123, "web": 456}. Its stop script in the copy would end them. Only a process that works in the project tells
 // such a number from any other.
 var (
-	saidPid    = regexp.MustCompile(`(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PIDs?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}\z`) // before the number
+	saidPid    = regexp.MustCompile(`(?:(?:\A|[^A-Za-z])pids?|[a-z]P(?:id|ID)s?|PID[sS]?|[pP]rocess_?[iI]ds?)[^\w\n]{1,5}(?:[0-9]+[^\w\n]{1,5})*\z`) // before the number
 	namesPids  = regexp.MustCompile(`(?i)(?:\A|[^a-z])pids?(?:\.(?:txt|json|ya?ml|toml|env|list))?\z`)
 	number     = regexp.MustCompile(`[0-9]+`)
 	partOfWord = regexp.MustCompile(`[\w.]`)
@@ -564,28 +564,28 @@ func workingIn(folder string) map[int]int {
 }
 
 // serversIn is the text of the small file rel at path with noProcess for each number of a process that works in the project, and the first
-// of them, 0 for none. said: it calls one a pid, so the copy gets that text; any other file is only named, for small numbers are those of processes
+// of them, 0 for none. called: it calls each of them a pid, so the copy gets that text; any other file is only named, for small numbers are those of processes
 // by chance too. It must hold nothing but such numbers, or few with one that is too large for a port or whose process had just begun.
-func serversIn(path, rel string, working map[int]int) (settled string, first int, said bool) {
+func serversIn(path, rel string, working map[int]int) (settled string, first int, called bool) {
 	st, err := os.Stat(path)
 	if len(working) == 0 || err != nil || !st.Mode().IsRegular() || st.Size() > 4096 || pastFiles.MatchString(rel) || strings.Contains("/"+rel, "/node_modules/") {
 		return "", 0, false
 	}
 	text, wrote := smallText(path), util.FormatTS(st.ModTime())
 	numbers := number.FindAllStringIndex(text, -1)
-	done, sure, all := 0, false, true
+	done, sure, all, said := 0, false, true, true
 	for _, at := range numbers {
 		if partOfWord.MatchString(text[max(0, at[0]-1):at[0]]) || goesOn.MatchString(text[at[1]:min(len(text), at[1]+2)]) {
 			continue
 		}
 		pid, err := strconv.Atoi(text[at[0]:at[1]])
-		called := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-20):at[0]])
-		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !called || !util.SameProcess(working[pid], "", wrote) {
+		behind := namesPids.MatchString(filepath.Base(path)) || saidPid.MatchString(text[max(0, at[0]-200):at[0]])
+		if err != nil || working[pid] == 0 || text[at[0]] == '0' || pid <= 100 && !behind || !util.SameProcess(working[pid], "", wrote) {
 			all = false
 			continue
 		}
 		settled, done, first = settled+text[done:at[0]]+noProcess, at[1], cmp.Or(first, pid)
-		said = said || called
+		said = said && behind
 		sure = sure || len(numbers) <= 40 && (pid > 65535 || beganWith(working[pid], st))
 	}
 	if first == 0 || !said && !sure && !all || strings.Contains(text, "\x00") {

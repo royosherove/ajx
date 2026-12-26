@@ -580,6 +580,8 @@ func (b *waysBack) usedInFlags(dir, status, at, made string) string {
 }
 
 func (b *waysBack) cargo(dir, rel string) {
+	defer func(working map[int]int) { b.working = working }(b.working)
+	b.working = nil // the copy changes no number there
 	had := len(b.naming)
 	_ = filepath.WalkDir(dir+"/", func(path string, d os.DirEntry, err error) error { // it may be a link
 		if err == nil && d.Type().IsRegular() && strings.Contains(path[len(dir):], "/out/") && !strings.HasSuffix(path, ".d") { // the source that a build script wrote
