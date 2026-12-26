@@ -170,18 +170,24 @@ def _codes_read(raw):
 
 def _needles(values, least=LONG):
     """What _spelled looks for: (a value without the signs, the value, those before it, those behind it, how long it has to stand
-    there, the first two read backwards). One with nearly nothing but signs is looked for as it is: without them it is ""."""
+    there, the first two read backwards, what stands before it). One of nothing but signs is looked for as it is: its first is ""."""
     out = set()
+
+    def add(text, long=0, eaten=b""):
+        bare = text.translate(_AS_SPACE, _SIGNS)
+        if len(bare) >= (1 if least == LONG else 4):
+            out.add((bare, text, text[:len(text) - len(text.lstrip(_SIGNS))], text[len(text.rstrip(_SIGNS)):], long, (b"", b"") if eaten else (bare[::-1], text[::-1]), eaten))
     for value in values:
         raw = value.encode("utf-8", "surrogateescape")
-        read = [_CODE.sub(lambda m: m[0] if m[0][:1] in kept else _char(m), raw) for kept in (b"", b"\\", b"%&")]   # which of a value's own look like codes to a program?
+        if least == LONG <= len(value) and not raw.translate(None, _SIGNS):
+            out.add((b"", raw, b"", b"", 0, (b"", b""), b""))
+        # Which of a value's own signs look like codes to a program? One can read them all, or some.
+        read = [_CODE.sub(lambda m: m[0] if m[0][:1] in kept else _char(m), raw) for kept in (b"", b"\\", b"%", b"&", b"\\%", b"\\&", b"%&")]
         for text in {raw, *read, raw.decode("ascii", "replace").encode(), value.encode("latin-1") if max(value, default="") < "\u0100" else raw}:   # bash with LC_ALL=C, JavaScript's \xfc
-            bare = text.translate(_AS_SPACE, _SIGNS)
-            if len(bare) >= 4:
-                short = len(text.decode(errors="replace")) < least   # "%20%20ab" is no "  ab"
-                out.add((bare, text, text[:len(text) - len(text.lstrip(_SIGNS))], text[len(text.rstrip(_SIGNS)):], len(raw) if short else 0, (bare[::-1], text[::-1])))
-            elif text == raw and len(value) >= least == LONG:
-                out.add((b"", raw, b"", b"", 0, (b"", b"")))
+            add(text, len(raw) if len(text.decode(errors="replace")) < least else 0)   # "%20%20ab" is no "  ab"
+            for sign in (b"%", b"\\") if re.search(rb"[^\w.-]", text) else ():   # one before it takes its first letters for a code: '%fa...%'
+                if (m := _CODE.match(sign + text)) and not _SIGN.search(text, 0, m.end() - 1):
+                    add(text[m.end() - 1:], eaten=text[:m.end() - 1])
     return sorted(out, key=lambda n: (-len(n[0]), n))
 
 
@@ -193,8 +199,9 @@ def _has_signs(told, value):
     return True
 
 
-def _spelled(raw, needles, start=False, end=False):
-    """Where the bytes `raw` hold one of `needles`, in any way of quoting. `start`, `end`: they can begin, or end, inside one."""
+def _spelled(raw, needles, start=False, end=False, each=False):
+    """Where the bytes `raw` hold one of `needles`, in any way of quoting. `start`, `end`: they can begin, or end, inside one. `each`: one that
+    stands inside another too."""
     spans = []
     for code in (None, _CODE):
         told = _codes_read(raw) if code else raw
@@ -223,7 +230,11 @@ def _spelled(raw, needles, start=False, end=False):
                 return read[i][2:]
             at += read[i][3] - read[i][1] if i >= 0 else 0
             return at, at + 1
+        hits.sort(key=lambda hit: (hit[0], -hit[1]))
+        found = 0, 0   # of the last one that was found, in `bare`
         for first, last, needle in hits:
+            if needle and not each and last <= found[1] and (first > found[0] or not needle[2]) and (last < found[1] or not needle[3]):
+                continue   # a part of it
             a, b = first + bisect.bisect_right(gone, first), last + bisect.bisect_right(gone, last - 1)
             if needle is None:   # a cut one
                 spans.append((place(a)[0] if first else 0, place(b - 1)[1] if last < len(bare) else len(raw)))
@@ -241,18 +252,23 @@ def _spelled(raw, needles, start=False, end=False):
             while a and told[a - 1] == 92 and not told[a:a + 1].isalnum():   # the backslash of its first sign
                 a -= 1
             a, b = (place(a)[0], place(b - 1)[1]) if read else (a, b)
+            if needle[6]:
+                if not raw.endswith(needle[6], 0, a):
+                    continue
+                a -= len(needle[6])
             if b - a >= needle[4]:
                 spans.append((a, b))
+                found = first, last
     return spans
 
 
-def _spelled_in(text, needles, start=False, end=False):
+def _spelled_in(text, needles, start=False, end=False, each=False):
     """_spelled, for a text."""
     try:
         raw = text.encode(errors="surrogateescape")
     except UnicodeEncodeError:   # half a letter of UTF-16
         raw = re.sub("[\ud800-\udfff]", "?", text).encode()
-    spans = _spelled(raw, needles, start, end)
+    spans = _spelled(raw, needles, start, end, each)
     if len(raw) == len(text):
         return spans
     places, at, count = {}, 0, 0
@@ -465,7 +481,7 @@ def _words(text, short, quoted=()):
         for at in _places(text, value):
             if _is_word(text, at, at + len(value), before):
                 yield at, at + len(value)
-    for at, end in _spelled_in(text, quoted) if quoted else ():
+    for at, end in _spelled_in(text, quoted, each=True) if quoted else ():
         while at and text[at - 1] == "\\" and "\\" in text[at:end]:   # bash's \a\b
             at -= 1
         if _is_word(text, at, end, _BEFORE):
@@ -739,10 +755,10 @@ def _cut(told, needles, code):
     """How many bytes, the signs not counted, at the end of `told` are the start of a value. `code`: one that goes on with what
     is written as a code."""
     bare, most, back = told.translate(_AS_SPACE, _SIGNS), 0, told[::-1]
-    quote = back[:1] in (b"'", b'"', b"`")
+    quote = back[:1] in (b"'", b'"', b"`") and not (back[:1] == b"'" and bare.endswith(b"!"))   # git writes '\!' for one sign
     for value, text in needles:
-        if not value:
-            break   # they are the last
+        if len(value) < 4:
+            continue
         at = bare.find(value[:4], max(0, len(bare) - len(value)))
         while 0 <= at < len(bare) - most:
             size = len(bare) - at
@@ -750,8 +766,8 @@ def _cut(told, needles, code):
                 part = _part(text, size)
                 after, there = text[len(part):][:1], _part(back, size)
                 there = back[:len(back) - len(back[len(there):].lstrip(_SIGNS))]   # with the signs before it
-                # Behind a quote that is not the value's own it was not cut. git writes '\!' for one sign.
-                if (not quote or after and after in _SIGNS + b"!" or bare.endswith(b"!")) and not (code and (after.isalnum() or after in (b"-", b"_", b".", b"~"))) and _has_signs(there, part):
+                # Behind a quote that is not the value's own it was not cut.
+                if (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and (after.isalnum() or after in (b"-", b"_", b".", b"~"))) and _has_signs(there, part):
                     most = size
             at = bare.find(value[:4], at + 1)
     return most
@@ -778,9 +794,10 @@ def _cut_start(told, needles):
 def _cut_end(told, needles, begun):
     """Where in what _spelled reads a value begins that is cut at the end, perhaps in a code: `begun`."""
     firsts, letter = [], told[-1:] == b"\\" == told[-3:-2]   # bash's \a\b\ goes on with a letter
-    for text in {told, told[:len(told) - len(begun[0])] if begun else told}:
-        text = re.sub(rb"(?:\xef\xbf\xbd)+\Z", b"", text)
-        if most := _cut(text, [n[:2] for n in needles], not letter and (text != told or told[-1:] in (b"\\", b"%", b"$"))):
+    values = [n[:2] for n in needles if n[5][0]]
+    for cut in {0, len(begun[0]) if begun else 0}:
+        text = re.sub(rb"(?:\xef\xbf\xbd)+\Z", b"", told[:len(told) - cut])
+        if most := _cut(text, values, not letter and (cut > 0 or told[-1:] in (b"\\", b"%", b"$"))):
             firsts.append(len(text.translate(None, _SIGNS)) - most)
     return min(firsts, default=None)
 

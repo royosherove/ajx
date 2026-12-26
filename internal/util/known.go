@@ -1,6 +1,7 @@
 package util
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -404,38 +405,58 @@ func unsigned(text string) string {
 }
 
 // needle is what spelled looks for: a value without the signs, the value, those
-// before it, those behind it, and how long it has to stand there. One with nearly
-// nothing but signs is looked for as it is: without them it is "".
+// before it, those behind it, and how long it has to stand there. One of nothing
+// but signs is looked for as it is: its bare is "".
 type needle struct {
 	bare, value, before, behind string
 	bareBack, valueBack         string // read backwards
 	least                       int
+	eaten                       string // what stands before it: the rest is looked for
 }
 
 func needles(values map[string]bool, least int) (out []needle) {
+	add := func(text string, long int, eaten string) {
+		bare, enough := unsigned(text), 4
+		if least == LongSecret {
+			enough = 1
+		}
+		if len(bare) >= enough {
+			before := text[:len(text)-len(strings.TrimLeft(text, quoteSigns))]
+			one := needle{bare: bare, value: text, before: before, behind: text[len(strings.TrimRight(text, quoteSigns)):], least: long, eaten: eaten}
+			if eaten == "" {
+				one.bareBack, one.valueBack = reversed(bare), reversed(text)
+			}
+			out = append(out, one)
+		}
+	}
 	for _, value := range SortedKeys(values) {
+		if least == LongSecret && RuneLen(value) >= least && strings.Trim(value, quoteSigns) == "" {
+			out = append(out, needle{value: value})
+		}
 		texts := []string{value}
-		for _, kept := range []string{"", `\`, "%&"} { // which of a value's own look like codes to a program?
+		// Which of a value's own signs look like codes to a program? One can read them all, or some.
+		for _, kept := range []string{"", `\`, "%", "&", `\%`, `\&`, "%&"} {
 			meant, _ := readCodes(value, kept)
 			texts = append(texts, meant)
 		}
 		texts = append(texts, eachByte.ReplaceAllStringFunc(value, func(r string) string { return strings.Repeat("\ufffd", len(r)) })) // bash with LC_ALL=C
-		if latin := latin1(value); latin != "" {                                                                                       // JavaScript's \xfc
-			texts = append(texts, latin)
-		}
+		texts = append(texts, cmp.Or(latin1(value), value))                                                                            // JavaScript's \xfc
 		for i, text := range texts {
-			bare := unsigned(text)
-			if len(bare) < 4 && i == 0 && RuneLen(value) >= least && least == LongSecret {
-				out = append(out, needle{value: value})
+			if slices.Index(texts, text) != i {
+				continue
 			}
-			if len(bare) >= 4 && slices.Index(texts, text) == i {
-				long := 0
-				if RuneLen(text) < least { // "%20%20ab" is no "  ab"
-					long = len(value)
+			long := 0
+			if RuneLen(text) < least { // "%20%20ab" is no "  ab"
+				long = len(value)
+			}
+			add(text, long, "")
+			if noSignsIn.MatchString(text) {
+				continue
+			}
+			for _, sign := range []string{"%", `\`} { // one before it takes its first letters for a code: '%fa...%'
+				if _, end := codeAt(sign + text); end > 0 && !strings.ContainsAny(text[:end-1], quoteSigns) {
+					add(text[end-1:], 0, text[:end-1])
 				}
-				inner := strings.TrimLeft(text, quoteSigns)
-				before := text[:len(text)-len(inner)]
-				out = append(out, needle{bare, text, before, text[len(strings.TrimRight(text, quoteSigns)):], reversed(bare), reversed(text), long})
 			}
 		}
 	}
@@ -566,6 +587,10 @@ func spelled(text string, values []needle, start, end bool) (spans []span) {
 				a--
 			}
 			from, _ := place(a)
+			if !strings.HasSuffix(text[:from], h.value.eaten) {
+				continue
+			}
+			from -= len(h.value.eaten)
 			if _, to := place(b - 1); to-from >= h.value.least {
 				spans = append(spans, span{from, to})
 			}
@@ -1534,13 +1559,13 @@ func hide(text string, start, end, line bool) string {
 // backwards: told and the values are read so.
 func cut(told string, values []needle, withCode, backwards bool) (most int) {
 	bare, back := unsigned(told), reversed(told)
-	quote := back != "" && strings.IndexByte("'\"`", back[0]) >= 0
+	quote := back != "" && strings.IndexByte("'\"`", back[0]) >= 0 && !(back[0] == '\'' && strings.HasSuffix(bare, "!")) // git writes '\!' for one sign
 	for _, one := range values {
 		value, text := one.bare, one.value
 		if backwards {
 			value, text = one.bareBack, one.valueBack
 		}
-		if value == "" {
+		if len(value) < 4 || one.eaten != "" {
 			continue
 		}
 		for at := max(0, len(bare)-len(value)); at < len(bare)-most; at++ {
@@ -1557,8 +1582,8 @@ func cut(told string, values []needle, withCode, backwards bool) (most int) {
 			after := text[len(part):]
 			there := back[len(signedPart(back, size)):]
 			there = back[:len(back)-len(strings.TrimLeft(there, quoteSigns))] // with the signs before it
-			// Behind a quote that is not the value's own it was not cut. git writes '\!' for one sign.
-			own := after != "" && strings.IndexByte(quoteSigns+"!", after[0]) >= 0 || strings.HasSuffix(bare, "!")
+			// Behind a quote that is not the value's own it was not cut.
+			own := after != "" && (isSign(after[0]) || after[0] == '!' && back[0] == '\'')
 			plain := after == "" || isAlnum(after[0]) || strings.IndexByte("-_.~", after[0]) >= 0
 			if (!quote || own) && !(withCode && after != "" && plain) && hasSigns(there, part) {
 				most = size

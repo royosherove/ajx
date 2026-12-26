@@ -234,7 +234,7 @@ class KnownValuesTest(unittest.TestCase):
     def test_a_quote_ends_a_word_that_a_value_begins_with(self):
         known_values.note("DB_PASSWORD", "test-key-CANARY")
         for text, want in (('auth = "test"', 'auth = "test"'), ("auth = test", "auth = <redacted>"), (r"[[ x == \t\e\s\t\-\k", r"[[ x == \<redacted>"),
-                           (r"[[ x == \t\e\s\t\-\k\\"[:-1], r"[[ x == \<redacted>"), ("C:\\src\\test\\", "C:\\src\\test\\"), ("GET /?q=test&page", "GET /?q=test&page")):
+                           (r"[[ x == \t\e\s\t\-\k\\"[:-1], r"[[ x == \<redacted>"), ("C:\\src\\test\\", "C:\\src\\test\\"), ("GET /?q=test&page", "GET /?q=test&page"), ('for user "test"', 'for user "test"')):
             self.assertEqual(known_values.hide_line(text), want)
 
     def test_a_cut_at_a_code_leaves_nothing(self):

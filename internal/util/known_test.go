@@ -247,7 +247,7 @@ func TestAQuoteEndsAWordThatAValueBeginsWith(t *testing.T) {
 	forgetSecrets(t)
 	NoteSecret("DB_PASSWORD", "test-key-CANARY", 1)
 	for text, want := range map[string]string{`auth = "test"`: `auth = "test"`, "auth = test": "auth = <redacted>", `[[ x == \t\e\s\t\-\k`: `[[ x == \<redacted>`,
-		`[[ x == \t\e\s\t\-\k\`: `[[ x == \<redacted>`, `C:\src\test\`: `C:\src\test\`, "GET /?q=test&page": "GET /?q=test&page"} {
+		`[[ x == \t\e\s\t\-\k\`: `[[ x == \<redacted>`, `C:\src\test\`: `C:\src\test\`, "GET /?q=test&page": "GET /?q=test&page", `for user "test"`: `for user "test"`} {
 		if got := HideLine(text); got != want {
 			t.Errorf("%q: %q", text, got)
 		}
