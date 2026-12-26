@@ -50,11 +50,12 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|bootsnap|storage/framework/views)/|"
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|\.gocache|bootsnap|storage/framework/views)/|"
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
-CACHE_NAME = re.compile(r"\.[\w.-]*cache|_?caches?|target", re.A)   # a folder that a tool makes anew from the source
+# A folder that a tool makes anew, and so is target beside a MADE_BY. A folder that is only called cache can hold source.
+KNOWN_CACHE = re.compile(r"(?:^|/)(?:\.[\w.-]*cache|(?:var|bootstrap|framework)/cache|target)\Z", re.A)
+MADE_BY = ("dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml")
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
-WAREHOUSE = re.compile(rb'[^\x00-\x1f"]*?warehouse')
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
 SQLITE = "SQLite format 3\0"   # what such a database begins with
@@ -157,7 +158,7 @@ class _WaysBack:
         self.built, self.found = [], []
         self.spec = spec
         # The person's folder as a tool can write it (a\\/b in JSON, a%20b in an address), and as it is.
-        self.spelled = {name: person for person in (self.fixture, self.typed) if texts and person != "/" for plain in [json.dumps(person)[1:-1]]
+        self.spelled = {name: person for person in (self.fixture, self.typed) if texts and person != "/" for plain in [json.dumps(person)[1:-1] if person.isprintable() and max(person) < "\U00010000" else person]
                         for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"))}
         self.caches = {}   # see cache_of
         self.room = 256 << 20   # how many bytes of large files are still looked into
@@ -371,8 +372,8 @@ class _WaysBack:
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
         if not text or "\0" in text:
-            if self.texts and any(CACHE_NAME.fullmatch(name) for name in rel.split("/")[:-1]):
-                self.holds(rel, os.fsencode(text) or self.head(path))
+            if self.texts and self.cache_of(rel)[1]:   # nobody can write another path into it
+                self.holds(rel, os.fsencode(text) or self.head(path), True)
             return
         for name, person in () if source else self.spelled.items():
             text = text.replace(name, person)
@@ -420,10 +421,12 @@ class _WaysBack:
         from .real_things import _settled  # it imports this module
         setup = re.sub(r"(?m)^.*\b(?:cd|pushd)\b.*$", "", self.setup if commands is None else commands, flags=re.A)
         at = rel
-        while "*" in setup and "/" in at:
+        while "/" in at:
             folder, name = at.rsplit("/", 1)
+            if _empty_folder(folder) in setup:
+                return True
             end = f"(?:{re.escape(os.path.splitext(rel)[1])})?" if at == rel else ""
-            if not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
+            if "*" in setup and not name.startswith(".") and re.search(r"(?m)(?:^|[;&|])[ \t]*rm[ \t](?:[^;&|\n]*[ \t])?[\"']?(?:\./)?" + re.escape(folder) + r"[\"']?/\*" + end + r"(?:[\s;&|]|$)", setup):
                 return True   # * leaves a hidden one
             at = folder
         return "rm" in setup and _settled(setup, rel)
@@ -451,22 +454,25 @@ class _WaysBack:
         for path in paths:
             check = git_checks.counts(self.spec, path)
             if check and (made and not settles.search(self.setup, len(before)) or not settles.search(self.setup) and self.tracks(path)):
+                cure = f"run = {json.dumps(self.caches[path], ensure_ascii=False)}" if self.caches.get(path) else self.removal(how, *paths)
                 self.found.append(StartingFile(path, (
                     f"starting files: a [[setup]] removes {path}, and the check {check['name']!r} asks git what changed: git counts that as work, so right work can fail, and no work can pass. "
-                    f"Write it as the first [[setup]], with {self.removal(how, *paths)}")))
+                    f"Write it as the first [[setup]], with {cure}")))
                 break
         return True
 
     def cache_of(self, rel):
-        """The outermost folder on the way to the file that a tool makes anew, "" for none, and how a command removes it: "" when git tracks more in it than what keeps the folder."""
+        """The outermost folder on the way to the file that a tool makes anew, "" for none, and the command that empties it, "" when git, that of
+        a repository inside the project too, tracks more in it than what keeps the folder."""
         found, at = ("", ""), os.path.dirname(rel)
         while at:
-            if CACHE_NAME.fullmatch(os.path.basename(at)):
+            folder = f"{self.fixture}/{at}"
+            if KNOWN_CACHE.search(at) and (os.path.basename(at) != "target" or any(os.path.isfile(f"{os.path.dirname(folder)}/{name}") for name in MADE_BY)):
                 if at not in self.caches:
-                    said, problem = ask_git("/", None, "", "-C", self.fixture, "--literal-pathspecs", "ls-files", "-z", "--", at)
-                    more = problem in ("owner", "time") or any(name and os.path.basename(name) not in KEEPS_IT for name in said.split("\0"))
-                    kept = any(os.path.lexists(f"{self.fixture}/{at}/{name}") for name in KEEPS_IT)
-                    self.caches[at] = "" if more else _shell_path(at) + "/*" * kept
+                    said, problem = ask_git("/", None, "", "-C", folder, "ls-files", "-z")
+                    names = [os.path.basename(name) for name in said.split("\0") if name] + [name for name in KEEPS_IT if os.path.lexists(f"{folder}/{name}")]
+                    lost = problem not in ("", "none") or any(name not in KEEPS_IT for name in names)
+                    self.caches[at] = "" if lost else _empty_folder(at) if names else f"rm -rf {_shell_path(at)}"
                 if self.caches[at] or not found[1]:
                     found = at, self.caches[at]
             at = os.path.dirname(at)
@@ -483,10 +489,11 @@ class _WaysBack:
         self.room -= len(data)
         return data
 
-    def holds(self, rel, data):
-        """A file with this data, of any kind, names the person's folder. The byte before the name can be its length, so it says nothing."""
+    def holds(self, rel, data, strict):
+        """A file with this data names the person's folder. strict: a longer path that ends so (com/app is not /app) is another one,
+        but one byte can be the length of the path; SQLite puts two texts together with nothing between."""
         for name, person in self.spelled.items():
-            if re.search(re.escape(os.fsencode(name)) + rb"(?![\w.-])", data):
+            if re.search((rb"(?<![\w./-][\w.-])" if strict else b"") + re.escape(os.fsencode(name)) + rb"(?![\w.-])", data):
                 self.naming.append((rel, person))
                 return
 
@@ -497,12 +504,17 @@ class _WaysBack:
             for path in sorted(paths_in(f"{folder}/{part}"), key=os.fsencode):
                 data = self.head(path)
                 for name, person in self.spelled.items():
-                    for after in data.split(b"file:" + os.fsencode(name) + b"/")[1:]:
-                        table = os.fsdecode(m[0]) if (m := WAREHOUSE.match(after)) else ""
-                        plain = urllib.parse.unquote(table, errors="surrogateescape")
-                        table = plain if os.path.isdir(f"{self.fixture}/{plain}") else table
-                        if not place or len(paths) == 1 and table:
-                            place, paths = os.path.normpath(f"{person}/{table}"), [rel, table] if table else [rel]
+                    if not place and b"file:" + os.fsencode(name) + b"/" in data:
+                        place = person
+                    # The place of the default database, where each table without a place of its own lies.
+                    m = re.search(rb"Default Hive database[\s\S]{1,8}?file:" + re.escape(os.fsencode(name)) + rb'/([^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|\Z)', data)
+                    if m:
+                        tables = os.fsdecode(m[1])
+                        if not os.path.isdir(f"{self.fixture}/{tables}"):
+                            tables = urllib.parse.unquote(tables, errors="surrogateescape")
+                        place = os.path.normpath(f"{person}/{tables}")
+                        if os.path.isdir(f"{self.fixture}/{tables}"):
+                            paths = [rel, os.path.normpath(tables)]
         if place and not self.gone("-rf", *paths):
             self.found.append(StartingFile(rel, asks.first(
                 f"starting files: {rel}, a metastore of Spark or Hive, has its tables in {place} by the full path, and so does each copy: a worker or a check that writes a table works in your folder and may change it there "
@@ -524,7 +536,7 @@ class _WaysBack:
                     f"{self.removal('-f', rel)}: MLflow then makes a new store in the workspace. "
                     "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
             return
-        self.holds(rel, data)
+        self.holds(rel, data, False)
 
     def artifacts(self, data):
         """The folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
@@ -586,7 +598,7 @@ class _WaysBack:
         if len(files) > 1:
             who = f"{_some_of(files)} name {self.fixture}"
         caches = [remove for rel in files if (remove := self.cache_of(rel)[1])]
-        cure = f"Add a first [[setup]] with run = {json.dumps('rm -rf ' + ' '.join(dict.fromkeys(caches)), ensure_ascii=False)}: the tool then makes that anew (build again what a check takes from there)" if caches else ""
+        cure = f"Add a first [[setup]] with run = {json.dumps(' && '.join(sorted(set(caches), key=os.fsencode)), ensure_ascii=False)}: the tool then makes that anew (build again what a check takes from there)" if caches else ""
         if len(caches) < len(files):
             cure += ". For the other files: write" if caches else "Write"
             cure += " the path as seen from the project, change it in the copy with [[setup]] (this line then stays), or remove there what a tool makes anew"
@@ -935,6 +947,11 @@ def _database_head(path):
 def _shell_path(rel):
     """A relative path as a command takes it: not as an option, and quoted."""
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
+
+
+def _empty_folder(folder):
+    """The command that leaves the folders, and what git keeps them with."""
+    return f"find {_shell_path(folder)} ! -type d ! -name .gitignore ! -name .gitkeep ! -name .keep -delete"
 
 
 def _plain_name(name):

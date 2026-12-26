@@ -91,13 +91,14 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
-	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|bootsnap|storage/framework/views)/|` +
+	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|\.gocache|bootsnap|storage/framework/views)/|` +
 		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
-	// cacheName is a folder that a tool makes anew from the source.
-	cacheName = regexp.MustCompile(`^(?:\.[\w.-]*cache|_?caches?|target)$`)
-	keepsIt   = regexp.MustCompile(`(?:^|/)\.(?:gitignore|gitkeep|keep)$`) // so that git has the empty folder
-	warehouse = regexp.MustCompile(`^[^\x00-\x1f"]*?warehouse`)
-	inName    = regexp.MustCompile(`^[\w.-]`)
+	// knownCache is a folder that a tool makes anew, and so is target beside a madeBy. A folder that is only called cache can hold source.
+	knownCache = regexp.MustCompile(`(?:^|/)(?:\.[\w.-]*cache|(?:var|bootstrap|framework)/cache|target)$`)
+	madeBy     = []string{"dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml"}
+	keepsIt    = regexp.MustCompile(`(?:^|/)\.(?:gitignore|gitkeep|keep)$`) // so that git has the empty folder
+	inName     = regexp.MustCompile(`^[\w.-]`)
+	longerPath = regexp.MustCompile(`[\w./-][\w.-]$`) // com/app is not /app. One such byte can be the length of the path
 	// quietStores are databases of tools that only read a path in them.
 	quietStores = regexp.MustCompile(`(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)$`)
 	// madeFiles are what CMake and configure write among the source when they build there.
@@ -134,7 +135,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 		}
 	}
 	for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(fixture)}) {
-		plain := strings.Trim(strconv.QuoteToASCII(person), `"`)
+		plain := strings.Trim(strconv.QuoteToASCII(person), `"`) // as JSON has it, but for what is beyond \uffff
 		for _, name := range util.Uniq([]string{person, plain, strings.ReplaceAll(person, "/", `\/`), strings.ReplaceAll(plain, "/", `\/`), (&url.URL{Path: person}).EscapedPath()}) {
 			if texts && person != "/" {
 				b.spelled = append(b.spelled, [2]string{name, person})
@@ -679,11 +680,11 @@ func (b *waysBack) names(path, rel, own string) {
 		b.notebook = rel
 	}
 	if text == "" || strings.Contains(text, "\x00") {
-		if folders := strings.Split(rel, "/"); b.texts && slices.ContainsFunc(folders[:len(folders)-1], cacheName.MatchString) {
+		if _, remove := b.cacheOf(rel); b.texts && remove != "" { // nobody can write another path into it
 			if text == "" {
 				text = b.head(path)
 			}
-			b.holds(rel, text)
+			b.holds(rel, text, true)
 		}
 		return
 	}
@@ -806,15 +807,23 @@ func (b *waysBack) stored(rel, text string) {
 		}
 		return
 	}
-	b.holds(rel, text)
+	b.holds(rel, text, false)
 }
 
-// holds: a file with this data, of any kind, names the person's folder. The byte before the name can be its length, so it says nothing.
-func (b *waysBack) holds(rel, data string) {
+// holds: a file with this data names the person's folder. strict: a longer path that ends so is another one; SQLite puts two texts together with nothing between.
+func (b *waysBack) holds(rel, data string, strict bool) {
 	for _, name := range b.spelled {
-		if slices.ContainsFunc(strings.Split(data, name[0])[1:], func(after string) bool { return !inName.MatchString(after) }) {
-			b.naming = append(b.naming, [2]string{rel, name[1]})
-			return
+		for at := 0; ; {
+			next := strings.Index(data[at:], name[0])
+			if next < 0 {
+				break
+			}
+			before := data[max(0, at+next-2) : at+next]
+			at += next + len(name[0])
+			if !inName.MatchString(data[at:min(at+1, len(data))]) && !(strict && longerPath.MatchString(before)) {
+				b.naming = append(b.naming, [2]string{rel, name[1]})
+				return
+			}
 		}
 	}
 }
@@ -844,14 +853,19 @@ func (b *waysBack) derby(dir, rel string) {
 		}
 		data := b.head(path)
 		for _, name := range b.spelled {
-			for _, after := range strings.Split(data, "file:"+name[0]+"/")[1:] {
-				in := warehouse.FindString(after)
-				if plain, err := url.PathUnescape(in); err == nil && isDir(filepath.Join(b.fixture, plain)) {
-					in = plain
-				}
-				if place == "" || len(paths) == 1 && in != "" {
-					place, paths = filepath.Join(name[1], in), slices.DeleteFunc([]string{rel, in}, func(path string) bool { return path == "" })
-				}
+			if place == "" && strings.Contains(data, "file:"+name[0]+"/") {
+				place = name[1]
+			}
+			// The place of the default database, where each table without a place of its own lies.
+			m := regexp.MustCompile(`Default Hive database[\s\S]{1,8}?file:` + literal(name[0]) + `/([^\x00-\x1f"]+?) ?(?:[\x00-\x1f]|$)`).FindStringSubmatch(data)
+			if m == nil {
+				continue
+			}
+			if plain, err := url.PathUnescape(m[1]); err == nil && !isDir(filepath.Join(b.fixture, m[1])) {
+				m[1] = plain
+			}
+			if place = filepath.Join(name[1], m[1]); isDir(filepath.Join(b.fixture, m[1])) {
+				paths = []string{rel, filepath.Clean(m[1])}
 			}
 		}
 		return nil
@@ -867,10 +881,12 @@ func (b *waysBack) derby(dir, rel string) {
 // removedBy: the commands remove the file, by its name, with a folder that it is in, or with all that is in that (`dir/*`, `dir/*.php`).
 func removedBy(commands, rel string) bool {
 	setup := regexp.MustCompile(`(?m)^.*\b(?:cd|pushd)\b.*$`).ReplaceAllString(commands, "") // `cd sub && rm mlflow.db` removes another one
-	if !strings.Contains(setup, "rm") {
-		return false
-	}
-	for at := rel; strings.Contains(setup, "*") && strings.Contains(at, "/"); at = filepath.Dir(at) {
+	for at := rel; strings.Contains(at, "/"); at = filepath.Dir(at) {
+		if strings.Contains(setup, emptyFolder(filepath.Dir(at))) {
+			return true
+		} else if !strings.Contains(setup, "*") {
+			continue
+		}
 		end := ""
 		if at == rel {
 			end = "(?:" + literal(filepath.Ext(rel)) + ")?"
@@ -880,7 +896,12 @@ func removedBy(commands, rel string) bool {
 			return true
 		}
 	}
-	return settledIn(setup, rel)
+	return strings.Contains(setup, "rm") && settledIn(setup, rel)
+}
+
+// emptyFolder is the command that leaves the folders, and what git keeps them with.
+func emptyFolder(dir string) string {
+	return "find " + shellPath(dir) + " ! -type d ! -name .gitignore ! -name .gitkeep ! -name .keep -delete"
 }
 
 func (b *waysBack) removed(rel string) bool { return removedBy(b.setup, rel) }
@@ -915,33 +936,44 @@ func (b *waysBack) gone(how string, paths ...string) bool {
 	}
 	for _, path := range paths {
 		if check := counts(b.sp, path); check != nil && (gitMade.MatchString(before) && !settles.MatchString(b.setup[len(before):]) || !settles.MatchString(b.setup) && b.tracks(path)) {
+			cure := b.removal(how, paths...)
+			if b.caches[path] != "" {
+				cure = "run = " + tomlText(b.caches[path])
+			}
 			b.found = append(b.found, StartingFile{File: path, Text: fmt.Sprintf("starting files: a [[setup]] removes %s, and the check %s asks git what changed: git counts that as work, so right work can fail, and no work can pass. "+
-				"Write it as the first [[setup]], with %s", path, Repr(util.Str(check["name"])), b.removal(how, paths...))})
+				"Write it as the first [[setup]], with %s", path, Repr(util.Str(check["name"])), cure)})
 			break
 		}
 	}
 	return true
 }
 
-// cacheOf is the outermost folder on the way to the file that a tool makes anew, "" for none, and how a command removes it: "" when git tracks more in it than what keeps the folder.
+// cacheOf is the outermost folder on the way to the file that a tool makes anew, "" for none, and the command that empties it, "" when git, that of a
+// repository inside the project too, tracks more in it than what keeps the folder.
 func (b *waysBack) cacheOf(rel string) (dir, remove string) {
 	for at := filepath.Dir(rel); at != "."; at = filepath.Dir(at) {
-		if !cacheName.MatchString(filepath.Base(at)) {
+		in := filepath.Join(b.fixture, at)
+		beside := func(name string) bool { return isFile(filepath.Join(filepath.Dir(in), name)) }
+		if !knownCache.MatchString(at) || filepath.Base(at) == "target" && !slices.ContainsFunc(madeBy, beside) {
 			continue
 		}
-		how, asked := b.caches[at]
-		if !asked {
-			said, problem := askGit("/", time.Now().Add(20*time.Second), "", "-C", b.fixture, "--literal-pathspecs", "ls-files", "-z", "--", at)
-			if problem != "owner" && problem != "time" && !slices.ContainsFunc(strings.Split(said, "\x00"), func(name string) bool { return name != "" && !keepsIt.MatchString(name) }) {
-				how = shellPath(at)
-				if entries, _ := os.ReadDir(filepath.Join(b.fixture, at)); slices.ContainsFunc(entries, func(e os.DirEntry) bool { return keepsIt.MatchString(e.Name()) }) {
-					how += "/*"
+		if _, asked := b.caches[at]; !asked {
+			said, problem := askGit("/", time.Now().Add(20*time.Second), "", "-C", in, "ls-files", "-z")
+			names := strings.Split(said, "\x00")
+			entries, _ := os.ReadDir(in)
+			for _, e := range entries {
+				if keepsIt.MatchString(e.Name()) {
+					names = append(names, e.Name())
 				}
 			}
-			b.caches[at] = how
+			if names = slices.DeleteFunc(names, func(name string) bool { return name == "" }); problem != "" && problem != "none" || slices.ContainsFunc(names, func(name string) bool { return !keepsIt.MatchString(name) }) {
+				b.caches[at] = ""
+			} else if b.caches[at] = "rm -rf " + shellPath(at); len(names) > 0 {
+				b.caches[at] = emptyFolder(at)
+			}
 		}
-		if how != "" || remove == "" {
-			dir, remove = at, how
+		if b.caches[at] != "" || remove == "" {
+			dir, remove = at, b.caches[at]
 		}
 	}
 	return dir, remove
@@ -1048,7 +1080,7 @@ func (b *waysBack) sayNames() {
 	}
 	cure := "Write"
 	if len(caches) > 0 {
-		cure = "Add a first [[setup]] with run = " + tomlText("rm -rf "+strings.Join(util.Uniq(caches), " ")) + ": the tool then makes that anew (build again what a check takes from there)"
+		cure = "Add a first [[setup]] with run = " + tomlText(strings.Join(util.Uniq(caches), " && ")) + ": the tool then makes that anew (build again what a check takes from there)"
 	}
 	if len(caches) > 0 && len(caches) < len(files) {
 		cure += ". For the other files: write"
