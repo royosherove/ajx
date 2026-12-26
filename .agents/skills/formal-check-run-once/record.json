@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "b6d99749ad4d17b0b11db358fb750141027d6fbb",
+  "sync_commit": "b3099b1824f9f546048d8c20f65170c098227a5f",
   "checks": [
     {
       "id": "go",
@@ -893,7 +893,7 @@
     {
       "file": "internal/util/family_linux.go",
       "function": "ProcessStart",
-      "sha256": "2720e23005238575136d4b4ad1216f1c8e766459132ff5ed48a6c17cd319c37e"
+      "sha256": "942eee921c725751aa69c413deb3608b4a3c52784c3a97b8225b27b21197f1f4"
     },
     {
       "file": "internal/util/family_darwin.go",
