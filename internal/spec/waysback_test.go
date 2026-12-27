@@ -190,6 +190,41 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
+// Debug information and the name of a source file say nothing. With a makefile whose own rule removes the file, `make clean` is the cure; else that is not known.
+func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler")
+	}
+	root := Resolve(t.TempDir())
+	write := func(name, text string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755), os.WriteFile(filepath.Join(root, name), []byte(text), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	named := "t.o and test name " + root + "/proj in full"
+	for _, c := range []struct{ flags, clean, setup, says string }{
+		{"", "rm -f *.o test", "", ""},
+		{`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f *.o test", "", `run = "make clean": the tool then makes that anew`},
+		{`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f *.o test", "make clean", ""},
+		{`-DDATA='"'$PWD'/golden/a.txt"'`, "$(RM) $(OBJ)", "make clean", "Let a first [[setup]] of its own remove there"},
+		{`-DDATA='"'$PWD'/golden/a.txt"'`, "cd sub && rm -f *.o test", "", "Let a first [[setup]] of its own remove there"},
+	} {
+		write("proj/Makefile", "OBJ = other.o\nclean:\n\t"+c.clean+"\n")
+		cmd := exec.Command("sh", "-c", `cc -g `+c.flags+` -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM`)
+		cmd.Dir = root + "/proj"
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		sp["setup"] = []any{M{"run": c.setup}}
+		if found := StartingFileWarnings(sp); (c.says == "") != (len(found) == 0) || c.says != "" && (!strings.Contains(found[0], c.says) || !strings.Contains(found[0], named)) {
+			t.Errorf("%+v: %q", c, found)
+		}
+	}
+}
+
 // One that git tracks stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out.
 func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
 	root := Resolve(t.TempDir())

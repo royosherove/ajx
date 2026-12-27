@@ -104,6 +104,24 @@ class WaysBackTests(unittest.TestCase):
                     self.assertEqual(back, "")
                 self.doCleanups()
 
+    @unittest.skipUnless(shutil.which("cc"), "no C compiler")
+    def test_a_compiled_program_that_names_the_folder_is_named(self):
+        """Debug information and the name of a source file say nothing. With a makefile whose own rule removes the file, `make clean` is the cure; else that is not known."""
+        self.write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
+        data, unknown = """-DDATA='"'$PWD'/golden/a.txt"'""", "Let a first [[setup]] of its own remove there"
+        for flags, clean, setup, says in (
+                ("", "rm -f *.o test", "", ""), (data, "rm -f *.o test", "", 'run = "make clean": the tool then makes that anew'), (data, "rm -f *.o test", "make clean", ""),
+                (data, "$(RM) $(OBJ)", "make clean", unknown), (data, "cd sub && rm -f *.o test", "", unknown)):
+            with self.subTest(clean=clean, setup=setup, flags=flags):
+                self.write("proj/Makefile", f"OBJ = other.o\nclean:\n\t{clean}\n")
+                subprocess.run(["sh", "-c", f'cc -g {flags} -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM'], cwd=self.root / "proj", check=True)
+                spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [{"run": setup}],
+                        "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
+                found = waysback.starting_file_warnings(spec)
+                self.assertEqual(len(found), bool(says), found)
+                for words in (says, f"t.o and test name {self.root / 'proj'} in full") if says else ():
+                    self.assertIn(words, found[0])
+
     def test_a_gradle_cache_that_git_tracks_is_named(self):
         """It stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out."""
         self.write("proj/a b/.gradle/configuration-cache/x/work.bin", "x")

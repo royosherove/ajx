@@ -4,7 +4,7 @@
   "what builds, tests or installs through the link can work in that folder": "a linked package's build is changed",
   "overwrites your files, `mlflow gc` deletes them": "MLflow's files",
   "a table works in your folder and may change it there": "the tables of Spark or Hive",
-  "works in your folder, not in the workspace, and may change it there": "files that name the project's full path",
+  "works in your folder, not in the workspace, and may change or delete files there": "files that name the project's full path",
   "worker and checks use that folder itself, not a copy": "an editable install outside the starting files",
   "a %pip install changes your environment": "a Jupyter kernel in the project's own environment",
   "runs your files, not the workspace's, and can change them": "programs on the PATH",
@@ -38,6 +38,7 @@
  },
  "does_not_ask": {
   "in the workspace still leads to your own servers or data": "said at the cleanup: no teardown command was started",
+  "left from your own test runs, and coverage.py adds": "about a check",
   "asks git what changed: git counts that as work": "about a check",
   "what is built or installed with it uses your folder": "stops the start",
   "of your shell is not used: each attempt has a docker compose project of its own": "nothing is reached",
@@ -94,6 +95,8 @@
  },
  "part": {
   "a table of its own such as [auth.mine], with type": "cure",
+  "remove there what can be made anew, and make again what the task needs of it": "cure",
+  "A YOLO training that goes on from the weights in": "cure",
   "Write the value itself: the place where the agent runs": "cure",
   "Or leave the line out: on this machine the agent and the checks": "cure",
   "In place of its external: write external": "cure",
