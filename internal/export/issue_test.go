@@ -944,8 +944,8 @@ func TestWhatNoRuleHidesIsNamed(t *testing.T) {
 		got := []string{}
 		for _, word := range wordsLeft("a\n" + c.Text) {
 			got = append(got, word.word)
-			if word.line != 2 {
-				t.Errorf("%q: line %d", c.Text, word.line)
+			if len(word.lines) != 1 || word.lines[0] != int64(2) {
+				t.Errorf("%q: lines %v", c.Text, word.lines)
 			}
 		}
 		if strings.Join(got, "\n") != strings.Join(c.Want, "\n") {

@@ -12,6 +12,10 @@
 {"text": "Пароль2024! <secret removed>x", "want": ["Пароль2024!"]},
 {"text": "--pin=aB3dE5gH7", "want": ["aB3dE5gH7"]},
 {"text": "aB3dE5gH7 and Falcon2019! and aB3dE5gH7", "want": ["aB3dE5gH7", "Falcon2019!"]},
+{"text": "Welcome1 Summer-2024 2024Silver winter21monkey Kestrel_93_nest P@ssword changeme1 Привет2024", "want": ["Welcome1", "Summer-2024", "2024Silver", "winter21monkey", "Kestrel_93_nest", "P@ssword", "changeme1", "Привет2024"]},
+{"text": "k3jikfqp 1qaz2wsx c6d07ef7b77e", "want": ["k3jikfqp", "1qaz2wsx", "c6d07ef7b77e"]},
+{"text": "The PIN 482913, or: your one-time code is 482914. Recovery codes: ab12-cdef", "want": ["482913", "482914", "ab12-cdef"]},
+{"text": "**Falcon2019!**", "want": ["Falcon2019!"]},
 {"text": "It failed 3 times in 120ms at 2026-12-22T10:01:02.123Z with v20.11.1 and 1.2.3-rc.1.", "want": []},
 {"text": "npm ci --cache-dir=/tmp/x2 $HOME/.npm ${DB_PASS} %APPDATA% %02x", "want": []},
 {"text": "commit 28fb6ac5947595b6550f32bd231881ac121b6eb5 (main), was 28fb6ac", "want": []},
@@ -21,5 +25,7 @@
 {"text": "src/auth/Login2.tsx:41:17 https://api.shop.test/v2/projects/42?limit=10", "want": []},
 {"text": "TokenVerifier2.verify(TokenVerifier2.java:88) getByRole('button', { name: 'Sign in' })", "want": []},
 {"text": "api-7d9f8b6c5d-x2x4k claude-opus-5.5 eu-central-1 ssh-ed25519 x86-64 utf8 uint32 S3_ACCESS_V4", "want": []},
-{"text": "<secret removed> <private key removed>", "want": []}
+{"text": "<secret removed> <private key removed>", "want": []},
+{"text": "removed>/work/x 482913 and Welcome! 28fb6ac598", "want": []},
+{"text": "shop.test/x v1.2.3 h1:OuVbFODueb089Lh128TAcimifWaLhJwVflnrgM17wHk= SHA256:abc3kQ9vX2mLpR7tY5wZ8nB1cD4eF6gH0jK2lM3nO4", "want": []}
 ]

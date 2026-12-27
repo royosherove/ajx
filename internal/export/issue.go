@@ -883,7 +883,7 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	}
 	text, left := strings.Join(w.parts, "\n"), []any{}
 	for _, word := range wordsLeft(text) {
-		left = append(left, M{"line": int64(word.line), "word": word.word})
+		left = append(left, M{"lines": word.lines, "word": word.word})
 	}
 	return text, M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
 		"masked": masked, "masked_order": maskedOrder, "could_be_secret": left, "warnings": warnings}, nil
