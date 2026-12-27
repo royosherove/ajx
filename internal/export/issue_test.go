@@ -965,7 +965,7 @@ func TestTheLogOfAnInstallPushesNoWordOut(t *testing.T) {
   line 1: Welcome@123
   line 1: dragon22
   line 10: app:shop-dev-2024!
-  lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10
+  lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10, libssl10, libfont11
 All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post.`
 	left := leftItems(text)
 	if got := LeftLines(left, "ASK-001-issue.md"); got != want {
@@ -974,6 +974,23 @@ All 23 words are in ASK-001-words.txt, in the same folder. Look there too before
 	if all := allLeft(left, "ASK-001-issue.md"); !strings.HasPrefix(all, "Words in ASK-001-issue.md that ") ||
 		!strings.Contains(all, "\n\nline 1: Welcome@123\nline 1: dragon22\nline 10: app:shop-dev-2024!\nline 5: libfont10\n") || strings.Count(all, "\n") != 25 {
 		t.Errorf("the whole list:\n%s", all)
+	}
+	// The one that is unlike the others of its crowd comes first; a log that somebody pasted is not typed by hand.
+	hosts, pasted := "x\n", "```text\n"
+	for n := 10; n < 40; n++ {
+		host := fmt.Sprintf("webnode%d", n)
+		if n == 30 {
+			host = "dragon22"
+		}
+		hosts += fmt.Sprintf("web%d = %s\n", n, host)
+		if n < 22 {
+			pasted += fmt.Sprintf("%dae%dbb8f010b8e %s\n", n, n, strings.Repeat("X", n))
+		}
+	}
+	for _, text := range []string{hosts, pasted + "```\nOutput:\n\n```text\nas dragon22\n```"} {
+		if first := wordsLeft(text)[0]; first.word != "dragon22" || (first.crowd == 1) != (text == hosts) {
+			t.Errorf("first: %+v", first)
+		}
 	}
 }
 

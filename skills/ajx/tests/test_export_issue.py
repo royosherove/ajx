@@ -110,7 +110,7 @@ LONG_LOG_TOLD = """Still in ASK-001-issue.md are 23 words, and AJX cannot tell w
   line 1: Welcome@123
   line 1: dragon22
   line 10: app:shop-dev-2024!
-  lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10
+  lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10, libssl10, libfont11
 All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post."""
 
 
@@ -507,6 +507,12 @@ class AskIssueTest(unittest.TestCase):
         self.assertEqual({item.get("crowd", 0) for item in got[3:]}, {1})
         self.assertEqual(left.told(got, "ASK-001-issue.md"), LONG_LOG_TOLD)
         self.assertEqual(left.whole(got, "ASK-001-issue.md").split("\n")[2:6], ["line 1: Welcome@123", "line 1: dragon22", "line 10: app:shop-dev-2024!", "line 5: libfont10"])
+        # The one that is unlike the others of its crowd comes first.
+        got = left.words_left("x\n" + "\n".join(f"web{n} = {'dragon22' if n == 30 else f'webnode{n}'}" for n in range(10, 40)))
+        self.assertEqual((got[0]["word"], got[0].get("crowd")), ("dragon22", 1))
+        # A log that somebody pasted is not typed by hand.
+        got = left.words_left("```text\n" + "\n".join(f"{n}ae{n}bb8f010b8e {'X' * n}" for n in range(10, 22)) + "\n```\nOutput:\n\n```text\nas dragon22\n```")
+        self.assertEqual(got[0]["word"], "dragon22")
 
     def test_the_whole_list_is_written_beside_a_text_with_many_words(self):
         with tempfile.TemporaryDirectory() as tmp:

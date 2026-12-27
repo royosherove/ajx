@@ -31,7 +31,7 @@ const (
 	idName              = `(?:^|[^a-z])(?:(?:sha[0-9]*|md5|digest|commit|tree|rev|revision)["'` + "`" + `]?[:= -]{1,3}|(?:etag|id|(?:trace|span|request|build|image|job|run)(?:[_-]?id)?)["'` + "`" + `]?[ ]?[:=-][ ]?)["'` + "`" + `(<]?|/[A-Za-z0-9_./-]+@`
 	plainName           = `(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)`
 
-	mostTold, mostShown, mostLines, aCrowd, examples = 20, 80, 5, 6, 3
+	mostTold, mostShown, mostLines, aCrowd, examples, mostTyped = 20, 80, 5, 6, 5, 10
 )
 
 var (
@@ -46,7 +46,7 @@ var (
 	leftIDRe    = regexp.MustCompile(`(?:` + idName + `)\z`)
 	idInRe      = regexp.MustCompile(`(?:` + idName + `)` + idText)
 	namedIDRe   = whole("(?:[a-z_./@-]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
-	namedRe     = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}` +
+	namedRe     = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}` +
 		`|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}` +
 		`|` + plainName + `(?:[-_./]` + plainName + `)*`)
 	fileRe     = whole(`[A-Za-z0-9_./@+-]*[.][a-z]{1,5}[0-9]?(?:(?::[0-9]+)+(?::[a-z]*)?)?`)
@@ -65,6 +65,8 @@ var (
 	signWithinRe = regexp.MustCompile(`[A-Za-z0-9][!#$%^&*~?+]+[A-Za-z0-9]`)
 	leftFenceRe  = regexp.MustCompile("^`{3,}")
 	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
+	nameLikeRe   = whole(`[A-Za-z0-9#][A-Za-z0-9_.:+#-]*`)
+	digitsRe     = regexp.MustCompile(`[0-9]+`)
 	packageRe    = whole(`[a-z][a-z.+]*[0-9-][a-z0-9.+-]*(?::[a-z0-9]+)?`)
 	boldSigns    = []string{"**", "~~"}
 )
@@ -172,16 +174,19 @@ func partRe(more string) *regexp.Regexp {
 // lineLooks is what the line looks like when each word with a digit is taken
 // for any other, and where these words begin.
 func lineLooks(line string) (string, []int) {
-	names, words := 0, 0
+	names, words, others := 0, 0, 0
 	for _, word := range strings.Split(line, " ") {
 		if word != "" {
 			words++
+			if !nameLikeRe.MatchString(word) {
+				others++
+			}
 		}
 		if packageRe.MatchString(word) {
 			names++
 		}
 	}
-	if names >= 4 && names*2 >= words {
+	if names >= 4 && names*2 >= words && others == 0 {
 		return "a list of packages", nil
 	}
 	var out strings.Builder
@@ -200,14 +205,20 @@ func lineLooks(line string) (string, []int) {
 func wordsLeft(text string) (found []leftWord) {
 	at := map[string]int{} // where a word is in found
 	inCrowd, crowds := map[crowdKind]map[string]bool{}, []crowdKind{}
-	told, fence, block, output, last := 0, "", 0, false, ""
+	typed := map[int]int{0: 0} // the lines of each block that is no output
+	told, fence, block, last := 0, "", 0, ""
 	for i, line := range strings.Split(text, "\n") {
 		if fence != "" {
 			if line == fence {
 				fence = ""
+			} else if _, ok := typed[block]; ok {
+				typed[block]++
 			}
 		} else if fence = leftFenceRe.FindString(line); fence != "" {
-			block, output = block+1, last == "Output:"
+			block++
+			if last != "Output:" {
+				typed[block] = 0
+			}
 		}
 		if line != "" {
 			last = line
@@ -236,9 +247,6 @@ func wordsLeft(text string) (found []leftWord) {
 			if !seen {
 				k = len(found)
 				at[word], found = k, append(found, leftWord{word: word})
-			}
-			if !output {
-				score += 3
 			}
 			up, odd := upperCaseRe.MatchString(word), strings.ContainsAny(word, "!@#$%^&*?")
 			if odd {
@@ -304,13 +312,22 @@ func wordsLeft(text string) (found []leftWord) {
 		}
 	}
 	crowds = slices.DeleteFunc(crowds, func(kind crowdKind) bool { return len(inCrowd[kind]) < aCrowd })
+	stems := map[string]int{} // web11, web12, dragon22: the one that is unlike the others of its crowd comes first
+	stem := func(w leftWord) string { return fmt.Sprint(w.crowd, " ", digitsRe.ReplaceAllString(w.word, "")) }
 	for k := range found {
+		if slices.ContainsFunc(found[k].kinds, func(kind crowdKind) bool {
+			lines, ok := typed[kind.block]
+			return ok && lines <= mostTyped // a longer one is a log that somebody pasted
+		}) {
+			found[k].score += 3
+		}
 		if !slices.ContainsFunc(found[k].kinds, func(kind crowdKind) bool { return !slices.Contains(crowds, kind) }) {
 			found[k].crowd = 1 + slices.IndexFunc(crowds, func(kind crowdKind) bool { return slices.Contains(found[k].kinds, kind) })
+			stems[stem(found[k])]++
 		}
 	}
 	slices.SortStableFunc(found, func(a, b leftWord) int {
-		return cmp.Or(cmp.Compare(a.crowd, b.crowd), cmp.Compare(b.score, a.score))
+		return cmp.Or(cmp.Compare(a.crowd, b.crowd), cmp.Compare(stems[stem(a)], stems[stem(b)]), cmp.Compare(b.score, a.score))
 	})
 	return found
 }

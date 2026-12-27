@@ -26,7 +26,7 @@ _ID_IN = re.compile("(?:" + _ID_NAME + ")" + _ID)
 _NAMED_ID = re.compile("(?:[a-z_./@-]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
 _PLAIN = "(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)"
 _NAMED = re.compile(
-    "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
+    "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
     "|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}"
     "|" + _PLAIN + "(?:[-_./]" + _PLAIN + ")*")
 _PRODUCT = re.compile("[*]?u?int[0-9]+s?|float[0-9]+|(?:id_)?(?:linux|win|arm|amd|node|python|base|rsa|aes|oauth|fips|edwards|curve|macos|(?:ssh-)?ed|x|sha)[-_]?[0-9]+(?:[.][0-9]+)?(?:-(?:arm|x|amd)[0-9]+|[-_]64|-(?:cbc|ctr|gcm))?|ask-[0-9]{3}|#[0-9a-f]{6}", re.I)
@@ -34,8 +34,9 @@ _FILE = re.compile("[A-Za-z0-9_./@+-]*[.][a-z]{1,5}[0-9]?(?:(?::[0-9]+)+(?::[a-z
 _CALL = re.compile("[A-Za-z_.0-9]*[A-Za-z_]{3}[0-9]*[(\\[{]")
 _QUOTED_IN, _SLASHED, _BASE64 = re.compile("[^\"'`][\"'`]+[^\"'`,;:)\\]}]"), re.compile("[A-Za-z0-9+/]{16,}"), re.compile("[A-Za-z0-9+/]{14,}={1,2}")
 _NOT_ASCII = re.compile("[^\x00-\x7f]")
-MOST_TOLD, _MOST_SHOWN, _MOST_LINES, _CROWD, _EXAMPLES = 20, 80, 5, 6, 3
+MOST_TOLD, _MOST_SHOWN, _MOST_LINES, _CROWD, _EXAMPLES, _TYPED = 20, 80, 5, 6, 5, 10
 _FENCE, _ALIKE = re.compile("`{3,}"), re.compile("[A-Za-z0-9_.+~-]+")
+_NAME, _DIGITS = re.compile("[A-Za-z0-9#][A-Za-z0-9_.:+#-]*"), re.compile("[0-9]+")
 _PACKAGE, _DIGIT_IN = re.compile("[a-z][a-z.+]*[0-9-][a-z0-9.+-]*(?::[a-z0-9]+)?"), re.compile("[0-9]")
 _MARKED = re.compile(_MARKER.pattern + "|^removed>")   # one that was broken over two lines
 _BOLD = ("**", "~~")
@@ -97,20 +98,25 @@ def made_in(value):
 def _looks(line):
     """(what the line looks like when each word with a digit is taken for any other, where these words begin)"""
     words = [word for word in line.split(" ") if word]
-    if 4 <= (names := sum(bool(_PACKAGE.fullmatch(word)) for word in words)) and names * 2 >= len(words):
+    if 4 <= (names := sum(bool(_PACKAGE.fullmatch(word)) for word in words)) and names * 2 >= len(words) and all(map(_NAME.fullmatch, words)):
         return "a list of packages", []
     return _ALIKE.sub(lambda m: "0" if _DIGIT_IN.search(m.group()) else m.group(), line), [m.start() for m in _ALIKE.finditer(line) if _DIGIT_IN.search(m.group())]
 
 
 def words_left(text):
     """[{"lines": [N, ...], "word": W}] for the text, the most likely first; "crowd": K for the words of one crowd."""
-    found, crowds, fence, block, output, last = {}, {}, "", 0, False, ""
+    found, crowds, fence, block, last = {}, {}, "", 0, ""
+    typed = {0: 0}   # the lines of each block that is no output
     for number, line in enumerate(text.split("\n"), 1):
         if fence:
             if line == fence:
                 fence = ""
+            elif block in typed:
+                typed[block] += 1
         elif _FENCE.match(line):
-            fence, block, output = _FENCE.match(line).group(), block + 1, last == "Output:"
+            fence, block = _FENCE.match(line).group(), block + 1
+            if last != "Output:":
+                typed[block] = 0
         last = line or last
         line = _MARKED.sub(lambda m: " " * len(m.group()), line)
         low, looks = lower(line), None
@@ -128,7 +134,7 @@ def words_left(text):
             if score >= least:
                 item = found.setdefault(word, [0, [], set()])
                 up, odd = lower(word) != word, any(c in "!@#$%^&*?" for c in word)
-                item[0] = max(item[0], score + 3 * (not output) + 2 * odd + up)
+                item[0] = max(item[0], score + 2 * odd + up)
                 if number not in item[1]:
                     item[1].append(number)
                 looks = looks or _looks(line)
@@ -154,11 +160,14 @@ def words_left(text):
             if sum(len(item[1]) for item in found.values()) == count and _QUOTED_IN.search(text) and not _ID_IN.search(lower(text)):
                 look(*word.span(), 3)
     big = [crowd for crowd, words in crowds.items() if len(words) >= _CROWD]
-    out = []
+    out, stems = [], {}   # web11, web12, dragon22: the one that is unlike the others of its crowd comes first
     for word, (score, at, kinds) in found.items():
+        if any(typed.get(crowd[0], _TYPED + 1) <= _TYPED for crowd in kinds):   # a longer one is a log that somebody pasted
+            score += 3
         in_crowd = next((n for n, crowd in enumerate(big, 1) if crowd in kinds), 0) if kinds <= set(big) else 0
+        in_crowd and stems.setdefault(in_crowd, {}).setdefault(_DIGITS.sub("", word), []).append(word)
         out.append((in_crowd, -score, {"lines": at, "word": word, **({"crowd": in_crowd} if in_crowd else {})}))
-    return [item for _, _, item in sorted(out, key=lambda item: item[:2])]
+    return [item for _, _, item in sorted(out, key=lambda item: (item[0], len(stems[item[0]][_DIGITS.sub("", item[2]["word"])]) if item[0] else 0, item[1]))]
 
 
 def _line(item, most=_MOST_LINES):
