@@ -52,7 +52,7 @@ def warnings(spec, cell, fixed):
             asks.first(out[-1])
     if fixed()[4].startswith(_SILENT):
         out.append(asks.first("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "
-                   f"{fixed()[4][len(_SILENT):]}. If it is, an attempt that runs such a command works on it, and `down -v` deletes its data. Check again when docker "
+                   f"look at {fixed()[4][len(_SILENT):]}. If it is, an attempt that runs such a command works on it, and `down -v` deletes its data. Check again when docker "
                    "answers, or take the name out of the code: each attempt has one of its own"))
     elif fixed()[4]:
         out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. If an attempt runs such a command, it "
@@ -199,7 +199,8 @@ def fixed_names(spec, read=lambda file, text: None):
 
 
 def _literal_names(text, file):
-    """The names that the text of this file gives to docker compose."""
+    """The names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is missed costs
+    the person their stack. So one can be another program's password, and is only told when docker has a project of that name."""
     if "compose" not in text and "COMPOSE" not in text:
         return []
     return [(m[3].lower(), file) for m in _LITERAL.finditer(_HASH_LINE.sub("", text))   # the default of a variable that ajx sets is not used
@@ -233,10 +234,10 @@ def _read_by_cleanup(spec, cell, workspace):
 
 
 def cleanup_deletes(spec, workspace):
-    """Which compose project that code or a script names a cleanup in this workspace can delete; "" for none."""
-    for name, file in _read_by_cleanup(spec, None, workspace)[0].items():
-        return f"If docker still runs the compose project {name} ({file}), the cleanup deletes what is in it, also what you put there. "
-    return ""
+    """That a cleanup in this workspace can delete a compose project that code or a script names, and where; "" for none. Not the name:
+    docker is not asked here, so it can be another program's password."""
+    files = list(dict.fromkeys(_read_by_cleanup(spec, None, workspace)[0].values()))[:3]   # the first can be the one with the password
+    return f"If docker still runs a compose project that is named in {', '.join(files)}, the cleanup deletes what is in it, also what you put there. " if files else ""
 
 
 def not_the_attempts(spec, cell, workspace, since):
@@ -244,14 +245,14 @@ def not_the_attempts(spec, cell, workspace, since):
     return ask_docker_for(spec, *_read_by_cleanup(spec, cell, workspace), 10, since)
 
 
-_SILENT = "?"   # stands before the names when docker gave no answer about them in time
+_SILENT = "?"   # stands before the files that give the names when docker gave no answer about them in time
 
 
 def in_reach(spec, code):
-    """The names of code of which docker has now what no attempt made, for warnings."""
+    """The names of code of which docker has now what no attempt made, for warnings. When it is silent only the files: a name can be a password."""
     found, silent = ask_docker_for(spec, dict(reversed(code)))
-    names = code if silent else [(what.removeprefix("compose project "), file) for what, file, _ in found]
-    return (_SILENT if silent else "") + ", ".join(list(dict.fromkeys(f"{name} ({file})" for name, file in names))[:3])
+    told = [file for _, file in code] if silent else [f"{what.removeprefix('compose project ')} ({file})" for what, file, _ in found]
+    return (_SILENT if silent else "") + ", ".join(list(dict.fromkeys(told))[:3])
 
 
 def ask_docker_for(spec, sure, words=None, within=2, since=0):
