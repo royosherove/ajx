@@ -1808,7 +1808,9 @@
    "cell": "",
    "more": "[env]\nSHOP_TOKEN=\"t\"\n",
    "shell": [],
-   "missing": []
+   "missing": [
+    "reporter: auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
   },
   {
    "name": "required-name-that-the-cell-gives",
@@ -1817,7 +1819,9 @@
    "cell": "env={SHOP_TOKEN=\"t\"}\n",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "reporter: auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
   },
   {
    "name": "required-folder-that-the-cell-gives",

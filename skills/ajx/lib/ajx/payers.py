@@ -162,8 +162,9 @@ def named_but_missing(auth, env):
                    f"set {what}, or take {named} out of {place}")
     found = [one for name in own if name not in judged or filled(own[name]) for one in ask(name, own[name])]
     found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", account) if not place else [])
-    found += [(name, name) for name in conf.get("required_env") or ()
-              if name not in own and name not in judged and name not in getattr(auth, "given", ()) and not str(env.get(name) or os.environ.get(name) or "").strip()]
+    given = {**env, "CODEX_HOME": account} if auth.plugin_name == "codex-chatgpt" else env   # not env: a call has its own there
+    found += [(name, name) for name in conf.get("required_env") or () if name not in own and name not in judged
+              and not str(given.get(name) or "").strip() and not os.environ.get(name, "").strip()]
     if found:
         say(found, f"[auth.{auth.profile}]")
     if place and ask("CODEX_HOME", account):

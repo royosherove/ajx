@@ -708,8 +708,6 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.account = account
-    auth.given = {name for holder in (spec, *(spec.get("cells") or ())) for name, value in (holder.get("env") or {}).items()   # in the trial:
-                  if str(value).strip() and (holder is spec or cell["id"] == "reporter" and name != "CODEX_HOME")}   # the reporter need not have it
     auth.harness = cell["harness"]
     execute = ((spec.get("adapters") or {}).get(cell["harness"]) or {}).get("execute")
     auth.execute = [word for word in execute if isinstance(word, str)] if isinstance(execute, list) else []

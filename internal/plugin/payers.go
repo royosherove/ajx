@@ -204,7 +204,11 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 		ask("codex_home", EnvRefs(b.Account))
 	}
 	for _, name := range util.Strings(b.Conf["required_env"]) {
-		if _, given := own[name]; !given && !judged[name] && !b.Given[name] && strings.TrimSpace(env[name]) == "" {
+		value := env[name]
+		if name == "CODEX_HOME" && auth.Name() == "codex-chatgpt" { // not env: a call has its own there
+			value = b.Account
+		}
+		if _, given := own[name]; !given && !judged[name] && strings.TrimSpace(value) == "" {
 			ask(name, []string{name})
 		}
 	}
