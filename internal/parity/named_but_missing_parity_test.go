@@ -11,8 +11,9 @@ import (
 
 // TestParityASignInWithAMissingVariableStartsNothing: the trial names its Codex
 // account by a variable that this shell lacks, and another account is signed in
-// in ~/.codex. No call starts, and each command says which variable it is. An
-// attempt that began is cleaned up without it.
+// in ~/.codex. No call starts, and each command says which variable it is. The
+// checks and the cleanup of an attempt that began wait for one that they would
+// get too, and go on once it is back; a key that only pays does not hold them.
 func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 	standin, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "fixtures", "agent-standin"))
 	if err != nil {
@@ -49,6 +50,8 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 					for _, one := range more {
 						if stages, ok := strings.CutPrefix(one, "STAGES="); ok {
 							argv = append(argv, "--stages", stages)
+						} else if arg, ok := strings.CutPrefix(one, "ARG="); ok {
+							argv = append(argv, arg)
 						}
 					}
 					cmd := exec.Command(argv[0], argv[1:]...)
@@ -109,9 +112,23 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				}
 				_ = os.Remove(at("hold"))
 				_ = os.Remove(at("down"))
+				waits := func(what, is, does string, more ...string) {
+					t.Helper()
+					code, out, calls := ajx("run", more...)
+					if _, err := os.Stat(at("down")); code != 2 || calls != 0 || err == nil || !strings.Contains(out, "c-r1: its "+what+is+" not run: auth a has no value for WORK_CODEX, ") {
+						t.Errorf("the cleanup did not wait: exit %d, %d calls, %v\n%s", code, calls, err, out)
+					}
+					if _, out, _ := ajx("status"); !strings.Contains(out, "  WAITS c-r1: its "+what+does+": auth a has no value for WORK_CODEX, ") {
+						t.Errorf("status does not say it\n%s", out)
+					}
+				}
+				if held := name == "CODEX_HOME"; held {
+					waits("cleanup", " was", " waits")
+					_, _, _ = ajx("run", set)
+				}
 				code, out, calls := ajx("run")
-				if _, err := os.Stat(at("down")); err != nil || code == 2 || calls != 0 {
-					t.Errorf("cleanup: exit %d, %d calls, %v\n%s", code, calls, err, out)
+				if down, err := os.ReadFile(at("down")); string(down) != "down\n" || code == 2 || calls != 0 {
+					t.Errorf("cleanup: exit %d, %d calls, %v, %q\n%s", code, calls, err, down, out)
 				}
 
 				// The checks of a finished worker need no sign-in: they come before a cleanup without the variable.
@@ -119,11 +136,32 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				if code, out, calls := ajx("run", set, "STAGES=prepare,execute"); code != 0 || calls != 1 {
 					t.Fatalf("exit %d, %d calls\n%s", code, calls, out)
 				}
-				if _, out, calls = ajx("run", "STAGES=teardown,render"); calls != 0 || strings.Contains(out, "without its checks") {
+				if name == "CODEX_HOME" {
+					_ = os.Remove(at("down"))
+					waits("checks and its cleanup", " were", " wait", "STAGES=teardown,render")
+				} else if _, out, calls = ajx("run", "STAGES=teardown,render"); calls != 0 || strings.Contains(out, "without its checks") {
 					t.Errorf("%d calls, and the checks were lost\n%s", calls, out)
 				}
 				if _, out, _ = ajx("run", set); !strings.Contains(out, "succeeded") {
 					t.Errorf("no verdict\n%s", out)
+				}
+
+				if name != "CODEX_HOME" { // its checks do not wait, so they come before the cleanup
+					return
+				}
+				// Cleaned up by hand: nothing waits, and no check judges what is left.
+				_ = os.RemoveAll(at("ajx-reports"))
+				if code, out, _ := ajx("run", set, "STAGES=prepare,execute"); code != 0 {
+					t.Fatalf("exit %d\n%s", code, out)
+				}
+				_ = os.Remove(at("down"))
+				if code, out, _ := ajx("run", set, "ARG=--runs", "ARG=c-r1", "STAGES=teardown,render", "ARG=--cleaned-by-hand"); code != 0 || strings.Contains(out, "succeeded") { // also with the variable
+					t.Errorf("by hand: exit %d\n%s", code, out)
+				}
+				_, out, _ = ajx("status")
+				_, later, _ := ajx("run", set)
+				if _, err := os.Stat(at("down")); err == nil || strings.Contains(out+later, "WAITS") || strings.Contains(later, "succeeded") || strings.Contains(later, "failed\n") {
+					t.Errorf("after a cleanup by hand\n%s\n%s", out, later)
 				}
 			})
 		}

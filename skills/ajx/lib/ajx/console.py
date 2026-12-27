@@ -1523,7 +1523,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
     view = {
-        "id": rid, "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
+        "id": rid, "waits_for": leftover.waits_for_variable(spec, rid) if planned and (left or not current) else "", "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
         "complete": complete, "never_ran": never_ran, "to_start": to_start, "after_stop": after_stop, "current": current,
         # the most model calls that a start makes for its report
         "report_calls": runner.report_calls(specmod.harness_for(spec, cell["harness"]), st, d, to_start) if cell and planned and not never_ran else 0,
@@ -1600,7 +1600,7 @@ def _refused(spec, out):
     try:
         runner.refuse_output(spec)
         answer = "The docker image" if runner.image_refused(spec) else ""
-    except runner.ProcessRecoveryError:
+    except (runner.ProcessRecoveryError, runner.WaitsForVariable):
         pass   # the trial did not change: an attempt waits for a person to look for its worker
     except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
         answer = "The trial"

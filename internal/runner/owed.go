@@ -25,10 +25,59 @@ func (r *Run) teardownRuns(stages []string) bool {
 		cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
 }
 
+// variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here:
+// they could act in another account. Nothing of the attempt changes, so the same command goes on when it is back.
+func (r *Run) variableGone(stages []string) error {
+	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() {
+		return nil
+	}
+	auth, err := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
+	if err != nil {
+		return nil // whoever needs it says the error
+	}
+	cleans := r.teardownRuns(stages) && r.cleansWithCommand()
+	first, refusal := r.checkAgain() // refused: no variable brings these checks back
+	checks := refusal == "" && isTerminal(r.Status("execute")) && (util.Contains(stages, "verify") || (len(stages) == 0 || cleans) && !r.skip("verify")) && r.asksCommand(first)
+	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
+	if missing == "" || !cleans && !checks {
+		return nil
+	}
+	what, hand, lost := "its cleanup was not run", "", ""
+	if checks && cleans {
+		what, lost = "its checks and its cleanup were not run", " (its checks are not asked then)"
+	}
+	if cleans && (isTerminal(r.Status("execute")) || !r.done("prepare")) { // one whose worker can still start has nothing to confirm
+		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`" + lost
+	} else if !cleans {
+		what = "its checks were not run"
+	}
+	return &waits{spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": "+what+": auth "+auth.Base().Profile+" has no value for "+missing+
+		", so the commands could act in another account. The attempt stays as it is. Set "+missing+" and repeat this command"+hand))}
+}
+
+// waits: nothing changed since the attempt, it goes on when the variable is there (TrialRefused).
+type waits struct{ error }
+
+func (w *waits) Unwrap() error { return w.error }
+
+// WaitsForVariable is what variableGone says of an attempt that nobody works on, for a plain run now.
+func WaitsForVariable(sp M, id string) string {
+	plan, _ := spec.RunPlan(sp, nil)
+	if r := attemptOf(sp, plan, id); r != nil {
+		if err := r.variableGone(nil); err != nil {
+			return strings.NewReplacer(" was not run: ", " waits: ", " were not run: ", " wait: ", "repeat this command", "type `ajx run <trial>` again").Replace(err.Error())
+		}
+	}
+	return ""
+}
+
 // valuesProblem refuses a cleanup whose commands would get other variables than
 // the attempt ran with: they could remove something else, and leave what the
 // attempt made. The values themselves are kept nowhere: they can be secret.
 func (r *Run) valuesProblem(stages []string) error {
+	if err := r.variableGone(stages); err != nil {
+		return err
+	}
 	if r.cleanedByHand || len(util.List(r.Spec["teardown"])) == 0 ||
 		!r.done("prepare") && !r.setupStarted() || // nothing was made yet, and it is prepared with today's values
 		!r.teardownRuns(stages) || r.teardownSettled() {

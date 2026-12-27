@@ -48,7 +48,7 @@ from . import kept, project_files
 from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -817,6 +817,10 @@ def never_raising(log):
         except (OSError, ValueError):  # ValueError: a closed file
             pass
     return said
+
+
+class WaitsForVariable(specmod.SpecError):
+    """Nothing changed since the attempt: it goes on when the variable that its sign-in names is there (Run._refuse_missing)."""
 
 
 class ProcessRecoveryError(RuntimeError):
@@ -2017,9 +2021,30 @@ class Run(held_sign_in.Holder):
             return f"its cell is gone from {Path(self.spec['path']).name}, and without it its variables are not the same"
         return why
 
+    def _refuse_missing(self, stages):
+        """Raise while a variable that the sign-in names for the checks and the cleanup has no value here: they could act in another
+        account. Nothing of the attempt changes, so the same command goes on when it is back."""
+        missing = ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))
+        if not missing or self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
+            return
+        cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
+        first, refusal = self._check_again()   # refused: no variable brings these checks back
+        checks = (not refusal and self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
+                  and first_place.asks_command(self, first))
+        if cleans or checks:
+            what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were"
+            again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
+            hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`{' (its checks are not asked then)' * checks}"
+            if not cleans or self.status("execute") not in TERMINAL and self.done("prepare"):   # one whose worker can still start has nothing to confirm
+                hand = ""
+            raise WaitsForVariable(specmod.name_output(
+                self.spec, f"{self.run_id}: its {what} not run: auth {self.auth.profile} has no value for {missing}, so the "
+                f"commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command{hand}"))
+
     def refuse_values(self, stages):
         """Raise when the cleanup's commands would get other variables than the attempt ran with: they could remove
         something else, and leave what the attempt made. The values themselves are kept nowhere: they can be secret."""
+        self._refuse_missing(stages)
         if not self.done("prepare") and not self.state.get("setup_started"):
             return   # nothing was made yet, and it is prepared with today's values
         if self.cleaned_by_hand or not self.spec["teardown"] or not self._teardown_runs(stages) or self._teardown_settled():
@@ -3292,7 +3317,8 @@ class Run(held_sign_in.Holder):
                           "raise repetitions, or use a new output directory")
 
         teardown = self.state.get("teardown")
-        if not self._cleanup_began():
+        by_hand = self.cleaned_by_hand or bool((teardown or {}).get("by_hand"))
+        if not self._cleanup_began() and not by_hand:
             return None, ""
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
@@ -3319,6 +3345,8 @@ class Run(held_sign_in.Holder):
             return refuse("each has its verdict from before the cleanup")
         if all(map(self._needs_released, still)):
             return refuse("they run inside the attempt's environment, and that is released")
+        if by_hand and first_place.asks_command(self, first):   # a file is what it was
+            return refuse("you cleaned up by hand")
         return first or None, ""
 
     def _could_not_check(self, check, res, ctx):
@@ -5021,6 +5049,8 @@ class Run(held_sign_in.Holder):
                 continue
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
+                if self.status(stage) == "running":   # cut by a kill, and never asked again
+                    self.mark(stage, "interrupted")
                 continue
             self._gate.open = True  # no stop is being answered here
             unstopped = None
@@ -5554,11 +5584,18 @@ def refuse_output(spec, plan=None, stages=None):
             f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
             "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
             "stages to recover the original attempts")
-    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+    plan = specmod.run_plan(spec) if plan is None else plan
+    for cell, rep in plan:
         run = Run(spec, cell, rep, None, read_only=True)
         run.refuse_place(stages)
         if run.status("execute") != "running":   # else its worker is ended first
-            run.refuse_values(stages)
+            try:
+                run.refuse_values(stages)
+            except WaitsForVariable as exc:   # this comes before the end of the workers that others left
+                left = {f"{c['id']}-r{n}": _end_only_worker(spec, out / "runs" / f"{c['id']}-r{n}") for c, n in plan
+                        if Run(spec, c, n, None, read_only=True).status("execute") == "running"}   # else it is a server that the checks still need
+                left = {name: way for name, way in left.items() if way}
+                raise WaitsForVariable(f"{exc}" + (f". The worker of {', '.join(left)} still runs.{list(left.values())[-1]}" if left else "")) from None
     refuse_older_workers(spec, plan)
     refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
     return inputs
@@ -5714,6 +5751,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = run._other_values()
             if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
+            elif recovery and not run._changed and (missing := payers.commands_miss(run.auth, specmod.worker_env(run.spec, run.cell, run.auth))):
+                run._changed = f"its sign-in has no value here for {', '.join(missing)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             with util.say_when_slow():

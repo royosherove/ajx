@@ -182,6 +182,17 @@ def before_cleanup(spec, run_id):
     return _asked_of(spec, plan, run_id, first_place.before_cleanup)
 
 
+def waits_for_variable(spec, run_id):
+    """What Run._refuse_missing says of an attempt that nobody works on, for a plain run now."""
+    def ask(run):
+        try:
+            run._refuse_missing(None)
+        except runner.WaitsForVariable as exc:
+            return str(exc).replace(" was not run: ", " waits: ").replace(" were not run: ", " wait: ").replace("repeat this command", "type `ajx run <trial>` again")
+        return ""
+    return _asked_of(spec, specmod.run_plan(spec) if spec else (), run_id, ask)
+
+
 def _asked_of(spec, plan, run_id, ask):
     for cell, rep in plan:
         if f"{cell['id']}-r{rep}" == run_id:
