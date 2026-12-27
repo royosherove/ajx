@@ -592,6 +592,18 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.root / "elsewhere"), [])
         self.assertIn("ajx has no earlier copy of a.", self.lines()[0])
 
+    def test_a_part_of_a_repository_that_went_meanwhile_stays_in_the_store(self):
+        git = "git -c user.name=a -c user.email=a@example.com"
+        self.sh(f"mkdir s; for d in s p; do (cd $d; git init -q .; echo a > a; git add -A; {git} commit -qm x); done; cd p; git -c protocol.file.allow=always submodule --quiet add ../s sub; "
+                f"mkdir -p .git/modules/sub/lfs/objects; echo 1 > .git/modules/sub/lfs/objects/k; git checkout -qb side; {git} commit -qm y --allow-empty; git checkout -q -; git pack-refs --all")
+        self.trial("rm -r p/.git/modules/sub/lfs p/.git/packed-refs")
+        self.run_all()
+        folder = re.search("ajx put-back ([^`]*)", self.lines()[0])[1]
+        self.sh("cd p; rm -rf .git/modules/sub; git reflog expire --expire=now --all; git prune --expire=now")
+        said, problem = kept.put_back(folder)
+        self.assertIn("for you to decide: .git/modules/sub/lfs/objects/k, .git/packed-refs.", said)
+        self.assertFalse(problem or os.path.lexists(self.root / "p/.git/modules/sub") or os.path.lexists(self.root / "p/.git/packed-refs"))
+
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "
                 "mkdir -p .git/lfs/objects; head -c 2000 /dev/zero > .git/lfs/objects/x")

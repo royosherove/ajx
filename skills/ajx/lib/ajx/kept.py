@@ -722,6 +722,10 @@ class _Lost:
                 if kind == "f" and name in self.base_of and not holds_nothing(name):
                     mark = f"b{mark[1:]}"   # its database is not whole without it
                 copied.append((target[len(tmp) + 1:], mark))
+            for name in self.git_repos:   # what of it lies here goes only into it
+                root, rel = self.place(name)
+                if root in roots and os.path.lexists(f"{tmp}/{roots.index(root)}/{rel}"):
+                    copied.append((f"{roots.index(root)}/{rel}", "r"))
             for name, count in self.without_copy():   # an ajx put-back says it too
                 root, rel = self.place(name)
                 if root not in roots:
@@ -883,6 +887,7 @@ class _Unit:
 
     def __init__(self, kept, kind, root, top):
         self.kept, self.kind, self.root, self.top = kept, kind, root, top
+        self.repo = ""   # the one that it is a part of
         self.parts = {}   # of a database: each file in its place, and its copy; "": there was none
 
     def is_back(self, place, strict=False):
@@ -899,9 +904,8 @@ class _Unit:
     def comes_back(self, place, made):
         """`ajx put-back` makes it again. Never where something stands now or the way there leads through a link, and never a
         database or a setting of a repository: what stands beside it can be newer."""
-        at, repo = place, repo_of(place[len(self.root) + 1:])
-        within = repo and f"{self.root}/{repo}" != place   # what is in it only while it is there
-        if within and not os.path.isdir(f"{self.root}/{repo}"):
+        at, within = place, self.repo   # what is in it only while it is there, and no branch without its commits
+        if within and (not is_whole(within) or os.path.basename(place) == "packed-refs" and lacks_commits(within, [self.kept])):
             return False
         while self.kind not in ("b", "p"):
             try:
@@ -1012,13 +1016,15 @@ def _head_of(folder):
 def _read(folder):
     """(What an attempt lost: {the place where it lay: _Unit}, what was copied but is not in the store any more: {its place:
     what it was}; None when an older ajx wrote no list of it, or that is damaged)."""
-    head, units, away = _head_of(folder), {}, None
+    head, units, away, repos = _head_of(folder), {}, None, set()
     with suppress(OSError, ValueError):
         copied = read_records(f"{folder}/names")[1]
         away = {}
         for name, mark in copied:
-            if not os.path.lexists(f"{folder}/{name}"):
-                top, _, rel = name.partition("/")
+            top, _, rel = name.partition("/")
+            if mark == "r":
+                repos.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
+            elif not os.path.lexists(f"{folder}/{name}"):
                 away[f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}"] = mark
     for i, root in enumerate(os.fsdecode(base64.b64decode(root)) for root in head[2]):
         top = f"{folder}/{i}"
@@ -1038,6 +1044,12 @@ def _read(folder):
                 repo = repo_of(rel)
                 part = repo not in ("", rel) and (os.path.basename(repo) != ".git" or SETTINGS.search(rel))
                 units[root + kept[len(top):]] = _Unit(kept, "p" if part else kind, root, top)
+    for place, unit in units.items():
+        repo, up = repo_of(place[len(unit.root) + 1:]), os.path.dirname(place)
+        if repo and place != f"{unit.root}/{repo}":
+            while up not in repos and up != f"{unit.root}/{repo}":
+                up = os.path.dirname(up)
+            unit.repo = up
     files = {place: unit.kept for place, unit in units.items() if unit.kind == "f"}   # and what stands beside their places
     for beside in {os.path.dirname(place) for place in files}:
         with suppress(OSError), os.scandir(beside) as entries:

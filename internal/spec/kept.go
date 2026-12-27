@@ -1220,6 +1220,12 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 		copied = append(copied, [2]string{(top + "/" + rel)[len(tmp)+1:], mark})
 	}
+	for name := range l.gitRepos { // what of it lies here goes only into it
+		at := l.place(name)
+		if i := slices.Index(roots, at[0]); i >= 0 && lexistsThere(fmt.Sprintf("%s/%d/%s", tmp, i, at[1])) {
+			copied = append(copied, [2]string{fmt.Sprintf("%d/%s", i, at[1]), "r"})
+		}
+	}
 	without := l.withoutCopy()
 	for _, name := range util.SortedKeys(without) { // an ajx put-back says it too
 		at := l.place(name)
@@ -1367,6 +1373,7 @@ func repoBack(kept, place string, strict bool) bool {
 // of one, b a database with the files beside it. root: the folder it was in, top: what stands for that in the store.
 type keptUnit struct {
 	kept, kind, root, top string
+	repo                  string            // the one that it is a part of
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
@@ -1428,14 +1435,18 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 		return nil, nil, Errorf("damaged")
 	}
 	list, _ := head[2].([]any)
+	repos := map[string]bool{}
 	if _, copied, err := readRecords(folder + "/names"); err == nil {
 		away = map[string]string{}
 		for _, one := range copied {
+
 			top, rel, _ := strings.Cut(one[0], "/")
 			i, _ := strconv.Atoi(top)
 			root, ok := storedPath(list, i)
 			if !ok {
 				return nil, nil, Errorf("damaged")
+			} else if one[1] == "r" {
+				repos[root+"/"+rel] = true
 			} else if !lexistsThere(folder + "/" + one[0]) {
 				away[root+"/"+rel] = one[1]
 			}
@@ -1455,8 +1466,13 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			if err != nil {
 				return err
 			}
-			unit, rel := keptUnit{path, "f", root, top, nil}, strings.TrimPrefix(path[len(top):], "/")
+			unit, rel := keptUnit{kept: path, kind: "f", root: root, top: top}, strings.TrimPrefix(path[len(top):], "/")
 			repo := repoOf(rel)
+			if repo != "" && rel != repo {
+				for unit.repo = filepath.Dir(root + "/" + rel); !repos[unit.repo] && unit.repo != root+"/"+repo; {
+					unit.repo = filepath.Dir(unit.repo)
+				}
+			}
 			if d.IsDir() && repo != "" && (rel == repo && lexistsThere(path+"/"+repoParts[d.Name()][0]) || isRepo(path)) {
 				unit.kind = "r"
 				units[root+"/"+rel] = unit
@@ -1609,9 +1625,8 @@ func (u keptUnit) comesBack(place string, made func(repo string) bool) bool {
 	if u.kind == "b" || u.kind == "p" {
 		return false
 	}
-	repo := u.root + "/" + repoOf(strings.TrimPrefix(place[len(u.root):], "/"))
-	within := repo != u.root+"/" && repo != place // what is in it only while it is there
-	if within && !isDir(repo) {
+	within := u.repo != "" // what is in it only while it is there, and no branch without its commits
+	if within && (!isWhole(u.repo) || filepath.Base(place) == "packed-refs" && lacksCommits(u.repo, []string{u.kept})) {
 		return false
 	}
 	for at := place; ; at = filepath.Dir(at) {
