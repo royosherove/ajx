@@ -898,6 +898,24 @@ func OnlyItsOwn(sp, cell M, workspace string) bool {
 	return true
 }
 
+// CheckReaches: a check can do more than read, and more than to the attempt's own: then it waits like a [[teardown]] when the workspace
+// is not as the [[setup]] commands left it.
+func CheckReaches(sp, cell M, workspace string, check M) bool {
+	run := util.S(check["run"])
+	if check["type"] != "shell" {
+		return false
+	}
+	writes := func(p shellPart) bool {
+		return len(p.words) > 0 && (!slices.Contains(sameOnBothSides, p.words[0]) || p.words[0] == "curl" || p.words[0] == "wget")
+	}
+	if !strings.Contains(quietEnd.ReplaceAllString(run, ""), ">") && !slices.ContainsFunc(shellParts(run), writes) {
+		return false
+	}
+	one := maps.Clone(sp)
+	one["teardown"] = []any{M{"run": run, "location": util.OrStr(util.S(check["location"]), "host")}}
+	return !OnlyItsOwn(one, cell, workspace)
+}
+
 // FewOf names the files, the first three when they are many.
 func FewOf(files []string) string {
 	if len(files) > 4 {

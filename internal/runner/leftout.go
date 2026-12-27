@@ -933,11 +933,18 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			names = append(names, path)
 		}
 	}
-	back := util.Truthy(util.Get(r.State, "teardown", "held_back"))
-	if waits := r.stillNeeded(); err == nil && (len(names) > 0 || back) && len(waits) > 0 {
+	back := util.Truthy(util.Get(r.State, "teardown", "held_back")) || r.checkWaits()
+	waits := r.stillNeeded()
+	if r.checkWaits() && !slices.Contains(waits, "verify") {
+		waits = append([]string{"verify"}, waits...)
+	}
+	if err == nil && (len(names) > 0 || back) && len(waits) > 0 {
 		r.State["workspace_waits"] = anyList(waits)
 		if err := r.save(); err != nil {
 			return false, err
+		}
+		if r.checkWaits() {
+			return false, runtimeErr("the workspace stays at %s until the waiting check is made", workspace)
 		}
 		if len(names) == 0 {
 			return false, runtimeErr("the workspace stays at %s until its teardown ended well", workspace)

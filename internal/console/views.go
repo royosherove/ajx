@@ -194,6 +194,9 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 				why += " Container " + name + " was left running for it."
 			}
 		}
+		if readMap(filepath.Join(dir, "runs", rid, "state.json"))["checks_wait"] == true {
+			stagesKey = "verify," + stagesKey
+		}
 		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey], "command": command(stagesKey),
 			"why": why})
 	} else if left {

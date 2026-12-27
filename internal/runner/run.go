@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/royosherove/ajx/internal/agentconfig"
@@ -1151,7 +1152,7 @@ func (r *Run) stagePrepare() error {
 	setupResults := []any{}
 	var left *spec.Left
 	salt, _ := r.salt(true)
-	if len(util.Maps(r.Spec["teardown"])) > 0 {
+	if len(util.Maps(r.Spec["teardown"])) > 0 || slices.ContainsFunc(util.Maps(r.Spec["verify"]), func(check M) bool { return spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) }) {
 		var err error
 		if left, err = util.While(r.goctx, func() *spec.Left { return spec.NewLeft(ctx.Workspace, fixture, ctx.RunToken, salt) }); err != nil {
 			return err
@@ -1755,6 +1756,8 @@ func (r *Run) stageVerify() (err error) {
 	if unknown == "" {
 		unknown = spec.LeadsBack(r.Spec, ctx.Workspace, "check")
 	}
+	waits := sync.OnceValue(func() string { return r.checksWait(ctx) }) // one look before the first: a check can change files
+	delete(r.State, "checks_wait")
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])
 		settledOne = settledOne || settled
@@ -1782,6 +1785,9 @@ func (r *Run) stageVerify() (err error) {
 			res = M{"passed": false, "detail": "not run: the worker removed its workspace"}
 		} else if r.needsReleased(check) {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
+		} else if why := ""; spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) && func() bool { why = waits(); return why != "" }() {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: " + why}
+			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
 		} else {
 			if err := r.filesGone(ctx, nothingToCheck); err != nil {
 				return err
@@ -2115,10 +2121,7 @@ func (r *Run) noteLeft(left *spec.Left) error {
 // protect is why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial
 // wants it only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup.
 func (r *Run) protect(ctx *plugin.Ctx) string {
-	setups, left := util.MapOr(r.State["setups"]), util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
-	if r.left != nil { // this process wrote it
-		left = r.left
-	}
+	setups, left := util.MapOr(r.State["setups"]), r.notesLeft()
 	if spec.StaysAsItIs(ctx.Workspace) {
 		r.State["teardown_may_run"] = true // its own commands can write in the folder
 	}
@@ -2129,7 +2132,8 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 			left = util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
 		}
 	}
-	if r.State["teardown_may_run"] == true || spec.OnlyItsOwn(r.Spec, r.Cell, ctx.Workspace) {
+	waits := r.checkWaits()
+	if r.State["teardown_may_run"] == true || !waits && spec.OnlyItsOwn(r.Spec, r.Cell, ctx.Workspace) {
 		return ""
 	}
 	touch := "`" + spec.Stays + " " + util.ShellQuote(ctx.Workspace) + "`"
@@ -2151,22 +2155,70 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 		if err != nil || len(told) == 0 { // a stop: the caller sees it, and starts nothing
 			return ""
 		}
-		if len(told) > 3 {
-			told = append(told[:3], fmt.Sprintf("%d more files differ", len(told)-3))
+		since, step := r.sinceSetup(told, ctx)
+		r.heldBack = M{"why": since + ", so the workspace can lead to your own databases or servers now", "step": step,
+			"or": "If the change is right and the cleanup may use the workspace as it is, type " + touch + " in place of the first step"}
+		if waits {
+			r.heldBack["why"] = util.S(r.heldBack["why"]) + ", and a check waits for that too"
 		}
-		since := "since the last [[setup]]"
-		step := "Put back what the [[setup]] commands had there, in "
-		if of == 0 {
-			since, step = "since the start", "Take out what was put there again, in "
-		}
-		r.heldBack = M{"why": fmt.Sprintf("%s, %s, so the workspace can lead to your own databases or servers now", since, strings.Join(told, "; ")),
-			"step": step + ctx.Workspace, "or": "If the change is right and the cleanup may use the workspace as it is, type " + touch + " in place of the first step"}
 	case len(setups) > 0 && of == 0 && r.Status("execute") == "": // it ended before the worker
 		return ""
 	default:
 		r.heldBack = M{"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
 	}
 	return "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
+}
+
+// checkWaits: a check of this attempt waits for the person. Who then asks for the cleanup alone gave its verdict up.
+func (r *Run) checkWaits() bool {
+	return r.State["checks_wait"] == true && util.Contains(r.wanted, "verify")
+}
+
+func (r *Run) notesLeft() M {
+	if r.left != nil { // this process wrote it
+		return r.left
+	}
+	return util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
+}
+
+// sinceSetup are the words for what Changed told, and the first way on.
+func (r *Run) sinceSetup(told []string, ctx *plugin.Ctx) (since, step string) {
+	if len(told) > 3 {
+		told = append(told[:3], fmt.Sprintf("%d more files differ", len(told)-3))
+	}
+	since, step = "since the last [[setup]], ", "Put back what the [[setup]] commands had there, in "
+	if util.Int(util.Get(r.State, "setups", "of"), 0) == 0 {
+		since, step = "since the start, ", "Take out what was put there again, in "
+	}
+	return since + strings.Join(told, "; "), step + ctx.Workspace
+}
+
+// checksWait is why a check that can reach more than the attempt's own is not started, "" when it is: the workspace is not as the
+// [[setup]] commands left it, so it can lead to the person's own. Without whole notes (an older ajx) the checks are asked as ever.
+func (r *Run) checksWait(ctx *plugin.Ctx) string {
+	delete(r.State, "checks_wait")
+	if spec.StaysAsItIs(ctx.Workspace) {
+		r.State["teardown_may_run"] = true
+	}
+	left := r.notesLeft()
+	salt, key := r.salt(false)
+	if r.State["teardown_may_run"] == true || !spec.HasNotes(left) || left["key"] != key {
+		return ""
+	}
+	told, err := util.While(r.goctx, func() []string {
+		return spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken, salt)
+	})
+	if err != nil || len(told) == 0 {
+		return ""
+	}
+	r.State["checks_wait"] = true
+	stages := "verify,render"
+	if len(util.Maps(r.Spec["teardown"])) > 0 {
+		stages = cleanupStages(r.State)
+	}
+	since, step := r.sinceSetup(told, ctx)
+	return fmt.Sprintf("%s, so this check could reach your own databases or servers. %s, then `ajx run <trial> --runs %s --stages %s`. If the change is right and the check may use the workspace as it is, type `%s %s` in place of the first step",
+		since, step, r.RunID, stages, spec.Stays, util.ShellQuote(ctx.Workspace))
 }
 
 // othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
@@ -2228,11 +2280,9 @@ func (r *Run) stageTeardown() error {
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
 	known := util.S(util.Get(r.State, "teardown", "left_behind"))
 	ownDone := r.ownCleanupDone()
-	retry := "teardown,render"
-	if r.EnvironmentProfile != nil {
-		retry = "teardown,release,render,archive"
+	again := func() string {
+		return render.CleanupWay(r.State, "ajx run <trial> --runs "+r.RunID+" --stages "+cleanupStages(r.State))
 	}
-	again := func() string { return render.CleanupWay(r.State, "ajx run <trial> --runs "+r.RunID+" --stages "+retry) }
 	if r.cleanedByHand {
 		open := r.notEndedWell(teardown, owed)
 		if !isTerminal(r.Status("execute")) && r.done("prepare") && r.inProject() == "" { // there no worker starts any more
@@ -2346,7 +2396,7 @@ func (r *Run) stageTeardown() error {
 	if why != "" {
 		return runtimeErr("%s; no [[teardown]] command was started, and what the task created may still exist. Set that right in %s, then "+
 			"`ajx run <trial> --runs %s --stages %s`. Or remove yourself what was made, and add --cleaned-by-hand to that command",
-			why, ctx.Workspace, r.RunID, retry)
+			why, ctx.Workspace, r.RunID, cleanupStages(r.State))
 	}
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
@@ -2459,7 +2509,7 @@ func (r *Run) stageTeardown() error {
 	} else if status == "skipped" && !ran {
 		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone. Resources the task created may still "+
 			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
-			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
+			util.ShellQuote(ctx.Workspace), r.RunID, cleanupStages(r.State), render.TeardownOwed(r.State)))
 	} else if why, _ := render.Held(r.State); why != "" {
 		if render.NotBegun(r.State) != "" {
 			why = "no [[teardown]] command was started: " + why

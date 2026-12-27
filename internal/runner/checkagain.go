@@ -291,6 +291,9 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 		return refuse("its [[teardown]] began")
 	}
 	for _, cmd := range ran {
+		if cmd["exit_code"] == nil && strings.HasPrefix(util.S(cmd["stderr"]), "ajx did not run this command") {
+			continue // the cleanup waits for the person
+		}
 		if !signInFailed.MatchString(strings.Join(append(util.Strings(cmd["auth_errors"]), util.Strings(cmd["allowed_auth_errors"])...), "\n")) {
 			return refuse("its [[teardown]] ran")
 		}

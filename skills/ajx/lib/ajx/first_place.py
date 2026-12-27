@@ -77,7 +77,8 @@ def _command_gone(run, cmd):
 
 
 def cleanup_stages(state):
-    return "teardown,release,render,archive" if state.get("environment") else "teardown,render"
+    first = "verify," if state.get("checks_wait") else ""   # they are asked before the cleanup takes their world away
+    return first + ("teardown,release,render,archive" if state.get("environment") else "teardown,render")
 
 
 def by_hand_way(run):
