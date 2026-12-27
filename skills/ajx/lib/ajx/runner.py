@@ -2285,6 +2285,7 @@ class Run(held_sign_in.Holder):
         return envcheck.command_env(ctx["env"], ctx["unset_env"], ctx["run_token"], ctx["spec"])
 
     def _command(self, command, ctx, default_location="environment"):
+        specmod.note_workspace(ctx["spec"], ctx["workspace"])
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
 
@@ -2820,6 +2821,7 @@ class Run(held_sign_in.Holder):
                 own = own_server.before(self, check)
                 git_log.read()
                 try:
+                    specmod.note_workspace(self.spec, ctx["workspace"])
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
