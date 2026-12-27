@@ -347,8 +347,8 @@ class KeptTests(unittest.TestCase):
         project_files.looks_again(self.spec, self.root / "fresh", self.said.append)
         self.assertIn("is gone now: a. ", self.earlier())
         self.spec = specmod.load(str(self.root / "trial/trial.toml"))
-        with self.assertRaisesRegex(specmod.SpecError, "says how to bring them back"):   # it looks, also when it then refuses to go on
-            runner.run_matrix(self.spec, log=self.said.append)
+        runner.run_matrix(self.spec, log=self.said.append, dry_run=True)   # it looks, and says where the way back is before it finishes the attempt
+        self.assertRegex("\n".join(self.said), "NOTE Starting files changed since: .*says how to bring them back")
         self.assertIn("is gone now: a. ", self.lines()[0])
         self.assertNotIn("could not see", self.lines()[0])
 
