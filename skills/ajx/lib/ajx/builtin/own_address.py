@@ -143,7 +143,7 @@ def _codex_setting(conf):
 # How a text of the trial or of a config.toml names a variable, and a header that carries a secret.
 _KEY_FROM = re.compile(r"\b(?:env_key|bearer_token_env_var)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
 _HEADERS_FROM = re.compile(r"\benv_http_headers([\"']*\s*=\s*\{[^}]*|[\"']*\s*\][^\[]*|\.[^=\n]*=[\"'\s]*\w+)", re.ASCII)
-_COMMENT = re.compile(r'''("""(?s:\\.|[^\\])*?"""|\'\'\'(?s:.)*?\'\'\'|"(?:\\.|[^"\\\n])*"|'[^'\n]*')|#[^\n]*''')   # a bracket in it would end a list
+_COMMENT = re.compile(r'''("""(?s:\\.|[^\\])*?"{3,5}|\'\'\'(?s:.)*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*')|#[^\n]*''')   # a bracket in it would end a list
 _VARS_FROM = re.compile(r"\benv_vars[\"']*\s*=\s*\[([^\]]*)", re.ASCII)
 _HEADER_FROM = re.compile(r"(?<![\w-])([\w-]+)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
 _KEY_HEADER = re.compile(r"(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$")
