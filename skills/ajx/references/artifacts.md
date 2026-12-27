@@ -445,10 +445,10 @@ doctor names the folder, which can hold copies of your starting files, and print
   A `container_name:` is not changed either.
 - A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
   command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
-  what the cleanup reads: its commands, and, unless these are plain `docker` commands, the scripts, settings and code of the workspace. So a name in a variable
+  what the cleanup reads: its commands, `[env]`, and, unless these are plain `docker` commands, the setup commands and the scripts, settings and code of the workspace. So a name in a variable
   counts too, and at times ajx asks for nothing. A project that a script or code names with `-p` counts also when it was there before. One line names it, and the two
   ways on: remove it when nothing in it is yours, and repeat; or remove yourself what the attempt made, and add `--cleaned-by-hand`. A docker that is on and gives no whole answer in
-  10 seconds holds the cleanup back as well. Not seen: a name that is put together from parts (`shop` and `-db`); what you started while an attempt ran, under a name that ajx cannot
+  10 seconds, or answers only to root while something here uses `sudo`, holds the cleanup back as well. Not seen: podman's own; a folder of yours whose name has ten digits; a name that is put together from parts (`shop` and `-db`); what you started while an attempt ran, under a name that ajx cannot
   tell from its own; a volume with a `name:` in a compose file when the cleanup is a plain `docker compose down -v`; a docker that only `[env]` of the trial leads to; and that you used the
   attempt's own stack after a kill: there `ajx status` says that the cleanup deletes what is in it, when a script or code names it with `-p`. What an attempt was making at the moment of the kill can count as yours.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it

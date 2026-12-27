@@ -2049,16 +2049,16 @@ func (r *Run) othersStack(ctx *plugin.Ctx, retry string) string {
 		}
 	}
 	since, _ := util.ParseTS(began)
-	found, silent := spec.NotTheAttempts(r.Spec, ctx.Workspace, since)
+	found, silent := spec.NotTheAttempts(r.Spec, r.Cell, ctx.Workspace, since)
 	var what, remove []string
 	for _, f := range found {
 		what, remove = append(what, f.What+" ("+f.File+")"), append(remove, "`"+f.Remove+"`")
 	}
 	stays := fmt.Sprintf("docker has what this attempt may not have made, and the cleanup can delete it: %s. Look at it with `docker ps -a` and `docker volume ls`. "+
-		"If nothing in it is yours, remove it with %s, then `ajx run <trial> --runs %s --stages %s`. If it is yours, remove yourself what the attempt made, and add "+
-		"--cleaned-by-hand to that command", strings.Join(what, ", "), strings.Join(remove, " and "), r.RunID, retry)
+		"If nothing in it is yours, remove it with %s, then `ajx run <trial> --runs %s --stages %s` (and --cleaned-by-hand when a command fails there because it is gone). "+
+		"If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command", strings.Join(what, ", "), strings.Join(remove, " and "), r.RunID, retry)
 	if silent {
-		stays = fmt.Sprintf("docker gave no whole answer in 10 seconds, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "+
+		stays = fmt.Sprintf("docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "+
 			"`ajx run <trial> --runs %s --stages %s`. Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", r.RunID, retry)
 	} else if len(found) == 0 {
 		return ""

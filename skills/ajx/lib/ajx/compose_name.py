@@ -204,7 +204,7 @@ def _literal_names(text, file):
             if not m[2] and not m[4] and "?=" not in m[0] and not _VERB.search(re.split("compose", m[1] or "", flags=re.I)[-1])]
 
 
-def _read_by_cleanup(spec, workspace):
+def _read_by_cleanup(spec, cell, workspace):
     """What the [[teardown]] of an attempt in this workspace can read: the compose projects that a script or code names for sure, and each
     word, with its file. A plain command reads no file, and gets ajx's compose name."""
     sure, words = {}, {}
@@ -217,24 +217,29 @@ def _read_by_cleanup(spec, workspace):
         if ".env" not in os.path.basename(file) and not _OF_CI.search(file):   # what those give does not win over ajx's name
             for name, _ in _literal_names(text, file):
                 sure.setdefault(name, file)
+    for name, value in specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)).items() if cell else ():
+        if name != "PATH" and not name.startswith("AJX_"):
+            read("[env]", value)
     runs = [_HASH_LINE.sub("", cmd.get("run") or "") for cmd in spec.get("teardown") or ()]
     for run in runs:
         read("a teardown command", run)
     if not all(_PLAIN_COMMAND.search(part) for run in runs for part in _COMMAND_END.split(run)):
+        for cmd in spec["setup"] + spec["preflight"]:   # docker ps --filter name=shop | xargs docker rm
+            read("a setup command", _HASH_LINE.sub("", cmd.get("run") or ""))
         fixed_names({**spec, "task": {**spec["task"], "fixture_dir": str(workspace)}}, read)   # what the worker or an edit changed counts
     return sure, words
 
 
 def cleanup_deletes(spec, workspace):
     """Which compose project that code or a script names a cleanup in this workspace can delete; "" for none."""
-    for name, file in _read_by_cleanup(spec, workspace)[0].items():
+    for name, file in _read_by_cleanup(spec, None, workspace)[0].items():
         return f"If docker still runs the compose project {name} ({file}), the cleanup deletes what is in it, also what you put there. "
     return ""
 
 
-def not_the_attempts(spec, workspace, since):
+def not_the_attempts(spec, cell, workspace, since):
     """What the [[teardown]] of an attempt can delete and no attempt made for sure, as ask_docker_for. since: when the attempt began."""
-    return ask_docker_for(spec, *_read_by_cleanup(spec, workspace), 10, since)
+    return ask_docker_for(spec, *_read_by_cleanup(spec, cell, workspace), 10, since)
 
 
 _SILENT = "?"   # stands before the names when docker gave no answer about them in time
@@ -262,8 +267,8 @@ def ask_docker_for(spec, sure, words=None, within=2, since=0):
         only = ("--filter", f"label={_PROJECT}") if words is None and args[1] != "inspect" else ()
         lines, whole = compose_left.ask(docker, None, *args, *only, most=max(0.01, end - time.monotonic()))
         if not whole:   # one that is off refuses at once, and deletes nothing either
-            on = compose_left.ask(docker, None, "version", "--format", "{{.Server.Version}}", most=max(0.01, end - time.monotonic()))[1]
-            silent = silent or on or time.monotonic() >= end
+            on = compose_left.ask(docker, None, "version", "--format", "{{.Server.MinAPIVersion}}", most=max(0.01, end - time.monotonic()))[1]   # podman has none
+            silent = silent or on or bool(words and "sudo" in words and "docker" in words) or time.monotonic() >= end
         return lines if whole else []
 
     def tell(name, kind, item, remove, made):   # of this project
@@ -278,8 +283,8 @@ def ask_docker_for(spec, sure, words=None, within=2, since=0):
         labels, at, item, *_ = [*line.split("\t"), "", ""]
         name, _, folder = labels.partition(" ")
         made, where = _seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z"), os.path.realpath(folder)
-        # a compose file beside the trial file gives that folder, and `docker run` none
-        beside = not folder or specmod._inside(where, trial) and (not specmod._inside(where, fixture) or specmod._inside(trial, fixture))
+        # a compose file of the trial gives its own folder, not the workspace, and `docker run` none
+        beside = not folder or not specmod._inside(where, fixture) or specmod._inside(trial, fixture)
         if _IN_ATTEMPT.search(folder) or beside and made is not None and ran(made, False):
             ours.add(name)
         else:

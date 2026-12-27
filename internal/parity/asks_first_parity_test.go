@@ -211,11 +211,15 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 		{"a compose file beside the trial file", "reset.sh", script, "sh reset.sh", "shop HERE\tworked +0000 UTC\tshop-db-1\n", "", ""},
 		{"docker fails", "reset.sh", script, "sh reset.sh", "broken", "", "silent"},
 		{"docker is off", "reset.sh", script, "sh reset.sh", "broken off", "", ""},
+		{"compose file above the trial", "reset.sh", script, "sh reset.sh", "shop HERE/../infra\tworked +0000 UTC\tshop-db-1\n", "", ""},
+		{"in [env]", "tasks.py", "", "docker rm -f $SHOP_DB || true; echo ran >> HERE/saw", theirs, "", "container shop-db-1 ([env])"},
+		{"in a setup command", "tasks.py", "", "echo ran >> HERE/saw; docker ps -aq --filter name=nothing | xargs true", theirs, "", "container shop-db-1 (a setup command)"},
+		{"only root may ask", "reset.sh", "sudo docker ps; true\n" + script, "sh reset.sh", "broken off", "", "silent"},
 		{"in .env, since", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", theirs, "", "compose project shop (.env)"},
 		{"in .env, before", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", before, "", ""},
 		{"in a compose file", "compose.yaml", "name: shop\nservices:\n  db:\n    image: pg\n", "sh reset.sh", theirs, "", "compose project shop (compose.yaml)"},
 	} {
-		dir := printedTrial(t, "date -u +%Y-%m-%dT%H:%M:%SZ > HERE/bin/worked", "true", c.teardown, "")
+		dir := printedTrial(t, "date -u +%Y-%m-%dT%H:%M:%SZ > HERE/bin/worked", "true", c.teardown, map[string]string{"in [env]": "[env]\nSHOP_DB = \"shop-db-1\"\n", "in a setup command": "[[setup]]\nrun = \"echo shop-db-1\"\n"}[c.name])
 		bin := dir + "bin/"
 		put(t, dir+"fixture/reset.sh", strings.ReplaceAll(plain, "HERE/", dir))
 		put(t, dir+"fixture/"+c.file, strings.ReplaceAll(c.text, "HERE/", dir))
@@ -240,7 +244,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 			r := runCLIEnv(t, which, dir, []string{path}, "run", dir+"trial.toml", "--stages", "teardown,render")
 			out := r.stdout + r.stderr
 			saw := readFile(dir + "saw")
-			if held := strings.Contains(out, "and the cleanup can delete it: "+c.held+". Look") || c.held == "silent" && strings.Contains(out, "docker gave no whole answer in 10 seconds"); held != (c.held != "") || held == (saw != "") {
+			if held := strings.Contains(out, "and the cleanup can delete it: "+c.held+". Look") || c.held == "silent" && strings.Contains(out, "docker gave ajx no whole answer"); held != (c.held != "") || held == (saw != "") {
 				t.Errorf("%s %s: %q\n%s\n%s", which, c.name, saw, first.stdout+first.stderr, out)
 			}
 			said[i] = regexp.MustCompile(`\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")

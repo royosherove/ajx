@@ -3550,17 +3550,17 @@ class Run(held_sign_in.Holder):
             return ""
         cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
         began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut
-        found, silent = compose_name.not_the_attempts(self.spec, ctx["workspace"], began)
+        found, silent = compose_name.not_the_attempts(self.spec, self.cell, ctx["workspace"], began)
         if not found and not silent:
             return ""
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         if silent:
-            stays = ("docker gave no whole answer in 10 seconds, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "
+            stays = ("docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "
                      f"`ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
         else:
             stays = (f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}. Look at it with "
                      f"`docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}, then `ajx run <trial> "
-                     f"--runs {self.run_id} --stages {retry}`. If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command")
+                     f"--runs {self.run_id} --stages {retry}` (and --cleaned-by-hand when a command fails there because it is gone). If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command")
         self.held_back = True
         self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
         return f"ajx did not run this command: {stays}"

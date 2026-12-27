@@ -289,7 +289,7 @@ func literalNames(text, file string) (names [][2]string) {
 
 // readByCleanup is what the [[teardown]] of an attempt in this workspace can read: the compose projects that a script or code names for sure,
 // and each word, with its file. A plain command reads no file, and gets ajx's compose name.
-func readByCleanup(sp M, workspace string) (sure [][2]string, words map[string]string) {
+func readByCleanup(sp, cell M, workspace string) (sure [][2]string, words map[string]string) {
 	words, plain := map[string]string{}, true
 	read := func(file, text string) {
 		if strings.Contains(file, "/") { // compose takes the name of a subfolder
@@ -304,12 +304,21 @@ func readByCleanup(sp M, workspace string) (sure [][2]string, words map[string]s
 			sure = append(sure, literalNames(text, file)...)
 		}
 	}
+	auth, _ := AuthFor(sp, cell, "")
+	for name, value := range WorkerEnv(sp, cell, auth) {
+		if name != "PATH" && !strings.HasPrefix(name, "AJX_") {
+			read("[env]", value)
+		}
+	}
 	for _, cmd := range util.Maps(sp["teardown"]) {
 		run := hashLine.ReplaceAllString(util.S(cmd["run"]), "")
 		read("a teardown command", run)
 		plain = plain && !slices.ContainsFunc(commandEnd.Split(run, -1), func(part string) bool { return !plainCommand.MatchString(part) })
 	}
 	if !plain {
+		for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"])) { // docker ps --filter name=shop | xargs docker rm
+			read("a setup command", hashLine.ReplaceAllString(util.S(cmd["run"]), ""))
+		}
 		there, task := util.Copy(sp), util.Copy(util.MapOr(sp["task"]))
 		there["task"], task["fixture_dir"] = task, workspace // what the worker or an edit changed counts
 		fixedNames(there, read)
@@ -319,7 +328,7 @@ func readByCleanup(sp M, workspace string) (sure [][2]string, words map[string]s
 
 // CleanupDeletes says which compose project that code or a script names a cleanup in this workspace can delete; "" for none.
 func CleanupDeletes(sp M, workspace string) string {
-	sure, _ := readByCleanup(sp, workspace)
+	sure, _ := readByCleanup(sp, M{}, workspace)
 	if len(sure) == 0 {
 		return ""
 	}
@@ -333,9 +342,9 @@ const dockerSilent = "?"
 type Found struct{ What, File, Remove string }
 
 // NotTheAttempts is what the [[teardown]] of an attempt can delete and no attempt made for sure. since: when the attempt began.
-// silent: docker is on and gave no whole answer in 10 seconds.
-func NotTheAttempts(sp M, workspace string, since time.Time) (found []Found, silent bool) {
-	sure, words := readByCleanup(sp, workspace)
+// silent: docker is on and gave no whole answer in 10 seconds, or only root may ask it.
+func NotTheAttempts(sp, cell M, workspace string, since time.Time) (found []Found, silent bool) {
+	sure, words := readByCleanup(sp, cell, workspace)
 	return askDockerFor(sp, sure, words, 10*time.Second, since)
 }
 
@@ -354,8 +363,8 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 		}
 		lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), args...)
 		if !whole { // one that is off refuses at once, and deletes nothing either
-			_, on := util.AskDocker(time.Until(end), docker, os.Environ(), "version", "--format", "{{.Server.Version}}")
-			silent = silent || on || !time.Now().Before(end)
+			_, on := util.AskDocker(time.Until(end), docker, os.Environ(), "version", "--format", "{{.Server.MinAPIVersion}}") // podman has none, and answers other questions
+			silent = silent || on || words["sudo"] != "" && words["docker"] != "" || !time.Now().Before(end)
 			return nil
 		}
 		return lines
@@ -388,8 +397,8 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 		part := append(strings.Split(line, "\t"), "", "")
 		name, folder, _ := strings.Cut(part[0], " ")
 		made, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(part[1]), "", "", "")[:3], " "))
-		// a compose file beside the trial file gives that folder, and `docker run` none
-		beside := folder == "" || inside(Resolve(folder), trial) && (!inside(Resolve(folder), fixture) || inside(trial, fixture))
+		// a compose file of the trial gives its own folder, not the workspace, and `docker run` none
+		beside := folder == "" || !inside(Resolve(folder), fixture) || inside(trial, fixture)
 		if inAttempt.MatchString(folder) || beside && err == nil && ran(made, false) {
 			ours[name] = name != ""
 		} else {
