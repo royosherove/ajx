@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-import _guard  # noqa: F401, E402  (no test starts a real agent program)
+import _guard  # noqa: E402  (no test starts a real agent program)
 from ajx import unrun_setup  # noqa: E402
 
 SHARED = json.loads((HERE / "fixtures" / "unrun_setup.json").read_text())
@@ -53,7 +53,7 @@ class UnrunSetupTests(unittest.TestCase):
                     cell = {"id": "a", "harness": "sh1"}
                     noted = unrun_setup.leads(spec, cell, str(workspace), "salt")
                     for run in case.get("done", []):
-                        subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": "/usr/bin:/bin", "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
+                        subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
                         unrun_setup.leads_after(spec, cell, noted, run, str(project), str(workspace), "salt")
                     for name in case.get("back", []):
                         put(workspace, name, case["files"][name])
