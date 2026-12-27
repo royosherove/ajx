@@ -724,6 +724,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		changed := ""
 		if recovery {
 			since := InputsSinceFor(sp, false)
+			if len(since.Refused()) > 0 {
+				since.NoteEnd(sp)
+			}
 			if changed = spec.InputList(since.Refused()); changed != "" && since.OnlyStarting() && !since.StartingReadBy(sp, "verify") {
 				changed = "" // the checks look at the copy
 			}
@@ -846,6 +849,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if !o.DryRun {
 			if err := recordInputs(sp, checked, log); err != nil {
 				return nil, err
+			}
+			if len(checked.inputs.Refused()) > 0 { // one more save while the checks run does not make it a change of theirs
+				checked.inputs.NoteEnd(sp)
 			}
 		}
 		// The saved copy is replaced, never written through: a link or a hard

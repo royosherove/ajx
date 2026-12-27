@@ -5630,7 +5630,7 @@ def finishes_attempt(spec, c, run_id):
 def finished_as_begun(c):
     """Says it before that is done."""
     return (f"Starting files changed since: {inputfiles.listing(c.refused())}. No worker starts: each attempt is finished with the copy that it "
-            "began with. Only a script of a check or a cleanup that reads such a file in your own folder gets today's.")
+            "began with. Only a program of a check or a cleanup that looks for your own folder by itself gets today's.")
 
 
 def can_finish(spec, c, plan):
@@ -5834,6 +5834,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
 
         since = inputs_since(spec, skills=False) if recovery else None
         changed = inputfiles.listing(since.refused()) if recovery else ""
+        if changed:
+            since.note_end(spec)
         if changed and since.only_starting() and not since.starting_read_by(spec, "verify"):
             changed = ""   # the checks look at the copy
         if changed:
@@ -5893,6 +5895,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
+                if inputs.refused():   # one more save while the checks run does not make it a change of theirs
+                    inputs.note_end(spec)
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None

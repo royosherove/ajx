@@ -86,7 +86,6 @@ type InputCheck struct {
 	Record   M            // the record the attempts were made with, nil when there is none
 	Started  bool         // the output folder holds attempts
 	now      M
-	readBy   sync.Map // the answers of StartingReadBy
 	starting []string // the paths of those of Changed that are only starting files: the trial folder does not hold them
 	ended    M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
 }
@@ -1249,7 +1248,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+" (longer)")
 		case then && there && sameEnds(old, mark):
 			c.Unsure = append(c.Unsure, show(key)+" (too big to compare whole; its time changed)")
-		case byCommand || beforeChecks || asItEnded:
+		case (byCommand || beforeChecks || asItEnded) && !(len(ended) == 2 && ended[1] == "changed"): // what was changed before a run went on stays so
 			note("unsure")
 			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
 		case isNew && there && !only && justMade(f.info): // made for `| tee logs/run.txt`, or by the person just now
@@ -1669,39 +1668,45 @@ func (c *InputCheck) OnlyStarting() bool {
 	return len(c.starting) > 0 && len(c.starting) == len(c.Changed)+len(c.Doubt)
 }
 
-// StartingReadBy: a command of these tables of the trial ("verify") names a changed starting file, or a folder that holds it,
-// where it lies and not in the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change.
-// shortcut: what a script reads by itself is not seen; the run says so before it goes on.
-func (c *InputCheck) StartingReadBy(sp M, table string) (reads bool) {
-	if known, asked := c.readBy.Load(table); asked { // of each attempt, and by a page each second
-		return known.(bool)
-	}
-	defer func() { c.readBy.Store(table, reads) }()
-	typed, fixture := filepath.Dir(util.S(sp["path"])), Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
-	trial, text := Resolve(typed), ""
-	for _, command := range util.Maps(sp[table]) {
-		one := strings.NewReplacer(`"`, "", "'", "", `\`, "", "${AJX_TRIAL_DIR}", trial, "$AJX_TRIAL_DIR", trial, typed, trial).Replace(fmt.Sprint(command))
-		if strings.Contains(one, trial) || strings.Contains(one, fixture) {
-			text += one + "\n"
-		}
-	}
-	asked := map[string]bool{}
-	for _, path := range c.starting {
-		for ; text != "" && !asked[path] && inside(path, fixture); path = filepath.Dir(path) {
-			asked[path] = true
-			names := []string{path}
-			if rel, err := filepath.Rel(trial, path); err == nil {
-				names = append(names, rel)
-			}
-			for _, name := range names { // asked first without a pattern: there can be 20,000 files
-				if strings.Contains(text, name) && regexp.MustCompile(`(^|[^\w.-])`+regexp.QuoteMeta(name)+`(/\.?)?($|[^\w./@%+-])`).MatchString(text) {
-					return true
-				}
+// StartingReadBy: an open command of this table of the trial ("verify") may read a changed starting file where it lies, not in
+// the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change. A command that names a
+// file of the trial folder ($AJX_TRIAL_DIR/check.sh) is known not to, unless that is a script that looks further.
+// shortcut: what such a script starts in turn is not read; the run says so before it goes on.
+func (c *InputCheck) StartingReadBy(sp M, table string) bool {
+	fixture, home := Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), os.Getenv("HOME")
+	typed := filepath.Dir(util.S(sp["path"]))
+	trial := Resolve(typed)
+	places := []string{"AJX_TRIAL_DIR", typed, trial, fixture}
+	expand := strings.NewReplacer("${HOME}", home, "$HOME", home, "~/", home+"/")
+	var reads func(text string, script bool) bool
+	reads = func(text string, script bool) bool {
+		for _, file := range filesRun(fixture, strings.NewReplacer("${AJX_TRIAL_DIR}", trial, "$AJX_TRIAL_DIR", trial).Replace(text)) {
+			if file = Resolve(file); !script && inside(file, trial) && !onlyStarting(file, trial, fixture) && reads(smallText(file), true) {
+				return true
 			}
 		}
+		text = expand.Replace(unquoted.Replace(text))
+		for _, named := range inTrial.FindAllStringSubmatch(text, -1) {
+			at := filepath.Join(trial, named[1])
+			if real := Resolve(at); !isFile(at) || strings.Contains(named[1], "..") || !inside(real, trial) || slices.Contains(c.starting, real) {
+				return true
+			}
+		}
+		text = inTrial.ReplaceAllString(text, "")
+		if rel, err := filepath.Rel(trial, fixture); script && (looksFurther.MatchString(text) || err == nil && rel != "." && !strings.HasPrefix(rel, "..") && strings.Contains(text, rel)) {
+			return true
+		}
+		return slices.ContainsFunc(places, func(place string) bool { return strings.Contains(text, place) })
 	}
-	return false
+	return slices.ContainsFunc(util.Maps(sp[table]), func(command M) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(command)), func(value any) bool { return reads(fmt.Sprint(value), false) })
+	})
 }
+
+var (
+	inTrial      = regexp.MustCompile(`\$(?:AJX_TRIAL_DIR|\{AJX_TRIAL_DIR\})((?:/[\w.@%+-]+)+)`)
+	looksFurther = regexp.MustCompile(`(^|[^.])\.\.($|[^.])|parent|rev-parse|dirname.*dirname`)
+)
 
 // Since is the text for the pages and for `ajx report` and `ajx export`: what
 // changed since the attempts, or that this is not known. "" for nothing.

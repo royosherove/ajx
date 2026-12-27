@@ -60,7 +60,6 @@ class InputCheck:
         self.out = None       # the output folder
         self.notes = None     # attempt -> its starting_files, read once
         self.starting = []    # the paths of those of changed that are only starting files: the trial folder does not hold them
-        self.read_by = {}     # the answers of starting_read_by
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
 
     def started_from(self, spec):
@@ -126,31 +125,30 @@ class InputCheck:
         return 0 < len(self.starting) == len(self.refused())
 
     def starting_read_by(self, spec, table):
-        """_starting_read_by, asked once: each attempt asks, and a page does each second."""
-        if table not in self.read_by:
-            self.read_by[table] = self._starting_read_by(spec, table)
-        return self.read_by[table]
-
-    def _starting_read_by(self, spec, table):
-        """A command of this table of the trial ("verify") names a changed starting file, or a folder that holds it, where it
-        lies and not in the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change.
-        shortcut: what a script reads by itself is not seen; the run says so before it goes on."""
+        """An open command of this table of the trial ("verify") may read a changed starting file where it lies, not in the
+        workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change. A command that names a file
+        of the trial folder ($AJX_TRIAL_DIR/check.sh) is known not to, unless that is a script that looks further.
+        shortcut: what such a script starts in turn is not read; the run says so before it goes on."""
+        from .owncopy import small_text
+        from .waysback import _files_run
         typed, fixture = os.path.dirname(spec["path"]), str(Path(spec["task"]["fixture_dir"]).resolve())
-        trial, text = str(Path(typed).resolve()), ""
-        given = re.compile("|".join([r"[\"'\\]", r"\$\{AJX_TRIAL_DIR\}", r"\$AJX_TRIAL_DIR", re.escape(typed)]))
-        for command in spec[table]:
-            one = given.sub(lambda m: "" if m[0] in "\"'\\" else trial, " ".join(str(value) for value in command.values()))
-            if trial in one or fixture in one:
-                text += one + "\n"
-        asked = set()
-        for path in self.starting:
-            while text and path not in asked and specmod._inside(path, fixture):
-                asked.add(path)
-                for name in (path, os.path.relpath(path, trial)):   # asked first without a pattern: there can be 20,000 files
-                    if name in text and re.search(rf"(^|[^\w.-]){re.escape(name)}(/\.?)?($|[^\w./@%+-])", text, re.ASCII):
-                        return True
-                path = os.path.dirname(path)
-        return False
+        trial, home = str(Path(typed).resolve()), os.environ.get("HOME", "")
+
+        def reads(text, script):
+            for file in map(os.path.realpath, _files_run(fixture, re.sub(r"\$(AJX_TRIAL_DIR|\{AJX_TRIAL_DIR\})", lambda _: trial, text))):
+                if not script and specmod._inside(file, trial) and not _only_starting(file, trial, fixture) and reads(small_text(file), True):
+                    return True
+            text = re.sub(r"\$HOME|\$\{HOME\}|~(?=/)", lambda _: home, re.sub(r"[\"'\\]", "", text))
+            for named in _IN_TRIAL.findall(text):
+                at = trial + named
+                real = os.path.realpath(at)
+                if not os.path.isfile(at) or ".." in named or not specmod._inside(real, trial) or real in self.starting:
+                    return True
+            text, rel = _IN_TRIAL.sub("", text), os.path.relpath(fixture, trial)
+            if script and (_LOOKS_FURTHER.search(text) or rel != "." and not rel.startswith("..") and rel in text):
+                return True
+            return any(place in text for place in ("AJX_TRIAL_DIR", typed, trial, fixture))
+        return any(reads(str(value), False) for command in spec[table] for value in command.values())
 
     def since(self):
         """The text for the pages and for `ajx report` and `ajx export`: what changed since the attempts, or that
@@ -998,7 +996,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
             c.unsure.append(f"{name} (too big to compare whole; its time changed)")
-        elif by_command or before_checks or as_it_ended:
+        elif (by_command or before_checks or as_it_ended) and not (ended and ended[1] == "changed"):   # what was changed before a run went on stays so
             c.ended[f"{label}/{key}"] = [*end, "unsure"]
             c.unsure.append(f"{name} ({what} while the attempts ran)")
         elif new and there and not only and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
@@ -1026,6 +1024,10 @@ def _empty_mark(mark, secret, name):
     """Whether mark, sealed with secret or not, is the one of an empty file."""
     empty = [f"{hashlib.sha256().hexdigest()} 0{executable}" for executable in ("", " x")]
     return mark in empty or bool(secret) and mark in [_seal(secret, name, text) for text in empty]
+
+
+_IN_TRIAL = re.compile(r"\$(?:AJX_TRIAL_DIR|\{AJX_TRIAL_DIR\})((?:/[\w.@%+-]+)+)", re.ASCII)
+_LOOKS_FURTHER = re.compile(r"(^|[^.])\.\.($|[^.])|parent|rev-parse|dirname.*dirname")
 
 
 def _only_starting(path, base, fixture):

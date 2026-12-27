@@ -64,7 +64,7 @@ func (r *Run) leftToDo() (left []string) {
 // FinishedAsBegun says it before that is done.
 func FinishedAsBegun(c *spec.InputCheck) string {
 	return "Starting files changed since: " + spec.InputList(c.Refused()) + ". No worker starts: each attempt is finished with the copy that it " +
-		"began with. Only a script of a check or a cleanup that reads such a file in your own folder gets today's."
+		"began with. Only a program of a check or a cleanup that looks for your own folder by itself gets today's."
 }
 
 // CanFinish names the attempts of a refused plan that are finished without the changed starting files, and the command.
