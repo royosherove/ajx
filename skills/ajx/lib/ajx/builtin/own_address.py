@@ -374,7 +374,7 @@ class Call:
     def _token_first(self):
         """The type is for the key and for the token, the shell has both, and the trial names neither: Claude Code takes the token."""
         names = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
-        if (self.auth.plugin_name != "anthropic-api" or self.boxed or any((self.env.get(name) or "").strip() or name in (self.auth.conf.get("required_env") or ()) for name in names)
+        if (self.auth.plugin_name != "anthropic-api" or self.boxed or not self.claude and not self._starts("claude") or any((self.env.get(name) or "").strip() or name in (self.auth.conf.get("required_env") or ()) for name in names)
                 or not all(os.environ.get(name, "").strip() and not env_name_matches(name, self.drop) for name in names)):
             return ""
         return f"auth {self.auth.profile}: {payers.TOKEN_FIRST}, because Claude Code takes the token first. To pay with the key, {payers.pay_with(self.auth, names[1])}"

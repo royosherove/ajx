@@ -259,7 +259,7 @@ func (c Call) onlyLogin() string {
 const TokenFirst = "ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY" // stands in what tokenFirst says
 
 func (c Call) tokenFirst() string { // the type is for both, the shell has both, and the trial names neither
-	if c.Auth == nil || c.Auth.Name() != "anthropic-api" || c.Boxed {
+	if c.Auth == nil || c.Auth.Name() != "anthropic-api" || c.Boxed || !c.claude && !c.starts("claude") {
 		return ""
 	}
 	for _, name := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
