@@ -182,6 +182,41 @@ class KnownValuesTest(unittest.TestCase):
         for piece in ("shop-Zq7m", "shop-Zq7made1U", "Kd8made2-b"):   # grep ended the line
             self.assertEqual(known_values.hide_tail(f"it is {piece}\n", 8000), "it is <redacted>\n")
 
+    def test_a_piece_of_a_value_in_the_middle_of_an_output_is_hidden(self):   # timeout 5 app | sed ...; echo done
+        known_values.note("DATABASE_URL", "postgres://app:Zq7made1Up9Kd8@127.0.0.1:9/shop")
+        known_values.note("API_KEY", "sk-proj-" + "Ab3xY" + "7Qm2" + "TzPw9")
+        known_values.note("DB_PASSWORD", "it's7Qm'x")
+        for text, want in (("GET postgres://app:Zq7ma\nexit 124\n", "GET <redacted>\nexit 124\n"), ("GET postgres://app:Zq7mastop\nok\n", "GET <redacted>stop\nok\n"),
+                           ("key sk-proj-Ab3xY and more", "key <redacted> and more"), ("p='it'\\''s7Q'\r\nok\n", "p='<redacted>'\r\nok\n"), ("u=postgres%3A%2F%2Fapp%3AZq7ma\nok\n", "u=<redacted>\nok\n"),
+                           *((t, t) for t in ("postgres\npostgres://app\nsk-proj\nok\n", "postgres://app:other@127.0.0.1:9/shop\n", "sk-proj-1 and sk-proj-other\n"))):
+            self.assertEqual(known_values.hide_tail(text, 8000), want)
+        known_values.note("DATABASE_URL", "mysql://shopUser:Kd8made2Up7Zq7@127.0.0.1:9/shop")
+        known_values.note("API_URL", "https://api.example.test/v1beta2/items?key=Xw4Tn" + "8Lq2Rk6")
+        for text, want in (("Engine(mysql://shopUser:***@127.0.0.1:9/shop)", "Engine(mysql://shopUser:***@127.0.0.1:9/shop)"), ("GET https://api.example.test/v1beta2/items 200", "GET https://api.example.test/v1beta2/items 200"),
+                           ("mysql://shopUser:Kd8m (stopped)", "<redacted> (stopped)")):
+            self.assertEqual((known_values.hide_tail(text, 8000), known_values.hide_line(text)), (want, want))
+        known_values.note("DB_URL", "redis://shopUser:p7x%40Kd8%2FwV4q@127.0.0.1:9/0")
+        known_values.note("DEV_URL", "amqp://shopUser:changeme@127.0.0.1:9/x")
+        known_values.note("SIGNING_KEY", "JTWPWH413/" + "9Q8A/gy+7igSYoZCn8Q2OmVN3jinIY")
+        known_values.note("APP_SECRET", "RTg1+OnQuFS+3+" + "GO7xYbQ2mTzPwLrVnKdHsJcFgA")
+        known_values.note("GATE_URL", "https://gw.example.test/v1/8ya7lxlt3syepnkqmg9b/Zq7made1Up9Kd8xWv4Rt6Bn")
+        known_values.note("SPACE_KEY", "o3COtSqfMlL" + " ZIPgRVOwKE8H1")
+        known_values.note("BIG_URL", "MySQL://shopUser:Hj5Vc8Nm3Qz@127.0.0.1:9/shop")
+        known_values.note("HOST_URL", "https://abc123xyz9.example.test/prod?key=" + "Tq5Rw8" + "Lz3Nv7")
+        known_values.note("WIN_DSN", "Data Source=WIN2019SRV01;Initial Catalog=shop;User ID=sa;Password=" + "Rk3Hs8" + "Wd5Pz7")
+        known_values.note("HOST_DSN", "Server=c9akciq32rgx.example.test;Database=shop;User Id=app;Password=" + "Bf6Gk2" + "Mx9Dy4")
+        for name, value in (("PW_A", "correct-horse-battery"), ("PW_B", "tiger2026"), ("PW_C", "postgres-local-1"), ("PW_D", "localdevpassword"), ("PW_URL", "ftp://app:garden" + "falcon@127.0.0.1:9/x")):
+            known_values.note(name + "_PASSWORD", value)
+        for text in ("a correct-horse-bat\nx\n", "a correct-horse-bat (stopped)", "a tiger202\nx\n", "a ftp://app:g\nx\n", "a ftp://app:gard (stopped)"):
+            self.assertRegex(known_values.hide_tail(text, 8000), r"^a <redacted>(\nx\n| \(stopped\))$", text)
+        for text in ("correct-horse\n", "postgres\nx\n", "postgres-local\n", "localdev | up\n", "tiger\n", "ftp://app:***@127.0.0.1:9/x\n"):
+            self.assertEqual(known_values.hide_tail(text, 8000), text)
+        for text, want in ((windows := "Data Source=WIN2019SRV01;Initial Catalog=shop\n", windows), ("GET https://abc123xyz9.example.test/prod/orders 200", "GET https://abc123xyz9.example.test/prod/orders 200"), ("Server=c9akciq32rgx.example.test;Database=shop\n", "Server=c9akciq32rgx.example.test;Database=shop\n"),
+                           ("GET https://gw.example.test/v1/8ya7lxlt\nx\n", "GET <redacted>\nx\n"), ("k o3COtSqf\nx\n", "k <redacted>\nx\n"), ("MySQL://shopUser:***@db", "MySQL://shopUser:***@db"), ("401 redis://shopUser:***@db", "401 redis://shopUser:***@db"), ("amqp://shopUser:***@db", "amqp://shopUser:***@db"), ("k JTWPWH413/9Q8A/gy\nx\n", "k <redacted>\nx\n"),
+                           ("k RTg1+OnQuFS+3\nx\n", "k <redacted>\nx\n"), ("redis://shopUser:p7x%40Kd (stopped)", "<redacted> (stopped)")):
+            self.assertEqual(known_values.hide_tail(text, 8000), want)
+        self.assertEqual(known_values.hide_tail("postgres://app:Zq7made1Up9Kd8@127.0.0.1:9/other\n", 8000), "postgres://app:<redacted>@127.0.0.1:9/other\n")
+
     def test_a_command_that_is_stopped_inside_a_value_keeps_nothing_of_it(self):
         known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")
         piece = "printf 'it is shop-Zq7made'; printf 'it is shop-Zq7made' >&2; "
