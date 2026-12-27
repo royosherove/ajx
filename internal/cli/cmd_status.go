@@ -63,7 +63,7 @@ func outputOf(path string) (string, util.M, error) {
 		return util.S(util.Get(sp, "trial", "output_dir")), sp, nil
 	}
 	if !isDir(path) {
-		return "", nil, spec.Errorf("status input does not exist or is not readable: %s; pass a trial.toml or matrix output directory", path)
+		return "", nil, spec.Errorf("status input does not exist or is not readable: %s; pass a trial.toml or matrix output directory%s", path, spec.WayBack(path))
 	}
 	if !isDir(filepath.Join(path, "runs")) && !isFile(filepath.Join(path, "matrix-plan.json")) && !isFile(filepath.Join(path, "matrix.json")) {
 		return "", nil, spec.Errorf("not a trial or matrix output directory: %s; pass the trial.toml for a trial that has not started", path)
@@ -559,12 +559,15 @@ func nobodys(dir string, state util.M, liveness string) bool {
 }
 
 // projectLines say what changed in the project's folder while the attempts ran, and what of it is not back.
-func projectLines(rows []runRow, sp util.M) []string {
+func projectLines(rows []runRow, out string, sp util.M) []string {
 	var ids []string
 	var states []util.M
 	live := false
 	for _, row := range rows {
 		ids, states, live = append(ids, filepath.Base(row.dir)), append(states, row.state), live || row.liveness == "running"
+	}
+	if sp == nil {
+		sp = runner.TrialOnRecord(out)
 	}
 	return runner.ProjectLines(sp, ids, states, live)
 }
@@ -786,7 +789,7 @@ func status(path string, tail int, skills bool) (int, error) {
 			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, trial, refused)))
 		}
 	}
-	for _, line := range projectLines(rows, trial) {
+	for _, line := range projectLines(rows, out, trial) {
 		outln(line)
 	}
 	for _, line := range cleanup {
@@ -828,7 +831,7 @@ func status(path string, tail int, skills bool) (int, error) {
 	if tail > 0 {
 		statusTail(sp, rows, tail)
 	}
-	if countBad(rows) > 0 || left != "" {
+	if countBad(rows) > 0 || left != "" || len(runner.GoneReports(out)) > 0 {
 		return 1, nil
 	}
 	return 0, nil
@@ -895,7 +898,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 	}
 	code := 0
 	left := leftWorkers(out, sp)
-	if countBad(rows) > 0 || left != "" {
+	if countBad(rows) > 0 || left != "" || len(runner.GoneReports(out)) > 0 {
 		code = 1
 	}
 	doc["left_worker"] = nilIfEmpty(left)
@@ -910,7 +913,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 			doc["images"] = strs(images)
 		}
 	}
-	doc["project_changed"] = strs(projectLines(rows, trial))
+	doc["project_changed"] = strs(projectLines(rows, out, trial))
 	doc["runs"] = runs
 	doc["cleanup_not_confirmed"] = cleanup
 	doc["ok"] = code == 0

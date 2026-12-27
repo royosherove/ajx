@@ -94,6 +94,7 @@ type Run struct {
 	notBegun        bool               // a stop came before the first command of the stage
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
+	reports         *spec.Reports      // keeps the reports of this call, or nil
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
 	keeping         bool               // the folders stay where they are in this run: see keeps
 	unsaved         error              // why state.json is older than State; nil when it is not

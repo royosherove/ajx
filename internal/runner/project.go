@@ -270,6 +270,9 @@ func NotBackEach(sp M, ids []string, states []M, live bool) (each map[string]M, 
 
 func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	parts, places := attemptParts(ids, states, live, asked)
+	if sp != nil {
+		parts = append(parts, GoneReports(util.S(util.Get(sp, "trial", "output_dir")))...)
+	}
 	project := util.S(util.Get(sp, "task", "fixture_dir"))
 	if project == "" {
 		return parts
@@ -304,6 +307,51 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		}
 	}
 	return parts
+}
+
+// GoneReports are parts of NotBack for attempts whose reports went while ajx ran, or before it was killed.
+func GoneReports(out string) (parts []M) {
+	tell := func(id, text string) {
+		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"its reports are gone from `" + out + "`" + text}}, nil, false, false))
+	}
+	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
+	for _, id := range util.SortedKeys(gone) {
+		if lexists(filepath.Join(out, "runs", id, "state.json")) {
+			continue
+		}
+		text := ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
+		if gone[id] == true {
+			text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
+		}
+		tell(id, text)
+	}
+	if left := spec.ReportsLeft(out); len(left) > 0 && LockError(out) == nil {
+		tell(spec.InputList(left), ". An ajx that was killed has a copy: the next `ajx run` of this trial puts them back.")
+	}
+	return parts
+}
+
+// noteGone writes down which attempts have no reports any more, for GoneReports: true when no finished cleanup is known.
+func noteGone(meta, sp M, out string, runs []*Run, lost []string) {
+	gone := util.Copy(util.MapOr(meta["reports_gone"]))
+	maps.DeleteFunc(gone, func(id string, _ any) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
+	for _, id := range lost {
+		at := slices.IndexFunc(runs, func(run *Run) bool { return run.RunID == id })
+		gone[id] = at < 0 || len(util.List(util.Get(sp, "task", "teardown"))) > 0 && util.Get(runs[at].State, "teardown", "status") != "ok"
+	}
+	if delete(meta, "reports_gone"); len(gone) > 0 {
+		meta["reports_gone"] = gone
+	}
+}
+
+// TrialOnRecord stands for the trial of an output folder whose trial file is gone, as far as NotBack asks for it.
+func TrialOnRecord(out string) M {
+	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+	project := util.S(util.Get(plan, "task_inputs", "fixture_dir"))
+	if project != "" && !filepath.IsAbs(project) {
+		project = filepath.Join(filepath.Dir(util.S(plan["trial_file"])), project)
+	}
+	return M{"task": M{"fixture_dir": project}, "trial": M{"output_dir": out}}
 }
 
 func earlierAttempts(names []string) string {

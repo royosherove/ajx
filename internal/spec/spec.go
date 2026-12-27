@@ -452,7 +452,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	cleanupOnly := o.CleanupOnly
 	path = Resolve(path)
 	if _, err := os.Stat(path); err != nil {
-		return nil, Errorf("trial file not found: %s", path)
+		return nil, Errorf("trial file not found: %s%s", path, WayBack(path))
 	}
 	data, err := os.ReadFile(candidate(path))
 	if err != nil {
@@ -620,7 +620,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		}
 	}
 	if _, err := os.Stat(promptPath); err != nil {
-		return nil, Errorf("task prompt not found: %s", promptPath)
+		return nil, Errorf("task prompt not found: %s%s", promptPath, WayBack(promptPath))
 	}
 	promptBytes, err := os.ReadFile(promptPath)
 	if err != nil {

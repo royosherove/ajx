@@ -680,6 +680,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !o.DryRun {
 		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
 	}
+	var reports *spec.Reports
+	if !o.DryRun {
+		var back []string
+		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
+			log(fmt.Sprintf("NOTE the reports of %s were gone when an earlier ajx was killed. ajx put them back from its copy. For new attempts, use a new output_dir.", spec.InputList(back)))
+		}
+	}
 	var checked *matrixInspection
 	problem, err := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err })
 	if err != nil {
@@ -867,11 +874,21 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, nil
 	}
 	together := newCrowd(min(parallel, len(runs)))
+	var open []string
 	for _, run := range runs {
-		run.crowd = together
+		run.crowd, run.reports = together, reports
+		if !run.done("archive") {
+			open = append(open, run.RunID)
+		}
 	}
+	reports.Begin(open)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
+	if len(back) > 0 {
+		log(fmt.Sprintf("NOTE the reports of %s were gone: something removed them while ajx was at work, maybe a command of a later attempt. ajx put them back from its copy.", spec.InputList(back)))
+	}
+	noteGone(meta, sp, out, runs, lost)
 	for _, run := range runs {
 		if setups := util.MapOr(run.State["setups"]); util.Interrupted(err) && run.heldBack != nil && util.Int(setups["ended"], 0) < util.Int(setups["of"], 0) {
 			log(fmt.Sprintf("[%s] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. %s", run.RunID, CleanupAgain(run.State, run.RunDir)))
@@ -884,6 +901,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		stoppedSays(sp, runs, log)
 	}
 	since := InputsSinceFor(sp, !recovery)
+	if len(lost) > 0 && recovery {
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+	}
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
@@ -941,7 +961,7 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 			if ctx.Err() != nil {
 				return &interruptError{}
 			}
-			if _, err := run.Go(ctx, stages, keep); err != nil {
+			if err := run.goes(ctx, stages, keep); err != nil {
 				return err
 			}
 		}
@@ -960,7 +980,7 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 		go func(i int, run *Run) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			_, errs[i] = run.Go(ctx, stages, keep)
+			errs[i] = run.goes(ctx, stages, keep)
 		}(i, run)
 	}
 	wg.Wait()
@@ -978,6 +998,15 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 		}
 	}
 	return nil
+}
+
+// goes is Go, and keeps the reports then: a command of a later attempt can remove them.
+func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
+	_, err := r.Go(ctx, stages, keep)
+	if r.reports != nil && len(r.stages()) > 0 {
+		r.reports.Keep(r.RunID)
+	}
+	return err
 }
 
 // savedOrder is the order to record: a request for named attempts is not a
