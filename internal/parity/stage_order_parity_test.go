@@ -158,7 +158,8 @@ harness = "quick"
 // the trial can stop its ajx: it does so when WORLD/stop-<its name> is there.
 // (Exit 1 of a whole run is its journey: this trial has no reporter.)
 func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
-	const stop = `rm WORLD/stop-NAME && kill -INT $PPID && sleep 30; `
+	// The touch says what the person says after a stop in a [[setup]]: its cleanup may run.
+	const stop = `touch -t 0102030405 .; rm WORLD/stop-NAME && kill -INT $PPID && sleep 30; `
 	const expired = `{ echo "An error occurred (ExpiredToken) when calling HeadBucket" >&2; exit 254; }`
 	noCleanup := func(s string) string { return s[:strings.Index(s, "[[teardown]]")] + s[strings.Index(s, "[[cells]]"):] }
 	noSetup := func(s string) string {
