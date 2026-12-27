@@ -49,6 +49,19 @@ def agent_of(auth):
     return first if first in PAYERS else ""
 
 
+# These go with the variable that PAYERS has: only together are they a sign-in.
+_HALVES = {"AWS_SECRET_ACCESS_KEY": "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN": "AWS_ACCESS_KEY_ID",
+           "AZURE_CLIENT_SECRET": "AZURE_CLIENT_ID", "AZURE_TENANT_ID": "AZURE_CLIENT_ID"}
+
+
+def signs_in(auth, name):
+    """The agent takes this variable as a credential, and it is not the one that the sign-in type needs. Named in the [auth.*]
+    table, it can pay."""
+    name = _HALVES.get(name, name)
+    return name not in (getattr(auth, "required_env", None) or ()) and any(
+        name in rank.split("|") for order in PAYERS.get(agent_of(auth), ()) for rank in order)
+
+
 def _is_on(value):
     """"0" and its like switch a variable such as CLAUDE_CODE_USE_BEDROCK off."""
     return (value or "").strip().lower() not in ("", "0", "false", "no", "off")

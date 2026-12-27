@@ -61,6 +61,19 @@ func AgentOf(auth Auth) string {
 	return ""
 }
 
+// halves go with the variable that Payers has: only together are they a sign-in.
+var halves = map[string]string{"AWS_SECRET_ACCESS_KEY": "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN": "AWS_ACCESS_KEY_ID",
+	"AZURE_CLIENT_SECRET": "AZURE_CLIENT_ID", "AZURE_TENANT_ID": "AZURE_CLIENT_ID"}
+
+// SignsIn: the agent takes this variable as a credential, and it is not the one
+// that the sign-in type needs. Named in the [auth.*] table, it can pay.
+func SignsIn(auth Auth, name string) bool {
+	name = util.OrStr(halves[name], name)
+	return !util.Contains(auth.Base().RequiredEnv, name) && slices.ContainsFunc(Payers[AgentOf(auth)], func(order []string) bool {
+		return slices.Contains(strings.Split(strings.Join(order, "|"), "|"), name)
+	})
+}
+
 // isOn: "0" and its like switch a variable such as CLAUDE_CODE_USE_BEDROCK off.
 func isOn(value string) bool {
 	return !util.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(strings.TrimSpace(value)))
