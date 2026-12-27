@@ -20,13 +20,16 @@ export AJX_DOCKER_BEEN="$ajx_been$ajx_real:"
 [ ! "$AJX_DOCKER_ASKS" ] || exec "$ajx_real" "$@"
 
 # The command is word $ajx_n; docker's own options are the words before $ajx_g.
-ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group=
+ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to=
 [ "$ajx_me" != docker-compose ] || ajx_group=compose
 for ajx_a; do
   ajx_i=$((ajx_i + 1))
+  [ "$ajx_skip" != h ] || ajx_to=$ajx_a
   if [ "$ajx_skip" ]; then ajx_skip=; continue; fi
   case $ajx_a in
-  -c | --context | -H | --host | -l | --log-level | --config | --workdir | --tlscacert | --tlscert | --tlskey | \
+  -H | --host) ajx_skip=h ;;
+  --host=*) ajx_to=${ajx_a#*=} ;;
+  -c | --context | -l | --log-level | --config | --workdir | --tlscacert | --tlscert | --tlskey | \
     -f | --file | -p | --project-name | --profile | --env-file | --project-directory | --parallel | --progress | --ansi) ajx_skip=1 ;;
   -*) ;;
   compose | container | volume | system | stack) if [ "$ajx_group" ]; then ajx_verb=$ajx_a; else ajx_group=$ajx_a ajx_g=$ajx_i; fi ;;
@@ -63,7 +66,7 @@ ask() (
     shift
     [ $ajx_j -ge "$ajx_k" ] || set -- "$@" "$ajx_a"
   done
-  if [ "$ajx_k" = 0 ]; then eval "docker $ajx_words"; else eval "\"\$ajx_real\" \"\$@\" $ajx_words"; fi
+  if [ "$ajx_k" = 0 ]; then eval "docker \${ajx_to:+-H \"\$ajx_to\"} $ajx_words"; else eval "\"\$ajx_real\" \"\$@\" $ajx_words"; fi
 )
 quoted() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 [ "$ajx_me" != docker-compose ] || ajx_g=0
