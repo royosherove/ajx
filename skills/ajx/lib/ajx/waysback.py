@@ -566,7 +566,7 @@ class _WaysBack:
                     home = os.fsdecode(place)
         self.room = room
         inner = (os.path.realpath(place) for place in map(os.fsdecode, sorted(places)) if not (home and _inside(place, home)) and os.path.isdir(place))
-        other = next((place[len(self.fixture) + 1:] for place in inner if _inside(place, self.fixture)), "")
+        other = next((place[len(self.fixture) + 1:] for place in inner if place != self.fixture and _inside(place, self.fixture)), "")
         own = next((home[len(name) + 1:] for name in self.spelled if f"{home}/".startswith(f"{name}/")), None)   # Spark makes the folder my%20app beside "my app"
         there = bool(home) and os.path.isdir(home)
         paths = [rel, os.path.normpath(own)] if own and os.path.normpath(own) != "." and os.path.isdir(f"{self.fixture}/{own}") else [rel]

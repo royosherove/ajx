@@ -108,7 +108,8 @@ def fixed_names(spec):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
     spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. And what can use the name in an attempt, none when nothing does.
-    shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker."""
+    shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker. A config of Supabase
+    at any depth, but not behind a link that lies deeper than three."""
     fixture = spec["task"].get("fixture_dir")
     found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
 
@@ -127,9 +128,9 @@ def fixed_names(spec):
         for entry in entries:
             with contextlib.suppress(OSError):
                 if entry.is_dir():   # also through a link, as the copy
-                    if (depth < 3 or depth < 6 and not entry.is_symlink()) and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
+                    if (depth < 3 or not entry.is_symlink()) and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
                         look(entry.path, f"{rel}{entry.name}/", depth + 1)
-                elif depth <= 3 and _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
+                elif (depth <= 3 or local_things._STACK.search(rel + entry.name)) and _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
                     text = _HASH_LINE.sub("", small_text(entry.path))
                     if local_things.can_hold(rel + entry.name):
                         texts.append((rel + entry.name, text))
@@ -154,7 +155,7 @@ def fixed_names(spec):
                         if _IS_EXTERNAL.search("".join(own)):   # it stays that for the person: their `down -v` spares it
                             volumes[1] = '. In place of its external: write external: "${OWN_VOLUME:-true}", and set OWN_VOLUME = "false" under [env] of trial.toml, not in .env'
                         volumes.append(rel + entry.name)
-                elif entry.is_file() and (depth > 3 or not _SETTING_FILE.search(entry.name)) and entry.stat().st_size <= 1 << 18 and not any(
+                elif depth <= 6 and entry.is_file() and (depth > 3 or not _SETTING_FILE.search(entry.name)) and entry.stat().st_size <= 1 << 18 and not any(
                         kind.search(rel + entry.name) for kind in (_NO_CODE, _RUNS_NOTHING, _OF_CI)):
                     sources.append(rel + entry.name)
     if fixture:
