@@ -815,9 +815,15 @@ func ServerInfo(trial string) M {
 	if err != nil {
 		return nil
 	}
-	info := readMapOrNil(serverPath(trial))
-	if info == nil || !alive(info["pid"]) || !util.Truthy(info["port"]) || info["ajx"] != ajx.Version {
-		return nil // a console of another ajx is not today's: see otherAjx
+	var info M // a console of another ajx is not today's: see otherAjx
+	for _, record := range records(filepath.Dir(trial)) {
+		if record["ajx"] == ajx.Version && alive(record["pid"]) && util.Truthy(record["port"]) {
+			info = record
+			break
+		}
+	}
+	if info == nil {
+		return nil
 	}
 	answer := pingIdentity(info, 2*time.Second)
 	if answer == nil {
@@ -872,8 +878,8 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 	if foreground {
 		s.info["foreground"] = true
 	}
-	if others := otherAjx(trial); len(others) > 0 {
-		s.info["other"] = others[0]
+	if others := chain(otherAjx(trial)); others != nil {
+		s.info["other"] = others
 	}
 	if err := writePrivate(serverPath(trial), s.info); err != nil {
 		ln.Close()
@@ -921,7 +927,7 @@ func (s *server) finish() {
 	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {
-		if others := otherAjx(s.app.trial); len(others) == 0 || writePrivate(serverPath(s.app.trial), others[0]) != nil {
+		if others := chain(otherAjx(s.app.trial)); others == nil || writePrivate(serverPath(s.app.trial), others) != nil {
 			os.Remove(serverPath(s.app.trial))
 		}
 	}
@@ -1362,14 +1368,26 @@ func StopConsole(trial string) (bool, error) {
 	}
 	info := readMapOrNil(serverPath(trial))
 	pid := livePid(info)
+	unproven := func(pid int) error {
+		return Errorf("%s names process %d, which could not be proven to be this trial's console: "+
+			"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
+			"See what is running with: ajx console list", serverPath(trial), pid)
+	}
+	var first []int
+	for _, info := range otherAjx(trial) { // the process table does not tell of a foreground one up to 1.2.3
+		if other := livePid(info); other != pid {
+			if proven, _ := isThisConsole(other, info, trial); !proven {
+				return false, unproven(other)
+			}
+			first = append(first, other)
+		}
+	}
 	var stale error
 	if pid == 0 {
 		os.Remove(serverPath(trial))
 	} else if proven, kind := isThisConsole(pid, info, trial); !proven {
 		if kind != 0 {
-			return false, Errorf("%s names process %d, which could not be proven to be this trial's console: "+
-				"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
-				"See what is running with: ajx console list", serverPath(trial), pid)
+			return false, unproven(pid)
 		}
 		os.Remove(serverPath(trial))
 		stale = Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
@@ -1378,7 +1396,7 @@ func StopConsole(trial string) (bool, error) {
 	} else if other := servesOther(pid, info, trial); other != "" && !ours(other, trial) {
 		pid = 0
 	}
-	stopped, err := stopServing(trial, pid, ours)
+	stopped, err := stopServing(trial, append(first, pid), ours)
 	if err != nil {
 		return false, err
 	}
@@ -1401,11 +1419,11 @@ func livePid(info M) int {
 // errNoTable: nobody can say which consoles run.
 var errNoTable = &Error{Msg: "the process table could not be read (`ps` failed, and there is no /proc), so it is not known which consoles run", Status: 400}
 
-// stopServing stops first (a pid proven to be a console of the trial; 0 for
+// stopServing stops first (pids proven to be consoles of the trial; 0 for
 // none) and every console in the process table whose path is ours, until a
 // look after the wait finds no other (at most stopRounds times). It returns how many it stopped, and an
 // Error that names each process that is left. The consoles of spare get no signal.
-func stopServing(trial string, first int, ours func(served, trial string) bool, spare ...M) (int, error) {
+func stopServing(trial string, first []int, ours func(served, trial string) bool, spare ...M) (int, error) {
 	const stopRounds = 5 // something that starts a new console each time must not hold the command forever
 	var sent []int
 	var left []string
@@ -1421,10 +1439,16 @@ func stopServing(trial string, first int, ours func(served, trial string) bool, 
 			left = append(left, fmt.Sprintf("process %d is a console of this trial, and the signal was refused", pid))
 		}
 	}
-	if first != 0 {
-		term(first)
+	waited := 0
+	for _, pid := range first { // in turn: today's console puts the record of one that still runs back
+		if pid != 0 {
+			term(pid)
+		}
+		for ; waited < len(sent); waited++ {
+			awaitEnd(sent[waited])
+		}
 	}
-	for waited, round := 0, 1; ; round++ {
+	for round := 1; ; round++ {
 		for ; waited < len(sent); waited++ {
 			awaitEnd(sent[waited])
 		}
@@ -1514,7 +1538,7 @@ func clearUnreachable(trial string) error {
 			pid = 0
 		}
 	}
-	if _, err := stopServing(trial, pid, sameTrial, others...); err != nil && err != error(errNoTable) {
+	if _, err := stopServing(trial, []int{pid}, sameTrial, others...); err != nil && err != error(errNoTable) {
 		return Errorf("no new console was started, because one may still serve this trial: %s", err.Error())
 	}
 	return nil

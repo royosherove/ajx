@@ -1371,7 +1371,10 @@ def _tell_other_ajx(args):
     trial, action = getattr(args, "trial", None), getattr(args, "action", None)
     if not trial or args.cmd == "console" and action == "stop":
         return
-    plan = read_json(Path(trial) / "matrix-plan.json", None)   # status and others take an output folder
+    try:
+        plan = read_json(Path(trial) / "matrix-plan.json", None)   # status and others take an output folder
+    except (OSError, ValueError, RecursionError):
+        plan = None   # the command says what is wrong
     trial = plan["trial_file"] if isinstance(plan, dict) and isinstance(plan.get("trial_file"), str) else trial
     render.other_console = lambda: consolemod.held_says(trial)
     if action != "serve":

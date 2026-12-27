@@ -3,6 +3,7 @@ package console
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	ajx "github.com/royosherove/ajx"
@@ -14,9 +15,29 @@ import (
 // own console starts beside it, and server.json then has the old one's record under "other", to name
 // it until it ends. ajx never ends it by itself: the person may be at work on its page.
 
+// records are what server.json in folder says about its console, then about those that this one started beside.
+func records(folder string) (found []M) {
+	for info := readMapOrNil(filepath.Join(folder, StateDirName, "server.json")); info != nil; info, _ = info["other"].(M) {
+		found = append(found, info)
+	}
+	return found
+}
+
+// chain is the record for server.json that names these consoles and no ended one; nil for none.
+func chain(consoles []M) (first M) {
+	for i := len(consoles) - 1; i >= 0; i-- {
+		info := util.Copy(consoles[i])
+		if delete(info, "other"); first != nil {
+			info["other"] = first
+		}
+		first = info
+	}
+	return first
+}
+
 // recordOf is what server.json in folder says about the console pid, or nil.
 func recordOf(folder string, pid int) M {
-	for info := readMapOrNil(filepath.Join(folder, StateDirName, "server.json")); info != nil; info, _ = info["other"].(M) {
+	for _, info := range records(folder) {
 		if p, ok := intOf(info["pid"]); ok && p == pid {
 			return info
 		}
@@ -31,7 +52,7 @@ func otherAjx(trial string) (found []M) {
 	if err != nil {
 		return nil
 	}
-	for info := readMapOrNil(filepath.Join(filepath.Dir(trial), StateDirName, "server.json")); info != nil; info, _ = info["other"].(M) {
+	for _, info := range records(filepath.Dir(trial)) {
 		pid := livePid(info)
 		if pid == 0 || info["ajx"] == ajx.Version {
 			continue
@@ -40,16 +61,18 @@ func otherAjx(trial string) (found []M) {
 			if p, _ := intOf(answer["pid"]); p == pid && sameTrial(util.S(answer["trial"]), trial) {
 				found = append(found, info)
 			}
-		} else if served, kind := servedBy(pid); kind == 1 && sameTrial(served, trial) {
+		} else if served, kind := servedBy(pid); kind == 1 && (sameTrial(served, trial) || !filepath.IsAbs(served) && sameTrial(util.S(info["trial"]), trial)) {
 			found = append(found, info) // busy or stopped with Ctrl-Z
 		}
 	}
 	return found
 }
 
+var versionText = regexp.MustCompile(`^[0-9A-Za-z.+-]{1,40}$`)
+
 // ajxOf names the ajx that started a console.
 func ajxOf(info M) string {
-	if v := util.S(info["ajx"]); v != "" {
+	if v := util.S(info["ajx"]); versionText.MatchString(v) {
 		return "ajx " + v
 	}
 	return "an older ajx"

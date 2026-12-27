@@ -1498,6 +1498,22 @@ func TestParityConsoleOfAnotherAjx(t *testing.T) {
 		if again, r := open(); again != own || strings.Count(r.stderr, note) != 1 {
 			t.Errorf("%s: a second open gave %d, not %d\n%s", name, again, own, r.stderr)
 		}
+		_, info = record() // the other version opened again meanwhile: its record comes first
+		first, _ := info["other"].(map[string]any)
+		if first == nil {
+			t.Fatalf("%s: no record of the old one: %v", name, info)
+		}
+		delete(info, "other")
+		first["other"] = info
+		data, _ = json.Marshal(first)
+		put(t, file, string(data))
+		if r := runCLI(t, c.which, base, "console", "open", dir, "--no-open"); !strings.Contains(r.stdout, fmt.Sprintf("Already running in the background (pid %d)", own)) || !util.PidAlive(old) {
+			t.Errorf("%s: today's own console is not found behind the other: %s%s", name, r.stdout, r.stderr)
+		}
+		delete(first, "other")
+		info["other"] = first
+		data, _ = json.Marshal(info)
+		put(t, file, string(data))
 		list := runCLI(t, c.which, base, "console", "list").stdout
 		if strings.Count(list, fmt.Sprintf("started by %s: its page follows the rules of that one. End it with: kill %d ", c.by, old)) != 1 || strings.Contains(list, fmt.Sprintf("End it with: kill %d ", own)) {
 			t.Errorf("%s: list\n%s", name, list)

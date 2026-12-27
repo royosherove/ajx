@@ -75,8 +75,9 @@ end with one console too, and both print its link.
 never gives you that console's link. `ajx console open` starts its own console beside it, and ajx
 never ends the old one by itself. One line on stderr names it, with its process and the command that ends only that one
 (`kill <pid>`; runs keep going): after the update, at each command for that trial, and in the line of a cleanup that is held
-back. `ajx console list` marks it with `started by an older ajx`, or `started by ajx <version>`. `ajx console stop <trial>` ends both. A page
-that is already open cannot change: close it.
+back. `ajx console list` marks it with `started by an older ajx`, or `started by ajx <version>`. `ajx console stop <trial>` ends both. A
+console that ajx 1.2.3 or older kept in the terminal (`--foreground`) is not in that list and not named by the update, only at each command for
+its trial. A page that is already open cannot change: close it.
 
 A console can lose its `.ajx-console/server.json` while it runs, for example to `git clean -fdx`. Its
 link then cannot be printed again, so the next `ajx console open` stops that console and starts a new

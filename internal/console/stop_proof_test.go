@@ -390,6 +390,40 @@ func TestStopNeverTrustsAnAnswerAboutAnotherFoldersConsole(t *testing.T) {
 	}
 }
 
+// A foreground console of an ajx up to 1.2.3 has no `console serve` on its command line: only the record names it.
+func TestStopEndsAForegroundConsoleOfAnOlderAjxToo(t *testing.T) {
+	d := newDemo(t, "0")
+	old, running := standIn(t, fakeAjx(t), "console", "open", "trial.toml", "--foreground")
+	until(t, 5*time.Second, func() bool { _, kind := servedBy(old); return kind == 1 })
+	answers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok": true, "pid": %d, "trial": %q}`, old, d.trial)
+	}))
+	defer answers.Close()
+	record := M{"pid": old, "port": answers.Listener.Addr().(*net.TCPAddr).Port, "token": "old", "trial": d.trial}
+	writeServerFile(t, d.trial, record)
+	own := openOwn(t, d.trial)
+	if own == old || !running() || len(OtherAjxSays(d.trial)) != 1 {
+		t.Fatalf("open gave %d beside %d (runs: %v): %v", own, old, running(), OtherAjxSays(d.trial))
+	}
+	answers.Close() // Ctrl-Z: it is still named, and not called stopped
+	if len(OtherAjxSays(d.trial)) != 1 {
+		t.Error("a silent one is forgotten")
+	}
+	mustBeRefused(t, d.trial, old, true)
+	if !running() || !util.PidAlive(own) {
+		t.Fatal("a process was signalled")
+	}
+	again := httptest.NewServer(answers.Config.Handler)
+	defer again.Close()
+	record["port"] = again.Listener.Addr().(*net.TCPAddr).Port
+	info := readMap(serverPath(d.trial))
+	info["other"] = record
+	writeServerFile(t, d.trial, info)
+	if ok, err := StopConsole(d.trial); !ok || err != nil || running() || util.PidAlive(own) || exists(serverPath(d.trial)) {
+		t.Fatalf("stop said %v %v; old runs: %v, own runs: %v", ok, err, running(), util.PidAlive(own))
+	}
+}
+
 func TestStopReadsTheWholeCommandLineInANarrowTerminal(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	d := newDemo(t, "0")
