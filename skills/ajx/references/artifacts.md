@@ -349,7 +349,9 @@ ajx never does that by itself: you may have changed the file yourself.
   When ajx could not look to the end, all copies stay, and it says where they lie. To remove them at once,
   delete that folder while no `ajx run` is at work.
 - On APFS, xfs and btrfs they take almost no room. Elsewhere ajx copies up to 2 GB, small files
-  first, and says before the first command what it keeps no copy of.
+  first. What it can keep no copy of, it says before the first command.
+- It takes time once for each `ajx run`: for 10,000 small files 3 to 5 seconds on an Intel Mac, under
+  a second on Linux. Files written a moment before can take longer.
 - Not kept: caches, what editors leave (`.DS_Store`, `a~`, Vim's `4913`), an installed
   `node_modules`, the packages of a virtual environment, folders with a `CACHEDIR.TAG`, files outside the project that no link in it leads to.
 
