@@ -2236,6 +2236,26 @@ class StopProofTest(DemoCase):
         self._refused(info["pid"], kept=True)
         self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
 
+    def test_stop_ends_a_foreground_console_of_an_older_ajx_too(self):
+        # Up to 1.2.3 it has no `console serve` on its command line: only the record names it. It is silent here, as after Ctrl-Z.
+        proc = self._stand_in(self._fake_ajx(), "console", "open", "trial.toml", "--foreground")
+        _until(lambda: console._served_by(proc.pid)[1] is True, 5)
+        began = console.now()
+        self._server_file(pid=proc.pid, started_at=began)
+        own = console.open_console(self.trial, open_browser=False)["pid"]
+        self.addCleanup(self._stop_own, own)
+        self.assertNotEqual(own, proc.pid)
+        self.assertEqual(len(console.other_ajx_says(self.trial)), 1)
+        path = console._server_path(self.trial)
+        info = json.loads(path.read_text())
+        info["other"]["started_at"] = "2026-01-02T03:04:05.000Z"   # the pid of a dead console went to a later process
+        write_json(path, info)
+        self.assertEqual(console.other_ajx_says(self.trial), [])
+        info["other"]["started_at"] = began
+        write_json(path, info)
+        self.assertTrue(console.stop_console(self.trial.parent))
+        self.assertFalse(self._still_runs(proc) or console._alive(own) or path.exists())
+
     def test_stop_reads_the_whole_command_line_in_a_narrow_terminal(self):
         with mock.patch.dict(os.environ, {"COLUMNS": "40"}):
             info = console.open_console(self.trial, open_browser=False)
@@ -2465,11 +2485,11 @@ class ConsoleScanTest(DemoCase):
         (folder / "ajx").chmod(0o755)
         return str(folder / "ajx")
 
-    def _server_file(self, trial, pid):
+    def _server_file(self, trial, pid, **more):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        write_json(console._server_path(trial), {"port": port, "token": "old", "trial": str(trial), "pid": pid})
+        write_json(console._server_path(trial), {"port": port, "token": "old", "trial": str(trial), "pid": pid, **more})
 
     def test_list_takes_only_this_users_real_consoles(self):
         me, other = os.geteuid(), os.geteuid() + 1
@@ -2776,7 +2796,7 @@ class ConsoleScanTest(DemoCase):
         proc = self._stand_in(self._script("deaf", "#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nread line\n"), "console", "serve",
                               str(self.trial), "--port", "0")
         _until(lambda: console._serves_trial(proc.pid, self.trial) and (self.tmp / "deaf" / "ajx.ready").exists(), 5)
-        self._server_file(self.trial, proc.pid)
+        self._server_file(self.trial, proc.pid, ajx=console.__version__)
         want = f"not stopped: process {proc.pid} is a console of this trial and still runs after the signal."
         wait = console._await_end
         with mock.patch.object(console, "_await_end", lambda pid, timeout: wait(pid, 0.3)):

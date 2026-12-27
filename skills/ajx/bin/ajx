@@ -1367,6 +1367,23 @@ def _outlive_the_reader():
         setattr(sys, f"__{name}__", lenient)  # Python flushes this one as it exits
 
 
+def _tell_other_ajx(args):
+    """Name, before a command for a trial, each console of it that another version of ajx started: after an update
+    its page works on by the old rules."""
+    trial, action = getattr(args, "trial", None), getattr(args, "action", None)
+    if not trial or args.cmd == "console" and action == "stop":
+        return
+    try:
+        plan = read_json(Path(trial) / "matrix-plan.json", None)   # status and others take an output folder
+    except (OSError, ValueError, RecursionError):
+        plan = None   # the command says what is wrong
+    trial = plan["trial_file"] if isinstance(plan, dict) and isinstance(plan.get("trial_file"), str) else trial
+    render.other_console = lambda: consolemod.held_says(trial)
+    if action != "serve":
+        for line in consolemod.other_ajx_says(trial):
+            print(f"Note: {line}", file=sys.stderr, flush=True)
+
+
 def _keep_output(args):
     """Note what a command printed into a file before the first run (`ajx validate trial.toml > logs/plan.txt`): the
     run then knows whose words these are. Later commands are noted when they load the trial, also in a pipe; here a
@@ -2126,6 +2143,8 @@ def cmd_console(args):
     act = args.action
     if act == "demo":
         trial = consolemod.copy_demo(args.dir, force=args.force)
+        for line in consolemod.other_ajx_says(trial):
+            print(f"Note: {line}", file=sys.stderr)
         print(f"Copied the console demo to {consolemod._short(trial.parent)}. Its worker is simulated: "
               "no agent, model or network is used.")
         if args.finished:
@@ -2177,6 +2196,8 @@ def cmd_console(args):
             return 0
         for c in consoles:
             print(f"pid {c['pid']:>7}  up {c['elapsed']:>9}  {c['short']}\n    {c['url'] or '(starting or unreachable)'}")
+            if c["other_ajx"]:
+                print(f"    started by {c['other_ajx']}: its page follows the rules of that one. End it with: kill {c['pid']} (runs keep going)")
         print("Stop one with: ajx console stop <trial>; all with: ajx console stop --all (runs keep going)")
         return 0
     if act == "state":
@@ -2187,7 +2208,7 @@ def cmd_console(args):
         return _dump(consolemod.wait(args.trial, args.cursor, args.timeout))
     if act == "note":
         entry = consolemod.note(args.trial, args.text, reply_to=args.reply_to)
-        where = "on the console's Activity tab" if consolemod.server_info(args.trial) else \
+        where = "on the console's Activity tab" if consolemod.server_info(args.trial) or consolemod.other_ajx_says(args.trial) else \
             "in the journal; the console is not running, so the user sees it when it is opened again"
         print(f"posted note #{entry['n']}" + (f" replying to #{args.reply_to}" if args.reply_to else "") + f" {where}")
         return 0
@@ -2391,6 +2412,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         try:
+            _tell_other_ajx(args)
             return args.fn(args)
         finally:
             _keep_output(args)

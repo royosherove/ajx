@@ -49,9 +49,8 @@ The browser that the command opens gets another link, because other users of the
 browser's command line: it holds a ticket that works once, for two minutes. A ticket that was used
 or is too old shows **This link was used already, or is too old**. If the page never opened for you,
 someone else may have used it: run `ajx console stop trials/my-cli`, then open the console again.
-A console that an older ajx started gives no ticket. The command then says `Not opened in the
-browser: ...` and prints the link for you to open. After an update, stop such a console and open it
-again: until then its cookie still holds the key.
+When a console gives no ticket (it is just ending), the command says `Not opened in the browser: ...`
+and prints the link for you to open.
 
 The page sends the key itself, in a header. Its cookie, which a browser also sends to other servers
 on `127.0.0.1`, holds another value: that one opens reports, logs and the worker's files, and cannot
@@ -70,6 +69,15 @@ server, with `--foreground` too: it prints the link again, says where the consol
 with code 0. With `--foreground` it adds `Not started in this terminal: one trial has one console.
 Stop that one first to serve here.` Two opens at the same moment, by a person and an agent say,
 end with one console too, and both print its link.
+
+**After an update** a console goes on with the ajx that started it. Its page follows the old rules, so its
+**Retry task cleanup** can run a cleanup that the new ajx holds back to protect your data. The new ajx
+never gives you that console's link. `ajx console open` starts its own console beside it, and ajx
+never ends the old one by itself. One line on stderr names it, with its process and the command that ends only that one
+(`kill <pid>`; runs keep going): after the update, at each command for that trial, and in the line of a cleanup that is held
+back. `ajx console list` marks it with `started by an older ajx`, or `started by ajx <version>`. `ajx console stop <trial>` ends both. A
+console that ajx 1.2.3 or older kept in the terminal (`--foreground`) is not in that list and not named by the update, only at each command for
+its trial. A page that is already open cannot change: close it.
 
 A console can lose its `.ajx-console/server.json` while it runs, for example to `git clean -fdx`. Its
 link then cannot be printed again, so the next `ajx console open` stops that console and starts a new

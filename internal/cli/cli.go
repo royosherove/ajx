@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -323,11 +324,35 @@ func Main(argv []string) int {
 	}
 	resolveTrialDir(ns)
 	defer keepOutput(ns)
+	tellOtherAjx(ns)
 	code, err := f(ns)
 	if err == nil {
 		return code
 	}
 	return reportError(ns, err)
+}
+
+// tellOtherAjx names, before a command for a trial, each console of it that another version of ajx
+// started: after an update its page works on by the old rules.
+func tellOtherAjx(ns *Namespace) {
+	trial, action := ns.Str("trial"), ns.Str("action")
+	if ns.Str("cmd") == "console" && action == "stop" || trial == "" {
+		return
+	}
+	if plan := filepath.Join(trial, "matrix-plan.json"); isFile(plan) { // status and others take an output folder
+		var record struct {
+			Trial string `json:"trial_file"`
+		}
+		if data, err := os.ReadFile(plan); err == nil && json.Unmarshal(data, &record) == nil {
+			trial = record.Trial
+		}
+	}
+	render.OtherConsole = func() string { return console.HeldSays(trial) }
+	if action != "serve" {
+		for _, line := range console.OtherAjxSays(trial) {
+			fmt.Fprintln(Stderr, "Note: "+line)
+		}
+	}
 }
 
 // keepOutput notes what a command printed into a file before the first run

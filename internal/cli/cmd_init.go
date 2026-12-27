@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/res"
 	"github.com/royosherove/ajx/internal/spec"
@@ -294,5 +295,12 @@ func cmdVersion(ns *Namespace) (int, error) {
 	}
 	outln(line + ")")
 	outf("skill %s (%s)\n", res.Fingerprint(), res.Root())
+	// Every installer, also that of an older ajx, runs this once after an update and shows its stderr.
+	consoles, _ := console.ListConsoles()
+	for _, c := range consoles {
+		if by := util.S(c["other_ajx"]); by != "" {
+			fmt.Fprintln(Stderr, "Note: "+console.OtherAjxLine(by, util.S(c["short"]), num(c["pid"])))
+		}
+	}
 	return 0, nil
 }

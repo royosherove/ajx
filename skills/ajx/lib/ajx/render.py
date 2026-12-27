@@ -357,6 +357,11 @@ def by_hand(state):
     return " --cleaned-by-hand" if client_cut(state) and not still_open else ""
 
 
+def other_console():
+    """That a page of another ajx would run a cleanup that is held back; bin/ajx sets it for its trial."""
+    return ""
+
+
 def cleanup_way(state, command):
     """The way on for a cleanup that is not confirmed, in the order that works: command repeats it."""
     hand = f"`{command} --cleaned-by-hand`"
@@ -365,7 +370,7 @@ def cleanup_way(state, command):
     why, step = held(state)
     if why:
         other = state["teardown"]["held_back"].get("or")
-        return f"{step}, then `{command}`.{f' {other}.' if other else ''} Or remove yourself what the attempt made, and type {hand}: no teardown runs then"
+        return f"{step}, then `{command}`.{f' {other}.' if other else ''} Or remove yourself what the attempt made, and type {hand}: no teardown runs then{other_console()}"
     if by_hand(state):
         if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
             return f"A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: {hand}"
