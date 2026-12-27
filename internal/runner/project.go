@@ -135,11 +135,14 @@ func (r *Run) projectCloses() {
 		if copies, noCopy, full = store.Lost(before, now, r.RunID); full != nil { // the disk, for one
 			stays = spec.KeptWhy(full)
 		}
+		files = append(files, now.Beside...)
+		slices.Sort(files)
+		files = slices.Compact(files)
 	}
 	if err != nil {
 		why, stays = pyMessage(err), pyMessage(err)
-	} else if gone := store.CommitsGone(before, now); len(gone) > 0 {
-		stays = "Commits, or files in them, are gone from " + spec.InputList(gone)
+	} else if len(now.Lacks) > 0 {
+		stays = "Commits, or files in them, are gone from " + spec.InputList(now.Lacks)
 	}
 	left := LeftRunning(r.State, r.RunDir) != ""
 	if left {
