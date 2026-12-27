@@ -23,8 +23,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -1417,7 +1415,7 @@ func otherTrial(path string) bool {
 		return false
 	}
 	var raw M
-	if _, err := toml.DecodeFile(path, &raw); err != nil {
+	if _, err := util.DecodeTOMLFile(path, &raw); err != nil {
 		return false
 	}
 	_, trial := raw["trial"].(M)

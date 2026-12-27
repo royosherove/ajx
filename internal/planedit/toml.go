@@ -20,7 +20,7 @@ import (
 // key list (every key in document order).
 func ParseTOML(text string) (*Dict, error) {
 	raw := map[string]any{}
-	md, err := toml.Decode(util.TOMLText(text), &raw)
+	md, err := util.DecodeTOML(util.TOMLText(text), &raw)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func ParseTOML(text string) (*Dict, error) {
 
 func validTOML(text string) bool {
 	var raw map[string]any
-	_, err := toml.Decode(util.TOMLText(text), &raw)
+	_, err := util.DecodeTOML(util.TOMLText(text), &raw)
 	return err == nil
 }
 

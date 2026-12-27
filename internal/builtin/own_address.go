@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -367,7 +365,7 @@ func (c Call) loginElsewhere() (why, note string) {
 	home := ""
 	if text, _ := ownSettings(file); reads {
 		home = filepath.Dir(file)
-		_, _ = toml.Decode(util.TOMLText(text), &conf)
+		_, _ = util.DecodeTOML(util.TOMLText(text), &conf)
 	}
 	place := "args"
 	if at, _, _, _ := codexSendsElsewhere(conf); at != "" {
@@ -496,7 +494,7 @@ func (c Call) codexSettings(folder string) (setting, file string, keys []string,
 	path := c.configFile(folder)
 	text, bad := ownSettings(path)
 	var conf M
-	if _, err := toml.Decode(util.TOMLText(text), &conf); err != nil || bad != "" {
+	if _, err := util.DecodeTOML(util.TOMLText(text), &conf); err != nil || bad != "" {
 		return "", short(path), nil, true
 	}
 	setting, names, keys, own := codexSendsElsewhere(conf)
@@ -553,7 +551,7 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 var (
 	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
 	headersFrom = regexp.MustCompile(`\benv_http_headers(["']*[\s\v]*=[\s\v]*\{[^}]*|["']*[\s\v]*\][^\[]*|\.[^=\n]*=["'\s\v]*\w+)`)
-	tomlComment = regexp.MustCompile(`("""(?s:\\.|[^\\])*?"""|'''(?s:.)*?'''|"(?:\\.|[^"\\\n])*"|'[^'\n]*')|#[^\n]*`) // a bracket in it would end a list
+	tomlComment = regexp.MustCompile(`("""(?s:\\.|[^\\])*?"{3,5}|'''(?s:.)*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*')|#[^\n]*`) // a bracket in it would end a list
 	varsFrom    = regexp.MustCompile(`\benv_vars["']*[\s\v]*=[\s\v]*\[([^\]]*)`)
 	varName     = regexp.MustCompile(`[A-Za-z_]\w*`)
 	headerFrom  = regexp.MustCompile(`([\w-]+)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
@@ -646,7 +644,7 @@ func codexArgs(conf M, args []string, home string) M {
 		var file M
 		if name, one := profile(i); one && home != "" && name == filepath.Base(name) {
 			text, _ := ownSettings(filepath.Join(home, name+".config.toml"))
-			_, _ = toml.Decode(util.TOMLText(text), &file)
+			_, _ = util.DecodeTOML(util.TOMLText(text), &file)
 		}
 		conf = deep(conf, file)
 	}
@@ -665,9 +663,9 @@ func codexArgs(conf M, args []string, home string) M {
 		}
 		name, text, _ := strings.Cut(value, "=")
 		var set M
-		if _, err := toml.Decode(value, &set); one && err != nil { // as Codex does: then it is a text
+		if _, err := util.DecodeTOML(value, &set); one && err != nil { // as Codex does: then it is a text
 			set = nil
-			_, _ = toml.Decode(name+" = "+strconv.Quote(strings.TrimSpace(text)), &set)
+			_, _ = util.DecodeTOML(name+" = "+strconv.Quote(strings.TrimSpace(text)), &set)
 		}
 		conf = deep(conf, set)
 	}
@@ -838,7 +836,7 @@ func (c Call) Uses() (uses []Use) {
 			at = filepath.Dir(c.configFile(folder))
 			_, home, _, _ = c.codexSettings(folder)
 			text, _ := ownSettings(c.configFile(folder))
-			_, _ = toml.Decode(util.TOMLText(text), &conf)
+			_, _ = util.DecodeTOML(util.TOMLText(text), &conf)
 		}
 		setting, names, texts, itself := codexSendsElsewhere(codexArgs(conf, args, at))
 		if at, _, _, _ := codexSendsElsewhere(conf); at != "" && at == setting {

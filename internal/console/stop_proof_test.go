@@ -390,6 +390,52 @@ func TestStopNeverTrustsAnAnswerAboutAnotherFoldersConsole(t *testing.T) {
 	}
 }
 
+// A foreground console of an ajx up to 1.2.3 has no `console serve` on its command line: only the record names it.
+func TestStopEndsAForegroundConsoleOfAnOlderAjxToo(t *testing.T) {
+	d := newDemo(t, "0")
+	old, running := standIn(t, fakeAjx(t), "console", "open", "trial.toml", "--foreground")
+	until(t, 5*time.Second, func() bool { _, kind := servedBy(old); return kind == 1 })
+	answers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok": true, "pid": %d, "trial": %q}`, old, d.trial)
+	}))
+	defer answers.Close()
+	record := M{"pid": old, "port": answers.Listener.Addr().(*net.TCPAddr).Port, "token": "old", "trial": d.trial, "started_at": util.Now()}
+	writeServerFile(t, d.trial, record)
+	own := openOwn(t, d.trial)
+	if own == old || !running() || len(OtherAjxSays(d.trial)) != 1 {
+		t.Fatalf("open gave %d beside %d (runs: %v): %v", own, old, running(), OtherAjxSays(d.trial))
+	}
+	answers.Close() // Ctrl-Z: still named, and stopped too
+	if len(OtherAjxSays(d.trial)) != 1 {
+		t.Error("a silent one is forgotten")
+	}
+	info := readMap(serverPath(d.trial))
+	began := record["started_at"]
+	record["started_at"] = "2026-01-02T03:04:05.000Z" // the pid of a dead console went to a later process
+	info["other"] = record
+	writeServerFile(t, d.trial, info)
+	if said := OtherAjxSays(d.trial); len(said) != 0 {
+		t.Errorf("another process is named: %v", said)
+	}
+	if ok, err := StopConsole(d.trial); !ok || err != nil || !running() || util.PidAlive(own) {
+		t.Fatalf("stop said %v %v; the other process runs: %v, own runs: %v", ok, err, running(), util.PidAlive(own))
+	}
+	record["started_at"] = began
+	writeServerFile(t, d.trial, M{"pid": own, "other": record}) // today's was killed: neither a stop nor an open of another file loses it
+	second := filepath.Join(filepath.Dir(d.trial), "second.toml")
+	text, _ := os.ReadFile(d.trial)
+	if err := os.WriteFile(second, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := StopConsole(second); ok || err != nil || len(OtherAjxSays(d.trial)) != 1 {
+		t.Fatalf("a stop of another file said %v %v; named: %v", ok, err, OtherAjxSays(d.trial))
+	}
+	own = openOwn(t, d.trial)
+	if ok, err := StopConsole(filepath.Dir(d.trial)); !ok || err != nil || running() || util.PidAlive(own) || exists(serverPath(d.trial)) {
+		t.Fatalf("stop said %v %v; old runs: %v, own runs: %v", ok, err, running(), util.PidAlive(own))
+	}
+}
+
 func TestStopReadsTheWholeCommandLineInANarrowTerminal(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	d := newDemo(t, "0")

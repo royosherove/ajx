@@ -519,6 +519,9 @@ func cmdConsole(ns *Namespace) (int, error) {
 			}
 			outf("Ran it to the end without pauses. Reports: %s\n", filepath.Join(out, "index.html"))
 		}
+		for _, line := range console.OtherAjxSays(tf) {
+			fmt.Fprintln(Stderr, "Note: "+line)
+		}
 		return openConsole(tf, consoleOpenOpts{Port: ns.Int("port", 0), OpenBrowser: !ns.Bool("no_open")})
 	case "open":
 		return consoleOpen(trial, consoleOpenOpts{Port: ns.Int("port", 0), OpenBrowser: !ns.Bool("no_open"),
@@ -608,6 +611,9 @@ func cmdConsole(ns *Namespace) (int, error) {
 				url = "(starting or unreachable)"
 			}
 			outf("pid %7s  up %9s  %s\n    %s\n", num(c["pid"]), util.Str(c["elapsed"]), util.Str(c["short"]), url)
+			if by := util.S(c["other_ajx"]); by != "" {
+				outf("    started by %s: its page follows the rules of that one. End it with: kill %s (runs keep going)\n", by, num(c["pid"]))
+			}
 		}
 		outln("Stop one with: ajx console stop <trial>; all with: ajx console stop --all (runs keep going)")
 		return 0, nil
@@ -641,7 +647,7 @@ func cmdConsole(ns *Namespace) (int, error) {
 			return 2, err
 		}
 		where := "in the journal; the console is not running, so the user sees it when it is opened again"
-		if console.ServerInfo(trial) != nil {
+		if console.ServerInfo(trial) != nil || len(console.OtherAjxSays(trial)) > 0 {
 			where = "on the console's Activity tab"
 		}
 		line := "posted note #" + num(entry["n"])
