@@ -1138,7 +1138,7 @@ func (c ownCopy) venv(src, dst string) error {
 	}
 	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
 	for i, root := range roots {
-		roots[i] = regexp.QuoteMeta(root)
+		roots[i] = literal(root)
 	}
 	old := regexp.MustCompile(`(?:` + strings.Join(roots, "|") + `)([^\w.-]|$)`)
 	named := func(text string) string {

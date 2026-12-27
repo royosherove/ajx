@@ -290,7 +290,7 @@ class _WaysBack:
             return True
         if os.path.isfile(f"{folder}/config.gypi") and not self.copied:
             for place in re.findall(r"\$\(srcdir\)/((?:\.\./)+\S+)", small_text(f"{folder}/Makefile")):
-                if not _inside(real := os.path.realpath(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
+                if not _inside(real := _real(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
         if self.texts and not self.links and not PNP_CURE.search(LINE_COMMENT.sub(r"\1", self.setup.replace("\\\n", " "))):
@@ -347,7 +347,7 @@ class _WaysBack:
     def pnp(self, folder, rel):
         """Yarn's Plug'n'Play counts folders up from the project to its cache: only a word, for Yarn alone knows its cache."""
         for name in (".pnp.cjs", ".pnp.data.json"):
-            place = next((p for p in PNP_PLACE.findall(small_text(f"{folder}/{name}")) if not _inside(os.path.realpath(f"{folder}/{p}"), self.fixture)), "")
+            place = next((p for p in PNP_PLACE.findall(small_text(f"{folder}/{name}")) if not _inside(_real(f"{folder}/{p}"), self.fixture)), "")
             if place:
                 run = f"cd {_shell_path(rel)} && " * (rel != ".") + "yarn install --immutable"
                 self.found.append(StartingFile(os.path.normpath(f"{rel}/{name}"), (
@@ -563,19 +563,20 @@ class _WaysBack:
             data = self.head(path)
             hive = hive or b"Default Hive database" in data
             for default, place in HIVE_PLACE.findall(data):
+                place = b"/" + os.path.normpath(place).lstrip(b"/")   # normpath leaves // at the start
                 places[place] = None
                 if default:   # of the default database, where each table without a place of its own lies
                     home = os.fsdecode(place)
         self.room = room
         inner = (os.path.realpath(place) for place in map(os.fsdecode, sorted(places)) if not (home and _inside(place, home)) and os.path.isdir(place))
-        other = next((place[len(self.fixture) + 1:] for place in inner if _inside(place, self.fixture)), "")
+        other = next((place[len(self.fixture) + 1:] for place in inner if place != self.fixture and _inside(place, self.fixture)), "")
         own = next((home[len(name) + 1:] for name in self.spelled if f"{home}/".startswith(f"{name}/")), None)   # Spark makes the folder my%20app beside "my app"
-        there = bool(home) and os.path.isdir(home)
+        there, mine = bool(home) and os.path.isdir(home), own is not None   # "": the warehouse is the project folder itself
         paths = [rel, os.path.normpath(own)] if own and os.path.normpath(own) != "." and os.path.isdir(f"{self.fixture}/{own}") else [rel]
-        if not hive or not (own or there or other) or (own or not there) and self.gone("-rf", *paths):
+        if not hive or not (mine or there or other) or (mine or not there) and self.gone("-rf", *paths):
             return hive
         cure = "That lies outside your project, so no removal helps: let the task use another spark.sql.warehouse.dir with a new metastore (ajx says this all the same)"
-        if own or not there:
+        if mine or not there:
             cure = f"Add a first [[setup]] of its own with {self.removal('-rf', *paths)}: Spark then makes new ones in the workspace, without your tables. If the task needs those, load them again in a [[setup]] after it"
             if other:
                 home = home or f"{self.fixture}/{other}"
@@ -1001,7 +1002,7 @@ def _database_head(path):
     """The first 8 MB of an SQLite database, b"" for another file. MLflow's paths are among the first that it writes.
     shortcut: a path that stands only further on is not seen."""
     try:
-        with open(path, "rb") as handle:
+        with open(path if os.path.isfile(path) else os.devnull, "rb") as handle:
             head = handle.read(len(SQLITE))
             return head + handle.read(8 << 20) if head == SQLITE.encode() else b""
     except OSError:

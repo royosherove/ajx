@@ -387,7 +387,7 @@ class _OwnCopy:
         made = venv_made_at(src, os.path.relpath(dst, self.workspace))
 
         def own(path):
-            if not os.path.isabs(path):
+            if not os.path.isabs(path) or "\0" in path:   # of a damaged file
                 return ""
             if copied := self.counterpart(os.path.realpath(path)):
                 return copied
@@ -703,6 +703,8 @@ def kernel_env(text):
     """The Python environment that the text of a kernel.json names, "" for none."""
     try:
         for word in json.loads(text)["argv"]:
+            if "\0" in word:   # of a damaged file
+                continue
             if os.path.isabs(word) and re.search(r"/(?:bin|Scripts)/python[0-9.]*\Z", word):
                 return os.path.dirname(os.path.dirname(os.path.normpath(word)))
             m = re.search(r"""(/[^\s"'`;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'`;]|\Z)""", word, re.A)   # in a command
@@ -879,7 +881,8 @@ def _rewrite(path, text):
 
 
 def _resolve_from(folder, path):
-    return os.path.realpath(os.path.join(folder, path))
+    path = os.path.join(folder, path)
+    return os.path.normpath(path) if "\0" in path else os.path.realpath(path)   # of a damaged file
 
 
 def _copy_repo(common, gitdir, base, file, leave_out):
