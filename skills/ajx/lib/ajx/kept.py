@@ -29,6 +29,7 @@ from .util import stop_requested, write_json
 
 LIMIT = 2 << 30   # of bytes that are copied, for one look; a clone takes no room
 SLOW = 3   # seconds
+DISK_STEP = 0.012   # a kernel stamps files at most every 10 ms
 FORGOTTEN = 90 * 86400
 # Written by an installer into the node_modules that it makes, and makes again.
 INSTALLED = (".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml")
@@ -94,6 +95,17 @@ def _content(mark):
         return mark
     found = _STATE.search(mark) if mark[:2] == "l " else None
     return found[0][1:] if found and found[0][1] == "f" else ""
+
+
+def _written_at(state):
+    return int(state.split(" ")[4]) / 1e9
+
+
+def _state_at(path):
+    try:
+        return state_of(os.lstat(path))
+    except OSError:
+        return ""
 
 
 def _size(state):
@@ -323,7 +335,7 @@ class _Copy:
     """One round of copying: what is not at hand yet."""
 
     def __init__(self, store, look):
-        self.store, self.look, self.dir, self.marks, self.left, self.copied = store, look, "", [], [], 0
+        self.store, self.look, self.dir, self.marks, self.left, self.copied, self.began = store, look, "", [], [], 0, time.time()
 
     def run(self):
         look, have = self.look, self.store.have
@@ -383,7 +395,8 @@ class _Copy:
             if skip(base):
                 continue
             place = base[:len(base) - len(os.path.basename(base))]
-            for left in (4, 3, 2, 1, 0):
+            begun, tries = time.time(), 0
+            while True:
                 if stop_requested():
                     raise KeyboardInterrupt
                 now = {}
@@ -392,22 +405,30 @@ class _Copy:
                         with suppress(OSError):
                             if entry.is_file(follow_symlinks=False):
                                 now[place + entry.name] = state_of(os.lstat(entry.path))
-                of = databases_in(now, head).get(base, ())
+                of = databases_in(now, head).get(base, set()) | ({base} & now.keys())   # alone, when its program ended just now
+                for name in parts - now.keys():
+                    marks.pop(name, None)   # gone since the look
                 whole = all(holds_nothing(name) or marks.get(name) == now[name] and (name, now[name]) in have for name in of)
-                if whole or not left:
-                    self.left[:] = [one for one in self.left if one[1] not in of] + ([] if whole else [(sum(_size(now[name]) for name in of), base)])
+                last = max((_written_at(now[name]) for name in of if not holds_nothing(name)), default=0)
+                if whole and last > self.began - 2 * DISK_STEP:   # a disk counts times in steps: what was written again within one step, only the bytes tell
+                    time.sleep(max(0, last + DISK_STEP - time.time()))
+                    whole = all(holds_nothing(name) or _same(have[name, now[name]], f"{folder}/{name}") and _state_at(f"{folder}/{name}") == now[name] for name in of)
+                tries += 1
+                give_up = not whole and tries > 4 and time.time() - begun > 1
+                if whole or give_up:
+                    self.left[:] = [one for one in self.left if one[1] not in of] + ([(sum(_size(now[name]) for name in of), base)] if give_up else [])
+                if whole:
                     break
-                for name in parts:
-                    if name not in now:
-                        marks.pop(name, None)   # gone since the look
                 for name in of:
                     key = name, marks.get(name)
                     if key in self.marks:
                         self.marks.remove(key)
                         os.unlink(have[key])
                     have.pop(key, None)
-                    if left > 1 and (state := self._put(name, False)[0]):
+                    if not give_up and (state := self._put(name, False)[0]):
                         marks[name] = state
+                if give_up:
+                    break
 
     def _repo(self, repo, files):
         """A repository whole or not at all. Its objects come last: what names one is never newer than they are."""

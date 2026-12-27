@@ -1503,7 +1503,7 @@ def cmd_status(args):
     # a trial folder (trial.toml and no runs/) is read as its trial file, as the Go CLI does
     if path.is_dir() and not (path / "runs").is_dir() and (path / "trial.toml").is_file():
         path = path / "trial.toml"
-    if not path.exists():
+    if not os.path.lexists(path):
         raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory")
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path

@@ -212,7 +212,7 @@ class KeptTests(unittest.TestCase):
         clone, busy = kept._clone, [2]
 
         def written(fd, source, target):
-            code = clone(fd, source, target)
+            code = clone(fd, source, target) and 5   # also where no clone can be: ajx asks again for the next file
             if source.endswith("a.db-wal") and busy[0]:   # the server goes on between the first file and the last
                 busy[0] -= 1
                 self.sh("echo more >> p/a.db; echo more >> p/a.db-wal")
@@ -224,7 +224,7 @@ class KeptTests(unittest.TestCase):
             for name in ("a.db", "a.db-wal"):
                 self.assertEqual(Path(store.have[name, look.marks[name]]).read_text(), (self.root / "p" / name).read_text())
             kept._stores.clear()
-            busy[0] = 99
+            busy[0] = 1 << 30
             kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)
         self.assertEqual(self.said, ["NOTE ajx keeps no copy of 1 MB of your folder: a.db. Back it up if a command of the trial could change it."])
 

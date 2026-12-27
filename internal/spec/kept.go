@@ -448,6 +448,15 @@ func contentState(mark string) string {
 
 func linkText(mark string) string { return stateTail.ReplaceAllString(mark[2:], "") }
 
+// diskStep: a kernel stamps files at most every 10 ms.
+const diskStep = 12 * time.Millisecond
+
+// writtenAt is when a file was last changed.
+func writtenAt(state string) time.Time {
+	n, _ := strconv.ParseInt(strings.Split(state+"    ", " ")[4], 10, 64)
+	return time.Unix(0, n)
+}
+
 func stateSize(state string) int64 {
 	if parts := strings.Split(state, " "); parts[0] == "f" && len(parts) > 2 {
 		n, _ := strconv.ParseInt(parts[2], 10, 64)
@@ -470,9 +479,11 @@ type keptCopy struct {
 	marks        [][2]string
 	left         []sized
 	room, copied int64
+	began        time.Time
 }
 
 func (c *keptCopy) run() (err error) {
+	c.began = time.Now()
 	defer func() {
 		if err != nil {
 			for _, pair := range c.marks {
@@ -538,7 +549,7 @@ func (c *keptCopy) databases(skip func(string) bool) error {
 			continue
 		}
 		dir := strings.TrimSuffix(base, filepath.Base(base))
-		for try := 0; ; try++ {
+		for begun, try := time.Now(), 0; ; try++ {
 			if c.stopped() {
 				return util.ErrInterrupted
 			}
@@ -554,31 +565,41 @@ func (c *keptCopy) databases(skip func(string) bool) error {
 					of[name] = now[name]
 				}
 			}
+			if now[base] != "" { // alone, when its program ended just now
+				of[base] = now[base]
+			}
+			for name, first := range bases {
+				if first == base && now[name] == "" {
+					delete(marks, name) // gone since the look
+				}
+			}
 			whole, size := true, int64(0)
 			for name, state := range of {
 				whole = whole && (holdsNothing(name) || marks[name] == state && c.k.have[[2]string{name, state}] != "")
 				size += stateSize(state)
 			}
-			if !whole && try < 4 {
-				for name, first := range bases {
-					if _, there := now[name]; first == base && !there {
-						delete(marks, name) // gone since the look
+			for name, state := range of { // a disk counts times in steps: what was written again within one step, only the bytes tell
+				if whole && !holdsNothing(name) && writtenAt(state).After(c.began.Add(-2*diskStep)) {
+					time.Sleep(time.Until(writtenAt(state).Add(diskStep)))
+					for name, state := range of {
+						st, err := os.Lstat(c.look.Folder + "/" + name)
+						whole = whole && (holdsNothing(name) || keptSame(c.k.have[[2]string{name, state}], c.look.Folder+"/"+name) && err == nil && fileState(st) == state)
 					}
+					break
 				}
 			}
-			if whole || try == 4 {
-				if c.left = slices.DeleteFunc(c.left, func(one sized) bool { return of[one.name] != "" }); !whole {
-					c.left = append(c.left, sized{size: size, name: base})
-				}
+			if whole {
+				c.left = slices.DeleteFunc(c.left, func(one sized) bool { return of[one.name] != "" })
 				break
 			}
+			last := try > 3 && time.Since(begun) > time.Second
 			for name := range of {
 				pair := [2]string{name, contentState(marks[name])}
 				if at := slices.Index(c.marks, pair); at >= 0 {
 					_ = os.Remove(c.k.have[pair])
 					c.marks = slices.Delete(c.marks, at, at+1)
 				}
-				if delete(c.k.have, pair); try == 3 {
+				if delete(c.k.have, pair); last {
 					continue
 				}
 				if state, _, err := c.put(name, false); err != nil {
@@ -586,6 +607,10 @@ func (c *keptCopy) databases(skip func(string) bool) error {
 				} else if state != "" {
 					marks[name] = state
 				}
+			}
+			if last {
+				c.left = append(slices.DeleteFunc(c.left, func(one sized) bool { return of[one.name] != "" }), sized{size: size, name: base})
+				break
 			}
 		}
 	}

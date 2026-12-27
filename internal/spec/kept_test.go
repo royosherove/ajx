@@ -198,6 +198,9 @@ func TestTheFilesOfADatabaseAreOfOneMoment(t *testing.T) {
 	root, k, look := keptProject(t, map[string]string{"a.db": "SQLite format 3\x00", "a.db-wal": "1\x00", "a.db-shm": "1\x00"})
 	cloneFile = func(in *os.File, source, target string) error {
 		err := cloned(in, source, target)
+		if errors.Is(err, errNoClone) { // ext4: but this is asked again for the next file
+			err = errors.New("not this time")
+		}
 		if strings.HasSuffix(source, "a.db-wal") && busy > 0 { // the server goes on between the first file and the last
 			busy--
 			for _, name := range []string{"a.db", "a.db-wal"} {
@@ -216,7 +219,7 @@ func TestTheFilesOfADatabaseAreOfOneMoment(t *testing.T) {
 			t.Error(name)
 		}
 	}
-	busy = 99
+	busy = 1 << 30
 	if err := newKept(root+"/out").Keep(look(), "a", func(line string) { said += line }, notStopped); err != nil ||
 		said != "NOTE ajx keeps no copy of 1 MB of your folder: a.db. Back it up if a command of the trial could change it." {
 		t.Error(err, said)
