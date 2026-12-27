@@ -100,6 +100,7 @@ def look(spec, repos=False):
             return False
         found.own.append(name)
         for state in [*Path(path).glob("runs/*/state.json"), *Path(path).glob("*/*/runs/*/state.json")]:   # of one trial, or of all beside it
+            found.repos.setdefault(name, {})[str(state.parents[2])] = kept.NO_COPY   # its reports: a tool can remove them, and ajx has no copy
             try:
                 paths = (json.loads(state.read_text(encoding="utf-8")).get("paths") or {}).values()
             except (OSError, ValueError, AttributeError):
