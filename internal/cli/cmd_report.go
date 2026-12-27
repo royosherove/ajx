@@ -657,7 +657,7 @@ func cmdConsole(ns *Namespace) (int, error) {
 		if err := console.PreflightStart(trial, ns.Str("plan")); err != nil {
 			return 2, err
 		}
-		outln(console.StartSays(trial) + "; checking readiness first (ajx validate, then ajx doctor) for this plan...")
+		outln(console.StartSays(trial) + "; checking readiness first for this plan: ajx validate, then ajx doctor when its last check does not count any more...")
 		entry, err := console.Start(trial, console.StartOpts{Actor: "agent", Via: "chat", Plan: ns.Str("plan"),
 			Quote: ns.Str("quote"), AcceptWarnings: ns.Bool("accept_warnings")})
 		if err != nil {

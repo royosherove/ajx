@@ -283,12 +283,20 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	look := sync.OnceFunc(func() {
 		var code [][2]string
 		names, volumes, texts, users, code = fixedNames(sp, nil)
-		found, _ := askDockerFor(sp, code, nil, 2*time.Second, time.Time{})
+		found, silent := askDockerFor(sp, code, nil, 2*time.Second, time.Time{})
+		if silent { // that is no "none"
+			for _, name := range code {
+				found = append(found, Found{What: name[0], File: name[1]})
+			}
+		}
 		var stacks []string
 		for _, f := range found {
 			stacks = append(stacks, strings.TrimPrefix(f.What, "compose project ")+" ("+f.File+")")
 		}
-		there = strings.Join(stacks, ", ")
+		stacks = firstOnce(stacks)
+		if there = strings.Join(stacks[:min(3, len(stacks))], ", "); silent {
+			there = dockerSilent + there
+		}
 	})
 	fixed := func() ([]string, []string, [][2]string, []string, string) {
 		look()

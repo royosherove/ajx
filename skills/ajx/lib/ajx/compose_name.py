@@ -49,7 +49,11 @@ def warnings(spec, cell, fixed):
                    f"and set no name in the script. {look}{needs}Else all is well")
         if users:
             asks.first(out[-1])
-    if fixed()[4]:
+    if fixed()[4].startswith(_SILENT):
+        out.append(asks.first("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "
+                   f"{fixed()[4][len(_SILENT):]}. If it is, an attempt that runs such a command works on it, and `down -v` deletes its data. Check again when docker "
+                   "answers, or take the name out of the code: each attempt has one of its own"))
+    elif fixed()[4]:
         out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. If an attempt runs such a command, it "
                    "works on them, not on its own, and `down -v` deletes their data. ajx cannot tell whether one does. Take the name out of the code: each attempt has one of "
                    "its own. If nothing of yours is in that project, all is well"))
@@ -231,6 +235,16 @@ def cleanup_deletes(spec, workspace):
 def not_the_attempts(spec, workspace, since):
     """What the [[teardown]] of an attempt can delete and no attempt made for sure, as ask_docker_for. since: when the attempt began."""
     return ask_docker_for(spec, *_read_by_cleanup(spec, workspace), 10, since)
+
+
+_SILENT = "?"   # stands before the names when docker gave no answer about them in time
+
+
+def in_reach(spec, code):
+    """The names of code of which docker has now what no attempt made, for warnings."""
+    found, silent = ask_docker_for(spec, dict(reversed(code)))
+    names = code if silent else [(what.removeprefix("compose project "), file) for what, file, _ in found]
+    return (_SILENT if silent else "") + ", ".join(list(dict.fromkeys(f"{name} ({file})" for name, file in names))[:3])
 
 
 def ask_docker_for(spec, sure, words=None, within=2, since=0):

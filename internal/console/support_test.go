@@ -249,7 +249,15 @@ func fakeCLI(args []string) int {
 		for hold := os.Getenv("AJX_FAKE_HOLD"); hold != "" && isFile(hold); time.Sleep(20 * time.Millisecond) {
 		}
 		fmt.Println("trial file ok")
-		for _, line := range strings.Split(os.Getenv("AJX_FAKE_VALIDATE"), "|") {
+		says := os.Getenv("AJX_FAKE_VALIDATE")
+		if file, ok := strings.CutPrefix(says, "@"); ok { // changes, and the shell does not
+			data, _ := os.ReadFile(file)
+			says = string(data)
+		}
+		for _, line := range strings.Split(says, "|") {
+			if own, ok := strings.CutPrefix(line, "ASKS "); ok {
+				line = "WARNING " + util.AsksFirst(own)
+			}
 			if line != "" {
 				fmt.Println(line)
 			}

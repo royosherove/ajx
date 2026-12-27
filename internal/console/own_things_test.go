@@ -3,6 +3,7 @@ package console
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -106,6 +107,45 @@ func TestAStartTrustsOnlyACheckOfItsOwnShellAndATickWhatThePageShowed(t *testing
 	if err := try(true, []string{ownLine}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A plan and a shell stay the same while a stack, a hook or a server of the person's comes up: each start looks anew,
+// and repeats doctor only when validate says something else than before.
+func TestAStartAsksByWhatIsTrueNowAndNotByAnOldCheck(t *testing.T) {
+	d := newDemo(t, "0")
+	count := func(kind string) (n int) {
+		entries, _ := readEntries(d.trial, 0)
+		for _, e := range entries {
+			if e["kind"] == kind {
+				n++
+			}
+		}
+		return n
+	}
+	file := filepath.Join(t.TempDir(), "says")
+	t.Setenv("AJX_FAKE_VALIDATE", "@"+file)
+	try := func(what, says string, accept, refused bool, checks int) {
+		t.Helper()
+		_ = os.WriteFile(file, []byte(says), 0o600)
+		runs, before := count("job_started"), count("checked")
+		_, err := start(d.trial, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept}, d.plan(), "", func(cmd *exec.Cmd, _ M) { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		if (err != nil) != refused || refused && !strings.Contains(err.Error(), ownLine) || count("job_started") == runs != refused || count("checked") != before+checks {
+			t.Fatalf("%s: %v, %d runs, %d checks", what, err, count("job_started")-runs, count("checked")-before)
+		}
+		if ready := readiness(d.trial, *d.plan()); ready["status"] != "ready" || ready["shell"] != shellID() {
+			t.Fatalf("%s: what is kept: %v", what, ready)
+		}
+	}
+	try("the first start checks all", "NOTE a", false, false, 1)
+	try("nothing changed", "NOTE b", false, false, 0)
+	try("the stack came up", "ASKS "+ownLine, false, true, 1)
+	try("it is still up", "ASKS "+ownLine, false, true, 0)
+	try("the person said yes", "ASKS "+ownLine, true, false, 0)
+	try("the yes holds", "ASKS "+ownLine, false, false, 0)
+	try("the stack is gone", "", false, false, 1)
+	try("it is back, and was accepted", "ASKS "+ownLine, false, false, 1)
+	try("a second one", "ASKS "+ownLine+"|ASKS "+ownLine+", too", true, true, 1)
+	try("both are gone, nobody is asked", "", false, false, 1)
 }
 
 // None of these lines is cut from a long list, nor lost with the end of a long output.

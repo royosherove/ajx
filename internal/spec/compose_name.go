@@ -72,7 +72,10 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 		}
 	}
 	_, volumes, texts, _, inReach := fixedNames()
-	if inReach != "" {
+	if names, silent := strings.CutPrefix(inReach, dockerSilent); silent {
+		out = append(out, util.AsksFirst("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "+names+". If it is, an attempt that runs such "+
+			"a command works on it, and `down -v` deletes its data. Check again when docker answers, or take the name out of the code: each attempt has one of its own"))
+	} else if inReach != "" {
 		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". If an attempt runs such a command, it works on them, not on its own, and `down -v` deletes "+
 			"their data. ajx cannot tell whether one does. Take the name out of the code: each attempt has one of its own. If nothing of yours is in that project, all is well"))
 	}
@@ -322,6 +325,9 @@ func CleanupDeletes(sp M, workspace string) string {
 	}
 	return fmt.Sprintf("If docker still runs the compose project %s (%s), the cleanup deletes what is in it, also what you put there. ", sure[0][0], sure[0][1])
 }
+
+// dockerSilent stands before the names when docker gave no answer about them in time.
+const dockerSilent = "?"
 
 // Found is a compose project, a container or a volume that docker has, the file that names it, and the command that removes it.
 type Found struct{ What, File, Remove string }

@@ -437,8 +437,8 @@ doctor names the folder, which can hold copies of your starting files, and print
   Makefile, `-p`, and a compose file in a subfolder, which has the name of its folder. They look three folders down, in files up
   to 256 KB. Text in source code (`tasks.py`, `reset.js`, a Rakefile, and any file four to six folders down) tells too little: there
   ajx takes a name written after `-p`, `--project-name` or `COMPOSE_PROJECT_NAME`, and asks docker whether it has containers or
-  volumes of that project now. If so, a console asks before it starts. Docker is only asked, and without an answer in two seconds
-  nothing is said. What an attempt made does not count: a container by its folder, a volume by the time in which a command or the worker of an attempt ran. A name in a variable is not found. A path in a command to a compose project outside the starting files is not looked at.
+  volumes of that project now. If so, a console asks before it starts. Docker is only asked. Without an answer in two
+  seconds AJX says that it cannot tell, and a console asks too; when docker does not run, nothing is said. What an attempt made does not count: a container by its folder, a volume by the time in which a command or the worker of an attempt ran. A name in a variable is not found. A path in a command to a compose project outside the starting files is not looked at.
   Where such a name is there and a script, a Makefile or any other file works with docker, AJX cannot tell which name docker gets.
   The line then says where to look, and the console starts nothing before you accept it. For
   a compose file in a subfolder that holds only where `sudo docker compose` is used.

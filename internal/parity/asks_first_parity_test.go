@@ -167,7 +167,7 @@ func TestParityComposeNameInCode(t *testing.T) {
 		_ = os.Remove(dir + "fixture/" + c.file)
 	}
 	_ = os.Remove(bin + "calls")
-	for _, which := range []string{"py", "go"} { // no name, no question to docker; and a silent docker holds nothing up
+	for _, which := range []string{"py", "go"} { // no name, no question to docker; one that is silent holds nothing up, and is no "none"; one that does not run is
 		put(t, dir+"fixture/tasks.py", "run('docker compose up')\n")
 		if said := marked(t, which, dir, true, path); len(said) > 0 || readFile(bin+"calls") != "" {
 			t.Errorf("%s asked docker without a name: %q", which, said)
@@ -175,9 +175,16 @@ func TestParityComposeNameInCode(t *testing.T) {
 		put(t, dir+"fixture/tasks.py", py)
 		put(t, bin+"slow", "")
 		began := time.Now()
-		if said := marked(t, which, dir, true, path); len(said) > 0 || time.Since(began) > 12*time.Second {
+		if said := marked(t, which, dir, true, path); len(said) != 1 || !strings.Contains(said[0], "docker did not answer in two seconds") || !strings.Contains(said[0], "shop (tasks.py)") || time.Since(began) > 12*time.Second {
 			t.Errorf("%s with a silent docker: %q after %s", which, said, time.Since(began))
 		}
+		_ = os.Rename(bin+"docker", bin+"kept")
+		put(t, bin+"docker", "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n")
+		_ = os.Chmod(bin+"docker", 0o755)
+		if said := marked(t, which, dir, true, path); len(said) > 0 {
+			t.Errorf("%s with a docker that does not run: %q", which, said)
+		}
+		_ = os.Rename(bin+"kept", bin+"docker")
 		_, _ = os.Remove(bin+"slow"), os.Remove(bin+"calls")
 	}
 }
