@@ -2994,7 +2994,7 @@
   ],
   [
    "python3 up.py\nsubprocess.CalledProcessError: Command 'sshpass -p \\'a\\'\"\\'\"\\'b{V}\\' ssh h' returned non-zero exit status 5.",
-   "python3 up.py\nsubprocess.CalledProcessError: Command 'sshpass -p <secret removed><secret removed>' ssh h' returned non-zero exit status 5."
+   "python3 up.py\nsubprocess.CalledProcessError: Command 'sshpass -p <secret removed> ssh h' returned non-zero exit status 5."
   ],
   [
    "mysql -uroot -p'ab\n{V}'",

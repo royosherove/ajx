@@ -3,6 +3,7 @@ package export
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -43,7 +44,7 @@ const (
 	shortNames = `pass|pwd|pw|pword|pswd|pin|pat|psk|dsn|creds?|otp|hmac|jwt|salt|privkey|mnemonic|kennwort|senha|wachtwoord|rootpw|connection[_-]?string`
 	notLetter  = `(?:\z|[^a-z])`
 	lineIndent = `[ \t\x02]*`
-	aQuoted    = `(?:"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*'|\x60[^\x60\n]*\x60|\\{1,8}"[^"\\\n]*\\{1,8}")`
+	aQuoted    = `(?:"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n]|'')*'|\x60[^\x60\n]*\x60|\\{1,8}"[^"\\\n]*\\{1,8}")`
 	aValue     = `(?:` + aQuoted + `|[^ \t\n"'\x60,;(){}<>|\x03\[\]\\][^ \t\n"'\x60,;(){}<>|\x03\[\]]*)`
 	fieldSep   = `\\{0,8}["']?[ \t]*(?:=>|:=|[:=])[ \t]*`
 )
@@ -852,7 +853,7 @@ func nearby(text string, named bool) [][2]int {
 		passes := hasAnyPrefix(strings.TrimLeft(low[m[0]:m[1]], "\n \t\"'(,"), "passw", "passphrase", "requirepass", "masterauth")
 		begin := strings.LastIndexByte(low[:start], '\n') + 1
 		rest := strings.Trim(low[m[1]:max(m[1], lineEnd(low, start))], " \t.!;\"'")
-		if bare == "" || oneOf(bare, 0, "-$") || plainRe.MatchString(bare) || ordinaryRe.MatchString(bare) || dateRe.MatchString(bare) ||
+		if bare == "" || (oneOf(bare, 0, "-$") && !(value[0] == '\'' && standsAlone(text[start+1:m[1]-1], true))) || plainRe.MatchString(bare) || ordinaryRe.MatchString(bare) || dateRe.MatchString(bare) ||
 			(strings.Contains(low[m[0]:m[1]], "tokens") && countRe.MatchString(bare)) ||
 			beforeWordRe.MatchString(low[min(m[0], max(begin, m[0]-30)):m[0]]) {
 			continue
@@ -877,37 +878,260 @@ func nearby(text string, named bool) [][2]int {
 	return inText(spans, starts)
 }
 
-// secretWordsOf are the words of a hidden value that are secret on their own:
-// the first when it has a letter and a digit, as the rest of a line can be
-// hidden with it, and what is random on its face. What is called, f2(x), is
-// code.
-func secretWordsOf(value string) (words []string) {
-	text, starts := asciiCopy(value)
-	var spans [][2]int
-	alone := len(noBlanksRe.FindAllString(text, -1)) == 1
-	for i, m := range secretWordRe.FindAllStringIndex(text, -1) {
-		if oneOf(text, m[1], "(") {
-			continue
+// The value that starts at a place, read as a whole: what a pattern takes there
+// can end at a sign in the middle of it.
+var (
+	leadsRe      = regexp.MustCompile(`^(?:[ \t]|\\?\n|[|>][-+0-9]{0,2}[ \t]*\n)*(?:(?:[$]|[bfruBFRU]{1,2})\\{0,8}["']|[*]{2}[ \t]*["'\x60])?`)
+	anInnerRe    = regexp.MustCompile(`'\\{1,8}''|'\\{0,8}"'\\{0,8}"'`) // a quote inside a string of the shell: '\'' and '"'"'
+	stringRe     = regexp.MustCompile("^(?:\\\\{0,8}[\"']|`)")
+	quoteMarkRe  = regexp.MustCompile("\\\\*[\"'`]")
+	escapedRe    = regexp.MustCompile(`\\(?:u00([2-7][0-9A-Fa-f])|([^\n]))`)
+	percentRe    = regexp.MustCompile(`%([2-7][0-9A-Fa-f])`)
+	inURLRe      = regexp.MustCompile(`://[^/ \t\n@:]{0,100}:([^ \t\n]{1,300})@`)
+	addrUserRe   = regexp.MustCompile(`://(?:[^/ \t\n@:]{0,100}:)?$`)
+	behindRe     = regexp.MustCompile(`(?:</[A-Za-z].*|@(?:(?:tcp|unix)[(].*|//.*|[a-z][a-z0-9.-]*(?:[:/?].*)?)|(?:[|;]|&&)[a-z]{2,12})$`)
+	apostropheRe = regexp.MustCompile(`[a-z]'[a-z]`)
+	hostPortRe   = regexp.MustCompile(`^[0-9]{1,5}/`)
+	userPartRe   = regexp.MustCompile(`^[A-Za-z0-9_.@+-]{1,64}:`)
+	schemeRe     = regexp.MustCompile(`^(?:bearer|basic|token|apikey|digest)[ \t]+`)
+	wordHereRe   = regexp.MustCompile(`^[^ \t\n]+`)
+	toAQuoteRe   = regexp.MustCompile(`^[^"']*[^"'\\]`)
+	toAnEndRe    = regexp.MustCompile(`^[^;|&<>]+`)
+	noSecretRe   = whole(`[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&"' -]*>|\[[A-Za-z0-9_.,|*&"' -]*\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}` +
+		`|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\?[.][a-z]+)?`) // $NAME, -flag=x, f(x), Vec<u8>, a[0].b, x1.config
+	hostAndPortRe = whole(`[a-z0-9_./-]+:[0-9]{1,5}(?:/.*)?`)
+	callRe        = regexp.MustCompile(`^[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\[{]`)
+	onlyJoinsRe   = whole(`[A-Za-z0-9_./:,@-]+`)
+	lowerCaseRe   = regexp.MustCompile(`[a-z]`)
+	upperCaseRe   = regexp.MustCompile(`[A-Z]`)
+)
+
+const (
+	fewestLetters, mostLetters = 6, 300 // characters of a value that is hidden wherever it stands
+	valueSigns                 = "!#$%^&*~+?=@;|\\<>()[]{}`\"'"
+)
+
+// shuffled: upper and lower case change as in no name: aX3.kQ9, not a file, a
+// class or a variable.
+func shuffled(word string) bool {
+	mixed, size, runs := letterRuns(word)
+	least, most := 12, 30
+	if mixed {
+		least, most = 8, 29
+	}
+	return lowerCaseRe.MatchString(word) && upperCaseRe.MatchString(word) && utf8.RuneCountInString(word) >= least && size*10 <= runs*most
+}
+
+// stringAt is what stands between the quotes that open at at, on one line, or
+// "" when they stay open.
+func stringAt(text string, at int) string {
+	text = text[at:min(lineEnd(text, at), forward(text, at, mostLetters+40))]
+	out := ""
+	if sign := innerQuoteRe.FindString(text); sign != "" {
+		for start := len(sign); ; {
+			end := strings.Index(text[start:], sign)
+			if end < 0 {
+				return ""
+			}
+			out += text[start : start+end]
+			start += end + len(sign)
+			again := `"` + sign + `"` + sign
+			if !strings.HasPrefix(text[start:], again) {
+				if again = `\` + sign + sign; !strings.HasPrefix(text[start:], again) {
+					return out
+				}
+			}
+			out, start = out+"'", start+len(again) // a quote in a string inside a string
 		}
-		for _, p := range append([][]int{{0, m[1] - m[0]}}, splitRe.FindAllStringIndex(text[m[0]:m[1]], -1)...) {
-			start, end := m[0]+p[0], m[0]+p[1]
-			for start < end && oneOf(text, start, ".!?*~") {
-				start++
-			}
-			for end > start && oneOf(text, end-1, ".!?*~") {
-				end--
-			}
-			piece := text[start:end]
-			if strings.Contains(piece, "://") || len(piece) < 6 {
+	}
+	opens := stringRe.FindString(text)
+	if opens == "" {
+		return ""
+	}
+	slashes, quote, start := len(opens)-1, opens[len(opens)-1], len(opens)
+	single, double := opens == "'", opens == `"`
+	for end := start - 1; ; {
+		next := strings.IndexByte(text[end+1:], quote)
+		if next < 0 {
+			return ""
+		}
+		end += 1 + next
+		if single {
+			if m := innerQuoteRe.FindString(text[end:]); m != "" { // 'it'\''s'
+				out, start = out+text[start:end]+"'", end+len(m)
+				end = start - 1
 				continue
 			}
-			if mixed, _, _ := letterRuns(piece); randomWord(piece) || (i == 0 && mixed && !noValueRe.MatchString(piece) && (alone || !everydayRe.MatchString(piece))) {
-				spans = append(spans, [2]int{start, end})
+			if oneOf(text, end+1, "'") { // 'it''s' in YAML and SQL
+				out, start = out+text[start:end]+"'", end+2
+				end = start - 1
+				continue
+			}
+		}
+		if double && end > start {
+			if m := innerQuoteRe.FindString(text[end-1:]); m != "" { // "it's" in a string of the shell
+				out, start = out+text[start:end-1]+"'", end-1+len(m)
+				end = start - 1
+				continue
+			}
+		}
+		first := end
+		for first > start && text[first-1] == '\\' {
+			first--
+		}
+		if single || opens == "`" || (end-first)%(2*slashes+2) == slashes {
+			return out + text[start:end-slashes]
+		}
+	}
+}
+
+func fromHex(digits string) string {
+	n, _ := strconv.ParseUint(digits, 16, 8)
+	return string(rune(n))
+}
+
+func unescaped(text string) string {
+	return escapedRe.ReplaceAllStringFunc(text, func(m string) string {
+		if g := escapedRe.FindStringSubmatch(m); g[1] != "" {
+			return fromHex(g[1])
+		}
+		return m[1:]
+	})
+}
+
+// standsAlone: a secret by its own look, so that hiding it wherever it stands
+// takes no everyday word with it.
+func standsAlone(word string, isQuoted bool) bool {
+	if n := utf8.RuneCountInString(word); n < fewestLetters || n > mostLetters || strings.Contains(word, "://") || (strings.HasPrefix(word, "//") && strings.Contains(word, "@")) || strings.ContainsAny(word, "\n\ue000\ue001\ue002\ue003") || markerRe.MatchString(word) {
+		return false
+	}
+	if strings.ContainsAny(word, " \t") {
+		return isQuoted && slices.ContainsFunc(noBlanksRe.FindAllString(word, -1), func(part string) bool { return !strings.Contains(part, "/") && standsAlone(part, true) })
+	}
+	core := strings.Trim(word, ".,:;!?*~()[]{}<>\"'`")
+	if shuffled(core) {
+		return true
+	}
+	if utf8.RuneCountInString(core) < 4 || noSecretRe.MatchString(core) || noSecretRe.MatchString(word) || (!isQuoted && hostAndPortRe.MatchString(core)) {
+		return false
+	}
+	if !isQuoted {
+		if m := callRe.FindStringSubmatch(core); m != nil {
+			if mixed, _, _ := letterRuns(m[1]); !mixed || len(m[1]) >= 8 {
+				return false
 			}
 		}
 	}
-	for _, s := range inText(spans, starts) {
-		words = append(words, value[s[0]:s[1]])
+	lower, upper := lowerCaseRe.MatchString(core), upperCaseRe.MatchString(core)
+	mixed := (lower || upper) && strings.ContainsAny(core, "0123456789")
+	if onlyJoinsRe.MatchString(core) {
+		plain := strings.ReplaceAll(core, "/", "")
+		return mixed && (randomWord(plain) || shuffled(plain) || !noValueRe.MatchString(strings.TrimLeft(core, "-")))
 	}
-	return words
+	signs := 0
+	for _, sign := range valueSigns {
+		if strings.ContainsRune(core, sign) {
+			signs++
+		}
+	}
+	if mixed {
+		return signs > 1 || !noValueRe.MatchString(strings.TrimLeft(core, "$%-"))
+	}
+	return signs > 1 || (signs > 0 && isQuoted && lower && upper)
+}
+
+// inItsString is the word at at up to the end of the string that it stands in:
+// a quote that is open in front of it, as in {"command": "redis-cli -a VALUE",
+// "cwd": ...}, or a line end that is written out in there. Without the host, the
+// closing tag or the next command behind it.
+func inItsString(text string, at int, word string) string {
+	first := max(strings.LastIndexByte(text[:at], '\n')+1, backward(text, at, 2000))
+	count := map[string]int{}
+	for _, quote := range quoteMarkRe.FindAllString(apostropheRe.ReplaceAllString(text[first:at], ""), -1) {
+		count[quote]++
+	}
+	inner := anInnerRe.ReplaceAllStringFunc(word, func(m string) string { return strings.Repeat("x", len(m)) }) // one inside a string ends nothing
+	for _, m := range quoteMarkRe.FindAllStringIndex(inner, -1) {
+		if count[word[m[0]:m[1]]]%2 == 1 {
+			word = word[:m[0]]
+			break
+		}
+	}
+	for _, n := range count {
+		if m := writtenRe.FindStringIndex(word); m != nil && n%2 == 1 {
+			word = word[:m[0]]
+		}
+	}
+	return behindRe.ReplaceAllString(word, "")
+}
+
+// wholeValues is what the value at start can be as a whole, for a pattern that
+// took it up to end: a string to its closing quote, a word to the next blank or
+// to a sign that ends it; without its escapes, without the user in front of it.
+func wholeValues(text string, start, end int) (out []string) {
+	opening := func(at int) int { // of the quote in front of at
+		for at--; at > 0 && text[at-1] == '\\'; at-- {
+		}
+		return at
+	}
+	if addrUserRe.MatchString(text[backward(text, start, 104):start]) { // user:value@ in an address: the host behind it is no part of it
+		text = strings.TrimSuffix(text[start:end], "@")
+		start, end = 0, len(text)
+	}
+	lead := start + leadsRe.FindStringIndex(text[start:])[1]
+	if lead > start && oneOf(text, lead-1, "\"'`") {
+		lead = opening(lead)
+	}
+	type reading struct {
+		word   string
+		quoted bool
+	}
+	reads := []reading{{stringAt(text, lead), true}}
+	if oneOf(text, start-1, "\"'`") { // the pattern began behind the quote
+		reads = append(reads, reading{stringAt(text, opening(start)), true})
+	}
+	if user := userPartRe.FindString(text[lead:]); user != "" { // the user stands before the quote
+		reads = append(reads, reading{stringAt(text, lead+len(user)), true})
+	}
+	schemeOf := func(text string) int { return len(schemeRe.FindString(lowerASCII(text[:forward(text, 0, 40)]))) }
+	piece := text[start:end]
+	if slices.ContainsFunc(reads, func(r reading) bool { return r.word != "" }) {
+		if n := len(piece); n > 1 && oneOf(piece, 0, `"'`) && piece[0] == piece[n-1] {
+			piece = piece[1 : n-1]
+		} else {
+			piece = ""
+		}
+	} else if word := wordHereRe.FindString(text[lead+schemeOf(text[lead:]):]); word != "" {
+		word = inItsString(text, lead+schemeOf(text[lead:]), word[:forward(word, 0, mostLetters+40)])
+		reads = append(reads, reading{anInnerRe.ReplaceAllString(word, "'"), false}, // -H 'X-Api-Key: it'\''s'
+			reading{word, false}, reading{toAQuoteRe.FindString(word), false}, reading{toAnEndRe.FindString(word), false})
+	}
+	for _, r := range append(reads, reading{piece, false}) {
+		word := r.word[schemeOf(r.word):]
+		if !r.quoted { // a sign behind it is mostly not its own
+			word = strings.TrimRight(word, `,;."')]}`)
+		}
+		for range 3 {
+			for _, value := range []string{word, word[len(userPartRe.FindString(word)):]} {
+				for _, value := range []string{value, percentRe.ReplaceAllStringFunc(value, func(m string) string { return fromHex(m[1:]) }), strings.Trim(value, ".!?*~")} {
+					if !slices.Contains(out, value) && standsAlone(value, r.quoted) {
+						out = append(out, value)
+					}
+				}
+			}
+			word = unescaped(word)
+		}
+	}
+	return out
+}
+
+// inAddresses are the passwords of scheme://user:password@host, up to the last
+// @ of the word.
+func inAddresses(text string) (out []string) {
+	for _, m := range inURLRe.FindAllStringSubmatch(text, -1) {
+		if !hostPortRe.MatchString(m[1]) {
+			out = append(out, wholeValues(m[1], 0, len(m[1]))...)
+		}
+	}
+	return out
 }

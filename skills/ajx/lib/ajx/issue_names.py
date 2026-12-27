@@ -40,7 +40,7 @@ _WRITTEN = re.compile("\\\\{1,8}[nrt]")   # a line end or tab that is written ou
 _REMOVED = re.compile("(^|\n)-")
 _REMOVED_ALONE = re.compile("(^|\n)-([A-Za-z]{2})")
 
-_QUOTED = "(?:\"(?:[^\"\\\\\n]|\\\\[^\n])*\"|'(?:[^'\\\\\n]|\\\\[^\n])*'|`[^`\n]*`|\\\\{1,8}\"[^\"\\\\\n]*\\\\{1,8}\")"
+_QUOTED = "(?:\"(?:[^\"\\\\\n]|\\\\[^\n])*\"|'(?:[^'\\\\\n]|\\\\[^\n]|'')*'|`[^`\n]*`|\\\\{1,8}\"[^\"\\\\\n]*\\\\{1,8}\")"
 _VALUE = "(?:" + _QUOTED + "|[^ \t\n\"'`,;(){}<>|\u2502\u2551\\[\\]\\\\][^ \t\n\"'`,;(){}<>|\u2502\u2551\\[\\]]*)"
 _SEP = "\\\\{0,8}[\"']?[ \t]*(?:=>|:=|[:=])[ \t]*"
 _VALUE_FIELD = re.compile("(?:^|[^a-z0-9])((?:parameter|string|new |field|env)?[_-]?value|default|secretstring|secretbinary|plaintext|result)"
@@ -590,7 +590,7 @@ def nearby(text, named):
         begin = low.rfind("\n", 0, start) + 1
         stop = low.find("\n", start)
         rest = low[match.end():len(low) if stop < 0 else stop].strip(" \t.!;\"'")
-        if not bare or bare[0] in "-$" or _PLAIN.fullmatch(bare) or _ORDINARY.fullmatch(bare) or _DATE.fullmatch(bare) or ("tokens" in match.group() and _COUNT.fullmatch(bare)) or _BEFORE_WORD.search(low[max(begin, match.start() - 30):match.start()]):
+        if not bare or (bare[0] in "-$" and not (value[0] == "'" and _stands_alone(text[start + 1:match.end() - 1], True))) or _PLAIN.fullmatch(bare) or _ORDINARY.fullmatch(bare) or _DATE.fullmatch(bare) or ("tokens" in match.group() and _COUNT.fullmatch(bare)) or _BEFORE_WORD.search(low[max(begin, match.start() - 30):match.start()]):
             continue
         if _odd(bare) or (passes and quoted) or ((not rest or low[match.end():match.end() + 1] in (",", ".")) and passes and (linked or len(_BLANKS.findall(low[begin:start])) < 3)) or (
                 not rest and _LINE_OF_NAME.fullmatch(low[begin:start])):
@@ -604,18 +604,177 @@ def nearby(text, named):
     return spans
 
 
-def secret_words(value):
-    """The words of a hidden value that are secret on their own: the first when it has a letter and a digit, as the
-    rest of a line can be hidden with it, and what is random on its face. What is called, f2(x), is code."""
-    words, first = [], True
-    alone = len(_BLANKS.findall(value)) == 1
-    for match in _WORD.finditer(value):
-        word = match.group()
-        for piece in [word, *_SPLIT.findall(word)]:
-            piece = piece.strip(".!?*~")
-            if "://" in piece or value[match.end():match.end() + 1] == "(" or len(piece) < 6:
-                continue
-            if random_word(piece) or (first and _runs(piece)[0] and not _NO_VALUE.fullmatch(piece) and (alone or not _EVERYDAY.fullmatch(piece))):
-                words.append(piece)
-        first = False
-    return words
+# The value that starts at a place, read as a whole: what a pattern takes there can end at a sign in the middle of it.
+_LEADS = re.compile("(?:[ \t]|\\\\?\n|[|>][-+0-9]{0,2}[ \t]*\n)*(?:(?:[$]|[bfruBFRU]{1,2})\\\\{0,8}[\"']|[*]{2}[ \t]*[\"'`])?")
+_INNER_QUOTE = re.compile("'\\\\{1,8}''|'\\\\{0,8}\"'\\\\{0,8}\"'")   # a quote inside a string of the shell: '\\'' and '"'"'
+_OPENS = re.compile("\\\\{0,8}[\"']|`")
+_ESCAPED = re.compile("\\\\(?:u00([2-7][0-9A-Fa-f])|([^\n]))")
+_PERCENT = re.compile("%([2-7][0-9A-Fa-f])")
+_IN_URL = re.compile("://[^/ \t\n@:]{0,100}:([^ \t\n]{1,300})@")
+_ADDRESS_USER = re.compile("://(?:[^/ \t\n@:]{0,100}:)?\\Z")
+_ANY_QUOTE = re.compile("\\\\*[\"'`]")
+_APOSTROPHE = re.compile("[a-z]'[a-z]")
+_BEHIND = re.compile("(?:</[A-Za-z].*|@(?:(?:tcp|unix)[(].*|//.*|[a-z][a-z0-9.-]*(?:[:/?].*)?)|(?:[|;]|&&)[a-z]{2,12})$")
+_HOST_PORT = re.compile("[0-9]{1,5}/")
+_USER_PART = re.compile("[A-Za-z0-9_.@+-]{1,64}:")
+_SCHEME = re.compile("(?:bearer|basic|token|apikey|digest)[ \t]+")
+_TO_A_QUOTE = re.compile("[^\"']*[^\"'\\\\]")
+_TO_AN_END = re.compile("[^;|&<>]+")
+_FEWEST, _MOST = 6, 300   # characters of a value that is hidden wherever it stands
+_SIGNS = "!#$%^&*~+?=@;|\\<>()[]{}`\"'"
+# With signs in it, and still no secret: $NAME, -flag=x, f(x), Vec<u8>, a[0].b, name=, x1.config.
+_NO_SECRET = re.compile("[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/\"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&\"' -]*>|\\[[A-Za-z0-9_.,|*&\"' -]*\\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}"
+                        "|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\\\?[.][a-z]+)?")
+_HOST_AND_PORT = re.compile("[a-z0-9_./-]+:[0-9]{1,5}(?:/.*)?")
+_CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
+_ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
+
+
+def _shuffled(word):
+    """Upper and lower case change as in no name: aX3.kQ9, not a file, a class or a variable."""
+    mixed, size, runs = _runs(word)
+    return bool(_LOWER_CASE.search(word) and _UPPER_CASE.search(word)) and len(word) >= (8 if mixed else 12) and size * 10 <= runs * (29 if mixed else 30)
+
+
+def _string_at(text, at):
+    """What stands between the quotes that open at `at`, on one line, or "" when they stay open."""
+    stop = text.find("\n", at)
+    stop = min(len(text) if stop < 0 else stop, at + _MOST + 40)
+    inner = _INNER_QUOTE.match(text, at)
+    if inner:
+        sign, start, out = inner.group(), inner.end(), ""
+        while True:
+            end = text.find(sign, start, stop)
+            if end < 0:
+                return ""
+            out += text[start:end]
+            start = end + len(sign)
+            again = next((s for s in (f'"{sign}"{sign}', "\\" + sign * 2) if text.startswith(s, start)), None)
+            if not again:
+                return out
+            out, start = out + "'", start + len(again)   # a quote in a string inside a string
+    opens = _OPENS.match(text, at)
+    if not opens:
+        return ""
+    slashes, quote, out, start = len(opens.group()) - 1, opens.group()[-1], "", opens.end()
+    end = start - 1
+    while True:
+        end = text.find(quote, end + 1, stop)
+        if end < 0:
+            return ""
+        inner = _INNER_QUOTE.match(text, end) if quote == "'" and not slashes else None
+        if inner:   # 'it'\\''s'
+            out, start, end = out + text[start:end] + "'", inner.end(), inner.end() - 1
+            continue
+        if quote == "'" and not slashes and text[end + 1:end + 2] == "'":   # 'it''s' in YAML and SQL
+            out, start, end = out + text[start:end] + "'", end + 2, end + 1
+            continue
+        inner = _INNER_QUOTE.match(text, end - 1) if quote == '"' and not slashes and end > start else None
+        if inner:   # "it's" in a string of the shell
+            out, start, end = out + text[start:end - 1] + "'", inner.end(), inner.end() - 1
+            continue
+        first = end
+        while first > start and text[first - 1] == "\\":
+            first -= 1
+        if quote == "`" or (quote == "'" and not slashes) or (end - first) % (2 * slashes + 2) == slashes:
+            return out + text[start:end - slashes]
+
+
+def _unescaped(text):
+    return _ESCAPED.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(2), text)
+
+
+def _stands_alone(word, quoted):
+    """A secret by its own look, so that hiding it wherever it stands takes no everyday word with it."""
+    if not _FEWEST <= len(word) <= _MOST or "://" in word or (word[:2] == "//" and "@" in word) or any(c in word for c in "\n\ue000\ue001\ue002\ue003") or _MARKER.search(word):
+        return False
+    if " " in word or "\t" in word:
+        return quoted and any("/" not in part and _stands_alone(part, True) for part in _BLANKS.findall(word))
+    core = word.strip(".,:;!?*~()[]{}<>\"'`")
+    if _shuffled(core):
+        return True
+    if len(core) < 4 or _NO_SECRET.fullmatch(core) or _NO_SECRET.fullmatch(word) or (not quoted and _HOST_AND_PORT.fullmatch(core)):
+        return False
+    call = None if quoted else _CALL.match(core)
+    if call and (len(call.group(1)) >= 8 or not _runs(call.group(1))[0]):
+        return False
+    letters = _LOWER_CASE.search(core) or _UPPER_CASE.search(core)
+    digits = any("0" <= c <= "9" for c in core)
+    if _ONLY_JOINS.fullmatch(core):
+        plain = core.replace("/", "")
+        return bool(letters and digits) and (random_word(plain) or _shuffled(plain) or not _NO_VALUE.fullmatch(core.lstrip("-")))
+    if letters and digits:
+        return not _NO_VALUE.fullmatch(core.lstrip("$%-")) or len(set(core) & set(_SIGNS)) > 1
+    signs = len(set(core) & set(_SIGNS))
+    return signs > 1 or bool(signs and quoted and _LOWER_CASE.search(core) and _UPPER_CASE.search(core))
+
+
+def _in_its_string(text, at, word):
+    """The word at `at` up to the end of the string that it stands in: a quote that is open in front of it, as in
+    {"command": "redis-cli -a VALUE", "cwd": ...}, or a line end that is written out in there. Without the host,
+    the closing tag or the next command behind it."""
+    first = max(text.rfind("\n", 0, at) + 1, at - 2000)
+    before = _ANY_QUOTE.findall(_APOSTROPHE.sub("", text[first:at]))
+    for quote in _ANY_QUOTE.finditer(_INNER_QUOTE.sub(lambda m: "x" * len(m.group()), word)):   # one inside a string ends nothing
+        if before.count(quote.group()) % 2:
+            word = word[:quote.start()]
+            break
+    line_end = _WRITTEN.search(word)
+    if line_end and any(before.count(quote) % 2 for quote in before):
+        word = word[:line_end.start()]
+    return _BEHIND.sub("", word)
+
+
+def whole_values(text, start, end):
+    """What the value at `start` can be as a whole, for a pattern that took it up to `end`: a string to its closing quote,
+    a word to the next blank or to a sign that ends it; without its escapes, without the user in front of it."""
+    if _ADDRESS_USER.search(text, max(0, start - 104), start):   # user:value@ in an address: the host behind it is no part of it
+        text, start = text[start:end].removesuffix("@"), 0
+        end = len(text)
+    lead = _LEADS.match(text, start).end()
+    if lead > start and text[lead - 1] in "\"'`":
+        lead -= 1
+        while text[lead - 1] == "\\":
+            lead -= 1
+    reads = [(_string_at(text, lead), True)]
+    if start and text[start - 1] in "\"'`":   # the pattern began behind the quote
+        first = start - 1
+        while first and text[first - 1] == "\\":
+            first -= 1
+        reads.append((_string_at(text, first), True))
+    user = _USER_PART.match(text, lead)
+    if user:   # the user stands before the quote
+        reads.append((_string_at(text, user.end()), True))
+    scheme = _SCHEME.match(lower(text[lead:lead + 40]))
+    bare = _BLANKS.match(text, lead + scheme.end() if scheme else lead)
+    piece = text[start:end]
+    if any(word for word, _ in reads):
+        piece = piece[1:-1] if len(piece) > 1 and piece[0] in "\"'" and piece[0] == piece[-1] else ""
+    elif bare:
+        word = _in_its_string(text, bare.start(), bare.group()[:_MOST + 40])
+        reads.append((_INNER_QUOTE.sub("'", word), False))   # -H 'X-Api-Key: it'\\''s'
+        reads += [(part.group(), False) for part in (_BLANKS.match(word), _TO_A_QUOTE.match(word), _TO_AN_END.match(word)) if part]
+    reads.append((piece, False))
+    out = []
+    for word, quoted in reads:
+        scheme = _SCHEME.match(lower(word[:40]))
+        word = word[scheme.end():] if scheme else word
+        if not quoted:   # a sign behind it is mostly not its own
+            word = word.rstrip(",;.\"')]}")
+        for _ in range(3):
+            user = _USER_PART.match(word)
+            for value in (word, word[user.end():] if user else ""):
+                for value in (value, _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value), value.strip(".!?*~")):
+                    if value not in out and _stands_alone(value, quoted):
+                        out.append(value)
+            word = _unescaped(word)
+    return out
+
+
+def in_addresses(text):
+    """The passwords of scheme://user:password@host, up to the last @ of the word."""
+    out = []
+    for match in _IN_URL.finditer(text):
+        if not _HOST_PORT.match(match.group(1)):
+            out += whole_values(match.group(1), 0, len(match.group(1)))
+    return out
