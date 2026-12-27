@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -279,7 +280,11 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	var names, volumes, users []string
 	var there string
 	var texts [][2]string
-	look := sync.OnceFunc(func() { names, volumes, texts, users, there = fixedNames(sp) })
+	look := sync.OnceFunc(func() {
+		var stacks [3][][2]string
+		names, volumes, texts, users, stacks = fixedNames(sp)
+		there = strings.Join(stacksThere(stacks[0], util.S(util.Get(sp, "trial", "output_dir")), 2*time.Second, time.Time{}), ", ")
+	})
 	fixed := func() ([]string, []string, [][2]string, []string, string) {
 		look()
 		return names, volumes, texts, users, there

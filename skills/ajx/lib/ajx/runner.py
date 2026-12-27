@@ -1810,6 +1810,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -2111,6 +2112,7 @@ class Run(held_sign_in.Holder):
 
     def _begin(self, stage):
         """Mark a stage as running (Go Run.begin)."""
+        self.began_here = self.began_here or stage in ("prepare", "execute")
         try:
             if stage in project_files.COMMAND_STAGES:
                 self.project.opens(lambda: self.mark(stage, "running"))
@@ -3533,6 +3535,25 @@ class Run(held_sign_in.Holder):
         self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
         return f"ajx did not run this command: {stays}"
 
+    def _others_stack(self, ctx):
+        """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something under a fixed compose name
+        that this attempt may not have made. The person can have started it since."""
+        if self.began_here:
+            return ""
+        cut = self.state.get("cut") or [[None]]   # a kill in the preparation leaves its start only here
+        began = self.state["stages"].get("prepare", {}).get("started_at") or cut[0][0]
+        there = compose_name.others_stacks(self.spec, self.cell, ctx["workspace"], util.parse_ts(began).timestamp() if began else 0)
+        if not there:
+            return ""
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        name = there[0].partition(" ")[0]
+        stays = (f"docker has containers or volumes that this attempt may not have made, of a compose project that the cleanup can delete: {', '.join(there)}. Look at them: "
+                 f"`docker ps -a --filter label={compose_left._PROJECT}={name}` and `docker volume ls --filter label={compose_left._PROJECT}={name}`. If nothing there is yours, "
+                 f"remove it with `docker compose -p {name} down -v`, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. If it is yours, remove yourself what the "
+                 "attempt made, and add --cleaned-by-hand to that command")
+        self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
+        return f"ajx did not run this command: {stays}"
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -3542,7 +3563,7 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            stays = self._protect(ctx)
+            stays = self._protect(ctx) or self._others_stack(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:

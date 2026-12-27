@@ -38,6 +38,8 @@
  },
  "does_not_ask": {
   "in the workspace still leads to your own servers or data": "said at the cleanup: no teardown command was started",
+  "docker has containers or volumes that this attempt may not have made": "said at the cleanup: no teardown command was started",
+  "the cleanup deletes what is in it, also what you put there": "said by status, of an attempt that was killed",
   "asks git what changed: git counts that as work": "about a check",
   "what is built or installed with it uses your folder": "stops the start",
   "of your shell is not used: each attempt has a docker compose project of its own": "nothing is reached",

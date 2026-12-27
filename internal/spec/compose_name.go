@@ -2,6 +2,7 @@ package spec
 
 import (
 	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,6 +134,7 @@ var (
 	hashLine    = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
 	fixesName   = regexp.MustCompile(`(?m)(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)`)
 	topName     = regexp.MustCompile(`(?m)^["']?name["']?[ \t]*:`)
+	topNameIs   = regexp.MustCompile(`(?m)^["']?name["']?[ \t]*:[ \t]*["']?([a-z0-9][a-z0-9_-]*)["']?[ \t\r]*(?:#.*)?$`)
 	topInclude  = regexp.MustCompile(`(?m)^["']?include["']?[ \t]*:`)
 	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])`) // a list of services is of another tool
 	topVolumes  = regexp.MustCompile(`(?m)^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*`)
@@ -151,9 +153,9 @@ var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
 // volumes: the name of a volume that is the same for every project, more for an external one, then the compose files with such a one.
 // texts: path and text of the files that localThings looks into.
 // users: what can use the name in an attempt, none when nothing does.
+// stacks: the names themselves, each with its file: in code, in scripts and commands, and those that only an .env or a compose file gives.
 // shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker.
-func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []string, there string) {
-	var literals [][2]string       // name and file
+func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []string, stacks [3][][2]string) {
 	var asDocker, sources []string // the files that work with docker, and source code
 	named, aside, readsEnv, sudo, local := false, false, false, false, false
 	uses := func(name, text string) {
@@ -181,9 +183,19 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 				if canHoldLocal(rel + e.Name()) {
 					texts = append(texts, [2]string{rel + e.Name(), text})
 				}
+				if strings.Contains(e.Name(), ".env") {
+					stacks[2] = append(stacks[2], literalNames(text, rel+e.Name())...)
+				} else if !ofCI.MatchString(rel + e.Name()) {
+					stacks[1] = append(stacks[1], literalNames(text, rel+e.Name())...)
+				}
 				services := topServices.MatchString(text) && ofService.MatchString(text)
 				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
 					found = append(found, rel+e.Name())
+					if name := topNameIs.FindStringSubmatch(text); name != nil && !ofCI.MatchString(rel+e.Name()) && yamlEnd.MatchString(e.Name()) {
+						stacks[2] = append(stacks[2], [2]string{name[1], rel + e.Name()})
+					} else if rel != "" && services {
+						stacks[2] = append(stacks[2], [2]string{strings.ToLower(filepath.Base(dir)), rel + e.Name()})
+					}
 					if usesFixedName.MatchString(rel + e.Name()) {
 						users = append(users, rel+e.Name())
 					}
@@ -225,6 +237,7 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 	}
 	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
 		run := hashLine.ReplaceAllString(util.S(cmd["run"]), "")
+		stacks[1] = append(stacks[1], literalNames(run, "a command of the trial")...)
 		if fixesName.MatchString(run) {
 			found, users, named = append(found, "a command of the trial"), append(users, "a command of the trial"), true
 		}
@@ -235,6 +248,7 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 		for _, file := range filesRun(cmp.Or(fixture, folder), strings.NewReplacer("$AJX_TRIAL_DIR", folder, "${AJX_TRIAL_DIR}", folder).Replace(run)) {
 			if fixture == "" || !inside(Resolve(file), Resolve(fixture)) {
 				text := hashLine.ReplaceAllString(smallText(file), "")
+				stacks[1] = append(stacks[1], literalNames(text, filepath.Base(file))...)
 				if fixesName.MatchString(text) {
 					found, users, named = append(found, filepath.Base(file)), append(users, filepath.Base(file)), true
 				}
@@ -247,14 +261,7 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 		if asks := named && len(asDocker) == 0 || !named && aside && !(readsEnv && len(asDocker) > 0); asks && inSource.MatchString(text) {
 			uses(name, text)
 		}
-		if strings.Contains(text, "compose") || strings.Contains(text, "COMPOSE") {
-			for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
-				words := composeWord.Split(m[1], -1)
-				if m[2] == "" && m[4] == "" && !composeVerb.MatchString(words[len(words)-1]) { // the default of a variable that ajx sets is not used
-					literals = append(literals, [2]string{strings.ToLower(m[3]), name})
-				}
-			}
-		}
+		stacks[0] = append(stacks[0], literalNames(text, name)...)
 	}
 	if named || aside && readsEnv || sudo && local {
 		users = append(users, asDocker...)
@@ -263,64 +270,120 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 	slices.SortStableFunc(found, func(a, b string) int { // a script that can use the name comes first: three are told
 		return min(1, len(yamlEnd.FindString(a))) - min(1, len(yamlEnd.FindString(b)))
 	})
-	return found, volumes, texts, users, stacksThere(literals, util.S(util.Get(sp, "trial", "output_dir")))
+	return found, volumes, texts, users, stacks
 }
 
-// stacksThere are the names of which docker has a container or a volume now that no attempt made, each with its file. Docker is only
-// asked, and only when there is a name; no answer in two seconds is none.
-// shortcut: a volume has no folder, so one that was made while an attempt of this trial ran counts as the attempt's.
-func stacksThere(literals [][2]string, out string) string {
-	docker := util.Which("docker")
-	if len(literals) == 0 || docker == "" {
+// literalNames are the names that the text of this file gives to docker compose.
+func literalNames(text, file string) (names [][2]string) {
+	if strings.Contains(text, "compose") || strings.Contains(text, "COMPOSE") {
+		for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
+			words := composeWord.Split(m[1], -1)
+			if m[2] == "" && m[4] == "" && !strings.Contains(m[0], "?=") && !composeVerb.MatchString(words[len(words)-1]) { // the default of a variable that ajx sets is not used
+				names = append(names, [2]string{strings.ToLower(m[3]), file})
+			}
+		}
+	}
+	return names
+}
+
+// cleanupStacks are the names of fixedNames that a [[teardown]] can work on in this workspace: sure those that a script or code
+// sets, unsure those that a command gets only when it drops ajx's. Plain commands get ajx's.
+func cleanupStacks(sp M, workspace string) (sure, unsure [][2]string) {
+	if !slices.ContainsFunc(util.Maps(sp["teardown"]), func(cmd M) bool {
+		run := hashLine.ReplaceAllString(util.S(cmd["run"]), "")
+		return fixesName.MatchString(run) || slices.ContainsFunc(commandEnd.Split(run, -1), func(part string) bool { return !plainCommand.MatchString(part) })
+	}) {
+		return nil, nil
+	}
+	there, task := util.Copy(sp), util.Copy(util.MapOr(sp["task"]))
+	there["task"], task["fixture_dir"] = task, workspace // what the worker or an edit changed counts
+	_, _, _, _, stacks := fixedNames(there)
+	return slices.Concat(stacks[0], stacks[1]), stacks[2]
+}
+
+// CleanupDeletes says which compose project that code or a script names a cleanup in this workspace can delete; "" for none.
+func CleanupDeletes(sp M, workspace string) string {
+	sure, _ := cleanupStacks(sp, workspace)
+	if len(sure) == 0 {
 		return ""
 	}
+	return fmt.Sprintf("If docker still runs the compose project %s (%s), the cleanup deletes what is in it, also what you put there. ", sure[0][0], sure[0][1])
+}
+
+// OthersStacks are the compose projects that a [[teardown]] can work on and that hold what no attempt made for sure, as stacksThere.
+// since: when the attempt began. What was there before under a name that only an .env or a compose file gives was told before the start.
+func OthersStacks(sp M, workspace string, since time.Time) []string {
+	sure, unsure := cleanupStacks(sp, workspace)
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	return append(stacksThere(sure, out, 10*time.Second, time.Time{}), stacksThere(unsure, out, 10*time.Second, since)...)
+}
+
+// stacksThere are the names of which docker has a container or a volume now that no attempt made for sure, and that came after since,
+// each with its file. Docker is only asked, and only when there is a name; no answer in that time is none.
+func stacksThere(names [][2]string, out string, within time.Duration, since time.Time) (there []string) {
+	docker := util.Which("docker")
+	if len(names) == 0 || docker == "" {
+		return nil
+	}
 	const project = "com.docker.compose.project"
-	end, is := time.Now().Add(2*time.Second), map[string]bool{}
+	end, theirs, ours := time.Now().Add(within), map[string]bool{}, map[string]bool{}
 	ask := func(args ...string) []string {
 		if lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), args...); whole {
 			return lines
 		}
 		return nil
 	}
-	for _, line := range ask("ps", "-a", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Label "`+project+`.working_dir"}}`) {
+	for _, line := range ask("ps", "-a", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Label "`+project+`.working_dir"}}`+"\t{{.CreatedAt}}") {
+		line, at, _ := strings.Cut(line, "\t")
 		name, folder, _ := strings.Cut(line, " ")
-		is[name] = is[name] || !inAttempt.MatchString(folder)
+		made, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(strings.Fields(at)[:min(3, len(strings.Fields(at)))], " "))
+		if inAttempt.MatchString(folder) {
+			ours[name] = true
+		} else if err != nil || made.Add(time.Second).After(since) { // docker tells whole seconds
+			theirs[name] = true
+		}
 	}
-	var volumes, there []string
+	var volumes []string
 	for _, line := range ask("volume", "ls", "--filter", "label="+project, "--format", `{{.Label "`+project+`"}} {{.Name}}`) {
 		name, volume, _ := strings.Cut(line, " ")
-		if !is[name] && slices.ContainsFunc(literals, func(l [2]string) bool { return l[0] == name }) {
+		if !theirs[name] && slices.ContainsFunc(names, func(l [2]string) bool { return l[0] == name }) {
 			volumes = append(volumes, volume)
 		}
 	}
 	if len(volumes) > 0 {
 		for _, line := range ask(append([]string{"volume", "inspect", "--format", `{{index .Labels "` + project + `"}} {{.CreatedAt}}`}, volumes...)...) {
 			name, at, _ := strings.Cut(line, " ")
-			is[name] = is[name] || !whileAttempt(out, at)
+			made, err := util.ParseTS(at)
+			theirs[name] = theirs[name] || err != nil || made.Add(time.Second).After(since) && !whileAttempt(out, made, ours[name])
 		}
 	}
-	for _, l := range literals {
-		if is[l[0]] {
+	for _, l := range names {
+		if theirs[l[0]] {
 			there = append(there, l[0]+" ("+l[1]+")")
 		}
 	}
 	there = firstOnce(there)
-	return strings.Join(there[:min(3, len(there))], ", ")
+	return there[:min(3, len(there))]
 }
 
-// whileAttempt: an attempt of the trial was at work at this time. A fresh start has an output folder beside the one before.
-func whileAttempt(out, at string) bool {
-	when, err := util.ParseTS(at)
-	return err == nil && slices.ContainsFunc(AllAttempts(filepath.Join(filepath.Dir(out), "*")), func(a Attempt) bool {
-		var times []string // docker tells whole seconds
-		for _, stage := range util.MapOr(a.State["stages"]) {
-			times = append(times, util.S(util.Get(stage, "started_at")), util.S(util.Get(stage, "at")))
-			if util.Get(stage, "status") == "running" {
-				times = append(times, util.Now())
+// whileAttempt: a command or the worker of an attempt of the trial ran at this time, not only a report on it. A fresh start has an output
+// folder beside the one before. Until when a killed one ran is not known, so that counts only while a container of an attempt is there.
+func whileAttempt(out string, made time.Time, container bool) bool {
+	folders, _ := filepath.Glob(filepath.Join(filepath.Dir(out), "*"))
+	return slices.ContainsFunc(folders, func(folder string) bool {
+		times := readCommandTimes(folder, M{})
+		for _, a := range AllAttempts(folder) {
+			from, err := util.ParseTS(util.S(util.Get(a.State, "execute", "started_at")))
+			if to, open := util.ParseTS(util.S(util.Get(a.State, "execute", "stopped_at"))); err == nil && open == nil {
+				times.ran = append(times.ran, [2]time.Time{from, to})
+			} else if err == nil {
+				times.cuts = append(times.cuts, [2]time.Time{from, time.Now()})
 			}
 		}
-		times = slices.DeleteFunc(times, func(t string) bool { return len(t) < 19 })
-		return len(times) > 0 && slices.Min(times)[:19] <= util.FormatTS(when)[:19] && util.FormatTS(when)[:19] <= slices.Max(times)[:19]
+		if container {
+			times.ran = append(times.ran, times.cuts...)
+		}
+		return slices.ContainsFunc(times.ran, func(w [2]time.Time) bool { return made.Add(time.Second).After(w[0]) && !made.After(w[1]) })
 	})
 }
 

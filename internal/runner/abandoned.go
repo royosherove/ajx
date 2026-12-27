@@ -210,6 +210,10 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused str
 	if !own {
 		command = "ajx run " + quote(trial) + " --output " + quote(out) + " --runs " + runID
 	}
+	if a.Cleanup != "ran" {
+		deletes := spec.CleanupDeletes(sp, util.S(util.Get(util.ReadMap(filepath.Join(out, "runs", runID, "state.json")), "paths", "workspace")))
+		does, again = deletes+does, deletes+again
+	}
 	if !planned && a.Cleanup == "ran" && (a.Box || a.Call && (a.Stage == "narrate" || a.Stage == "extract")) { // no teardown: it ended well
 		return again + "end what may still run of it with: " + command + " --stages release,archive"
 	}

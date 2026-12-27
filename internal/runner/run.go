@@ -57,6 +57,7 @@ type Run struct {
 	explicitRelease bool
 	olderOwes       bool     // an older ajx left the mark preflight_made to this one
 	workerRan       bool     // by this process
+	beganHere       bool     // this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
@@ -2024,6 +2025,32 @@ func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
 	return "ajx did not run this command: " + stays
 }
 
+// othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something under a fixed compose
+// name that this attempt may not have made. The person can have started it since.
+func (r *Run) othersStack(ctx *plugin.Ctx, retry string) string {
+	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
+		return ""
+	}
+	began := util.S(util.Get(r.State, "stages", "prepare", "started_at"))
+	for _, cut := range util.List(r.State["cut"]) { // a kill in the preparation leaves its start only here
+		if cut := util.List(cut); began == "" && len(cut) > 0 {
+			began = util.S(cut[0])
+		}
+	}
+	since, _ := util.ParseTS(began)
+	there := spec.OthersStacks(r.Spec, ctx.Workspace, since)
+	if len(there) == 0 {
+		return ""
+	}
+	name, _, _ := strings.Cut(there[0], " ")
+	stays := fmt.Sprintf("docker has containers or volumes that this attempt may not have made, of a compose project that the cleanup can delete: %s. Look at them: "+
+		"`docker ps -a --filter label=%s=%s` and `docker volume ls --filter label=%s=%s`. If nothing there is yours, remove it with `docker compose -p %s down -v`, then "+
+		"`ajx run <trial> --runs %s --stages %s`. If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command",
+		strings.Join(there, ", "), composeProject, name, composeProject, name, name, r.RunID, retry)
+	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
+	return "ajx did not run this command: " + stays
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
@@ -2181,6 +2208,9 @@ func (r *Run) stageTeardown() error {
 		}
 		r.tellOtherShell(ctx)
 		stays := r.protect(ctx, retry)
+		if stays == "" {
+			stays = r.othersStack(ctx, retry)
+		}
 		for _, cmd := range teardown {
 			var res M
 			var err error

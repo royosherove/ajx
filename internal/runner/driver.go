@@ -775,6 +775,7 @@ var needRoom = []string{"prepare", "normalize", "narrate", "extract", "measure",
 
 // begin marks a stage as running.
 func (r *Run) begin(stage string) error {
+	r.beganHere = r.beganHere || stage == "prepare" || stage == "execute"
 	begins := func() error { return r.mark(stage, "running", nil) }
 	var err error
 	if slices.Contains(commandStages, stage) {

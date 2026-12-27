@@ -3,6 +3,7 @@ package parity
 import (
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,7 +128,7 @@ func TestParityComposeNameInCode(t *testing.T) {
 	}
 	path := "PATH=" + bin + ":" + fakeBin + ":" + testenv.SystemPath()
 	const mine, volume, py = "shop /home/me/shop\n", "shop shop_db\n", "run(['docker', 'compose', '-p', 'shop', 'down', '-v'])\n"
-	put(t, dir+"own-before/runs/a-r1/state.json", `{"stages": {"prepare": {"status": "done", "started_at": "2026-01-02T10:00:00.700Z", "at": "2026-01-02T10:00:05.000Z"}, "execute": {"status": "done", "at": "2026-01-02T10:30:00.000Z"}}}`)
+	put(t, dir+"own-before/runs/a-r1/state.json", `{"stages": {"prepare": {"status": "done", "started_at": "2026-01-02T10:00:00.700Z", "at": "2026-01-02T10:00:05.000Z"}, "execute": {"status": "done", "at": "2026-01-02T10:30:00.000Z"}, "render": {"status": "done", "started_at": "2026-01-05T10:00:00.000Z", "at": "2026-01-05T10:00:01.000Z"}}}`) // a report that was finished later
 	for _, c := range []struct{ file, text, containers, volumes, made, asks string }{
 		{"tasks.py", py, mine, "", "", "shop (tasks.py)"}, {"tasks.py", py, "", volume, "2026-01-01T10:00:00Z", "shop (tasks.py)"}, {"tasks.py", py, "", "", "", ""},
 		{"tasks.py", py, "other /home/me/o\n", "other other_db\n", "", ""},
@@ -178,6 +179,55 @@ func TestParityComposeNameInCode(t *testing.T) {
 			t.Errorf("%s with a silent docker: %q after %s", which, said, time.Since(began))
 		}
 		_, _ = os.Remove(bin+"slow"), os.Remove(bin+"calls")
+	}
+}
+
+// TestParityWhoseStackIsIt: a cleanup that was owed starts no command while docker has something under a fixed compose name that
+// the attempt may not have made. Its own is cleaned up with no word.
+func TestParityWhoseStackIsIt(t *testing.T) {
+	const theirs, script, plain = "shop /home/me/shop\t2099-01-01 10:00:00 +0000 UTC\n", "echo docker compose -p shop down -v >> HERE/saw\n", "echo ran >> HERE/saw\n"
+	const before = "shop /home/me/shop\t2020-01-01 10:00:00 +0000 UTC\n"
+	for _, c := range []struct{ name, file, text, teardown, containers, volume, held string }{
+		{"theirs", "tasks.py", "run('docker compose -p shop down -v')\n", "sh reset.sh", theirs, "", "shop (tasks.py)"},
+		{"in a script", "reset.sh", script, "sh reset.sh", before, "", "shop (reset.sh)"},
+		{"their volume", "reset.sh", script, "sh reset.sh", "", "2099-01-01T10:00:00Z", "shop (reset.sh)"},
+		{"a volume from before", "reset.sh", script, "sh reset.sh", "shop /tmp/0123456789\n", "2020-01-01T10:00:00Z", "shop (reset.sh)"},
+		{"the attempt's", "reset.sh", script, "sh reset.sh", "shop /tmp/0123456789\n", "now", ""},
+		{"nothing there", "reset.sh", script, "sh reset.sh", "", "", ""},
+		{"a plain command gets the attempt's name", "tasks.py", "run('docker compose -p shop down -v')\n", "echo ran >> HERE/saw", theirs, "", ""},
+		{"in .env, since", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", theirs, "", "shop (.env)"},
+		{"in .env, before", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", before, "", ""},
+		{"in a compose file", "compose.yaml", "name: shop\nservices:\n  db:\n    image: pg\n", "sh reset.sh", theirs, "", "shop (compose.yaml)"},
+	} {
+		dir := printedTrial(t, "date -u +%Y-%m-%dT%H:%M:%SZ > HERE/bin/worked", "true", c.teardown, "")
+		bin := dir + "bin/"
+		put(t, dir+"fixture/reset.sh", strings.ReplaceAll(plain, "HERE/", dir))
+		put(t, dir+"fixture/"+c.file, strings.ReplaceAll(c.text, "HERE/", dir))
+		put(t, bin+"containers", c.containers)
+		volumes := ""
+		if c.volume != "" {
+			volumes = "shop shop_db\n"
+		}
+		put(t, bin+"volumes", volumes)
+		put(t, bin+"docker", "#!/bin/sh\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made)\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
+		if err := os.Chmod(bin+"docker", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := "PATH=" + bin + ":" + fakeBin + ":" + testenv.SystemPath()
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			_, _ = os.RemoveAll(dir+"own"), os.Remove(dir+"saw")
+			first := runCLI(t, which, dir, "run", dir+"trial.toml", "--stages", "prepare,execute,verify")
+			put(t, bin+"made", strings.Replace(c.volume, "now", readFile(bin+"worked"), 1))
+			r := runCLIEnv(t, which, dir, []string{path}, "run", dir+"trial.toml", "--stages", "teardown,render")
+			out := r.stdout + r.stderr
+			saw := readFile(dir + "saw")
+			if held := strings.Contains(out, "of a compose project that the cleanup can delete: "+c.held+". Look"); held != (c.held != "") || held == (saw != "") {
+				t.Errorf("%s %s: %q\n%s\n%s", which, c.name, saw, first.stdout+first.stderr, out)
+			}
+			said[i] = regexp.MustCompile(`\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
+		}
+		diff(t, c.name, said[0], said[1])
 	}
 }
 
