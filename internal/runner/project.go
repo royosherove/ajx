@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -249,7 +250,24 @@ func ProjectLine(part M) string {
 // who, note (what changed), kept (how to bring it back, "" when all is), things (the same, one for each thing to do), command (the one
 // in the first of them), end (how the person says that it is well as it is), files, unseen (an ajx was killed before it looked), earlier.
 func NotBack(sp M, ids []string, states []M, live bool) []M {
-	parts, project := attemptParts(ids, states, live), util.S(util.Get(sp, "task", "fixture_dir"))
+	return notBack(sp, ids, states, live, &spec.Asked{})
+}
+
+// NotBackEach is NotBack for each of these attempts alone, and for all, asked at once.
+func NotBackEach(sp M, ids []string, states []M, live bool) (each map[string]M, all []M) {
+	asked := &spec.Asked{}
+	each = map[string]M{}
+	for i, id := range ids {
+		if parts := notBack(nil, ids[i:i+1], states[i:i+1], live, asked); len(parts) > 0 {
+			each[id] = parts[0]
+		}
+	}
+	return each, notBack(sp, ids, states, live, asked)
+}
+
+func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
+	parts, places := attemptParts(ids, states, live, asked)
+	project := util.S(util.Get(sp, "task", "fixture_dir"))
 	if project == "" {
 		return parts
 	}
@@ -258,7 +276,7 @@ func NotBack(sp M, ids []string, states []M, live bool) []M {
 		told = append(told, util.Strings(util.Get(state, "project_folder", "kept"))...)
 	}
 	folders, outs := spec.KeptOf(project)
-	if now := spec.NotBack(slices.DeleteFunc(folders, func(folder string) bool { return slices.Contains(told, folder) })); len(now.Left) > 0 {
+	if now := spec.NotBack(slices.DeleteFunc(folders, func(folder string) bool { return slices.Contains(told, folder) }), places, asked); len(now.Left) > 0 {
 		var names []string
 		for _, folder := range now.Left {
 			name := filepath.Base(folder)
@@ -297,7 +315,8 @@ func partOf(who, note string, now spec.Now, files []any, unseen, earlier bool) M
 		"files": append([]any{}, files...), "unseen": unseen, "earlier": earlier}
 }
 
-func attemptParts(ids []string, states []M, live bool) (parts []M) {
+func attemptParts(ids []string, states []M, live bool, asked *spec.Asked) (parts []M, places map[string]bool) {
+	places = map[string]bool{}
 	part := func(who []string, note string) M {
 		var records, files []any
 		unseen := false
@@ -308,9 +327,11 @@ func attemptParts(ids []string, states []M, live bool) (parts []M) {
 				records = append(records, state["project_folder"])
 			}
 		}
-		return partOf(spec.InputList(who), note, spec.KeptNow(records...), files, unseen, false)
+		now := spec.KeptNowAsked(asked, records...)
+		maps.Copy(places, now.Told)
+		return partOf(spec.InputList(who), note, now, files, unseen, false)
 	}
-	who := map[string][]string{}
+	who, records := map[string][]string{}, map[string][]any{}
 	var order []string
 	for i, state := range states {
 		record := util.Map(state["project_folder"])
@@ -318,14 +339,21 @@ func attemptParts(ids []string, states []M, live bool) (parts []M) {
 			record = util.Copy(record)
 			delete(record, "not_looked")
 		}
-		if note := spec.ProjectNote(record, false); note != "" || spec.KeptWords(record) != "" {
+		if note := spec.ProjectNote(record, false); note != "" || len(spec.KeptNowAsked(asked, record).Lines) > 0 {
 			if who[note] == nil {
 				order = append(order, note)
 			}
-			who[note] = append(who[note], ids[i])
+			who[note], records[note] = append(who[note], ids[i]), append(records[note], record)
 		}
 	}
-	if len(order) > 2 { // a watcher writes other files each time: said once, and each attempt's own list is on its record
+	open := 0 // of those with other words, how many took what is not back
+	for _, note := range order {
+		if len(order) > 1 && strings.HasPrefix(note, "Your project") && len(spec.KeptNowAsked(asked, records[note]...).Lines) > 0 {
+			open++
+		}
+	}
+	// said once: a watcher writes other files each time, and of what is not back the steps are one set. Each attempt's own list is on its record.
+	if len(order) > 2 || open > 1 {
 		var changed []string
 		var lists [][]string
 		more := 0 // than are kept by name
@@ -335,7 +363,7 @@ func attemptParts(ids []string, states []M, live bool) (parts []M) {
 				changed, lists, more = append(changed, ids[i]), append(lists, names), more+util.Int(record["count"], 0)-len(names)
 			}
 		}
-		if len(changed) > 2 {
+		if len(changed) > 2 || open > 1 {
 			files := spec.JoinProjectChanges(lists...)
 			parts = append(parts, part(changed, spec.ProjectNote(M{"count": int64(len(files) + more), "files": anyList(files)}, true)))
 			order = slices.DeleteFunc(order, func(note string) bool {
@@ -354,7 +382,7 @@ func attemptParts(ids []string, states []M, live bool) (parts []M) {
 		}
 		parts = append(parts, part(same, note))
 	}
-	return parts
+	return parts, places
 }
 
 // looksAgain takes the second look of attempts on this project that an ajx was killed before, in every output folder. Their own

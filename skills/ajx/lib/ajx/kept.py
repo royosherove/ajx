@@ -121,8 +121,10 @@ def _drop(path):
     from .runner import _drop as drop   # it imports this module
     with suppress(OSError):
         if not os.path.islink(path):
-            for list_of_it in ("marks", "to"):   # first: a stop half way leaves nothing that counts
-                Path(f"{path}/{list_of_it}").unlink(missing_ok=True)
+            if os.path.basename(os.path.dirname(path)) == "runs" and not path.endswith(".tmp"):
+                os.rename(path, f"{path}.tmp")   # first: a stop half way leaves nothing that counts
+                path += ".tmp"
+            Path(f"{path}/marks").unlink(missing_ok=True)
             drop(path)
 
 
@@ -182,11 +184,12 @@ class Store:
                     f"lie in `{path}/f`. Delete `{path}` when you do not need them.")
         for name in os.listdir(f"{self.dir}/runs"):
             path = f"{self.dir}/runs/{name}"   # .put: an ajx put-back makes something there now, or was killed
-            if name.endswith(".tmp") or name.endswith(".put") and time.time() - os.lstat(path).st_mtime > 86400 or _NAME.fullmatch(name) and not os.path.exists(f"{self.dir}/runs/{name}/to"):
+            if name.endswith(".tmp") or name.endswith(".put") and time.time() - os.lstat(path).st_mtime > 86400:
                 _drop(f"{self.dir}/runs/{name}")
             elif _NAME.fullmatch(name):
                 with suppress(OSError, ValueError, TypeError, IndexError):
-                    if all(unit.is_back(place, strict=True) for place, unit in _read(f"{self.dir}/runs/{name}").items()):
+                    units, away = _read(f"{self.dir}/runs/{name}")
+                    if not _missing_of(away) and all(unit.is_back(place, strict=True) for place, unit in units.items()):
                         self.drop_run(f"{self.dir}/runs/{name}")   # the same bytes stand in the project
         self.begun = True
         with suppress(OSError):
@@ -551,7 +554,7 @@ class _Lost:
 
         files = marks | {name: mark for name, mark in found.items() if name not in marks and mark[:2] == "f " and _size(mark)}
         bases = databases_in(files, lambda name: _head(self.store.have.get((name, marks.get(name))) or f"{self.before.folder}/{name}"))
-        base_of = {name: base for base, parts in bases.items() for name in parts}
+        base_of = self.base_of = {name: base for base, parts in bases.items() for name in parts}
 
         def changed(name, state, at=None):
             with suppress(OSError):
@@ -610,6 +613,7 @@ class _Lost:
         tmp = f"{folder}.tmp"
         os.mkdir(tmp, 0o700)
         try:
+            copied = []   # a copy that is missing later is not taken for one that was never made
             roots, made = [], {}   # a folder here: the mark of the one that it stands for
             for (root, rel), (name, kind, value) in sorted(self.items.items(), key=lambda item: os.fsencode("/".join(item[0]))):
                 if root not in roots:
@@ -630,9 +634,15 @@ class _Lost:
                         _bring(value, target)
                 elif kind == "l":
                     os.symlink(value, target)
+                mark = copy_mark(target)
+                if kind == "f" and name in self.base_of and not holds_nothing(name):
+                    mark = f"b{mark[1:]}"   # its database is not whole without it
+                copied.append((target[len(tmp) + 1:], mark))
             for path, mark in made.items():
                 os.chmod(path, int(mark[2:], 8) | 0o700 if mark[:2] == "d " else 0o755)   # ajx has to read it
-            write_json(f"{tmp}/to", [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)])
+            head = [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]
+            write_records(f"{tmp}/names", [*head, len(copied)], copied)
+            write_json(f"{tmp}/to", head)
             os.rename(tmp, folder)
         except BaseException:
             _drop(tmp)
@@ -738,7 +748,7 @@ class _Unit:
             return all(holds_nothing(part) or not _bytes_in(kept) and not _bytes_in(part) or _same(kept, part) for part, kept in self.parts.items())
         return _same(self.kept, place)
 
-    def comes_back(self, place):
+    def comes_back(self, place, made):
         """`ajx put-back` makes it again. Never where something stands now or the way there leads through a link, and never a
         database or a part of a repository: what stands beside it can be newer."""
         at = place
@@ -747,7 +757,7 @@ class _Unit:
                 fits = stat.S_ISDIR(os.lstat(at).st_mode) and at != place and os.path.realpath(at) == at
                 up = at
                 while fits and up not in (self.root, "/"):   # a repository of any name
-                    fits, up = not all(os.path.lexists(f"{up}/{part}") for part in REPO_PARTS[".git"]), os.path.dirname(up)
+                    fits, up = not all(os.path.lexists(f"{up}/{part}") for part in REPO_PARTS[".git"]) or made(up), os.path.dirname(up)
                 return fits
             except FileNotFoundError:
                 at = os.path.dirname(at)
@@ -808,11 +818,50 @@ def _fails(exc):
     raise exc
 
 
+def copy_mark(path):
+    """Enough to know a copy again that the person moved to its place."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return ""
+    if stat.S_ISDIR(info.st_mode):
+        return "d"
+    return f"l {os.readlink(path)}" if stat.S_ISLNK(info.st_mode) else f"f {info.st_size} {info.st_mtime_ns}"
+
+
+def _missing_of(away):
+    """The names of those that the person did not move to their places."""
+    from .project_files import _plain
+    return [_plain(place) for place in sorted(away or (), key=os.fsencode) if copy_mark(place) not in (away[place], re.sub("^b", "f", away[place]))]
+
+
+def _head_of(folder):
+    """A number, when, the folders that the copies are from, and the project. It is written twice."""
+    with suppress(OSError, ValueError):
+        head = json.loads(Path(f"{folder}/to").read_text())
+        if isinstance(head, list) and len(head) > 2:
+            return head
+    head = read_records(f"{folder}/names")[0]
+    if len(head) < 5:
+        raise ValueError("damaged")
+    return head[:4]
+
+
 def _read(folder):
-    """What an attempt lost: {the place where it lay: _Unit}."""
-    head, units = json.loads(Path(f"{folder}/to").read_text()), {}
+    """(What an attempt lost: {the place where it lay: _Unit}, what was copied but is not in the store any more: {its place:
+    what it was}; None when an older ajx wrote no list of it, or that is damaged)."""
+    head, units, away = _head_of(folder), {}, None
+    with suppress(OSError, ValueError):
+        copied = read_records(f"{folder}/names")[1]
+        away = {}
+        for name, mark in copied:
+            if not os.path.lexists(f"{folder}/{name}"):
+                top, _, rel = name.partition("/")
+                away[f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}"] = mark
     for i, root in enumerate(os.fsdecode(base64.b64decode(root)) for root in head[2]):
         top = f"{folder}/{i}"
+        if away and not os.path.lexists(top):
+            continue
         for path, folders, files in os.walk(top, onerror=_fails):
             rel = path[len(top) + 1:]
             if rel and rel == repo_of(rel) and os.path.lexists(f"{path}/{REPO_PARTS[os.path.basename(rel)][0]}"):
@@ -843,7 +892,7 @@ def _read(folder):
         if os.path.basename(base) == "CURRENT":   # the folder is the database
             base, unit.kept = os.path.dirname(base), os.path.dirname(unit.kept)
         units[base] = unit
-    return units
+    return units, away
 
 
 def _bytes_in(path):
@@ -873,110 +922,246 @@ def _same(kept, place):
         return False
 
 
+def _made_from(units):
+    """Tells of a repository whether nothing stands in it but what is kept there too, as after a put-back that was stopped half way."""
+    @functools.cache
+    def made(repo):
+        try:
+            for at, folders, files in os.walk(repo, onerror=_fails):
+                for path in (f"{at}/{name}" for name in (*files, *(name for name in folders if os.path.islink(f"{at}/{name}")))):
+                    if path not in units or not _same(units[path].kept, path):
+                        return False
+            return True
+        except OSError:
+            return False
+    return made
+
+
 def put_back(folder):
     """Makes again what is gone, from the folder of an attempt: (what the person is told, what went wrong)."""
     from .project_files import _plain
-    real, units = os.path.realpath(folder), None
-    if os.path.dirname(os.path.dirname(os.path.dirname(real))) == home():
-        with suppress(OSError, ValueError, TypeError, IndexError, KeyError):
-            units = _read(real)
-    if units is None:
+    real = os.path.realpath(folder)
+    if os.path.dirname(os.path.dirname(os.path.dirname(real))) != home() or not os.path.lexists(real):
         return "", f"{folder} is no folder of an attempt in {home()}. Type the command as `ajx status` prints it"
+    try:
+        units, away = _read(real)
+    except _DAMAGED:
+        return "", _cannot_read(real)
     back, failed = [], []
-    for place in sorted(units, key=os.fsencode):
-        if units[place].comes_back(place):
-            try:
-                units[place].put_back(place)
-                back.append(_plain(place))
-            except OSError as exc:
-                if not os.path.lexists(place):   # else something came there meanwhile
-                    failed.append(f"{_plain(place)} ({exc.strerror or exc})")
+    # asked before the first is back: a repository of any name takes nothing more once it is one again
+    made = _made_from(units)
+    for place in [place for place in sorted(units, key=os.fsencode) if units[place].comes_back(place, made)]:
+        try:
+            units[place].put_back(place)
+            back.append(_plain(place))
+        except OSError as exc:
+            failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
+    failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
     said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
-    now = not_back([real])
+    all = [real]
+    with suppress(*_DAMAGED):   # what came back can have the damage of an earlier attempt
+        all = list(of_project(os.fsdecode(base64.b64decode(_head_of(real)[3]))))
+        all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
+    now = not_back(all)
+    unsure = "" if away is not None else " ajx cannot tell whether a copy is missing there, for it has no list of them."
     if not now.left:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
-        now.lines = [f"All is back. The copies stay in `{real}`. Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
-    return "\n".join([said, *now.lines]), f"not brought back: {_some(failed)}" if failed else ""
+        what = "All is back." if away is not None else "What lies there is back."
+        now.lines = [f"{what} The copies stay in `{real}`.{unsure} Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
+    elif unsure:
+        now.lines.append(f"The copies stay in `{real}`.{unsure}")
+    return "\n".join([said, *now.lines]), f"not brought back: {', '.join(failed)}" if failed else ""
+
+
+_DAMAGED = (OSError, ValueError, TypeError, IndexError, KeyError)
+
+
+def _cannot_read(folder):
+    return f"ajx cannot read all of its copies in `{folder}`: look there for what is missing in your folder"
 
 
 class Now:
-    """What not_back found: lines for the person, the command that is in the first of them ("" for none), and the folders of
-    attempts that hold something which is not back."""
+    """What not_back found: lines for the person, the command that is in the first of them ("" for none), the folders of
+    attempts that hold something which is not back, or that ajx cannot read, and the places that it tells of."""
 
     def __init__(self):
-        self.lines, self.command, self.left = [], "", []
+        self.lines, self.command, self.left, self.told = [], "", [], set()
 
     def end(self):
         """How the person says that their folder is as they want it."""
         return f"When your folder is as you want it, or it was you, delete `{'` and `'.join(self.left)}`, and ajx says no more of this." if self.left else ""
 
 
-AGAIN = " (now as it was before an earlier attempt)"
+class _Copied:
+    """A copy that the person can take. stand, whole: of a database, what stands there now and the files of the copy."""
+
+    def __init__(self, name, top):
+        self.name, self.top, self.database, self.stand, self.whole = name, f"`{top}`", False, set(), set()
 
 
-def not_back(folders):
+def not_back(folders, told=(), asked=None):
     """What of these folders does not stand in its place now, the newest folder first. Every place that tells a person of it
-    asks here, and nothing remembers an answer."""
+    asks here, and nothing remembers an answer. What other attempts on the project took of the same files is told with it: each
+    alone would send the person from one copy to the next, and the last can have the damage of an earlier attempt. told: places
+    that another answer beside this one tells of."""
     from .project_files import _plain
-    now = Now()
-    gone, commands, taken, lefts, said = [], [], {}, {}, []
+    now, asked = Now(), asked or Asked()
+    gone, commands, taken, lefts, earlier, said, torn = [], [], {}, {}, {}, [], []
+    own, is_left, is_earlier = {}, set(), set()   # the last two by place
+    brought = set()   # what the newer folders bring back, and the folders on the way
     for folder in folders:
         try:
-            units = _read(folder)
-        except (OSError, ValueError, TypeError, IndexError, KeyError):
+            own[folder] = asked.read(folder)
+        except _DAMAGED:
+            if os.path.lexists(folder):
+                now.left.append(folder)
+                said.append(f"{_cannot_read(folder)}.")
             continue
-        for place in sorted(units, key=os.fsencode):
+        for place, unit in own[folder][0].items():
+            if place not in told and not asked.is_back(unit, place):
+                now.told |= {place, *unit.parts}
+    for folder in asked.with_others(folders, now.told):
+        try:
+            mine, (units, away) = folder in own, asked.read(folder)
+        except _DAMAGED:
+            continue
+        made, brings = _made_from(units), set()
+        for place in asked.places(folder):
             unit = units[place]
-            name, newer = _plain(place[len(unit.root) + 1:]), taken.get(place)
-            if unit.is_back(place):
-                missed = lefts.get(unit.root, (set(), []))[0]
-                if name in missed:   # two attempts wrote to it: the earlier one may have made the version that is missed
-                    missed.remove(name)
-                    missed.add(name + AGAIN)
+            if not mine and place not in now.told:
                 continue
-            now.left += [] if folder in now.left else [folder]   # also when a newer one has the same: it speaks when that is deleted
-            if newer and unit.is_back(newer.kept):
+            name, newer, left = _plain(place[len(unit.root) + 1:]), taken.get(place), lefts.setdefault(unit.root, [])
+            if place in told or asked.is_back(unit, place):
+                if place not in is_left:
+                    continue
+                is_left.remove(place)
+                is_earlier.add(place)
+                # two attempts wrote to it: the earlier one may have made the version that is missed
+                earlier.setdefault(unit.root, []).extend(one for one in left if one.name == name)
+                left[:] = [one for one in left if one.name != name]
                 continue
-            if not newer and unit.comes_back(place):
-                taken[place] = unit
+            now.left += [folder] if mine and folder not in now.left else []   # also when a newer one has the same: it speaks when that is deleted
+            if place in is_earlier or newer and asked.is_back(unit, newer.kept):
+                continue
+            if not newer and unit.comes_back(place, made) and not _in_newer(brought, unit, place):
+                taken[place], at = unit, place
+                while at != unit.root and at not in brings:
+                    brings.add(at)
+                    at = os.path.dirname(at)
                 gone.append(name)
                 commands.append(f"ajx put-back {shlex.quote(folder)}")
                 continue
-            names, places, databases, stand, copies = lefts.setdefault(unit.root, (set(), [], set(), set(), {}))
-            names.add(name)
-            places.append(f"`{unit.top}`")
-            if unit.kind == "b":   # the files of two moments do not fit
-                databases.add(name)
+            one = _Copied(name, unit.top)
+            if unit.kind == "b" and any(mark[0] == "b" and (part == place or part.startswith(place) and part[len(place)] in "-._/") for part, mark in (away or {}).items()):
+                torn.append(f"{name} can be a database, and its copy in `{unit.top}` is not whole: a file of it is missing there.")
+            elif unit.kind == "b":
                 parts = unit.parts if place in unit.parts else {place: unit.kept}   # else a folder
-                stand |= {_plain(part[len(unit.root) + 1:]) for part in parts if os.path.lexists(part)}
-                copies.setdefault(unit.top, set()).update(_plain(part[len(unit.root) + 1:]) for part, copied in parts.items() if copied)
+                one.database = True
+                one.stand = {_plain(part[len(unit.root) + 1:]) for part in parts if os.path.lexists(part)}
+                one.whole = {_plain(part[len(unit.root) + 1:]) for part, copied in parts.items() if copied}
+            left.append(one)
+            is_left.add(place)
+        brought |= brings
     if gone:
-        now.command = " && ".join(dict.fromkeys(commands))
-        said.append(f"ajx kept what is gone now: {_some(gone)}. This brings it back and writes over nothing: `{now.command}`.")
+        now.command = "; ".join(dict.fromkeys(commands))   # each of them, also when one before it misses a copy
+        said.insert(0, f"ajx kept what is gone now: {_some(gone)}. This brings it back and writes over nothing: `{now.command}`.")
+
+    def names(all):
+        return sorted({one.name for one in all}, key=os.fsencode)
+
+    def listed(names):
+        return ", ".join(sorted(names, key=os.fsencode))
+
     order = " (the newest first; the last is from before the first loss)"
-    for root in sorted(lefts, key=os.fsencode):
-        names, places, databases, stand, copies = lefts[root]
-        places = list(dict.fromkeys(places))
-        said.append(f"Not as before in `{root}`, and for you to decide: {_some(sorted(names, key=os.fsencode))}. What stood there before lies under the same "
-                    f"names in {', '.join(places)}{order * (len(places) > 1)}."
-                    + " End each program that writes to one of them before you copy it back." * (not names <= databases))
-        if databases:
-            away = f"move {', '.join(sorted(stand, key=os.fsencode))} away, " if stand else ""
-            back = "; ".join(f"from `{top}`: {', '.join(sorted(whole, key=os.fsencode))}" for top, whole in copies.items())
-            said.append(f"Before you open {_some(sorted(databases, key=os.fsencode))} again: it can be a database, which is whole only with all its files. End the programs that "
-                        f"use it, {away}then copy back {f'all from one place only{order}: ' * (len(copies) > 1)}{back}.")
+    for root in sorted((root for root in lefts if lefts[root]), key=os.fsencode):
+        left, places = lefts[root], list(dict.fromkeys(one.top for one in lefts[root]))
+        groups, bases = {}, []   # databases with copies in the same places
+        for name in names(left):
+            if found := [one for one in left if one.database and one.name == name]:
+                bases.append(name)
+                groups.setdefault(tuple(one.top for one in found), []).append(found)
+        said.append(f"Not as before in `{root}`, and for you to decide: {_some(names(left))}. What stood there before lies under the same "
+                    f"names in {', '.join(places)}{f': take each from one place only{order}' * (len(places) > 1)}."
+                    + " End each program that writes to one of them before you copy it back." * (len(bases) < len(names(left))))
+        for tops, of in groups.items():   # the files of two moments do not fit
+            stand = set().union(*(one.stand for found in of for one in found))
+            what = "; ".join(f"from {top}: {', '.join(listed(found[i].whole) for found in of)}" for i, top in enumerate(tops))
+            said.append(f"Before you open {_some([found[0].name for found in of])} again: it can be a database, which is whole only with all its files. End the programs that "
+                        f"use it, {f'move {listed(stand)} away, ' if stand else ''}then copy back {f'all from one place only{order}: ' * (len(tops) > 1)}{what}.")
+    for root in sorted((root for root in earlier if earlier[root]), key=os.fsencode):
+        said.append(f"In `{root}`, now as before an earlier attempt: {_some(names(earlier[root]))}. If you put that back, there is nothing more to do for it. "
+                    f"If not: what a later attempt found there lies under the same names in {', '.join(dict.fromkeys(one.top for one in earlier[root]))}.")
+    said += torn
+    for folder in folders:
+        if missing := _missing_of(own.get(folder, ({}, None))[1]):
+            said.append(f"Copies that ajx kept are not in `{folder}` any more: {_some(missing)}.")
+            now.left += [folder] if folder not in now.left else []
     now.lines = said
     return now
 
 
-def words(records):
-    return " ".join(lines(records))
+class Asked:
+    """What the store and the project answered already, for questions that are asked at once: each card of a page asks for its
+    own attempt, and all look at the same folders. Never keep one for later."""
+
+    def __init__(self):
+        self.units, self.backs, self.others = {}, {}, {}
+
+    def read(self, folder):
+        if folder not in self.units:
+            try:
+                units = _read(folder)
+                self.units[folder] = units, sorted(units[0], key=os.fsencode)
+            except _DAMAGED as exc:
+                self.units[folder] = exc, []
+        found = self.units[folder][0]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def places(self, folder):
+        return self.units[folder][1]
+
+    def is_back(self, unit, place):
+        key = unit.kind, unit.kept, place
+        if key not in self.backs:
+            self.backs[key] = unit.is_back(place)
+        return self.backs[key]
+
+    def with_others(self, folders, missed):
+        """These folders and those of other attempts on the project that hold one of the missed places, the newest first."""
+        project, found = None, []
+        for folder in folders if missed else ():
+            with suppress(*_DAMAGED):
+                project = os.fsdecode(base64.b64decode(_head_of(folder)[3]))
+                break
+        if project and project not in self.others:
+            self.others[project] = list(of_project(project))
+        for folder in self.others.get(project, ()):
+            with suppress(*_DAMAGED):
+                if folder in folders or not missed.isdisjoint(self.read(folder)[0]):
+                    found.append(folder)
+        return found + [folder for folder in folders if missed and folder not in found]   # an older ajx did not write down the project
+
+
+def _in_newer(brought, unit, place):
+    """It is of a repository of any name that newer folders make whole again; nothing goes into that one then."""
+    up = os.path.dirname(place)
+    while up not in (unit.root, "/"):
+        if up in brought and all(f"{up}/{part}" in brought or os.path.lexists(f"{up}/{part}") for part in REPO_PARTS[".git"]):
+            return True
+        up = os.path.dirname(up)
+    return False
+
+
+def words(records, asked=None):
+    return " ".join(now_of(records, asked).lines)
 
 
 def lines(records):
     return now_of(records).lines
 
 
-def now_of(records):
+def now_of(records, asked=None):
     """not_back for what these attempts have on record, with the rest that a person is told of them. Only folders of this
     person's own store count, whatever a record says."""
     folders, missing, more, stays, place = [], [], 0, None, home()
@@ -988,7 +1173,7 @@ def now_of(records):
         held = record.get("stays") or {}
         if held and os.path.dirname(held["in"]) == place and os.path.isdir(held["in"]) and _alls(held["in"]):
             stays = held
-    now = not_back(folders[::-1])
+    now = not_back(folders[::-1], asked=asked)
     said = now.lines
     if missing:
         said.append(f"ajx has no earlier copy of {_some(missing + [''] * more)}.")
@@ -1018,7 +1203,7 @@ def of_project(project):
     for place, out in _outputs():
         for folder in glob.glob(f"{glob.escape(place)}/runs/*"):
             with suppress(OSError, ValueError, TypeError, IndexError):
-                _, at, _, of = json.loads(Path(f"{folder}/to").read_text())
+                _, at, _, of = _head_of(folder)
                 if _NAME.fullmatch(os.path.basename(folder)) and os.fsdecode(base64.b64decode(of)) == os.path.realpath(project):
                     found.append((str(at), folder, out))
     found = sorted(sorted(found, key=lambda one: os.fsencode(one[1])), key=lambda one: one[0], reverse=True)

@@ -1664,8 +1664,9 @@ def _own_files(spec, out):
     attempts = [(d.name, _run_state(d), live) for d in sorted(folder.iterdir()) if d.is_dir()] if folder.is_dir() else []
     each, listed = {}, []
     with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError, OSError):   # a damaged record never stops the page
-        each = {attempt[0]: said[0] for attempt in attempts if (said := project_files.not_back(None, [attempt]))}
-        listed = [part for part in project_files.not_back(spec, attempts) if part["kept"] or part["unseen"]]
+        asked = project_files.kept.Asked()
+        each = {attempt[0]: said[0] for attempt in attempts if (said := project_files.not_back(None, [attempt], asked))}
+        listed = [part for part in project_files.not_back(spec, attempts, asked) if part["kept"] or part["unseen"]]
     _OWN_FILES.clear()
     _OWN_FILES[key] = (time.monotonic(), time.monotonic() - start, (each, listed))
     return each, listed

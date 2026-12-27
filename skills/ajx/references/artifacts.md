@@ -348,6 +348,8 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is gone, and nothing stands in its place | `ajx put-back <folder>`, with the folder written out. It makes again what is gone and never writes over anything, also when you type it twice or later |
 | it is changed, or something else stands there now | where its earlier version lies. You decide which one to keep |
 | it is a database (SQLite, DuckDB, LevelDB), or a new file whose name begins like the database's own, such as `app.db-wal`, came beside it | which files to move away and which to copy back, before anything opens it. They belong together |
+| two attempts wrote to the same file or database | one set of steps for both: all copies, the newest first. The last one is from before the first loss. Take a file from one place only |
+| the copy is not in the store any more | the name, and `ajx put-back` ends with exit code 1. ajx keeps a list beside the copies; for a folder without one, from an older ajx, it says that it cannot tell |
 
 A repository (`.git`, `.hg`, `.svn`, `.jj`) is one thing: it comes back whole when it is gone, else you decide.
 ajx does nothing of this by itself: you may have changed the file yourself.
