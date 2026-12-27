@@ -800,7 +800,8 @@ def _auth_problems(spec, cell, ask, stages=None):
 def missing_keys(spec, cell, stages=None):
     """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api, and a credential that a sign-in
     names."""
-    return _auth_problems(spec, cell, lambda auth, env: getattr(auth, "missing_key", lambda *_: "")({}, auth.unset()) or empty_credential(auth, env), stages)
+    from .builtin.codex import OpenAIApi
+    return _auth_problems(spec, cell, lambda auth, env: auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else empty_credential(auth, env), stages)
 
 
 def _call_of(spec, cell, reporter=False, other=False):
@@ -876,6 +877,7 @@ def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
     and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.codex import OpenAIApi
     from .builtin.generic import docker_problems
     def right(table, want):
         return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
@@ -884,7 +886,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _auth_problems(spec, cell, lambda auth, _: getattr(auth, "refusal", str)()) + [why for why in [_key_problem(spec, cell)[0]] if why])
+    out = sorted(out + _auth_problems(spec, cell, lambda auth, _: auth.refusal() if isinstance(auth, OpenAIApi) else "") + [why for why in [_key_problem(spec, cell)[0]] if why])
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
