@@ -1957,6 +1957,7 @@ class Run(held_sign_in.Holder):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
         is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
         self.project = project_files.Watch(self)
+        self._look_owed = None   # the look after a [[setup]] was stopped: whether that was the last one
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
             self.state["place"] = {"run_dir": self.made_in}
@@ -2461,11 +2462,11 @@ class Run(held_sign_in.Holder):
                     if res["exit_code"] != 0:
                         left = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
-                    noted["owed"] = i == len(self.spec["setup"])   # the look after this [[setup]]: a stop leaves it to the cleanup, see _protect
+                    self._look_owed = i == len(self.spec["setup"])   # a stop leaves the look after this [[setup]] to the cleanup, see _protect
                     unrun_setup.leads_after(self.spec, self.cell, noted, str(ctx["workspace"]), ctx["run_token"] or "")
                     noted["ended"] = i == len(self.spec["setup"])
                     noted["files"] = util.say_when_slow()(unrun_setup.leads)(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
-                    del noted["owed"]
+                    self._look_owed = None
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -3548,9 +3549,9 @@ class Run(held_sign_in.Holder):
             stage = self.state["stages"].get("prepare", {})
             for one in noted["files"]:
                 one.update(gone=stage.get("started_at") or stage.get("at"), overridden="override" in str(setups))
-        if "owed" in noted:   # a stop came after a [[setup]] had ended well
+        if self._look_owed is not None:   # a stop came after a [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
             unrun_setup.leads_after(self.spec, self.cell, noted, workspace, token)
-            noted["ended"] = noted.pop("owed")
+            noted["ended"], self._look_owed = self._look_owed, None
             noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)
         elif not noted["ended"]:   # what the last [[setup]] left
             noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)

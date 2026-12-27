@@ -83,6 +83,7 @@ type Run struct {
 	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
+	lookOwed        *bool              // the look after a [[setup]] was stopped; whether that was the last one
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -1179,7 +1180,7 @@ func (r *Run) stagePrepare() error {
 		}
 		ended := i == len(util.Maps(r.Spec["setup"]))-1
 		after := util.DeepCopy(leads).(M) // a stop leaves the first as it is
-		leads["owed"] = ended             // the look after this [[setup]]: a stop leaves it to the cleanup, see protect
+		r.lookOwed = &ended               // a stop leaves the look after this [[setup]] to the cleanup, see protect
 		_, err = util.While(r.goctx, func() M {
 			spec.LeadsAfter(r.Spec, r.Cell, after, ctx.Workspace, ctx.RunToken)
 			after["ended"] = ended
@@ -1189,7 +1190,7 @@ func (r *Run) stagePrepare() error {
 		if err != nil {
 			return err
 		}
-		delete(leads, "owed")
+		r.lookOwed = nil
 		maps.Copy(leads, after)
 		if err := r.save(); err != nil {
 			return err
@@ -2066,11 +2067,10 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 			one["gone"], one["overridden"] = util.Or(util.Get(r.State, "stages", "prepare", "started_at"), util.Get(r.State, "stages", "prepare", "at")), strings.Contains(fmt.Sprint(setups), "override")
 		}
 	}
-	if ended, owed := leads["owed"]; owed { // a stop came after a [[setup]] had ended well
+	if r.lookOwed != nil { // a stop came after a [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
 		leads = util.DeepCopy(leads).(M)
-		delete(leads, "owed")
 		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
-		leads["ended"] = ended
+		leads["ended"], r.lookOwed = *r.lookOwed, nil
 		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
 	} else if leads["ended"] != true { // what the last [[setup]] left
 		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
