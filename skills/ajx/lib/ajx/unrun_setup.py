@@ -19,6 +19,9 @@ _QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)"
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
 _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
+_VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
+_ADDRESS = re.compile(r"(?!https?:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
+_PATH = re.compile(r"(?:file:|~/|\.{0,2}/)\S*\w", re.A)
 _NOWHERE = re.compile(r"[$`]|(?:\d+|true|false)\Z", re.A)   # not a place that a command goes to
 _QUOTED = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`\n]*`""")
 
@@ -69,13 +72,10 @@ def changed(left, workspace, fixture, token):
     names, files = set(left["names"]), left["files"]
     now = _dates(root)
 
-    top = fixture if fixture and os.path.isdir(fixture) else root
-    while not os.path.lexists(f"{top}/.git") and top != os.path.dirname(top):
-        top = os.path.dirname(top)
-    above = os.path.relpath(fixture, top) if fixture and os.path.isdir(fixture) else os.path.relpath(root, top)
+    top, above = _repository(fixture if fixture and os.path.isdir(fixture) else root)
 
     def git(rel, *args):   # whether the person's git says something of it
-        return os.path.lexists(f"{top}/.git") and ask_git(top, None, "", *args, "--", os.path.normpath(f"{above}/{rel}") + "/" * rel.endswith("/"))[0] != ""
+        return top != "" and ask_git(top, None, "", *args, "--", os.path.normpath(f"{above}/{rel}") + "/" * rel.endswith("/"))[0] != ""
 
     def ignored(rel):
         return git(rel, "check-ignore", "--no-index")
@@ -118,26 +118,93 @@ def changed(left, workspace, fixture, token):
     return [f"{rel} {what}" for rel, what in out.items()]
 
 
-def env_beside(spec, plan):
-    """The one warning about a name that [env] sets and a file of the workspace gives another value, none for nothing. It compares names: which
-    of the two a command takes, ajx does not know. Not when a [[setup]] names the file, and not when no [[teardown]] can go there."""
-    fixture, ours, files = os.path.realpath(spec["task"].get("fixture_dir") or "."), {}, {}
-    for cell, _ in plan:
-        if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) and not only_its_own(spec, cell, fixture):
-            ours |= {**(spec.get("env") or {}), **(cell.get("env") or {})}
-    setups = "\n".join(cmd.get("run") or "" for cmd in spec["setup"])
-    for rel in sorted(_dates(fixture)) if ours and spec["task"].get("fixture_dir") else ():
-        if _quiet(rel) or _has(LIST["skip"], rel) or os.path.basename(rel) in setups:
-            continue
-        text = _read(fixture, rel).decode("utf-8", "surrogateescape")
-        given = re.findall(_GIVEN, text) if any(name in text for name in ours) else ()
-        if names := {name for name, value in given if name in ours and value != str(ours[name]) and not re.match(_NOWHERE, value)}:
-            files[rel] = sorted(names)
+def own_settings(spec, plan):
+    """The one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file of the
+    project. When there are [[setup]] commands only they can tell whether they change it (see own_settings_left), but for a file that
+    gives a name of [env] another value and that none of them names."""
+    fixture, cmd, env = spec["task"].get("fixture_dir"), "", {}
+    for cell, _ in plan if fixture else ():
+        if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) and (found := _reaches(spec, cell, fixture)):
+            cmd = cmd or found
+            env |= {**(spec.get("env") or {}), **(cell.get("env") or {})}
+    if not cmd:
+        return []
+    setups, files, differ = "\n".join(one.get("run") or "" for one in spec["setup"]), _settings_of(fixture, fixture), {}
+    for rel in _dates(os.path.realpath(fixture)) if env else ():
+        if names := _differ(fixture, rel, env):
+            if os.path.basename(rel) not in setups:
+                differ[rel] = names
+    return _own_settings(cmd, sorted({*([] if spec["setup"] else files), *differ}), differ)
+
+
+def own_settings_left(spec, cell, left, workspace, fixture):
+    """The same after the last [[setup]], for the files that were not told before: "" when one of them put settings of the attempt somewhere."""
+    if not spec["setup"] or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
+        return ""
+    changed_, root = {rel for rel, states in left.was.items() if not _quiet(rel)}, os.path.realpath(workspace)
+    texts = [_text(root, rel) for rel in changed_]
+    if any(left.token and left.token in text or _places(text) for text in texts):
+        return ""
+    env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
+    files = [rel for rel in _settings_of(root, fixture or root) if rel not in changed_ and (os.path.basename(rel) in setups or not _differ(root, rel, env))]
+    return "".join(_own_settings(cmd, files, {}))
+
+
+def _own_settings(cmd, files, differ):
     if not files:
         return []
-    first, names = next(iter(files)), sorted({name for of in files.values() for name in of})
-    return [asks.first(f"{', '.join(names)}: [env] gives another value than {few_of(list(files))}. A command that reads the file itself (`source`, `include`, override=True) goes where the file says, "
-                       f"and the [[teardown]] can then delete what is yours there. To avoid that, write it into the file in a first [[setup]] of its own: run = '''printf '\\n%s\\n' \"{files[first][0]}=${files[first][0]}\" >> {shlex.quote(first)}'''")]
+    first = next((rel for rel in files if rel in differ), "")
+    also = f" It does so though [env] sets {', '.join(sorted({name for names in differ.values() for name in names}))}, when it reads the file itself (`source`, `include`, override=True)." if differ else ""
+    cure = f": run = '''printf '\\n%s\\n' \"{differ[first][0]}=${differ[first][0]}\" >> {shlex.quote(first)}'''" if first else ""
+    return [asks.first(f"[[teardown]] `{' '.join(cmd.split())[:80]}` runs with your project's own {few_of(files)}: if that leads to a database or server of yours, it works on that one.{also} "
+            f"To keep it apart, add a [[setup]] that puts the trial's own settings there{cure}")]
+
+
+def _reaches(spec, cell, folder):
+    """The first [[teardown]] command that can reach more than the attempt's own things."""
+    return next((cmd["run"] for cmd in spec.get("teardown") or () if not only_its_own({**spec, "teardown": [cmd]}, cell, folder)), "")
+
+
+def _differ(root, rel, env):
+    """The names of env that the file gives another value. It compares names: which of the two a command takes, ajx does not know."""
+    if _quiet(rel) or _has(LIST["skip"], rel):
+        return []
+    text = _text(root, rel)
+    return sorted({name for name, value in (_GIVEN.findall(text) if any(name in text for name in env) else ()) if name in env and value != str(env[name]) and not _NOWHERE.match(value)})
+
+
+def _settings_of(root, fixture):
+    """The files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name, one with an address that is no web page's."""
+    root, sure, ask = os.path.realpath(root), [], []
+    for rel in _dates(root):
+        if _quiet(rel) or _has(LIST["skip"], rel) or not (places := _places(_text(root, rel))):
+            continue
+        (sure if _has(LIST["dotenv"], rel) or any(_ADDRESS.match(place) for place in places) else ask).append(rel)
+    top, above = _repository(fixture)
+    if ask and top:
+        said = ask_git(top, None, "\0".join(f"{above}/{rel}\0{above}/{os.path.dirname(rel) or '.'}/" for rel in ask), "check-ignore", "--no-index", "-z", "--stdin")[0].split("\0")
+        sure += [rel for rel in ask if f"{above}/{rel}" in said and f"{above}/{os.path.dirname(rel) or '.'}/" not in said]
+    return sorted(sure)
+
+
+def _places(text):
+    """The values that lead to a place: an address or a path."""
+    return [value for _, value in _VALUE.findall(text) if "://" in value or _PATH.match(value)]
+
+
+def _text(root, rel):
+    data = _read(root, rel)
+    return "" if b"\0" in data else data.decode("utf-8", "surrogateescape")
+
+
+def _repository(folder):
+    """The top of the repository that folder is in, "" for none, and the way from there."""
+    top = folder = os.path.realpath(folder)
+    while not os.path.lexists(f"{top}/.git"):
+        if top == os.path.dirname(top):
+            return "", ""
+        top = os.path.dirname(top)
+    return top, os.path.relpath(folder, top)
 
 
 def stays(workspace):

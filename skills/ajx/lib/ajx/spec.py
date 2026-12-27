@@ -1075,7 +1075,7 @@ def runner_warnings(spec, plan):
                                    *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
-    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()] + real_things(spec, plan) + unrun_setup.env_beside(spec, plan)
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()] + real_things(spec, plan) + unrun_setup.own_settings(spec, plan)
 
 
 def root_problem(spec, plan):

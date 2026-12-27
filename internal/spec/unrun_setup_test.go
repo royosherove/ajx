@@ -17,7 +17,7 @@ type leftCase struct {
 	Older, Head, Files, Links map[string]string
 	Setup, Asks, Teardown     []string
 	Workspace                 map[string]*string
-	Own                       bool
+	Own, Git                  bool
 	Env                       map[string]any
 	Says                      string
 }
@@ -106,7 +106,7 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 	}
 }
 
-func TestANameThatAFileGivesAnotherValueThanEnv(t *testing.T) {
+func TestATeardownThatRunsWithTheProjectsOwnSettings(t *testing.T) {
 	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
 	var shared struct{ Beside []leftCase }
 	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Beside) == 0 {
@@ -120,6 +120,11 @@ func TestANameThatAFileGivesAnotherValueThanEnv(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if c.Git {
+			if err := exec.Command("git", "init", "-q", project).Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		commands := func(runs []string) (out []any) {
 			for _, run := range runs {
 				out = append(out, M{"run": run})
@@ -130,7 +135,7 @@ func TestANameThatAFileGivesAnotherValueThanEnv(t *testing.T) {
 			c.Teardown = []string{"make reset"}
 		}
 		sp := M{"task": M{"fixture_dir": project}, "env": M(c.Env), "setup": commands(c.Setup), "teardown": commands(c.Teardown)}
-		said := envBeside(sp, []PlanItem{{Cell: M{"harness": "claude-code"}, Rep: 1}})
+		said := ownSettings(sp, []PlanItem{{Cell: M{"harness": "claude-code"}, Rep: 1}})
 		if (len(said) == 1) != (c.Says != "") || len(said) == 1 && (!strings.HasPrefix(said[0], c.Says) || strings.Contains(said[0], "shop")) {
 			t.Errorf("%s: %q", c.Name, said)
 		}

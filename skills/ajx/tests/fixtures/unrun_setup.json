@@ -1,5 +1,5 @@
 {
- "about": "What asks before a [[teardown]], and what does not. cases: files are the project and the workspace at the start, setup is run there (all end well), workspace is what the worker or git made of it afterwards (null: gone), asks what ajx then says. head: the last commit in the project, older: the one before, @GONE@: out of git by then. beside: what is said before the start when [env] gives a name another value than a file. own: whether each command of the teardown can only reach the attempt's own things.",
+ "about": "What asks before a [[teardown]], and what does not. cases: files are the project and the workspace at the start, setup is run there (all end well), workspace is what the worker or git made of it afterwards (null: gone), asks what ajx then says. head: the last commit in the project, older: the one before, @GONE@: out of git by then. beside: how the line before the start begins when a teardown runs with the project's own settings. own: whether each command of the teardown can only reach the attempt's own things.",
  "cases": [
   {"name": "a setup that ended well had removed it: the new one is the attempt's own", "files": {".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"}, "setup": ["rm -rf .terraform", "mkdir .terraform && printf '%s' '{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}' > .terraform/terraform.tfstate"], "asks": []},
   {"name": "a note that a setup looked for elsewhere, and ended well: said before the start", "files": {".pids": "@PID@\n@PID@\n", "web/a": ""}, "setup": ["cd web\nrm -f .pids"], "asks": []},
@@ -114,11 +114,14 @@
   {"teardown": ["rm -f $(./reset.sh)"], "own": false}
  ],
  "beside": [
-  {"name": "a .env", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "says": "DATABASE_URL: [env] gives another value than .env. "},
-  {"name": "a Makefile and a .envrc below", "files": {"Makefile": "DATABASE_URL := postgres://localhost/shop_dev\n", "api/.envrc": "export DATABASE_URL='postgres://localhost/shop_dev'\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "says": "DATABASE_URL: [env] gives another value than Makefile and api/.envrc. "},
-  {"name": "the same value, a default, an example, a number, another variable's value", "files": {".env": "DATABASE_URL=\"postgres://localhost/shop_t\"\nPORT=3000\nHOST=$OTHER\n", "Makefile": "DATABASE_URL ?= postgres://localhost/shop_dev\n", ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n", "config.py": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t", "PORT": "1", "HOST": "x"}, "says": ""},
-  {"name": "a [[setup]] works on the file", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "setup": ["sed -i.bak s/shop_dev/shop_t/ .env"], "says": ""},
-  {"name": "the teardown can only reach its own", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "teardown": ["dropdb shop_$AJX_RUN_TOKEN"], "says": ""},
-  {"name": "nothing in [env]", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "says": ""}
+  {"name": "no setup", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "says": "[[teardown]] `make reset` runs with your project's own .env: if"},
+  {"name": "[env] sets the name too", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "says": "[[teardown]] `make reset` runs with your project's own .env: if"},
+  {"name": "[env] sets a bare name, and a setup does not name the file", "files": {"Makefile": "DB := shop_dev\n"}, "env": {"DB": "t"}, "setup": ["npm ci"], "says": "[[teardown]] `make reset` runs with your project's own Makefile: if"},
+  {"name": "a file that git leaves out, one in a folder that it leaves out, a page's address in another", "files": {".gitignore": "local.yml\nout/\n", "config/local.yml": "db: http://localhost:8000\n", "out/a.yml": "db: http://localhost:8000\n", "package.json": "{\n \"homepage\": \"https://shop.example\",\n \"main\": \"./src/a.js\"\n}\n"}, "git": true, "env": {}, "says": "[[teardown]] `make reset` runs with your project's own config/local.yml: if"},
+  {"name": "an address that is no page's", "files": {"application.yml": "spring:\n  url: jdbc:postgresql://localhost/shop\n"}, "env": {}, "says": "[[teardown]] `make reset` runs with your project's own application.yml: if"},
+  {"name": "only switches, an example, source code", "files": {".env": "PORT=3000\nNODE_ENV=test\n", ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n", "config.py": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"PORT": "1"}, "says": ""},
+  {"name": "only the setups can tell", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "setup": ["npm ci"], "says": ""},
+  {"name": "a setup names the file", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "setup": ["sed -i.bak s/shop_dev/shop_t/ .env"], "says": ""},
+  {"name": "the teardown can only reach its own", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "teardown": ["dropdb shop_$AJX_RUN_TOKEN"], "says": ""}
  ]
 }

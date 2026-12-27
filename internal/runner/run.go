@@ -1184,6 +1184,9 @@ func (r *Run) stagePrepare() error {
 		if err := r.writeJSON("setup-left.json", left.Record()); err != nil {
 			return err
 		}
+		if said := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture); said != "" {
+			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, said))
+		}
 	}
 	setupEnded = true
 	if len(setupResults) > 0 {

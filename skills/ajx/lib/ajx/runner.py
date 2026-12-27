@@ -2473,6 +2473,8 @@ class Run(held_sign_in.Holder):
         write_record(self.run_dir / "setup.json", setup_results)
         if left:
             write_record(self.run_dir / "setup-left.json", left.record())
+            if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):
+                self.log(f"[{self.run_id}] WARNING {said}")
         if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:

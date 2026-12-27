@@ -56,13 +56,15 @@ class UnrunSetupTests(unittest.TestCase):
                 spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "teardown": [{"run": run} for run in case["teardown"]]}
                 self.assertEqual(unrun_setup.only_its_own(spec, {"id": "a", "harness": "sh1"}, tmp), case["own"])
 
-    def test_a_name_that_a_file_gives_another_value_than_env(self):
+    def test_a_teardown_that_runs_with_the_projects_own_settings(self):
         for case in SHARED["beside"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
                 put(Path(tmp), case["files"])
+                if case.get("git"):
+                    subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
                 spec = {"task": {"fixture_dir": tmp}, "env": case["env"], "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
                         **{key: [{"run": run} for run in case.get(key, default)] for key, default in (("setup", ()), ("teardown", ["make reset"]))}}
-                said = unrun_setup.env_beside(spec, [({"id": "a", "harness": "sh1"}, 1)])
+                said = unrun_setup.own_settings(spec, [({"id": "a", "harness": "sh1"}, 1)])
                 self.assertEqual(len(said), bool(case["says"]), said)
                 self.assertTrue(not said or said[0].startswith(case["says"]) and "shop" not in said[0], said)
 

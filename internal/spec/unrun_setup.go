@@ -26,12 +26,15 @@ const Stays = "touch -t 0102030405"
 var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
-	setting    = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
-	givenValue = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
-	noPlace    = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)") // not a place that a command goes to
-	inQuotes   = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
-	plainText  = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
-	wordEnds   = func(r rune) bool { return r == '.' || r == '_' || r == '-' }
+	setting      = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
+	givenValue   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
+	anyValue     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?[\w.-]+["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
+	addressValue = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
+	pathValue    = regexp.MustCompile(`^(?:file:|~/|\.{0,2}/)\S*\w`)
+	noPlace      = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)") // not a place that a command goes to
+	inQuotes     = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
+	plainText    = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
+	wordEnds     = func(r rune) bool { return r == '.' || r == '_' || r == '-' }
 
 	commandEnds = regexp.MustCompile(`&&|;|\n`)
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
@@ -130,15 +133,11 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 	if fixture != "" && isDir(fixture) {
 		at = Resolve(fixture)
 	}
-	top := at
-	for !isThere(filepath.Join(top, ".git")) && top != filepath.Dir(top) {
-		top = filepath.Dir(top)
-	}
+	top, above := repositoryOf(at)
 	git := func(rel, end string, args ...string) bool { // whether the person's git says something of it
-		if !isThere(filepath.Join(top, ".git")) {
+		if top == "" {
 			return false
 		}
-		above, _ := filepath.Rel(top, at)
 		said, _ := askGit(top, time.Now().Add(20*time.Second), "", append(args, "--", filepath.Join(above, rel)+end)...)
 		return said != ""
 	}
@@ -225,53 +224,195 @@ func isThere(path string) bool {
 	return err == nil
 }
 
-// envBeside is the one warning about a name that [env] sets and a file of the workspace gives another value, none for nothing. It
-// compares names: which of the two a command takes, ajx does not know. Not when a [[setup]] names the file, and not when no
-// [[teardown]] can go there.
-func envBeside(sp M, plan []PlanItem) []string {
-	typed, ours, setups := util.S(util.Get(sp, "task", "fixture_dir")), map[string]string{}, ""
-	fixture := Resolve(typed)
+// ownSettings is the one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file
+// of the project. When there are [[setup]] commands only they can tell whether they change it (see OwnSettingsLeft), but for a file that
+// gives a name of [env] another value and that none of them names.
+func ownSettings(sp M, plan []PlanItem) []string {
+	fixture, run, env := util.S(util.Get(sp, "task", "fixture_dir")), "", map[string]string{}
 	for _, item := range plan {
-		if StartsHere(sp, item.Cell) && !OnlyItsOwn(sp, item.Cell, fixture) {
-			maps.Copy(ours, util.StrMap(sp["env"]))
-			for name, value := range util.MapOr(item.Cell["env"]) {
-				ours[name] = PyStr(value)
-			}
+		if fixture == "" || !StartsHere(sp, item.Cell) {
+			continue
+		}
+		if found := reaches(sp, item.Cell, fixture); found != "" {
+			run = util.OrStr(run, found)
+			maps.Copy(env, trialEnv(sp, item.Cell))
 		}
 	}
-	if typed == "" || len(ours) == 0 {
+	if run == "" {
 		return nil
 	}
-	for _, cmd := range util.Maps(sp["setup"]) {
-		setups += util.S(cmd["run"]) + "\n"
-	}
-	var files, names []string
-	cure := ""
-	for _, rel := range util.SortedKeys(smallFiles(fixture)) {
-		if quietFile(rel) || realThings().Skip.MatchString(rel) || strings.Contains(setups, filepath.Base(rel)) {
-			continue
-		}
-		text, found := string(readSmall(fixture, rel)), []string{}
-		if !slices.ContainsFunc(util.SortedKeys(ours), func(name string) bool { return strings.Contains(text, name) }) {
-			continue
-		}
-		for _, m := range givenValue.FindAllStringSubmatch(text, -1) {
-			if value, ok := ours[m[1]]; ok && value != m[2] && !noPlace.MatchString(m[2]) {
-				found = append(found, m[1])
-			}
-		}
-		if slices.Sort(found); len(found) > 0 {
-			if files, names = append(files, rel), append(names, found...); cure == "" {
-				cure = fmt.Sprintf(`run = '''printf '\n%%s\n' "%s=$%s" >> %s'''`, found[0], found[0], util.ShellQuote(rel))
+	files, differs, setups := []string{}, map[string][]string{}, setupTexts(sp)
+	if len(env) > 0 {
+		for rel := range smallFiles(Resolve(fixture)) {
+			if names := differing(fixture, rel, env); len(names) > 0 && !strings.Contains(setups, filepath.Base(rel)) {
+				files, differs[rel] = append(files, rel), names
 			}
 		}
 	}
+	if len(util.Maps(sp["setup"])) == 0 {
+		files = append(files, settingsOf(fixture, fixture)...)
+	}
+	slices.Sort(files)
+	if line := ownSettingsLine(run, slices.Compact(files), differs); line != "" {
+		return []string{line}
+	}
+	return nil
+}
+
+// OwnSettingsLeft is the same after the last [[setup]], for the files that were not told before: "" when one of them put settings of
+// the attempt somewhere.
+func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
+	run := reaches(sp, cell, workspace)
+	if run == "" || len(util.Maps(sp["setup"])) == 0 || !StartsHere(sp, cell) {
+		return ""
+	}
+	root, files, env, setups := Resolve(workspace), []string{}, trialEnv(sp, cell), setupTexts(sp)
+	for rel := range left.was {
+		if text := textOf(root, rel); !quietFile(rel) && (left.token != "" && strings.Contains(text, left.token) || len(places(text)) > 0) {
+			return ""
+		}
+	}
+	for _, rel := range settingsOf(root, util.OrStr(fixture, root)) {
+		if _, changed := left.was[rel]; !changed && (strings.Contains(setups, filepath.Base(rel)) || len(differing(root, rel, env)) == 0) {
+			files = append(files, rel)
+		}
+	}
+	return ownSettingsLine(run, files, nil)
+}
+
+func ownSettingsLine(run string, files []string, differs map[string][]string) string {
 	if len(files) == 0 {
+		return ""
+	}
+	also, cure, names := "", "", []string{}
+	for _, rel := range files {
+		if of := differs[rel]; len(of) > 0 {
+			if names = append(names, of...); cure == "" {
+				cure = fmt.Sprintf(`: run = '''printf '\n%%s\n' "%s=$%s" >> %s'''`, of[0], of[0], util.ShellQuote(rel))
+			}
+		}
+	}
+	if slices.Sort(names); len(names) > 0 {
+		also = fmt.Sprintf(" It does so though [env] sets %s, when it reads the file itself (`source`, `include`, override=True).", strings.Join(slices.Compact(names), ", "))
+	}
+	short := []rune(strings.Join(strings.Fields(run), " "))
+	return util.AsksFirst(fmt.Sprintf("[[teardown]] `%s` runs with your project's own %s: if that leads to a database or server of yours, it works on that one.%s "+
+		"To keep it apart, add a [[setup]] that puts the trial's own settings there%s", string(short[:min(80, len(short))]), FewOf(files), also, cure))
+}
+
+func setupTexts(sp M) (all string) {
+	for _, cmd := range util.Maps(sp["setup"]) {
+		all += util.S(cmd["run"]) + "\n"
+	}
+	return all
+}
+
+func trialEnv(sp, cell M) map[string]string {
+	env := util.StrMap(sp["env"])
+	for name, value := range util.MapOr(cell["env"]) {
+		env[name] = PyStr(value)
+	}
+	return env
+}
+
+// reaches is the first [[teardown]] command that can reach more than the attempt's own things.
+func reaches(sp, cell M, folder string) string {
+	for _, cmd := range util.Maps(sp["teardown"]) {
+		one := maps.Clone(sp)
+		if one["teardown"] = []any{cmd}; !OnlyItsOwn(one, cell, folder) {
+			return util.S(cmd["run"])
+		}
+	}
+	return ""
+}
+
+// differing are the names of env that the file gives another value. It compares names: which of the two a command takes, ajx does not know.
+func differing(root, rel string, env map[string]string) (names []string) {
+	if quietFile(rel) || realThings().Skip.MatchString(rel) {
 		return nil
+	}
+	text := textOf(root, rel)
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(env)), func(name string) bool { return strings.Contains(text, name) }) {
+		return nil
+	}
+	for _, m := range givenValue.FindAllStringSubmatch(text, -1) {
+		if value, ok := env[m[1]]; ok && value != m[2] && !noPlace.MatchString(m[2]) {
+			names = append(names, m[1])
+		}
 	}
 	slices.Sort(names)
-	return []string{util.AsksFirst(fmt.Sprintf("%s: [env] gives another value than %s. A command that reads the file itself (`source`, `include`, override=True) goes where the file says, "+
-		"and the [[teardown]] can then delete what is yours there. To avoid that, write it into the file in a first [[setup]] of its own: %s", strings.Join(slices.Compact(names), ", "), FewOf(files), cure))}
+	return slices.Compact(names)
+}
+
+// settingsOf are the files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name,
+// one with an address that is no web page's.
+func settingsOf(root, fixture string) (sure []string) {
+	root = Resolve(root)
+	var ask []string
+	for rel := range smallFiles(root) {
+		if quietFile(rel) || realThings().Skip.MatchString(rel) {
+			continue
+		}
+		if at := places(textOf(root, rel)); len(at) == 0 {
+			continue
+		} else if realThings().Dotenv.MatchString(rel) || slices.ContainsFunc(at, noPage) {
+			sure = append(sure, rel)
+		} else {
+			ask = append(ask, rel)
+		}
+	}
+	if top, above := repositoryOf(fixture); top != "" && len(ask) > 0 {
+		input := ""
+		for _, rel := range ask {
+			input += above + "/" + rel + "\x00" + above + "/" + filepath.Dir(rel) + "/\x00"
+		}
+		out, _ := askGit(top, time.Now().Add(20*time.Second), input, "check-ignore", "--no-index", "-z", "--stdin")
+		said := map[string]bool{}
+		for _, one := range strings.Split(out, "\x00") {
+			said[one] = true
+		}
+		for _, rel := range ask {
+			if said[above+"/"+rel] && !said[above+"/"+filepath.Dir(rel)+"/"] {
+				sure = append(sure, rel)
+			}
+		}
+	}
+	slices.Sort(sure)
+	return sure
+}
+
+// places are the values that lead to a place: an address or a path.
+func places(text string) (out []string) {
+	for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
+		if strings.Contains(m[1], "://") || pathValue.MatchString(m[1]) {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+func noPage(value string) bool {
+	at := addressValue.FindStringSubmatch(value)
+	return at != nil && !strings.EqualFold(at[1], "http:") && !strings.EqualFold(at[1], "https:")
+}
+
+func textOf(root, rel string) string {
+	if text := string(readSmall(root, rel)); !strings.Contains(text, "\x00") {
+		return text
+	}
+	return ""
+}
+
+// repositoryOf is the top of the repository that folder is in, "" for none, and the way from there.
+func repositoryOf(folder string) (top, above string) {
+	folder = Resolve(folder)
+	for top = folder; !isThere(filepath.Join(top, ".git")); top = filepath.Dir(top) {
+		if top == filepath.Dir(top) {
+			return "", ""
+		}
+	}
+	above, _ = filepath.Rel(top, folder)
+	return top, above
 }
 
 func without(a, b any) []any {

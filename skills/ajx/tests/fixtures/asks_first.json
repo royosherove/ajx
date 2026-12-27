@@ -13,7 +13,7 @@
   "writes there, and it then runs for you too": "a git hook",
   "docker compose takes that file and the folders that it names": "COMPOSE_FILE of the shell",
   "so an attempt that starts it works on your own data": "a docker volume with a fixed name",
-  "goes where the file says, and the [[teardown]] can then delete what is yours there": "a name that [env] and a settings file both give",
+  "if that leads to a database or server of yours, it works on that one": "a teardown that runs with the project's own settings; after the setups it is said in the log",
   "what they change or delete there is changed for real": "Terraform, KUBECONFIG, DATABASE_URL and the like",
   "To go on, \u0000. Attempts made before keep their folder": "a project file above the workspaces",
   "To go on without that, set a new trial.output_dir": "a project file above a workspace that is there",
@@ -30,6 +30,7 @@
   "After that a `supabase db reset` empties your own local database": "the Supabase name comes back from git"
  },
  "asks_as_a_whole": {
+  "It does so though [env] sets": "asks with the line about a teardown that runs with the project's own settings",
   "A command that drops that (sudo without -E, a script or Makefile": "asks when a script, a task file or a command works with docker or has the name, not for compose files or a .env alone",
   "To give each workspace its own, add before any other [[setup]]": "asks when the worker's commits land in the person's repository, not when jj or hg find none",
   "a cleanup `docker compose down -v` removes its containers and volumes": "asks with the line about the folder above",
