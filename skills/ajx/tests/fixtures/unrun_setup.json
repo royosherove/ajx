@@ -1,5 +1,5 @@
 {
- "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well.",
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project; older: the one before. ended: all setups had, and what is not old was written since.",
  "cases": [
   {
    "name": "notes of servers",
@@ -711,6 +711,566 @@
    ],
    "live": [
     "run/a/api.pid"
+   ]
+  },
+  {
+   "name": "a store in a folder whose name has the word cd",
+   "files": {
+    "ci-cd/mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -f ci-cd/mlflow.db"
+   ],
+   "live": [
+    "ci-cd/mlflow.db"
+   ]
+  },
+  {
+   "name": "a store that git tracks, with the printed command",
+   "files": {
+    "mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "git ls-files -z -- mlflow.db | git update-index -z --skip-worktree --stdin && rm -f mlflow.db"
+   ],
+   "live": [
+    "mlflow.db"
+   ]
+  },
+  {
+   "name": "a store in a folder that a setup empties",
+   "files": {
+    "store/mlflow.db": "SQLite format 3\u0000artifact_location artifact_uri \u0002Default@P@/mlruns/0active\u0003\u0000"
+   },
+   "setup": [
+    "rm -rf store/*"
+   ],
+   "live": [
+    "store/mlflow.db"
+   ]
+  },
+  {
+   "name": "a note in another folder, removed in a shell of its own",
+   "files": {
+    ".pids": "@PID@"
+   },
+   "setup": [
+    "sh -c 'cd web && rm -f .pids'"
+   ],
+   "live": []
+  },
+  {
+   "name": "the setup ended well, and git brought the file back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "step": "Type `(cd @W@ && rm -f ./.env)`",
+   "ended": true,
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   }
+  },
+  {
+   "name": "git brought back the last commit, and the person's has a change",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "the worker's own .env, after a setup that ended well",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "live": [],
+   "head": {
+    "a": ""
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nPORT=1\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "the worker's own .env, after a setup with a way to another folder and back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "cd web\nnpm ci\ncd ..\nrm -f .env"
+   ],
+   "done": [
+    "cd web\nnpm ci\ncd ..\nrm -f .env"
+   ],
+   "live": [],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nPORT=1\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "the worker's own Terraform state, after a setup that ended well",
+   "files": {
+    "terraform.tfstate": "{\"version\": 4, \"lineage\": \"yours\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "setup": [
+    "rm -f terraform.tfstate"
+   ],
+   "done": [
+    "rm -f terraform.tfstate"
+   ],
+   "live": [],
+   "workspace": {
+    "terraform.tfstate": "{\"version\": 4, \"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "git brought the stack's name back",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ],
+   "ended": true,
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   }
+  },
+  {
+   "name": "the stack has its new name",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "live": [],
+   "workspace": {
+    "supabase/config.toml": "project_id = \"ajx-1\"\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "a note that a setup looked for in another folder",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "cd web\nnpm ci\nrm -f .pids"
+   ],
+   "done": [
+    "cd web\nnpm ci\nrm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "ended": true
+  },
+  {
+   "name": "a note that came back, with a server of the attempt's own",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "done": [
+    "rm -f .pids"
+   ],
+   "live": [
+    ".pids"
+   ],
+   "workspace": {
+    ".pids": "@PID@\n@PID@\n999999999\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "a note of the attempt's own, after a setup that ended well",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "rm -f .pids"
+   ],
+   "done": [
+    "rm -f .pids"
+   ],
+   "live": [],
+   "workspace": {
+    ".pids": "999999999\n999999999\n"
+   },
+   "ended": true
+  },
+  {
+   "name": "a setup that ended well, and a file that none was to remove",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    "a.log": ""
+   },
+   "setup": [
+    "rm -f a.log"
+   ],
+   "done": [
+    "rm -f a.log"
+   ],
+   "live": [],
+   "ended": true
+  },
+  {
+   "name": "a note in another folder: \\cd",
+   "files": {
+    ".pids": "@PID@"
+   },
+   "setup": [
+    "\\cd web && rm -f .pids"
+   ],
+   "live": []
+  },
+  {
+   "name": "a note in another folder: cd>/dev/null",
+   "files": {
+    ".pids": "@PID@"
+   },
+   "setup": [
+    "cd>/dev/null web && rm -f .pids"
+   ],
+   "live": []
+  },
+  {
+   "name": "a build copies the .env that nobody removed",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".next/standalone/.env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -rf .next"
+   ],
+   "done": [
+    "rm -rf .next"
+   ],
+   "ended": true,
+   "live": [],
+   "head": {
+    "a": ""
+   }
+  },
+  {
+   "name": "a file that the setup itself put there",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -f .env && cp .env.test .env"
+   ],
+   "done": [
+    "rm -f .env && cp .env.test .env"
+   ],
+   "ended": true,
+   "live": [],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "old": [
+    ".env"
+   ]
+  },
+  {
+   "name": "an ignored file that is equal",
+   "files": {
+    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"prod\"}}}\n"
+   },
+   "setup": [
+    "rm -rf .terraform && terraform init"
+   ],
+   "done": [
+    "rm -rf .terraform && terraform init"
+   ],
+   "ended": true,
+   "live": [],
+   "head": {
+    "a": ""
+   }
+  },
+  {
+   "name": "the last commit's file, with other line ends",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "ended": true,
+   "live": [
+    ".env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\r\n"
+   }
+  },
+  {
+   "name": "the stack's name is back, and the teardown stops only the attempt's own",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN"
+   ]
+  },
+  {
+   "name": "a backend whose override is gone",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { backend \"local\" {} }' > override.tf"
+   ],
+   "done": [
+    "printf 'terraform { backend \"local\" {} }' > override.tf"
+   ],
+   "ended": true,
+   "live": [
+    "main.tf"
+   ],
+   "old": [
+    "main.tf"
+   ]
+  },
+  {
+   "name": "the worker's own .env, made from another file that git tracks",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".env.test": "DATABASE_URL=postgres://ci.shop-prod.io:5432/ci\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "ended": true,
+   "live": [],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".env.test": "DATABASE_URL=postgres://ci.shop-prod.io:5432/ci\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://ci.shop-prod.io:5432/ci\n"
+   }
+  },
+  {
+   "name": "a backend with the person's own override",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "override.tf": "terraform {\n  backend \"local\" {}\n}\n"
+   },
+   "setup": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "done": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "ended": true,
+   "live": [],
+   "old": [
+    "main.tf",
+    "override.tf"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and supabase stop --no-backup # not --project-id ajx-$AJX_RUN_TOKEN",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --no-backup # not --project-id ajx-$AJX_RUN_TOKEN"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and supabase stop --project-id ajx-$AJX_RUN_TOKEN --all",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --project-id ajx-$AJX_RUN_TOKEN --all"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and supabase stop --project-id ajx-$AJX_RUN_TOKEN --project-id shop",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --project-id ajx-$AJX_RUN_TOKEN --project-id shop"
+   ]
+  },
+  {
+   "name": "git brought back an older commit's file",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nB=1\n"
+   },
+   "older": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nB=1\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "ended": true,
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and the teardown's variable is another one",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --project-id shop$AJX_RUN_TOKEN_db"
+   ]
+  },
+  {
+   "name": "git brought the person's own override back",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "override.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"dev\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "done": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "ended": true,
+   "live": [
+    "main.tf",
+    "override.tf"
+   ],
+   "head": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "override.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"dev\"\n  }\n}\n"
+   },
+   "old": [
+    "main.tf"
    ]
   }
  ]
