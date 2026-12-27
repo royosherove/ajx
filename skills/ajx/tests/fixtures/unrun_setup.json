@@ -122,6 +122,8 @@
   {"name": "only switches, an example, source code", "files": {".env": "PORT=3000\nNODE_ENV=test\n", ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n", "config.py": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"PORT": "1"}, "says": ""},
   {"name": "only the setups can tell", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "setup": ["npm ci"], "says": ""},
   {"name": "a setup names the file", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {"DATABASE_URL": "postgres://localhost/shop_t"}, "setup": ["sed -i.bak s/shop_dev/shop_t/ .env"], "says": ""},
-  {"name": "the teardown can only reach its own", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "teardown": ["dropdb shop_$AJX_RUN_TOKEN"], "says": ""}
+  {"name": "the teardown can only reach its own", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "teardown": ["dropdb shop_$AJX_RUN_TOKEN"], "says": ""},
+  {"name": "a database in the workspace", "files": {".env": "DATABASE_URL=\"file:./dev.db\"\nB=sqlite:///db.sqlite3\nLOG=./log\n"}, "env": {}, "says": ""},
+  {"name": "a database file elsewhere", "files": {".env": "DATABASE_URL=sqlite:////home/me/shop.db\n"}, "env": {}, "says": "[[teardown]] `make reset` runs with your project's own .env: if"}
  ]
 }

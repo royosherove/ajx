@@ -30,8 +30,9 @@ var (
 	givenValue   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
 	anyValue     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?[\w.-]+["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
-	pathValue    = regexp.MustCompile(`^(?:file:|~/|\.{0,2}/)\S*\w`)
-	noPlace      = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)") // not a place that a command goes to
+	pathValue    = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
+	insideValue  = regexp.MustCompile(`^\w*sqlite[\w+]*://(?:/?[^/\s]|$)`) // a file beside the settings
+	noPlace      = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)")    // not a place that a command goes to
 	inQuotes     = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
 	plainText    = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
 	wordEnds     = func(r rune) bool { return r == '.' || r == '_' || r == '-' }
@@ -268,7 +269,7 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 	}
 	root, files, env, setups := Resolve(workspace), []string{}, trialEnv(sp, cell), setupTexts(sp)
 	for rel := range left.was {
-		if text := textOf(root, rel); !quietFile(rel) && (left.token != "" && strings.Contains(text, left.token) || len(places(text)) > 0) {
+		if text := textOf(root, rel); left.token != "" && strings.Contains(text, left.token) || !quietFile(rel) && len(places(text)) > 0 {
 			return ""
 		}
 	}
@@ -381,10 +382,10 @@ func settingsOf(root, fixture string) (sure []string) {
 	return sure
 }
 
-// places are the values that lead to a place: an address or a path.
+// places are the values that lead to a place out of the workspace: an address or a full path.
 func places(text string) (out []string) {
 	for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
-		if strings.Contains(m[1], "://") || pathValue.MatchString(m[1]) {
+		if (strings.Contains(m[1], "://") || pathValue.MatchString(m[1])) && !insideValue.MatchString(m[1]) {
 			out = append(out, m[1])
 		}
 	}

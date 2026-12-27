@@ -21,7 +21,8 @@ _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _ADDRESS = re.compile(r"(?!https?:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
-_PATH = re.compile(r"(?:file:|~/|\.{0,2}/)\S*\w", re.A)
+_PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
+_INSIDE = re.compile(r"\w*sqlite[\w+]*://(?:/?[^/\s]|$)", re.A)   # a file beside the settings
 _NOWHERE = re.compile(r"[$`]|(?:\d+|true|false)\Z", re.A)   # not a place that a command goes to
 _QUOTED = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`\n]*`""")
 
@@ -141,12 +142,11 @@ def own_settings_left(spec, cell, left, workspace, fixture):
     """The same after the last [[setup]], for the files that were not told before: "" when one of them put settings of the attempt somewhere."""
     if not spec["setup"] or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
         return ""
-    changed_, root = {rel for rel, states in left.was.items() if not _quiet(rel)}, os.path.realpath(workspace)
-    texts = [_text(root, rel) for rel in changed_]
-    if any(left.token and left.token in text or _places(text) for text in texts):
+    root = os.path.realpath(workspace)
+    if any((text := _text(root, rel)) and (left.token and left.token in text or not _quiet(rel) and _places(text)) for rel in left.was):
         return ""
     env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
-    files = [rel for rel in _settings_of(root, fixture or root) if rel not in changed_ and (os.path.basename(rel) in setups or not _differ(root, rel, env))]
+    files = [rel for rel in _settings_of(root, fixture or root) if rel not in left.was and (os.path.basename(rel) in setups or not _differ(root, rel, env))]
     return "".join(_own_settings(cmd, files, {}))
 
 
@@ -188,8 +188,8 @@ def _settings_of(root, fixture):
 
 
 def _places(text):
-    """The values that lead to a place: an address or a path."""
-    return [value for _, value in _VALUE.findall(text) if "://" in value or _PATH.match(value)]
+    """The values that lead to a place out of the workspace: an address or a full path."""
+    return [value for _, value in _VALUE.findall(text) if ("://" in value or _PATH.match(value)) and not _INSIDE.match(value)]
 
 
 def _text(root, rel):
