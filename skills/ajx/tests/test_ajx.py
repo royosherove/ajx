@@ -541,8 +541,8 @@ harness = "fake"
             self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 3)
 
     def _setup_trial(self, tmp, second, teardown, extra=""):
-        """[[setup]]: one command that makes something and counts itself, then `second`."""
-        first = f"echo x >> {tmp}/setups; touch {tmp}/made-$AJX_RUN_TOKEN"
+        """[[setup]]: one command that makes something, counts itself and says as the person can that a teardown may run, then `second`."""
+        first = f"touch -t 0102030405 .; echo x >> {tmp}/setups; touch {tmp}/made-$AJX_RUN_TOKEN"
         return self._trial(tmp, setup=extra + "".join(f"[[{kind}]]\nrun = {json.dumps(cmd)}\ntimeout = 5\n" for kind, cmd in
                                                       (("setup", first), ("setup", second), ("teardown", teardown))))
 
@@ -632,7 +632,7 @@ harness = "fake"
         for flag_alone in (True, False):
             with self.subTest(flag_alone=flag_alone), tempfile.TemporaryDirectory() as tmp:
                 free = Path(tmp).resolve() / "free"
-                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "exit 3"\n[[teardown]]\nrun = "mkdir {tmp}/once"\n[[teardown]]\nrun = "test -e {free}"\n')
+                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "touch -t 0102030405 .; exit 3"\n[[teardown]]\nrun = "mkdir {tmp}/once"\n[[teardown]]\nrun = "test -e {free}"\n')
                 spec, logs = specmod.load(Path(tmp) / "trial.toml"), []
 
                 def go(stages=None, by_hand=False):
@@ -861,7 +861,7 @@ harness = "fake"
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*",
-                                     extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
+                                     extra=f'[[preflight]]\nname = "p"\nrun = "touch -t 0102030405 .; test -f {tmp}/ready"\n')
             self._attempt(spec)
             again = _testenv.put_back(lambda: self._attempt(spec, stages=["teardown", "render"]))
             self.assertEqual(again.state["teardown"]["status"], "ok")

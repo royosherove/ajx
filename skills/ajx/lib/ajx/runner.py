@@ -2388,10 +2388,8 @@ class Run(held_sign_in.Holder):
             if not self.environment_profile:   # else its links come later
                 self._links_changed(paths["workspace"])
         fixture = self.spec["task"].get("fixture_dir") or ""
-        self.state["leads"] = noted = unrun_setup.leads_from(fixture)   # see _protect
-        noted["ended"] = not self.spec["setup"]
-        if self.spec["setup"] and fixture:
-            noted["files"] = unrun_setup.leads(self.spec, self.cell, [], noted, str(paths["workspace"]), self.state["run_token"])
+        self.state["setups"] = {"ended": 0, "of": len(self.spec["setup"])}   # see _protect
+        self._asks_again(paths["workspace"])
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2447,6 +2445,7 @@ class Run(held_sign_in.Holder):
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
+        left = unrun_setup.Left(str(ctx["workspace"]), fixture, self.state["run_token"]) if self.spec["teardown"] else None
         try:
             with self._trial_commands():
                 for i, cmd in enumerate(self.spec["setup"], 1):
@@ -2459,11 +2458,11 @@ class Run(held_sign_in.Holder):
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
                     if res["exit_code"] != 0:
-                        left = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
-                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
-                    unrun_setup.leads_after(self.spec, self.cell, noted, str(ctx["workspace"]), ctx["run_token"] or "")
-                    noted["ended"] = i == len(self.spec["setup"])
-                    noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
+                        led = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
+                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{led and '; ' + led}")
+                    if left:
+                        left.after()
+                    self.state["setups"]["ended"] = i
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -2472,6 +2471,8 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
+        if left:
+            write_record(self.run_dir / "setup-left.json", left.record())
         if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
@@ -2613,6 +2614,7 @@ class Run(held_sign_in.Holder):
             self.state["worker_cleanup"] = {"status": "not_started", "confirmed": True,
                                             "reason": "the workspace was gone before the worker started"}
             raise
+        self._asks_again(ctx["workspace"])
         self.log(f"[{self.run_id}] executing task with {self.harness.name} model={self.cell.get('model') or 'harness default'}")
         # Record what we can before launching so a crash mid-run still leaves a findable session.
         planned = self.harness.plan(ctx) or {}
@@ -3532,30 +3534,38 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
+    def _asks_again(self, workspace):
+        """What runs in the workspace now ends what the person said of it (see _protect)."""
+        self.state.pop("teardown_may_run", None)
+        unrun_setup.asks_again(workspace)
+
     def _protect(self, ctx):
-        """Why no [[teardown]] command may run, "" when they may: something in the workspace leads to the person's own things as it
-        did at the start, and not every [[setup]] ended well; or one had taken it out and it is back. ajx runs no [[setup]] in a cleanup."""
-        noted, workspace, token = copy.deepcopy(self.state.get("leads") or {}), str(ctx["workspace"]), ctx["run_token"] or ""
-        if noted.get("ended") is None:   # an older ajx made the attempt: the starting files of today are the nearest to what it had
-            plan = (read_json(self.out_dir / "matrix-plan.json", None) or {}).get("task_inputs") or {}
-            setups = [*self.spec["setup"], *(plan.get("setup") or [])]
-            noted = unrun_setup.leads_from(self.spec["task"].get("fixture_dir") or "")
-            noted["older"], noted["ended"] = True, not setups or self.done("prepare")
-            if setups:
-                noted["files"] = unrun_setup.leads(self.spec, self.cell, [], noted, noted["from"] if os.path.isdir(noted["from"]) else workspace, token)
-            stage = self.state["stages"].get("prepare", {})
-            for one in noted["files"]:
-                one.update(gone=stage.get("started_at") or stage.get("at"), overridden="override" in str(setups))
-        if not noted["ended"]:   # what the last [[setup]] left
-            noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)
-        self.state["leads"] = noted
-        held = unrun_setup.still_leads(self.spec, self.cell, noted, workspace, token)
-        if not held:
+        """Why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial wants it
+        only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup."""
+        workspace, token, setups = str(ctx["workspace"]), ctx["run_token"] or "", self.state.get("setups")
+        if unrun_setup.stays(workspace):
+            self.state["teardown_may_run"] = True   # its own commands can write in the folder
+        if self.state.get("teardown_may_run") or unrun_setup.only_its_own(self.spec, self.cell, workspace):
             return ""
-        why = "though a [[setup]] had changed that: the worker or git can have brought it back" if noted["ended"] else "and not every [[setup]] had ended well"
-        touch = " ".join([unrun_setup.STAYS, *(shlex.quote(os.path.join(workspace, one["file"])) for one in held)])
-        self.held_back = {"why": f"{unrun_setup.few_of([one['file'] for one in held])} in the workspace still lead{'s' * (len(held) < 2)} to your own servers or data, {why}", "step": unrun_setup.step_for(held, workspace),
-                          "or": f"If the teardown may use it as it is, type `{touch}` in place of the first step"}
+        try:
+            left = read_json(self.run_dir / "setup-left.json", None)
+        except ValueError:
+            left = None
+        left = left if isinstance(left, dict) and isinstance(left.get("files"), dict) and isinstance(left.get("names"), list) else None
+        touch = f"`{unrun_setup.STAYS} {shlex.quote(workspace)}`"
+        look = f"Look what the cleanup would reach from {workspace}. If that is only the attempt's own, type {touch}"
+        if setups and setups["ended"] < setups["of"]:
+            self.held_back = {"why": f"[[setup]] {setups['ended'] + 1} of {setups['of']} did not end well, so the workspace can still lead to your own databases or servers", "step": look}
+        elif left:
+            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token)
+            if not told:
+                return ""
+            self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {unrun_setup.few_of(told)}, so the workspace can lead to your own databases or servers now",
+                              "step": f"Set that right in {workspace}", "or": f"If the cleanup may use it as it is, type {touch} in place of the first step"}
+        elif setups and not setups["of"]:   # it ended before the worker
+            return ""
+        else:
+            self.held_back = {"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
     def _others_stack(self, ctx):

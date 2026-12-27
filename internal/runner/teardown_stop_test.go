@@ -155,6 +155,7 @@ func TestCutTeardownAfterAStoppedSetup(t *testing.T) {
 			inBox(t, r, boxKept)
 		}
 		commandHook = func(r *Run, cmd M) error { // the setup, then the teardown
+			mayRun(r)
 			if c.box {
 				util.Map(r.State["environment"])["name"] = boxName
 			}
@@ -231,7 +232,7 @@ func TestTeardownCutAfterAFailedSetupRemovesItsContainer(t *testing.T) {
 
 func cutAfterFailedSetup(t *testing.T, first M) {
 	t.Helper()
-	sp := envTrial(t, resolvePath(t.TempDir()), "exit 9", "")
+	sp := envTrial(t, resolvePath(t.TempDir()), touched+"exit 9", "")
 	r := freshRun(t, sp)
 	s, _ := inBox(t, r, first)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -274,6 +275,7 @@ func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
 	_, logs := inBox(t, r, boxKept)
 	r.Runner = &mutedBox{r.Runner.(*boxRunner)}
 	commandHook = func(r *Run, cmd M) error { // the setup; the teardown goes to Docker
+		mayRun(r)
 		util.Map(r.State["environment"])["name"] = boxName
 		commandHook = nil
 		return util.ErrInterrupted

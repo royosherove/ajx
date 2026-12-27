@@ -1,7 +1,6 @@
-"""Which files of the workspace still lead to the person's own things though a [[setup]] changes that. The cases are shared with the Go suite (internal/spec)."""
+"""What asks before a [[teardown]] though every [[setup]] ended well, and which commands never ask. The cases are shared with the Go suite (internal/spec)."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -18,69 +17,74 @@ from ajx import unrun_setup  # noqa: E402
 SHARED = json.loads((HERE / "fixtures" / "unrun_setup.json").read_text())
 
 
+def put(folder, files):
+    for name, text in files.items():
+        if text is None or text == "@GONE@":   # it is out of git from here on
+            (folder / name).unlink()
+            continue
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+
+
 class UnrunSetupTests(unittest.TestCase):
-    def test_what_still_leads_to_the_persons_own_things(self):
+    def test_what_is_not_as_the_setups_left_it(self):
         for case in SHARED["cases"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
                 project, workspace = Path(tmp).resolve() / "proj", Path(tmp).resolve() / "ws"
                 project.mkdir()
-                server = subprocess.Popen(["sleep", "60"], cwd=project)
-                try:
-                    for commit in (case[key] for key in ("older", "head") if key in case):
-                        for name, text in commit.items():
-                            (project / name).parent.mkdir(parents=True, exist_ok=True)
-                            (project / name).write_text(text)
-                            if text == "@GONE@":   # it is out of git from here on
-                                (project / name).unlink()
-                        subprocess.run(["sh", "-c", "git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a"], cwd=project, check=True)
-                    def put(folder, name, text):
-                        if text is None:
-                            (folder / name).unlink()
-                            return
-                        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-                        (folder / name).write_text(text.replace("@PID@", str(server.pid)).replace("@P@", str(project)).replace("@W@", str(workspace)))
-                    for name, text in case["files"].items():
-                        put(project, name, text)
-                        put(workspace, name, text)
+                workspace.mkdir()
+                for commit in (case[key] for key in ("older", "head") if key in case):
+                    put(project, commit)
+                    subprocess.run(["sh", "-c", "git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a"], cwd=project, check=True)
+                for folder in (project, workspace):
+                    put(folder, case["files"])
                     for name, to in case.get("links", {}).items():
-                        (project / name).symlink_to(to)
-                        (workspace / name).symlink_to(to)
-                    since = time.time() - 3600
-                    for name in case.get("old", []):
-                        os.utime(workspace / name, (since, since - 3600))
-                        if case.get("yours_old"):
-                            os.utime(project / name, (since, since - 7200))
-                    spec = {"task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "setup": [{"run": run} for run in case["setup"]],
-                            "teardown": [{"run": run} for run in case.get("teardown", ["./stop.sh"])]}
-                    cell = {"id": "a", "harness": "sh1"}
-                    noted = unrun_setup.leads_from(str(project))
-                    noted["files"] = unrun_setup.leads(spec, cell, [], noted, str(workspace), "salt")
-                    for i, run in enumerate(case.get("done", []), 1):
-                        subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
-                        unrun_setup.leads_after(spec, cell, noted, str(workspace), "salt")
-                        noted["ended"] = i == len(case["setup"])
-                        noted["files"] = unrun_setup.leads(spec, cell, noted["files"], noted, str(workspace), "salt")
-                    for name in case.get("back", []):
-                        put(workspace, name, case["files"][name])
-                        os.utime(workspace / name, (time.time(), time.time() + 1))   # the worker is later than the setup
-                    for name, text in case.get("workspace", {}).items():
-                        put(workspace, name, text)
-                        if text is not None:
-                            os.utime(workspace / name, (time.time(), time.time() + 1))
-                    if not noted["ended"]:
-                        noted["files"] = unrun_setup.leads(spec, cell, noted["files"], noted, str(workspace), "salt")
-                    undone = unrun_setup.still_leads(spec, cell, noted, str(workspace), "salt")
-                    self.assertEqual(sorted(one["file"] for one in undone), case["live"])
-                    if "step" in case:
-                        self.assertEqual(unrun_setup.step_for(undone, str(workspace)), case["step"].replace("@W@", str(workspace)))
-                    for one in undone:   # it holds until the person says that it may stay
-                        os.utime(workspace / one["file"], (time.time(), time.time() + 60))
-                        self.assertTrue(unrun_setup.still_leads(spec, cell, noted, str(workspace), "salt"))
-                        subprocess.run(["sh", "-c", unrun_setup.STAYS + ' "$0"', str(workspace / one["file"])], check=True)
-                    self.assertEqual(unrun_setup.still_leads(spec, cell, noted, str(workspace), "salt"), [])
-                finally:
-                    server.kill()
-                    server.wait()
+                        (folder / name).symlink_to(to)
+                left = unrun_setup.Left(str(workspace), str(project), "t0k")
+                for run in case["setup"]:
+                    subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
+                    left.after()
+                record = json.loads(json.dumps(left.record()))
+                self.assertEqual(unrun_setup.changed(record, str(workspace), str(project), "t0k"), [])
+                put(workspace, case.get("workspace", {}))
+                self.assertEqual(unrun_setup.changed(record, str(workspace), str(project), "t0k"), case["asks"])
+
+    def test_a_command_that_can_only_reach_the_attempts_own(self):
+        for case in SHARED["own"]:
+            with self.subTest(case["teardown"]), tempfile.TemporaryDirectory() as tmp:
+                put(Path(tmp), case.get("files", {}))
+                spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "teardown": [{"run": run} for run in case["teardown"]]}
+                self.assertEqual(unrun_setup.only_its_own(spec, {"id": "a", "harness": "sh1"}, tmp), case["own"])
+
+    def test_a_name_that_a_file_gives_another_value_than_env(self):
+        for case in SHARED["beside"]:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
+                put(Path(tmp), case["files"])
+                spec = {"task": {"fixture_dir": tmp}, "env": case["env"], "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
+                        **{key: [{"run": run} for run in case.get(key, default)] for key, default in (("setup", ()), ("teardown", ["make reset"]))}}
+                said = unrun_setup.env_beside(spec, [({"id": "a", "harness": "sh1"}, 1)])
+                self.assertEqual(len(said), bool(case["says"]), said)
+                self.assertTrue(not said or said[0].startswith(case["says"]) and "shop" not in said[0], said)
+
+    def test_a_workspace_that_may_stay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(unrun_setup.stays(tmp))
+            subprocess.run(["sh", "-c", unrun_setup.STAYS + ' "$0"', tmp], check=True)
+            self.assertTrue(unrun_setup.stays(tmp))
+            unrun_setup.asks_again(tmp)
+            self.assertFalse(unrun_setup.stays(tmp))
+
+    def test_a_look_at_one_long_line_is_short(self):
+        line = """{"id":1,"url":"https://shop.example/a","name":'x""" * 21000
+        with tempfile.TemporaryDirectory() as tmp:
+            put(Path(tmp), {"a.json": "A=" + line, "b.js": "A=" + line, ".env": "A=" + line})
+            at = time.monotonic()
+            left = unrun_setup.Left(tmp, "", "t0k")
+            put(Path(tmp), {"b.js": line, ".env": "t0k" + line})
+            left.after()
+            put(Path(tmp), {".env": "B=" + line})
+            self.assertEqual(len(unrun_setup.changed(left.record(), tmp, "", "t0k")), 1)
+            self.assertLess(time.monotonic() - at, 5)
 
 
 if __name__ == "__main__":

@@ -3,140 +3,165 @@ package spec
 import (
 	"encoding/json"
 	"errors"
-	"github.com/royosherove/ajx/internal/util"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Which files of the workspace still lead to the person's own things though a [[setup]] changes that.
-func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
-	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json") // the Python CLI has the same cases
-	var shared struct {
-		Cases []struct {
-			Name                   string
-			Files, Links           map[string]string
-			Older, Head            map[string]string
-			Workspace              map[string]*string
-			Setup, Live, Old, Done []string
-			Back                   []string
-			Step                   *string
-			YoursOld               bool `json:"yours_old"`
-			Teardown               []string
+type leftCase struct {
+	Name                      string
+	Older, Head, Files, Links map[string]string
+	Setup, Asks, Teardown     []string
+	Workspace                 map[string]*string
+	Own                       bool
+	Env                       map[string]any
+	Says                      string
+}
+
+// What asks before a [[teardown]] though every [[setup]] ended well, and which commands never ask. The Python CLI has the same cases.
+func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct{ Cases, Own []leftCase }
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 || len(shared.Own) == 0 {
+		t.Fatal(err)
+	}
+	must := func(t *testing.T, err error) {
+		if t.Helper(); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 {
-		t.Fatal(err)
+	put := func(t *testing.T, folder string, files map[string]string) {
+		for name, text := range files {
+			path := filepath.Join(folder, name)
+			must(t, errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)))
+		}
 	}
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
 			project, workspace := root+"/proj", root+"/ws"
-			must := func(err error) {
-				if t.Helper(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			must(os.Mkdir(project, 0o755))
-			server := exec.Command("sleep", "60")
-			server.Dir = project
-			must(server.Start())
-			defer func() { _ = server.Process.Kill(); _ = server.Wait() }()
-			fill := strings.NewReplacer("@PID@", strconv.Itoa(server.Process.Pid), "@P@", project, "@W@", workspace).Replace
-			put := func(path, text string) {
-				must(errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(fill(text)), 0o644)))
-			}
+			must(t, errors.Join(os.Mkdir(project, 0o755), os.Mkdir(workspace, 0o755)))
 			for _, commit := range []map[string]string{c.Older, c.Head} {
-				for name, text := range commit {
-					if put(filepath.Join(project, name), text); text == "@GONE@" { // it is out of git from here on
-						must(os.Remove(filepath.Join(project, name)))
-					}
-				}
-				if commit == nil {
+				if put(t, project, commit); commit == nil {
 					continue
 				}
-				out, err := exec.Command("sh", "-c", `cd "$0" && git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a`, project).CombinedOutput()
-				if err != nil {
+				for name, text := range commit {
+					if text == "@GONE@" { // it is out of git from here on
+						must(t, os.Remove(filepath.Join(project, name)))
+					}
+				}
+				if out, err := exec.Command("sh", "-c", `cd "$0" && git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a`, project).CombinedOutput(); err != nil {
 					t.Fatalf("%v: %s", err, out)
 				}
 			}
-			for name, text := range c.Files {
-				put(filepath.Join(project, name), text)
-				put(filepath.Join(workspace, name), text)
-			}
+			put(t, project, c.Files)
+			put(t, workspace, c.Files)
 			for name, to := range c.Links {
-				must(errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))))
+				must(t, errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))))
 			}
-			since := time.Now().Add(-time.Hour)
-			for _, name := range c.Old {
-				must(os.Chtimes(filepath.Join(workspace, name), since, since.Add(-time.Hour)))
-				if c.YoursOld {
-					must(os.Chtimes(filepath.Join(project, name), since, since.Add(-2*time.Hour)))
-				}
-			}
-			setup := []any{}
+			left := NewLeft(workspace, project, "t0k")
 			for _, run := range c.Setup {
-				setup = append(setup, M{"run": run})
-			}
-			teardown := []any{M{"run": "./stop.sh"}}
-			for i, run := range c.Teardown {
-				teardown = append(teardown[:i], M{"run": run})
-			}
-			trial, cell := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": teardown}, M{"harness": "claude-code"}
-			leads := LeadsFrom(project)
-			leads["files"] = Leads(trial, cell, nil, leads, workspace, "salt")
-			for i, run := range c.Done {
 				cmd := exec.Command("/bin/sh", "-c", run)
 				cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
 				_ = cmd.Run()
-				LeadsAfter(trial, cell, leads, workspace, "salt")
-				leads["ended"] = i == len(c.Setup)-1
-				leads["files"] = Leads(trial, cell, leads["files"].([]any), leads, workspace, "salt")
+				left.After()
 			}
-			later := func(name, text string) { // the worker's, or git's, after the setup
-				put(filepath.Join(workspace, name), text)
-				must(os.Chtimes(filepath.Join(workspace, name), time.Now(), time.Now().Add(time.Second)))
-			}
-			for _, name := range c.Back {
-				later(name, c.Files[name])
+			record := M{}
+			text, err := json.Marshal(left.Record())
+			must(t, errors.Join(err, json.Unmarshal(text, &record)))
+			if told := Changed(record, workspace, project, "t0k"); len(told) > 0 {
+				t.Errorf("as the setups left it: %q", told)
 			}
 			for name, text := range c.Workspace {
 				if text == nil {
-					must(os.Remove(filepath.Join(workspace, name)))
+					must(t, os.Remove(filepath.Join(workspace, name)))
 				} else {
-					later(name, *text)
+					put(t, workspace, map[string]string{name: *text})
 				}
 			}
-			if leads["ended"] == false {
-				leads["files"] = Leads(trial, cell, leads["files"].([]any), leads, workspace, "salt")
+			told := Changed(record, workspace, project, "t0k")
+			if !slices.Equal(told, c.Asks) {
+				t.Errorf("%q", told)
 			}
-			live := []string{}
-			undone := StillLeads(trial, cell, leads, workspace, "salt")
-			for _, one := range undone {
-				live = append(live, util.S(one["file"]))
-			}
-			if slices.Sort(live); !slices.Equal(live, c.Live) {
-				t.Fatalf("%q", live)
-			}
-			for _, one := range undone { // it holds until the person says that it may stay
-				path := filepath.Join(workspace, util.S(one["file"]))
-				must(os.Chtimes(path, time.Now(), time.Now().Add(time.Minute)))
-				if len(StillLeads(trial, cell, leads, workspace, "salt")) == 0 {
-					t.Error("writing the file again ended it")
+			for _, one := range told { // of a value nothing is shown
+				if strings.Contains(one, "://") || strings.Contains(string(text), "postgres") {
+					t.Error(one)
 				}
-				must(exec.Command("sh", "-c", Stays+` "$0"`, path).Run())
-			}
-			if again := StillLeads(trial, cell, leads, workspace, "salt"); len(again) > 0 {
-				t.Errorf("after a touch: %v", again)
-			}
-			if c.Step != nil && StepFor(undone, workspace) != fill(*c.Step) {
-				t.Errorf("%q", StepFor(undone, workspace))
 			}
 		})
+	}
+	for _, c := range shared.Own {
+		workspace, teardown := t.TempDir(), []any{}
+		put(t, workspace, c.Files)
+		for _, run := range c.Teardown {
+			teardown = append(teardown, M{"run": run})
+		}
+		if got := OnlyItsOwn(M{"teardown": teardown}, M{"harness": "claude-code"}, workspace); got != c.Own {
+			t.Errorf("%q %v: %v", c.Teardown, c.Files, got)
+		}
+	}
+}
+
+func TestANameThatAFileGivesAnotherValueThanEnv(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct{ Beside []leftCase }
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Beside) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.Beside {
+		project := t.TempDir()
+		for name, text := range c.Files {
+			path := filepath.Join(project, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		commands := func(runs []string) (out []any) {
+			for _, run := range runs {
+				out = append(out, M{"run": run})
+			}
+			return out
+		}
+		if len(c.Teardown) == 0 {
+			c.Teardown = []string{"make reset"}
+		}
+		sp := M{"task": M{"fixture_dir": project}, "env": M(c.Env), "setup": commands(c.Setup), "teardown": commands(c.Teardown)}
+		said := envBeside(sp, []PlanItem{{Cell: M{"harness": "claude-code"}, Rep: 1}})
+		if (len(said) == 1) != (c.Says != "") || len(said) == 1 && (!strings.HasPrefix(said[0], c.Says) || strings.Contains(said[0], "shop")) {
+			t.Errorf("%s: %q", c.Name, said)
+		}
+	}
+}
+
+func TestAWorkspaceThatMayStay(t *testing.T) {
+	dir := t.TempDir()
+	if StaysAsItIs(dir) || exec.Command("sh", "-c", Stays+` "$0"`, dir).Run() != nil || !StaysAsItIs(dir) {
+		t.Error("the printed line did not do it")
+	}
+	if AsksAgain(dir); StaysAsItIs(dir) {
+		t.Error("it stayed when more was run in it")
+	}
+}
+
+// A file of one line, as builds and exports write them, takes no time that a person sees.
+func TestALookAtOneLongLineIsShort(t *testing.T) {
+	dir, line := t.TempDir(), strings.Repeat(`{"id":1,"url":"https://shop.example/a","name":'x`, 21000)
+	for _, name := range []string{"a.json", "b.js", ".env"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("A="+line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Now()
+	left := NewLeft(dir, "", "t0k")
+	_ = os.WriteFile(filepath.Join(dir, "b.js"), []byte(line), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("t0k"+line), 0o644)
+	left.After()
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("B="+line), 0o644)
+	if told := Changed(left.Record(), dir, "", "t0k"); len(told) != 1 || time.Since(at) > 5*time.Second {
+		t.Errorf("%q in %s", told, time.Since(at))
 	}
 }

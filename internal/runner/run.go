@@ -981,11 +981,9 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
-	leads := spec.LeadsFrom(fixture) // see protect
-	if leads["ended"] = len(util.Maps(r.Spec["setup"])) == 0; leads["ended"] != true && fixture != "" {
-		leads["files"] = spec.Leads(r.Spec, r.Cell, nil, leads, workspace, util.S(r.State["run_token"]))
-	}
-	r.State["leads"] = leads
+	setups := M{"ended": 0, "of": len(util.Maps(r.Spec["setup"]))} // see protect
+	r.State["setups"] = setups
+	r.asksAgain(workspace)
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}
@@ -1121,6 +1119,10 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	setupResults := []any{}
+	var left *spec.Left
+	if len(util.Maps(r.Spec["teardown"])) > 0 {
+		left = spec.NewLeft(ctx.Workspace, fixture, ctx.RunToken)
+	}
 	setupDone := func(done func()) func() {
 		return func() {
 			done()
@@ -1162,9 +1164,10 @@ func (r *Run) stagePrepare() error {
 			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
-		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
-		leads["ended"] = i == len(util.Maps(r.Spec["setup"]))-1
-		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken) // what it made can lead there too
+		if left != nil {
+			left.After()
+		}
+		setups["ended"] = i + 1
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -1176,6 +1179,11 @@ func (r *Run) stagePrepare() error {
 	}
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
+	}
+	if left != nil {
+		if err := r.writeJSON("setup-left.json", left.Record()); err != nil {
+			return err
+		}
 	}
 	setupEnded = true
 	if len(setupResults) > 0 {
@@ -1461,6 +1469,7 @@ func (r *Run) stageExecute() error {
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true, "reason": "the workspace was gone before the worker started"}
 		return err
 	}
+	r.asksAgain(ctx.Workspace)
 	model := "harness default"
 	if util.Truthy(r.Cell["model"]) {
 		model = pyStr(r.Cell["model"])
@@ -2018,47 +2027,44 @@ func (r *Run) nothingStarted() bool {
 		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
 }
 
-// protect is why no [[teardown]] command may run, "" when they may: something in the workspace leads to the person's own things
-// as it did at the start, and not every [[setup]] ended well; or one had taken it out and it is back. ajx runs no [[setup]] in a cleanup.
+// asksAgain: what runs in the workspace now ends what the person said of it (see protect).
+func (r *Run) asksAgain(workspace string) {
+	delete(r.State, "teardown_may_run")
+	spec.AsksAgain(workspace)
+}
+
+// protect is why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial
+// wants it only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup.
 func (r *Run) protect(ctx *plugin.Ctx) string {
-	leads := util.Copy(util.MapOr(r.State["leads"]))
-	if leads["ended"] == nil { // an older ajx made the attempt: the starting files of today are the nearest to what it had
-		plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(r.RunDir)), "matrix-plan.json"))
-		setups := append(slices.Clone(util.List(r.Spec["setup"])), util.List(util.Get(plan, "task_inputs", "setup"))...)
-		leads = spec.LeadsFrom(util.S(util.Get(r.Spec, "task", "fixture_dir")))
-		leads["older"] = true
-		at := util.S(leads["from"])
-		if leads["ended"] = len(setups) == 0 || r.done("prepare"); !isDir(at) {
-			at = ctx.Workspace
-		}
-		if len(setups) > 0 {
-			leads["files"] = spec.Leads(r.Spec, r.Cell, nil, leads, at, ctx.RunToken)
-		}
-		for _, one := range util.Maps(leads["files"]) {
-			one["gone"], one["overridden"] = util.Or(util.Get(r.State, "stages", "prepare", "started_at"), util.Get(r.State, "stages", "prepare", "at")), strings.Contains(fmt.Sprint(setups), "override")
-		}
+	setups, left := util.MapOr(r.State["setups"]), util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
+	if spec.StaysAsItIs(ctx.Workspace) {
+		r.State["teardown_may_run"] = true // its own commands can write in the folder
 	}
-	if leads["ended"] != true { // what the last [[setup]] left
-		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
-	}
-	r.State["leads"] = leads
-	held := spec.StillLeads(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
-	if len(held) == 0 {
+	if r.State["teardown_may_run"] == true || spec.OnlyItsOwn(r.Spec, r.Cell, ctx.Workspace) {
 		return ""
 	}
-	why, files, touch := "and not every [[setup]] had ended well", []string{}, spec.Stays
-	for _, one := range held {
-		files = append(files, util.S(one["file"]))
-		touch += " " + util.ShellQuote(filepath.Join(ctx.Workspace, util.S(one["file"])))
+	touch := "`" + spec.Stays + " " + util.ShellQuote(ctx.Workspace) + "`"
+	look := fmt.Sprintf("Look what the cleanup would reach from %s. If that is only the attempt's own, type %s", ctx.Workspace, touch)
+	ended, of := util.Int(setups["ended"], 0), util.Int(setups["of"], 0)
+	switch {
+	case ended < of:
+		r.heldBack = M{"why": fmt.Sprintf("[[setup]] %d of %d did not end well, so the workspace can still lead to your own databases or servers", ended+1, of), "step": look}
+	case len(left) > 0:
+		told := spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken)
+		if len(told) == 0 {
+			return ""
+		}
+		since := "since the last [[setup]]"
+		if of == 0 {
+			since = "since the start"
+		}
+		r.heldBack = M{"why": fmt.Sprintf("%s, %s, so the workspace can lead to your own databases or servers now", since, spec.FewOf(told)),
+			"step": "Set that right in " + ctx.Workspace, "or": "If the cleanup may use it as it is, type " + touch + " in place of the first step"}
+	case len(setups) > 0 && of == 0: // it ended before the worker
+		return ""
+	default:
+		r.heldBack = M{"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
 	}
-	if leads["ended"] == true {
-		why = "though a [[setup]] had changed that: the worker or git can have brought it back"
-	}
-	s := "s"
-	if len(files) > 1 {
-		s = ""
-	}
-	r.heldBack = M{"why": fmt.Sprintf("%s in the workspace still lead%s to your own servers or data, %s", spec.FewOf(files), s, why), "step": spec.StepFor(held, ctx.Workspace), "or": "If the teardown may use it as it is, type `" + touch + "` in place of the first step"}
 	return "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
 }
 
