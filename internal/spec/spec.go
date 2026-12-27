@@ -165,7 +165,7 @@ func DecodeTOML(text string) (M, error) { return decodeTOML(util.TOMLText(text))
 
 func decodeTOML(text string) (M, error) {
 	raw := map[string]any{}
-	if _, err := toml.Decode(text, &raw); err != nil {
+	if _, err := util.DecodeTOML(text, &raw); err != nil {
 		var pe toml.ParseError
 		if errors.As(err, &pe) {
 			msg := pe.Message

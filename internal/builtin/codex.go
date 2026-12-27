@@ -20,8 +20,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -332,7 +330,7 @@ func (a *CodexChatGPT) elsewhere(cell M) bool {
 	if util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"]) && !util.Contains(args, "--ignore-user-config") {
 		home = filepath.Dir(a.SignInSource())
 		text, _ := ownSettings(filepath.Join(home, "config.toml"))
-		_, _ = toml.Decode(util.TOMLText(text), &conf)
+		_, _ = util.DecodeTOML(util.TOMLText(text), &conf)
 	}
 	conf = codexArgs(conf, args, home)
 	setting, _, _, _ := codexSendsElsewhere(conf)
