@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,11 @@ SHARED = json.loads((HERE / "fixtures" / "unrun_setup.json").read_text())
 
 
 class UnrunSetupTests(unittest.TestCase):
+    def test_a_password_is_no_name_of_a_database(self):   # a mark of it could be guessed
+        for name, want in (("DB_PASSWD", False), ("MYSQL_DB_PASSWD", False), ("DB_PASSWORD_DEV", False), ("DB_PASS_2", False), ("DB_PWD", False), ("DB_NAME", True), ("PASSPORT_DB", True), ("DB_NAME_DEV", True)):
+            found = [m for m in re.finditer(unrun_setup.LIST["names"], f"{name}=shop\n", re.A) if not unrun_setup._has(unrun_setup.LIST["not_name"], m[0])]
+            self.assertEqual(bool(found), want, name)
+
     def test_what_still_leads_to_the_persons_own_things(self):
         for case in SHARED["cases"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
