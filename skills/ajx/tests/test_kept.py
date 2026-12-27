@@ -210,7 +210,7 @@ class KeptTests(unittest.TestCase):
         self.assertEqual("\n".join(project_files.lines(None, [one])[0] for one in self.attempts()).count("for you to decide: a. "), 2)
         self.sh("echo good > p/a")
         self.trial("true", extra='output_dir = "fresh"')
-        self.assertIn("for you to decide: a (now as it was before an earlier attempt). ", self.earlier())
+        self.assertIn("now as before an earlier attempt: a. If you put that back, there is nothing more to do", self.earlier())
         self.begin()   # but an attempt that itself brings an older version of the file took the person's work
         self.sh("echo good > p/a")
         self.trial("echo bad > p/a")
@@ -218,7 +218,113 @@ class KeptTests(unittest.TestCase):
         self.sh("echo work > p/a")
         self.trial("echo good > p/a", extra='output_dir = "other"')
         self.run_all()
-        self.assertIn("for you to decide: a. ", self.lines()[0])
+        self.assertIn("now as before an earlier attempt: a. ", self.lines()[0])   # it is still told
+
+    def test_two_attempts_on_one_database_have_one_set_of_steps(self):
+        self.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal; echo good > p/a; echo b > p/b")
+        self.trial("rm -f p/a.db-wal p/b; printf 'SQLite format 3\\000%s' $(date +%N) > p/a.db; date +%N > p/a", attempts=2)
+        self.run_all()   # only the first sees the log and b go, so each has other words
+        said = self.lines()
+        self.assertEqual(len(said), 1)
+        self.assertRegex(said[0], "^a-r1, a-r2: ")
+        steps = re.search("copy back all from one place only .*", said[0])[0]
+        self.assertRegex(steps, r"from `(\S+/a-r2-\w+/0)`: a\.db; from `(\S+/a-r1-\w+/0)`: a\.db, a\.db-wal\.")
+        self.assertRegex(said[0], r"for you to decide: .* lies under the same names in `\S+/a-r2-\w+/0`, `\S+/a-r1-\w+/0`: take each from one place only ")
+        first = re.search(r"from `(\S+/a-r1-\w+/0)`", steps)[1]
+        self.sh(f"cp {first}/a.db {first}/a.db-wal {first}/a p/")   # as told, from the last place
+        said = self.lines()
+        self.assertNotIn("Before you open", "".join(said))
+        self.assertNotIn("for you to decide", "".join(said))
+        self.assertIn("now as before an earlier attempt: a, a.db. If you put that back, there is nothing more to do for it. ", said[0])
+
+    def test_a_copy_that_is_missing_is_told(self):
+        self.sh("echo a > p/a; echo b > p/b; git init -q --bare p/x.git; git -C p/x.git config a.b c; echo 1 > p/x.git/refs/heads/a; echo 1 > p/x.git/refs/heads/b")
+        self.trial("rm -r p/a p/b p/x.git")
+        self.run_all()
+        line = self.lines()[0]
+        folder = re.search("ajx put-back ([^`]*)", line)[1]
+        self.sh(f"rm {folder}/0/a")
+        said, problem = kept.put_back(folder)
+        self.assertNotIn("is back", said)
+        self.assertRegex(said, "^Brought back [0-9]+ of [0-9]+:")
+        self.assertRegex(problem, "^not brought back: [^,]*/p/a [(]its copy is not in the store any more[)]$")
+        self.assertRegex(said, f"Copies that ajx kept are not in `{folder}` any more: [^,]*/p/a[.]")
+        self.assertEqual(self.sh("cat p/b p/x.git/refs/heads/a p/x.git/refs/heads/b").stdout, "b\n1\n1\n")   # a repository of any name is whole again
+        self.assertIn(" any more: ", self.lines()[0])
+        self.sh(f"rm p/b; mv {folder}/0/b p/b; rm {folder}/to; mv {folder}/0 {folder}/gone")   # by hand: that is known again
+        self.assertRegex(kept.put_back(folder)[1], "^not brought back: [^,]*/p/a [(]")
+        self.sh("echo a > p/a")
+        self.trial("true", attempts=2)
+        self.run_all()   # a new run does not take it for all back
+        self.sh("rm p/a")
+        self.trial("true", extra='output_dir = "fresh"')
+        self.assertRegex(self.earlier(), " any more: [^,]*/p/a[.]")
+        self.sh(f"mv {folder}/gone {folder}/0; echo '[' > {folder}/names")
+        self.assertIn(f"cannot read all of its copies in `{folder}`", kept.put_back(folder)[1])
+        self.trial("true")
+        self.assertIn(f"cannot read all of its copies in `{folder}`", self.lines()[0])
+        self.sh(f"rm -r {folder}")
+        self.assertNotIn("cannot read", self.lines()[0])
+
+    def test_a_repository_of_any_name_comes_back_also_after_a_stop(self):
+        self.sh("git init -q --bare p/x.git; for i in a b c z; do echo 1 > p/x.git/refs/heads/$i; done")
+        self.trial("if test -e n; then rm -r p/x.git; else rm p/x.git/refs/heads/z; fi; touch n", attempts=2)
+        self.run_all()
+        said, = self.lines()
+        self.assertRegex(said, "for you to decide: x[.]git/refs/heads/z[.] ")   # it does not go into what a newer attempt gives back
+        folder = re.search("ajx put-back ([^`]*)`", said)[1]
+        kept.put_back(folder)
+        self.sh("rm p/x.git/refs/heads/b p/x.git/refs/heads/c")   # as after a stop
+        self.assertIn("is gone now: x.git/refs/heads/b, x.git/refs/heads/c. ", self.lines()[0])
+        self.assertTrue(kept.put_back(folder)[0].startswith("Brought back 2 of 2:"))
+        self.sh("rm p/x.git/refs/heads/b; echo 2 > p/x.git/refs/heads/new")   # it went on: what is gone can be meant so
+        self.assertNotIn("put-back", self.lines()[0])
+        self.sh(f"rm {folder}/to {folder}/names; echo 1 > p/x.git/refs/heads/z")
+        self.assertIn("cannot read all of its copies", "".join(self.lines()))
+
+    def test_a_moved_project_is_not_all_back(self):
+        self.sh("echo a > p/a; echo b > p/b; git init -q --bare p/x.git; echo 1 > p/x.git/refs/heads/z")
+        self.trial("if test -e n; then rm -r p/x.git/refs p/b; else rm p/x.git/refs/heads/z; echo bad > p/a; fi; touch n", attempts=2)
+        self.run_all()
+        said, = self.lines()
+        self.assertRegex(said, "for you to decide: a, x[.]git/refs/heads/z[.] ")   # the second attempt's copies make that repository whole again
+        folder = re.search("lies under the same names in `([^`]*)/0`", said)[1]
+        self.sh("mv p moved; ln -s moved p")
+        said = kept.put_back(folder)[0]
+        self.assertNotIn("All is back", said)
+        self.assertIn("for you to decide: a", said)
+
+    def test_a_missing_neighbour_takes_no_steps_from_a_database(self):
+        self.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal; echo text > p/a.db.bak")
+        self.trial("rm p/a.db-wal p/a.db.bak; printf 'SQLite format 3\\0002' > p/a.db")
+        self.run_all()
+        folder = re.search("copy back from `([^`]*)`: a[.]db, a[.]db-wal", self.lines()[0])[1]
+        self.sh(f"rm {folder}/a.db.bak")
+        self.assertRegex(self.lines()[0], "copy back from `[^`]*`: a[.]db, a[.]db-wal[.] Copies that ajx kept .*/a[.]db[.]bak[.]")
+        self.sh(f"rm {folder}/a.db-wal")
+        self.assertNotIn("copy back from", self.lines()[0])
+        self.assertIn(f"a.db can be a database, and its copy in `{folder}` is not whole: ", self.lines()[0])
+
+    def test_two_databases_have_steps_of_their_own(self):
+        self.sh("for i in a b; do printf 'SQLite format 3\\0001' > p/$i.db; done; echo a > p/a")
+        self.trial("if test -e n; then printf 'SQLite format 3\\0002' > p/b.db; rm p/a; else printf 'SQLite format 3\\0002' > p/a.db; echo bad > p/a; fi; touch n", attempts=2)
+        self.run_all()
+        said, = self.lines()
+        self.assertRegex(said, r"open a\.db again: .*?, move a\.db away, then copy back from `\S+/a-r1-\w+/0`: a\.db\.")
+        self.assertRegex(said, r"open b\.db again: .*?, move b\.db away, then copy back from `\S+/a-r2-\w+/0`: b\.db\.")
+        said = kept.put_back(re.search("ajx put-back ([^`]*)", said)[1])[0]   # that a has the damage of the first attempt
+        self.assertNotIn("All is back", said)
+        self.assertRegex(said, r"for you to decide: a, a\.db, b\.db\. ")
+
+    def test_a_folder_of_an_older_ajx_has_no_list(self):
+        self.sh("echo a > p/a")
+        self.trial("rm p/a")
+        self.run_all()
+        folder = re.search("ajx put-back ([^`]*)", self.lines()[0])[1]
+        self.sh(f"rm {folder}/names")
+        said, problem = kept.put_back(folder)
+        self.assertIn("ajx cannot tell whether a copy is missing", said)
+        self.assertEqual(problem, "")
 
     def attempts(self):
         return [(name, state, False) for name, state in self.states().items()]
@@ -290,9 +396,9 @@ class KeptTests(unittest.TestCase):
         self.sh("echo good > p/a; echo b > p/b")
         self.trial("test -e second && rm p/a p/b; test -e second || echo bad > p/a; touch second", attempts=2)
         self.run_all()
-        one, two = self.lines()
-        self.assertIn("is gone now: a, b. ", two)
-        self.put_back(two)
+        one, = self.lines()   # one set of steps
+        self.assertIn("is gone now: a, b. ", one)
+        self.put_back(one)
         self.assertEqual(self.sh("cat p/a p/b").stdout, "bad\nb\n")   # what stood there last
         said, = self.lines()[:1]
         where = re.search("under the same names in `(.*?)`", said)[1]
@@ -339,7 +445,7 @@ class KeptTests(unittest.TestCase):
         self.trial("echo x >> n; case $(wc -l < n | tr -d ' ') in 1) rm p/a;; 2) echo z2 > p/a; rm p/b;; 3) echo z3 > p/a; rm p/c;; esac", attempts=3)
         self.run_all()
         line, = self.lines()
-        self.assertRegex(line, r"is gone now: c, b\. .* && ajx put-back .* for you to decide: a\. .* in `\S+/0`, `\S+/0` \(the newest first; the last is from before the first loss\)\. ")
+        self.assertRegex(line, r"is gone now: c, b\. .*; ajx put-back .* for you to decide: a\. .* in `\S+/0`, `\S+/0`: take each from one place only \(the newest first; the last is from before the first loss\)\. ")
         self.put_back(line)
         self.assertEqual(self.sh("cat p/a p/b p/c").stdout, "z3\nb\nc\n")
 

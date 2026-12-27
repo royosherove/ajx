@@ -318,21 +318,22 @@ def line(part):
     return f"{part['who']}: " + " ".join(filter(None, (part["note"], part["kept"], part["earlier"] and part["end"])))
 
 
-def not_back(spec, attempts):
+def not_back(spec, attempts, asked=None):
     """What changed in the project's folder during these attempts, and what ajx keeps of it that is not back now: also what
     other attempts on this project took, of another output folder or without reports. All places that tell of it print this
     answer. spec: None asks for these attempts only. attempts: name, state and whether an ajx works on it now, and so looks
     again. Each part: who, note (what changed), kept (how to bring it back, "" when all is), things (the same, one for each
     thing to do), command (the one in the first of them), end (how the person says that it is well as it is), files, unseen
-    (an ajx was killed before it looked), earlier."""
+    (an ajx was killed before it looked), earlier. asked: for questions that are asked at once (kept.Asked)."""
     from . import runner   # it imports this module
-    attempts = list(attempts)
-    said, project = _parts_of(attempts), ((spec or {}).get("task") or {}).get("fixture_dir")
+    attempts, asked = list(attempts), asked or kept.Asked()
+    said, places = _parts_of(attempts, asked)
+    project = ((spec or {}).get("task") or {}).get("fixture_dir")
     if not project:
         return said
     told = {folder for _, state, _ in attempts for folder in _record(state).get("kept") or []}
     outs = kept.of_project(project)
-    now = kept.not_back([folder for folder in outs if folder not in told])
+    now = kept.not_back([folder for folder in outs if folder not in told], places, asked)
     if now.left:
         said.append(_part(_earlier([f"{os.path.basename(folder)[:-9]} in {outs[folder]}" for folder in now.left]), "", now, [], False, True))
     for path in _looks_owed(project):
@@ -377,28 +378,35 @@ def _part(who, text, now, files, unseen, earlier):
             "files": files, "unseen": unseen, "earlier": earlier}
 
 
-def _parts_of(attempts):
-    who = {}
+def _parts_of(attempts, asked):
+    """(The parts for these attempts, the places that they tell of.)"""
+    who, places = {}, set()
     for name, state, live in attempts:
         record = state.get("project_folder")
         if live and isinstance(record, dict) and record.get("not_looked") == STOPPED:
             record = {**record, "not_looked": None}
-        if (text := note(record)) or kept.words([record]):
+        if (text := note(record)) or kept.words([record], asked):
             who.setdefault(text, []).append((name, record))
     said = []
 
     def part(text, same):
         records = [record for _, record in same]
         unseen = any(record.get("not_looked") == STOPPED for record in records)
-        return _part(inputfiles.listing([name for name, _ in same]), text, kept.now_of(records), [name for record in records for name in record.get("files") or []], unseen, False)
+        now = kept.now_of(records, asked)
+        places.update(now.told)
+        return _part(inputfiles.listing([name for name, _ in same]), text, now, [name for record in records for name in record.get("files") or []], unseen, False)
 
     changed = [(name, state["project_folder"]) for name, state, _ in attempts if ((state.get("project_folder") or {}).get("count") or 0) > 0]
-    if len(who) > 2 and len(changed) > 2:   # a watcher writes other files each time: said once, and each attempt's own list is on its record
+    # of those with other words, how many took what is not back
+    left = sum(text.startswith("Your project") and bool(kept.words([record for _, record in same], asked)) for text, same in who.items()) if len(who) > 1 else 0
+    # said once: a watcher writes other files each time, and of what is not back the steps are one set. Each attempt's own list is on its record.
+    if len(who) > 2 and len(changed) > 2 or left > 1:
         files = joined(record["files"] for _, record in changed)
         count = len(files) + sum(record["count"] - len(record["files"]) for _, record in changed)   # more than are kept by name
         said.append(part(note({"count": count, "files": files}, True), changed))
         who = {text: same for text, same in who.items() if not text.startswith("Your project") or "ajx could not see" in text}
-    return said + [part(note(same[0][1], True) if len(same) > 1 else text, same) for text, same in who.items()]
+    said += [part(note(same[0][1], True) if len(same) > 1 else text, same) for text, same in who.items()]
+    return said, places
 
 
 def looks_again(spec, out, log):

@@ -15,11 +15,12 @@ import (
 // NotBack compares anew each time. The Python CLI does the same (kept.py).
 
 // Now is what NotBack found: lines for the person, the command that is in the first of them ("" for none), and the folders
-// of attempts that hold something which is not back.
+// of attempts that hold something which is not back, or that ajx cannot read.
 type Now struct {
 	Lines   []string
 	Command string
 	Left    []string
+	Told    map[string]bool // the places that it tells of
 }
 
 // End is how the person says that their folder is as they want it.
@@ -50,13 +51,100 @@ func KeptOf(project string) (folders []string, outs map[string]string) {
 	at, outs := map[string]string{}, map[string]string{}
 	eachStore(func(store, out string) {
 		for _, folder := range keptRuns(store) {
-			if head := readList(folder + "/to"); len(head) == 4 && util.S(head[3]) == encoded(Resolve(project)) {
+			if head := keptHead(folder); len(head) > 3 && util.S(head[3]) == encoded(Resolve(project)) {
 				folders, at[folder], outs[folder] = append(folders, folder), util.S(head[1]), out
 			}
 		}
 	})
 	slices.SortFunc(folders, func(a, b string) int { return cmp.Or(cmp.Compare(at[b], at[a]), cmp.Compare(a, b)) })
 	return folders, outs
+}
+
+// Asked is what the store and the project answered already, for questions that are asked at once: each card of a page asks for its
+// own attempt, and all look at the same folders. Never keep one for later.
+type Asked struct {
+	units  map[string]keptRead
+	backs  map[[2]string]bool
+	others map[string][]string // by project
+}
+
+type keptRead struct {
+	units  map[string]keptUnit
+	away   map[string]string
+	err    error
+	places []string
+}
+
+func (a *Asked) read(folder string) (map[string]keptUnit, map[string]string, error) {
+	one, known := a.units[folder]
+	if !known {
+		if a.units == nil {
+			a.units = map[string]keptRead{}
+		}
+		one.units, one.away, one.err = readKept(folder)
+		one.places = util.SortedKeys(one.units)
+		a.units[folder] = one
+	}
+	return one.units, one.away, one.err
+}
+
+func (a *Asked) places(folder string) []string { return a.units[folder].places }
+
+func (a *Asked) isBack(unit keptUnit, place string) bool {
+	key := [2]string{unit.kind + unit.kept, place}
+	is, known := a.backs[key]
+	if !known {
+		if a.backs == nil {
+			a.backs = map[[2]string]bool{}
+		}
+		is = unit.isBack(place, false)
+		a.backs[key] = is
+	}
+	return is
+}
+
+// withOthers: these folders and those of other attempts on the project that hold one of the missed places, the newest first.
+func (a *Asked) withOthers(folders []string, missed map[string]bool) (all []string) {
+	if len(missed) == 0 {
+		return nil
+	}
+	project := ""
+	for _, folder := range folders {
+		if at, ok := storedPath(keptHead(folder), 3); ok {
+			project = at
+			break
+		}
+	}
+	others, known := a.others[project]
+	if !known && project != "" {
+		others, _ = KeptOf(project)
+		if a.others == nil {
+			a.others = map[string][]string{}
+		}
+		a.others[project] = others
+	}
+	for _, folder := range others {
+		_, _, _ = a.read(folder)
+		if slices.Contains(folders, folder) || slices.ContainsFunc(a.places(folder), func(place string) bool { return missed[place] }) {
+			all = append(all, folder)
+		}
+	}
+	for _, folder := range folders { // an older ajx did not write down the project
+		if !slices.Contains(all, folder) {
+			all = append(all, folder)
+		}
+	}
+	return all
+}
+
+// inNewer: it is of a repository of any name that newer folders make whole again; nothing goes into that one then.
+func inNewer(brought map[string]bool, unit keptUnit, place string) bool {
+	for up := filepath.Dir(place); up != unit.root && up != "/"; up = filepath.Dir(up) {
+		if brought[up] && !slices.ContainsFunc(repoParts[".git"], func(part string) bool { return !brought[up+"/"+part] && !lexistsThere(up+"/"+part) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // LooksOwed are the first looks at this project of attempts that an ajx was killed in, by their files.
