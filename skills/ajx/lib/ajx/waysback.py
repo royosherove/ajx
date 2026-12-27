@@ -60,6 +60,7 @@ PAST_FILES = re.compile(
 NEXT_SERVER = re.compile(r"((?:.*/)?\.next)/(?:.*/)?server/.*\.js\Z")
 # Turborepo keeps what a build made, packed, and puts it back in these folders.
 PACKED_AGAIN = re.compile(r"(?:^|/)(?:\.next|dist|build|out|lib|\.output|\.svelte-kit|storybook-static)/")
+PATHLIB = re.compile(b"pathlib")   # far faster than `in`
 MAKES = re.compile(r"\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)\Z", re.I | re.A)   # not .rs: Cargo builds in target, and what lies elsewhere was put there by hand
 BUILD_FILES = re.compile(r"(?:(?:gnu)?makefile.*|.*\.(?:mk|gyp|gemspec|cabal|pro|sh|zig|nimble)|justfile|go\.mod|taskfile.*|rakefile|extconf\.rb|setup\.(?:py|cfg)|pyproject\.toml|(?:package|dune)[^/]*|build(?:\..*)?|meson\.build|cmakelists\.txt|sconstruct|\.?tup.*|wscript|.*_build\.py)\Z", re.I | re.A)
 # A folder that a tool makes anew, and so is target beside a MADE_BY. A folder that is only called cache can hold source.
@@ -716,11 +717,9 @@ class _WaysBack:
     def holds(self, rel, handle, parts, strict, sources=None, compiled=False):
         """A file with these parts names the person's folder. strict: a longer path that ends so (com/app is not /app) is another one,
         but one byte can be the length of the path; SQLite puts two texts together with nothing between. sources: such a name of a source file says nothing. compiled: Rust and Go put two texts together too."""
-        pickled, keys = False, [os.fsencode(key) for key in self.keys]
+        pickled = None
         for data, start, end in _pieces(handle, parts):
-            pickled = pickled or b"pathlib" in data
-            if not any(key in data for key in keys):
-                continue
+            pickled = pickled or PATHLIB.search(data)
             for name, person in self.spelled.items():
                 name, at = os.fsencode(name), start - 1
                 while 0 <= (at := data.find(name, at + 1)) < end:
