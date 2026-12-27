@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import kept, project_files, runner, spec as specmod  # noqa: E402
+from ajx import kept, project_files, report_ui, runner, spec as specmod  # noqa: E402
 
 SHARED = json.loads((HERE / "fixtures" / "kept.json").read_text())
 
@@ -96,6 +96,8 @@ class KeptTests(unittest.TestCase):
                 expect = case["words"] and re.escape(case["words"].replace("@", str(self.root)).replace("K", folder)).replace(r"\*", ".+")
                 self.assertRegex(said, f"^{expect}$" if expect else "^$")
                 if command := re.search(r"back: `(.*?)`\.", said, re.S):
+                    if said.count("`") == 2:
+                        self.assertIn(f"<code>{report_ui.esc(command[1])}</code>.", report_ui.project_notice(record))
                     self.sh(command[1])
                     self.assertNotIn("To put it back", kept.words([record]))
                 now = tree(self.root, *names)
