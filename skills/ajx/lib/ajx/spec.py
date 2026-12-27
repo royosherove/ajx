@@ -616,10 +616,10 @@ def _note_proxy(name, address):
 
 def note_settings(layers):
     """The secrets in the env of the agent's settings files, by the rule of [env]. A short word or a number beside KEY or TOKEN is none:
-    ANTHROPIC_AUTH_TOKEN=ollama, MAX_MCP_OUTPUT_TOKENS=100000."""
+    ANTHROPIC_AUTH_TOKEN=lmstudio, MAX_MCP_OUTPUT_TOKENS=100000."""
     for _, values in layers:
         note_typed({}, {name: value for name, value in values.items()
-                        if re.search("PASS|PWD|PW|PIN|SECRET", name.upper()) or not re.fullmatch("[a-z]{1,7}|[0-9]{1,9}", str(value))})
+                        if re.search("PASS|PWD|PW|PIN|SECRET", name.upper()) or not re.fullmatch("[a-z]{1,8}|[0-9]{1,9}", str(value))})
 
 
 def note_callers(spec, folder):
@@ -635,6 +635,14 @@ def note_callers(spec, folder):
             known_values.note(name, value, 6 if name in others else known_values.LONG)
         if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)
+
+
+def note_workspace(spec, workspace):
+    """What the settings files of this project give and name. Before each command: setup can have brought the project, and a later
+    ajx goes on with it."""
+    from .builtin.claude_code import ClaudeCode   # it imports this module
+    note_settings(ClaudeCode().settings_env({}, workspace))
+    note_callers(spec, workspace)
 
 
 def note_secrets(spec):

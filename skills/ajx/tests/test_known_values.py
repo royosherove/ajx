@@ -251,7 +251,7 @@ class KnownValuesTest(unittest.TestCase):
         """The env of Claude Code's settings.json (the person's and the project's), and the variables that the project's Codex config names;
         internal/envcheck/settings_secrets_test.go has the same."""
         own, project, cloned = (Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(3))
-        settings = {"DATABASE_URL": "postgres://app:Zq7made1Up9@db/shop", "SHOP_TOKEN": "Made7UpOwn", "SHOP_PASSWORD": "471147", "ANTHROPIC_AUTH_TOKEN": "ollama", "MAX_MCP_OUTPUT_TOKENS": "100000",
+        settings = {"DATABASE_URL": "postgres://app:Zq7made1Up9@db/shop", "SHOP_TOKEN": "Made7UpOwn", "SHOP_PASSWORD": "471147", "ANTHROPIC_AUTH_TOKEN": "lmstudio", "MAX_MCP_OUTPUT_TOKENS": "100000",
                     "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "3600000", "ANTHROPIC_MODEL": "claude-opus-4-5", "BASH_DEFAULT_TIMEOUT_MS": 1200000, "DISABLE_TELEMETRY": True}
         for file, env in ((own / "settings.json", settings), (project / ".claude/settings.json", {"P_TOKEN": "Made7UpProject"}), (project / ".claude/settings.local.json", {"L_TOKEN": "Made7UpLocal"}),
                           (cloned / ".claude/settings.json", {"C_TOKEN": "Made7UpCloned"})):
@@ -259,7 +259,7 @@ class KnownValuesTest(unittest.TestCase):
             file.write_text(json.dumps({"env": env}), encoding="utf-8")
         for folder, name in ((project, "BY_FOLDER"), (cloned, "BY_CLONED")):
             (folder / ".codex").mkdir()
-            (folder / ".codex/config.toml").write_text(f'[mcp_servers.a]\nbearer_token_env_var = "{name}"\nenv_http_headers = {{ X-Key = "{name}_HEADER" }}\nenv_vars = [\n  "{name}_TOKEN", "{name}_HOST"]\n'
+            (folder / ".codex/config.toml").write_text(f'[mcp_servers.a]\nbearer_token_env_var = "{name}"\nenv_http_headers = {{ X-Key = "{name}_HEADER" }}\nenv_vars = [ # see [mcp]\n  "{name}_TOKEN", "{name}_HOST"]\n'
                                                        f'[model_providers.p]\nenv_key = "{name}_PROVIDER"\n', encoding="utf-8")
         shell = {f"BY_{of}{more}": f"Made7Up{of}{more}" for of in ("FOLDER", "CLONED") for more in ("", "_HEADER", "_TOKEN", "_PROVIDER")}
         spec = {"env": {}, "cells": [{"id": "a", "harness": "claude-code"}], "reporter": {}, "task": {"fixture_dir": str(project)}}
@@ -267,11 +267,30 @@ class KnownValuesTest(unittest.TestCase):
             specmod.note_secrets(spec)
             for value in ("Zq7made1Up9", "Made7UpOwn", "471147", "Made7UpProject", "Made7UpLocal", *(v for n, v in shell.items() if "FOLDER" in n)):
                 self.assertEqual(known_values.hide(f"it is {value} now"), "it is <redacted> now", value)
-            plain = "ollama serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a"
+            plain = "lmstudio serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a"
             self.assertEqual(known_values.hide(plain), plain)
             envcheck.worker_view(spec, plugins.get("harness", "claude-code")(), plugins.get("auth", "inherit")({}), {"env": {}, "workspace": cloned, "cell": {"config": "user"}, "spec": spec})   # setup brought this project
             for value in ("Made7UpCloned", *shell.values()):
                 self.assertEqual(known_values.hide(f"it is {value} now"), "it is <redacted> now", value)
+
+    def test_a_project_that_setup_brought_is_read_before_each_later_command(self):
+        """Also when a later ajx goes on with it; internal/runner/settings_secrets_test.go has the same."""
+        project = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file, text in ((".claude/settings.json", '{"env": {"W_TOKEN": "Made7UpLater"}}'), (".codex/config.toml", 'env_key = "BY_LATER"\n')):
+            (project / file).parent.mkdir()
+            (project / file).write_text(text, encoding="utf-8")
+        ctx = {"spec": {"env": {}, "cells": [], "reporter": {}}, "workspace": project, "env": {}}
+        with mock.patch.dict(os.environ, {"BY_LATER": "Made7UpNamed"}):
+            res = runner.Run._command(None, {"run": "echo it is Made7UpLater; echo and Made7UpNamed", "timeout": 20}, ctx, "host")
+        self.assertEqual(res["stdout"].splitlines(), ["it is <redacted>", "and <redacted>"])
+
+    def test_a_settings_file_with_half_an_emoji_or_another_encoding_is_read(self):
+        """internal/envcheck/settings_secrets_test.go has the same."""
+        project = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (project / ".claude").mkdir()
+        (project / ".claude/settings.json").write_bytes(b'{"env": {"HELLO_KEY": "hello there \\ud83d", "NOTE": "caf\xe9", "E_TOKEN": "Made7UpEmoji"}}')
+        specmod.note_secrets({"env": {}, "cells": [], "reporter": {}, "task": {"fixture_dir": str(project)}})
+        self.assertEqual(known_values.hide("it is Made7UpEmoji now"), "it is <redacted> now")
 
     def test_a_pipe_in_place_of_a_settings_file_does_not_hold_ajx(self):
         project = Path(self.enterContext(tempfile.TemporaryDirectory()))

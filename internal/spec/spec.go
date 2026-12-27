@@ -1577,12 +1577,12 @@ func noteProxy(name, address string) {
 
 var (
 	passwordName = regexp.MustCompile(`PASS|PWD|PW|PIN|SECRET`)
-	placeholder  = regexp.MustCompile(`^([a-z]{1,7}|[0-9]{1,9})$`)
+	placeholder  = regexp.MustCompile(`^([a-z]{1,8}|[0-9]{1,9})$`)
 )
 
 // NoteSettings gives util.Hide the secrets in the env of the agent's settings
 // files, by the rule of [env]. A short word or a number beside KEY or TOKEN is
-// none: ANTHROPIC_AUTH_TOKEN=ollama, MAX_MCP_OUTPUT_TOKENS=100000.
+// none: ANTHROPIC_AUTH_TOKEN=lmstudio, MAX_MCP_OUTPUT_TOKENS=100000.
 func NoteSettings(layers []plugin.SettingsLayer) {
 	for _, layer := range layers {
 		for name, value := range layer.Env {
@@ -1619,6 +1619,14 @@ func NoteCallers(spec M, folder string) {
 	}
 }
 
+// NoteWorkspace gives it what the settings files of this project give and name.
+// Before each command: setup can have brought the project, and a later ajx goes on
+// with it.
+func NoteWorkspace(spec M, workspace string) {
+	NoteSettings((&builtin.ClaudeCode{}).SettingsEnv(nil, workspace))
+	NoteCallers(spec, workspace)
+}
+
 // NoteSecrets comes before the first command: one cell's command can print what
 // another cell or the reporter signs in with, what the caller's shell has
 // (NoteCallers), and what Claude Code's settings give.
@@ -1633,7 +1641,7 @@ func NoteSecrets(spec M) {
 			auth = nil // whoever needs it says so
 		}
 		env := WorkerEnv(spec, cell, auth)
-		if env["CLAUDE_CONFIG_DIR"] == "" {
+		if _, given := env["CLAUDE_CONFIG_DIR"]; !given {
 			env["CLAUDE_CONFIG_DIR"] = os.Getenv("CLAUDE_CONFIG_DIR")
 		}
 		NoteSettings((&builtin.ClaudeCode{}).SettingsEnv(env, fixture))

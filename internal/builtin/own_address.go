@@ -553,6 +553,7 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 var (
 	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
 	headersFrom = regexp.MustCompile(`\benv_http_headers(["']*[\s\v]*=[\s\v]*\{[^}]*|["']*[\s\v]*\][^\[]*|\.[^=\n]*=["'\s\v]*\w+)`)
+	tomlComment = regexp.MustCompile(`(?m)#[^"'\n]*$`) // a bracket in it would end a list
 	varsFrom    = regexp.MustCompile(`\benv_vars["']*[\s\v]*=[\s\v]*\[([^\]]*)`)
 	varName     = regexp.MustCompile(`[A-Za-z_]\w*`)
 	headerFrom  = regexp.MustCompile(`([\w-]+)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
@@ -589,7 +590,7 @@ func NamedIn(sp M, folder string) (keys, others []string) {
 		for _, file := range files { // with the profiles, which are files beside it in newer versions
 			if strings.HasSuffix(file.Name(), "config.toml") {
 				own, _ := ownSettings(filepath.Join(home, file.Name()))
-				text += "\n" + own
+				text += "\n" + tomlComment.ReplaceAllString(own, "")
 			}
 		}
 	}

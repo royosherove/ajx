@@ -1,6 +1,7 @@
 """Claude Code (`claude -p`). Verified live: stream-json + on-disk transcript reconciliation."""
 
 import json
+import re
 import shutil
 import sys
 import uuid
@@ -12,18 +13,19 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
                                    launch_context, launch_env)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
-from .own_address import _own_settings, key_stays
+from .own_address import key_stays
 
 MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json") if sys.platform == "darwin"
                     else Path("/etc/claude-code/managed-settings.json"))
 
 
 def _settings_file_env(path):
-    try:
-        env = json.loads(_own_settings(path)[0]).get("env")
-    except (ValueError, AttributeError, RecursionError):
+    try:   # a pipe would never end
+        env = json.loads(Path(path).read_text(encoding="utf-8-sig", errors="replace")).get("env") if Path(path).is_file() else None
+    except (OSError, ValueError, AttributeError, RecursionError):
         return {}
-    return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    # half an emoji (\ud83d) is no text, and no command takes it
+    return {re.sub("[\ud800-\udfff]", "\ufffd", str(k)): re.sub("[\ud800-\udfff]", "\ufffd", str(v)) for k, v in env.items()} if isinstance(env, dict) else {}
 
 
 def _inventory_entry(item):
