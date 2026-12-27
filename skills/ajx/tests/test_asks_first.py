@@ -113,6 +113,18 @@ class AsksFirstTest(unittest.TestCase):
         for place, asks_ in json.loads((HERE / "fixtures" / "compose_name.json").read_text())["uses_fixed_name"].items():
             self.assertEqual(bool(compose_name._USES_FIXED.search(place)), asks_, place)
 
+    def test_another_programs_password_is_no_compose_project(self):
+        # Every spelling that gives docker compose a name is found. But ajx tells no word of a script before docker knows it: it can be a password.
+        for text in json.loads((HERE / "fixtures" / "compose_name.json").read_text())["names_shop"]:
+            self.assertEqual([name for name, _ in compose_name._literal_names(text, "x")], ["shop"], text)
+        with tempfile.TemporaryDirectory() as there:
+            (Path(there) / "backup.sh").write_text("docker run --network compose -d mongo mongosh -u root -p tiger\n")
+            (Path(there) / "down.sh").write_text("docker compose -p shop down -v\n")
+            spec = {"path": f"{there}/trial.toml", "trial": {"output_dir": f"{there}/out", "workspace_root": f"{there}/ws"}, "task": {}, "setup": [], "preflight": [], "verify": [], "teardown": [{"run": "sh backup.sh"}]}
+            said = compose_name.cleanup_deletes(spec, there)
+        self.assertIn("a compose project that is named in backup.sh, down.sh, the", said)
+        self.assertNotIn("tiger", said)
+
 
 if __name__ == "__main__":
     unittest.main()
