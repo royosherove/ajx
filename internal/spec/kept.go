@@ -1161,14 +1161,14 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 			rel := path[len(u.kept):]
 			if there := lexistsThere(place + rel); err != nil {
 				return err
-			} else if !there && (strict || !byGit.MatchString(rel)) || there && (strict || writtenOnce.MatchString(rel)) && !keptSame(path, place+rel) {
+			} else if !there && (strict || neverGoes.MatchString(rel) && !byGit.MatchString(rel)) || there && (strict || writtenOnce.MatchString(rel)) && !keptSame(path, place+rel) {
 				return fs.ErrNotExist
 			} else if packed = packed || !there; refFiles.MatchString(rel) {
 				refs = append(refs, path)
 			}
 			return nil
 		})
-		return err == nil && (!packed || filepath.Base(u.kept) == ".git" && !lacksCommits(place, refs))
+		return err == nil && (!packed || filepath.Base(u.kept) != ".git" || !lacksCommits(place, refs))
 	case "b":
 		return !slices.ContainsFunc(slices.Collect(maps.Keys(u.parts)), func(part string) bool {
 			a, errA := os.Stat(u.parts[part])
@@ -1366,11 +1366,13 @@ const againAsBefore = " (now as it was before an earlier attempt)"
 // it asks here, and nothing remembers an answer.
 func NotBack(folders []string) (now Now) {
 	var said []string
-	type left struct{ names, from []string }
-	type database struct{ names, stand, whole []string }
-	var gone, from, databases, tops []string
-	newest := map[string]*database{} // by the place of the copies
-	taken, lefts, seen := map[string]keptUnit{}, map[string]*left{}, map[string]bool{}
+	type left struct {
+		names, from              []string
+		databases, stand, copies []string            // of databases: also what stands there now, and the places of the copies
+		whole                    map[string][]string // in each of these: its files, for those of two moments do not fit
+	}
+	var gone, from []string
+	taken, lefts := map[string]keptUnit{}, map[string]*left{}
 	for _, folder := range folders {
 		units, err := readKept(folder)
 		if err != nil {
@@ -1398,20 +1400,12 @@ func NotBack(folders []string) (now Now) {
 				continue
 			}
 			if lefts[unit.root] == nil {
-				lefts[unit.root] = &left{}
+				lefts[unit.root] = &left{whole: map[string][]string{}}
 			}
 			of := lefts[unit.root]
 			of.names, of.from = append(of.names, name), append(of.from, "`"+unit.top+"`")
 			if unit.kind == "b" {
-				if databases = append(databases, name); seen[place] {
-					continue // the files of two moments do not fit
-				}
-				seen[place] = true
-				if newest[unit.top] == nil {
-					tops, newest[unit.top] = append(tops, unit.top), &database{}
-				}
-				of := newest[unit.top]
-				of.names = append(of.names, name)
+				of.databases, of.copies = append(of.databases, name), append(of.copies, unit.top)
 				if unit.parts[place] == "" { // a folder
 					unit.parts = map[string]string{place: unit.kept}
 				}
@@ -1420,7 +1414,7 @@ func NotBack(folders []string) (now Now) {
 						of.stand = append(of.stand, ProjectName(part[len(unit.root)+1:]))
 					}
 					if copied != "" {
-						of.whole = append(of.whole, ProjectName(part[len(unit.root)+1:]))
+						of.whole[unit.top] = append(of.whole[unit.top], ProjectName(part[len(unit.root)+1:]))
 					}
 				}
 			}
@@ -1430,25 +1424,34 @@ func NotBack(folders []string) (now Now) {
 		now.Command = strings.Join(slices.Compact(from), " && ")
 		said = append(said, fmt.Sprintf("ajx kept what is gone now: %s. This brings it back and writes over nothing: `%s`.", firstFive(gone, 0), now.Command))
 	}
+	const order = " (the newest first; the last is from before the first loss)"
 	for _, root := range util.SortedKeys(lefts) {
-		of, order, end := lefts[root], "", ""
-		from, names := slices.Compact(of.from), util.Uniq(of.names)
-		if len(from) > 1 {
-			order = " (the newest first)"
+		of := lefts[root]
+		places, names, end := slices.Compact(of.from), util.Uniq(of.names), "."
+		if len(places) > 1 {
+			end = order + end
 		}
-		if slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(databases, name) }) {
-			end = " End each program that writes to one of them before you copy it back."
+		if slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(of.databases, name) }) {
+			end += " End each program that writes to one of them before you copy it back."
 		}
-		said = append(said, fmt.Sprintf("Not as before in `%s`, and for you to decide: %s. What stood there before lies under the same names in %s%s.%s",
-			root, firstFive(names, 0), strings.Join(from, ", "), order, end))
-	}
-	for _, top := range tops {
-		of, away := newest[top], ""
+		said = append(said, fmt.Sprintf("Not as before in `%s`, and for you to decide: %s. What stood there before lies under the same names in %s%s",
+			root, firstFive(names, 0), strings.Join(places, ", "), end))
+		if len(of.databases) == 0 {
+			continue
+		}
+		away, copies := "", []string{}
 		if len(of.stand) > 0 {
 			away = "move " + strings.Join(util.Uniq(of.stand), ", ") + " away, "
 		}
-		said = append(said, fmt.Sprintf("Before you open %s again (a database is whole only with all its files): end the programs that use it, %sthen copy "+
-			"back from `%s`: %s.", firstFive(util.Uniq(of.names), 0), away, top, strings.Join(util.Uniq(of.whole), ", ")))
+		for _, top := range slices.Compact(of.copies) {
+			copies = append(copies, fmt.Sprintf("from `%s`: %s", top, strings.Join(util.Uniq(of.whole[top]), ", ")))
+		}
+		back := copies[0]
+		if len(copies) > 1 {
+			back = "all from one place only" + order + ": " + strings.Join(copies, "; ")
+		}
+		said = append(said, fmt.Sprintf("Before you open %s again: it can be a database, which is whole only with all its files. End the programs that use it, %sthen copy back %s.",
+			firstFive(util.Uniq(of.databases), 0), away, back))
 	}
 	now.Lines = said
 	return now
@@ -1502,9 +1505,10 @@ func KeptNow(records ...any) Now {
 var (
 	refFiles = regexp.MustCompile(`(?s)^/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)$`)
 	commitID = regexp.MustCompile(`[0-9a-f]{40,64}`)
-	// what git writes once, and what it takes away when it cleans up
+	// what git writes once, and what never goes by itself
 	writtenOnce = regexp.MustCompile(`/objects/(?:[0-9a-f]{2}/[0-9a-f]{38,}|pack/pack-[0-9a-f]+\.(?:pack|idx))$`)
-	byGit       = regexp.MustCompile(`(?s)^/(?:(?:objects|refs|logs)/|packed-refs$)`)
+	neverGoes   = regexp.MustCompile(`(?s)^/(?:HEAD|objects|refs|config|config\.worktree|index|shallow|hooks(?:/.*)?|info/(?:exclude|attributes|sparse-checkout)|hgrc|store(?:/(?:data|meta|00).*)?|wc\.db|repo|repo/store(?:/.*)?)?$`)
+	byGit       = regexp.MustCompile(`/(?:objects|refs|logs)/`)
 )
 
 // CommitsGone are the repositories that miss a commit which a branch, a tag or the stash named before. A branch that a
@@ -1544,9 +1548,17 @@ func lacksCommits(repo string, refs []string) bool {
 			named[id] = true
 		}
 	}
-	if delete(named, strings.Repeat("0", 40)); len(named) == 0 { // before the first stash there was none
+	delete(named, strings.Repeat("0", 40)) // before the first stash there was none
+	delete(named, strings.Repeat("0", 64))
+	if len(named) == 0 {
 		return false
 	}
-	said, problem := askGit(repo, time.Now().Add(20*time.Second), strings.Join(util.SortedKeys(named), "\n")+"\n", "--git-dir=.", "cat-file", "--batch-check")
+	ids := strings.Join(util.SortedKeys(named), "\n") + "\n"
+	said, problem := askGit(repo, time.Now().Add(20*time.Second), ids, "--git-dir=.", "cat-file", "--batch-check")
+	if problem == "" { // and what these commits lead to
+		if _, problem = askGit(repo, time.Now().Add(20*time.Second), ids, "--git-dir=.", "rev-list", "--objects", "--quiet", "--exclude-promisor-objects", "--stdin"); problem == "time" {
+			problem = "" // a very large one: it has the commits
+		}
+	}
 	return problem != "" || strings.Contains(said, " missing")
 }
