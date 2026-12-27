@@ -273,8 +273,11 @@ func TestAPieceOfAValueInTheMiddleOfAnOutputIsHidden(t *testing.T) {
 	NoteSecret("GATE_URL", "https://gw.example.test/v1/8ya7lxlt3syepnkqmg9b/Zq7made1Up9Kd8xWv4Rt6Bn", 1)
 	NoteSecret("SPACE_KEY", "o3COtSqfMlL"+" ZIPgRVOwKE8H1", 1)
 	NoteSecret("BIG_URL", "MySQL://shopUser:Hj5Vc8Nm3Qz@127.0.0.1:9/shop", 1)
+	NoteSecret("HOST_URL", "https://abc123xyz9.example.test/prod?key="+"Tq5Rw8"+"Lz3Nv7", 1)
+	NoteSecret("WIN_DSN", "Data Source=WIN2019SRV01;Initial Catalog=shop;User ID=sa;Password="+"Rk3Hs8"+"Wd5Pz7", 1)
+	NoteSecret("HOST_DSN", "Server=c9akciq32rgx.example.test;Database=shop;User Id=app;Password="+"Bf6Gk2"+"Mx9Dy4", 1)
 	NoteSecret("APP_SECRET", "RTg1+OnQuFS+3+"+"GO7xYbQ2mTzPwLrVnKdHsJcFgA", 1)
-	for text, want := range map[string]string{"GET https://gw.example.test/v1/8ya7lxlt\nx\n": "GET <redacted>\nx\n", "k o3COtSqf\nx\n": "k <redacted>\nx\n", "MySQL://shopUser:***@db": "", "401 redis://shopUser:***@db": "", "amqp://shopUser:***@db": "", "k JTWPWH413/9Q8A/gy\nx\n": "k <redacted>\nx\n",
+	for text, want := range map[string]string{"Data Source=WIN2019SRV01;Initial Catalog=shop\n": "", "GET https://abc123xyz9.example.test/prod/orders 200\n": "", "Server=c9akciq32rgx.example.test;Database=shop\n": "", "GET https://gw.example.test/v1/8ya7lxlt\nx\n": "GET <redacted>\nx\n", "k o3COtSqf\nx\n": "k <redacted>\nx\n", "MySQL://shopUser:***@db": "", "401 redis://shopUser:***@db": "", "amqp://shopUser:***@db": "", "k JTWPWH413/9Q8A/gy\nx\n": "k <redacted>\nx\n",
 		"k RTg1+OnQuFS+3\nx\n": "k <redacted>\nx\n", "redis://shopUser:p7x%40Kd (stopped)": "<redacted> (stopped)",
 		"GET postgres://app:Zq7ma\nexit 124\n": "GET <redacted>\nexit 124\n", "GET postgres://app:Zq7mastop\nok\n": "GET <redacted>stop\nok\n",
 		"key sk-proj-Ab3xY and more": "key <redacted> and more", "p='it'\\''s7Q'\r\nok\n": "p='<redacted>'\r\nok\n", "u=postgres%3A%2F%2Fapp%3AZq7ma\nok\n": "u=<redacted>\nok\n",

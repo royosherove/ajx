@@ -202,7 +202,11 @@ class KnownValuesTest(unittest.TestCase):
         known_values.note("GATE_URL", "https://gw.example.test/v1/8ya7lxlt3syepnkqmg9b/Zq7made1Up9Kd8xWv4Rt6Bn")
         known_values.note("SPACE_KEY", "o3COtSqfMlL" + " ZIPgRVOwKE8H1")
         known_values.note("BIG_URL", "MySQL://shopUser:Hj5Vc8Nm3Qz@127.0.0.1:9/shop")
-        for text, want in (("GET https://gw.example.test/v1/8ya7lxlt\nx\n", "GET <redacted>\nx\n"), ("k o3COtSqf\nx\n", "k <redacted>\nx\n"), ("MySQL://shopUser:***@db", "MySQL://shopUser:***@db"), ("401 redis://shopUser:***@db", "401 redis://shopUser:***@db"), ("amqp://shopUser:***@db", "amqp://shopUser:***@db"), ("k JTWPWH413/9Q8A/gy\nx\n", "k <redacted>\nx\n"),
+        known_values.note("HOST_URL", "https://abc123xyz9.example.test/prod?key=" + "Tq5Rw8" + "Lz3Nv7")
+        known_values.note("WIN_DSN", "Data Source=WIN2019SRV01;Initial Catalog=shop;User ID=sa;Password=" + "Rk3Hs8" + "Wd5Pz7")
+        known_values.note("HOST_DSN", "Server=c9akciq32rgx.example.test;Database=shop;User Id=app;Password=" + "Bf6Gk2" + "Mx9Dy4")
+        for text, want in ((windows := "Data Source=WIN2019SRV01;Initial Catalog=shop\n", windows), ("GET https://abc123xyz9.example.test/prod/orders 200", "GET https://abc123xyz9.example.test/prod/orders 200"), ("Server=c9akciq32rgx.example.test;Database=shop\n", "Server=c9akciq32rgx.example.test;Database=shop\n"),
+                           ("GET https://gw.example.test/v1/8ya7lxlt\nx\n", "GET <redacted>\nx\n"), ("k o3COtSqf\nx\n", "k <redacted>\nx\n"), ("MySQL://shopUser:***@db", "MySQL://shopUser:***@db"), ("401 redis://shopUser:***@db", "401 redis://shopUser:***@db"), ("amqp://shopUser:***@db", "amqp://shopUser:***@db"), ("k JTWPWH413/9Q8A/gy\nx\n", "k <redacted>\nx\n"),
                            ("k RTg1+OnQuFS+3\nx\n", "k <redacted>\nx\n"), ("redis://shopUser:p7x%40Kd (stopped)", "<redacted> (stopped)")):
             self.assertEqual(known_values.hide_tail(text, 8000), want)
         self.assertEqual(known_values.hide_tail("postgres://app:Zq7made1Up9Kd8@127.0.0.1:9/other\n", 8000), "postgres://app:<redacted>@127.0.0.1:9/other\n")

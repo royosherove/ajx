@@ -523,12 +523,12 @@ func spelled(text string, values []needle, start, end int, broken bool) (spans [
 }
 
 // beforeSecret is an address, with its user; settings; a kind of key; JSON.
-var beforeSecret = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://([^\s\v:/@?#]*:)?|[\w.-]+=|[\w-]+ |\{)`)
+var beforeSecret = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://([^\s\v:/@?#]*:)?|[\w.-]+(?: [\w.-]+)?=|[\w-]+ |\{)`)
 
 // publicStart tells where in a value, without the signs, its secret begins: 0
 // when no form tells. A random key has parts too, and a part that secretsIn does
-// not know, a token in the path or as the user, looks like one: 8 characters or
-// more, letters and digits.
+// not know, a token in the path, looks like one: 8 characters or more, letters and
+// digits. The host, the user and the names of settings are none.
 func publicStart(value string, parts, words map[string]bool) int {
 	form := beforeSecret.FindStringSubmatchIndex(value)
 	if form == nil {
@@ -546,13 +546,16 @@ func publicStart(value string, parts, words map[string]bool) int {
 		}
 	}
 	first = max(first, 0)
+	named := len(unsigned(namedFirst.FindString(value)))
 	for _, m := range alnums.FindAllStringIndex(unsigned(value)[:first], -1) {
-		if token := unsigned(value)[m[0]:m[1]]; len(token) >= LongSecret && mixed.MatchString(token) && !plainPart.MatchString(token) {
+		if token := unsigned(value)[m[0]:m[1]]; m[0] >= named && len(token) >= LongSecret && mixed.MatchString(token) && !plainPart.MatchString(token) {
 			return m[0]
 		}
 	}
 	return first
 }
+
+var namedFirst = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?\s\v]*|[\w.-]+(?: [\w.-]+)?=[\s\S]*)`)
 
 var signInEnd = regexp.MustCompile(`^[^\s\v]*@`)
 

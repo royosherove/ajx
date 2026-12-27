@@ -170,17 +170,20 @@ def _codes_read(raw):
     return b"".join(parts) if len(parts) > 1 else None
 
 
-_BEFORE_SECRET = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s:/@?#]*:(?=\S*@))?|[\w.-]+=|[\w-]+ |\{")   # an address, with its user; settings; a kind of key; JSON
+_BEFORE_SECRET = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s:/@?#]*:(?=\S*@))?|[\w.-]+(?: [\w.-]+)?=|[\w-]+ |\{")   # an address, with its user; settings; a kind of key; JSON
+
+_NAMED_FIRST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?\s]*|[\w.-]+(?: [\w.-]+)?=[\s\S]*")
 
 
 def _public(value, parts):
     """Where in a value, without the signs, its secret begins: 0 when no form tells. A random key has parts too, and a part that _secrets_in does
-    not know, a token in the path or as the user, looks like one: 8 characters or more, letters and digits."""
+    not know, a token in the path, looks like one: 8 characters or more, letters and digits. The host, the user and the names of settings are none."""
     bare = lambda text: text.encode("utf-8", "surrogateescape").translate(_AS_SPACE, _SIGNS)  # noqa: E731
     if not (form := _BEFORE_SECRET.match(value)):
         return 0
     at = min([at for part in parts if (at := bare(value).find(bare(part))) >= 0] + [len(bare(form[0]))] * bool(form[1]), default=0)
-    return next((m.start() for m in re.finditer(b"[A-Za-z0-9]{8,}", bare(value)[:at]) if _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])), at)
+    named = _NAMED_FIRST.match(value)
+    return next((m.start() for m in re.finditer(b"[A-Za-z0-9]{8,}", bare(value)[:at]) if m.start() >= len(bare(named[0] if named else "")) and _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])), at)
 
 
 def _needles(values, least=LONG):
