@@ -245,8 +245,10 @@ func TestParityCellSettings(t *testing.T) {
 		"text, copilot":     {cell("c", "copilot-cli", `env = { B = "$HOME" }`), "", "", `with type = "inherit", and auth = "mine"`},
 		"text, login named": {cell("c", "copilot-cli", "auth = \"github-login\"\nenv = { B = \"$HOME\" }"), "", "", `with type = "github-login", and auth = "mine"`},
 		"text, kiro":        {cell("c", "kiro-cli", `env = { B = "$HOME" }`), "", "", `with type = "kiro-login", and auth = "mine"`},
-		"text, agent's key": {cell("c", "claude-code", `env = { ANTHROPIC_API_KEY = "${HOME}" }`), "", "", "In the env of an [auth.*] table ANTHROPIC_API_KEY would be what the agent signs in with."},
+		"text, agent's key": {cell("c", "claude-code", `env = { ANTHROPIC_API_KEY = "${HOME}" }`), "", "", "Named in an [auth.*] table, ANTHROPIC_API_KEY can be what the agent signs in with, in place of another sign-in."},
 		"text, agent's own": {cell("c", "claude-code", `env = { ANTHROPIC_PROFILE = "${ANTHROPIC_PROFILE}" }`), "", "", "Leave the line out: on this machine the agent and the checks get ANTHROPIC_PROFILE from your shell."},
+		"text, half a key":  {cell("c", "claude-code", `env = { AWS_SECRET_ACCESS_KEY = "${HOME}" }`), "", "", "such as TASK_AWS_SECRET_ACCESS_KEY, in the env of a table of its own"},
+		"text, type's key":  {cell("c", "claude-code", "auth = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${ANTHROPIC_API_KEY}\" }"), "", "", "there ajx fills in ${ANTHROPIC_API_KEY}"},
 		"no text under env": {cell("c", "claude-code", `env = { A = "pa$5x", B = "$$HOME", C = "\\$HOME", D = "${NOT_SET}", MY_COMMAND = "ls $HOME", E = "$HOME_X" }`), "", "", "-"},
 		"unknown key":       {cell("c", "kiro-cli", "retries = 3\nzeta = 1"), "", "", "'retries' in cell c is not a cell key"},
 		"effort":            {cell("a", "gemini-cli", `effort = "low"`) + cell("b", "gemini-cli", `effort = "high"`), "", "", "effort has no effect in cells a, b"},
@@ -264,8 +266,8 @@ func TestParityCellSettings(t *testing.T) {
 		"real differences":  {cell("a", "kiro-cli", `effort = "low"`) + cell("b", "kiro-cli", `effort = "high"`), "", "", "-"},
 	} {
 		c.cells, c.text, c.env = x.cells, x.text, nil
-		if what == "text, agent's own" {
-			c.env = []string{"ANTHROPIC_PROFILE=made-up"}
+		if strings.HasPrefix(what, "text, ") {
+			c.env = []string{"ANTHROPIC_PROFILE=made-up", "ANTHROPIC_API_KEY=made-up"}
 		}
 		if c.text == "" {
 			c.text = "Create made.txt\n"

@@ -94,7 +94,8 @@
  },
  "part": {
   "a table of its own such as [auth.mine], with type": "cure",
-  "table \u0000 would be what the agent signs in with. When only the task needs it": "cure",
+  "can be what the agent signs in with, in place of another sign-in. When only the task needs it": "cure",
+  "The agent can sign in with it, as it can without this line": "cure",
   "Leave the line out: on this machine the agent and the checks get": "cure",
   "Write the value itself: the place where the agent runs": "cure",
   "Or leave the line out: on this machine the agent and the checks": "cure",

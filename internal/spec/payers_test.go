@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -118,7 +117,10 @@ func TestTheWayThatALineNamesKeepsThePayer(t *testing.T) {
 		}
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("SHOP_TOKEN", "made-up-SHOP_TOKEN")
+	for _, name := range []string{"SHOP_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_CLIENT_SECRET"} {
+		all = append(all, name)
+		t.Setenv(name, "made-up-"+name)
+	}
 	load := func(harness, tables, use string) (M, []PlanItem, []string) {
 		os.WriteFile(filepath.Join(home, "task.md"), []byte("x\n"), 0o644)
 		path := filepath.Join(home, "trial.toml")
@@ -138,11 +140,7 @@ func TestTheWayThatALineNamesKeepsThePayer(t *testing.T) {
 	ways := map[string]int{}
 	for harness := range plugin.Payers {
 		_, _, before := load(harness, "", "")
-		for _, name := range append(slices.Clone(plugin.Payers[harness][0]), "SHOP_TOKEN", "ANTHROPIC_API_KEY") {
-			name, _, _ = strings.Cut(name, "|")
-			if name == "login" {
-				continue
-			}
+		for _, name := range all {
 			sp, plan, _ := load(harness, "[env]\n"+name+" = \"${"+name+"}\"\n", "")
 			line := strings.Join(TextWarnings(sp, plan), "\n")
 			_, table, set := strings.Cut(line, "Set "+name+" in the env of a table of its own such as [auth.mine], with type = \"")
@@ -167,7 +165,7 @@ func TestTheWayThatALineNamesKeepsThePayer(t *testing.T) {
 			}
 		}
 	}
-	if len(all) == 0 || ways["table"] == 0 || ways["out"] == 0 || ways["name"] == 0 {
+	if ways["table"] == 0 || ways["out"] == 0 || ways["name"] == 0 {
 		t.Errorf("ways seen: %v", ways)
 	}
 }

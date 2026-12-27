@@ -1270,15 +1270,18 @@ def _text_warnings(spec, plan):
             cure = f"Set {name} in the env of {place}: there ajx fills in {braced}"
             # One that this agent signs in with: named in the table, it would pay in place of what pays today (payers.py).
             if signs := signs_in(auth, name):
-                cure = (f"In the env of an [auth.*] table {name} would be what the agent signs in with. When only the task needs it, give it "
-                        f"another name there, such as TASK_{name}, and set {name} from that in the commands that need it")
+                cure = (f"Named in an [auth.*] table, {name} can be what the agent signs in with, in place of another sign-in. When only the task "
+                        f"needs it, set it under another name, such as TASK_{name}, in the env of {place}, and set {name} from that in the "
+                        "commands that need it")
             if (inside or runner_type(spec, cell) == "docker") and {"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"} & set(refs.values()):
                 cure = "Write the value itself: the place where the agent runs has another one than your shell"
             elif (whole and not inside and runner_type(spec, cell) == "local" and name in os.environ
-                  and not (name in own and name in spec["env"]) and not _NOT_AS_IN_SHELL.match(name)
+                  and not (name in own and name in spec["env"])
+                  and name not in (getattr(auth, "required_env", None) or ())   # left out, it is not named: another credential can come first
+                  and not _NOT_AS_IN_SHELL.match(name)
                   and not env_name_matches(name, auth.unset()) and name not in withheld(auth, spec, cell, auth.env())):
-                cure = (f"Leave the line out: on this machine the agent and the checks get {name} from your shell. Named in an [auth.*] "
-                        "table, it would be what the agent signs in with") if signs else (   # ajx knows these names, and hides their values
+                cure = (f"Leave the line out: on this machine the agent and the checks get {name} from your shell. The agent can sign in "
+                        "with it, as it can without this line; named in an [auth.*] table, it can do so in place of another sign-in") if signs else (   # ajx knows these names, and hides their values
                          f"{cure}. Or leave the line out: on this machine the agent and the checks get {name} from your shell. "
                          "But ajx hides only what the trial gives, so its value can then be shown")
             said.setdefault(f"{name} in {'its env' if name in own else '[env]'} is taken as written, so the agent and the checks get the text "

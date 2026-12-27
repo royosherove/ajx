@@ -394,11 +394,14 @@ env = { SHOP_TOKEN = "${SHOP_TOKEN}" }
 With Cursor or Copilot, `type = "cursor-login"` or `"github-login"` in such a table means the saved login alone: a key in your shell pays no more.
 `inherit` keeps what paid before.
 
-**A variable that the agent itself signs in with** (`ANTHROPIC_API_KEY` for Claude Code, `GH_TOKEN` for Copilot, and the others in the table above) is a
-sign-in when an `[auth.*]` table names it, in `env` or `required_env`: the agent then pays with it. When only the task needs it, write no line for it: the
-agent and the checks get it from your shell, and AJX hides these by name. Where they do not get it (docker, an environment profile), or when your
-shell's value should reach the task alone, give it another name there, `env = { TASK_ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}" }`, and
-set the real name in the commands that need it: `ANTHROPIC_API_KEY="$TASK_ANTHROPIC_API_KEY" ./shop`.
+**A variable that the agent itself signs in with** (`ANTHROPIC_API_KEY` for Claude Code, `GH_TOKEN` for Copilot, and the others in the table above)
+is a sign-in when an `[auth.*]` table names it, in `env` or `required_env`: the agent can then pay with it in place of another sign-in that your shell has.
+
+- **Write no line for it, and who pays stays as it is.** The agent and the checks get it from your shell, and AJX hides these by name. The agent takes
+  its sign-ins in its own order, so it can be this one that pays; `ajx doctor` says which are set.
+- **For the task alone**, or where your shell's value does not get there (docker, an environment profile), hand it over under another name:
+  `env = { TASK_ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}" }`, and `ANTHROPIC_API_KEY="$TASK_ANTHROPIC_API_KEY" ./shop` in the commands that need it.
+  When it must never pay for the agent on this machine, do not export it under its own name either.
 
 `validate`, `doctor`, `run` and `ajx ci` say it in one line when a value under `[env]` holds `${NAME}` or `$NAME` of a variable that your shell has or an
 `[auth.*]` table fills in. They say nothing of `EDITOR`, `VISUAL`, `PAGER`, `BASH_ENV`, `PS1` or a name that ends in `_COMMAND` or `_CMD`: a shell

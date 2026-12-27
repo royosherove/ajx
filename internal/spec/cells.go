@@ -357,8 +357,8 @@ func TextWarnings(sp M, plan []PlanItem) (out []string) {
 			// One that this agent signs in with: named in the table, it would pay in place of what pays today (payers.go).
 			signsIn := plugin.SignsIn(auth, name)
 			if signsIn {
-				cure = fmt.Sprintf("In the env of an [auth.*] table %s would be what the agent signs in with. When only the task needs it, give it another name there, "+
-					"such as TASK_%s, and set %s from that in the commands that need it", name, name, name)
+				cure = fmt.Sprintf("Named in an [auth.*] table, %s can be what the agent signs in with, in place of another sign-in. When only the task needs it, set it under another name, "+
+					"such as TASK_%s, in the env of %s, and set %s from that in the commands that need it", name, name, place, name)
 			}
 			_, inShell := os.LookupEnv(name)
 			_, forAll := util.MapOr(sp["env"])[name]
@@ -367,10 +367,12 @@ func TextWarnings(sp M, plan []PlanItem) (out []string) {
 			if err == nil && others && (EnvironmentFor(sp, cell) != nil || r.Name() == "docker") {
 				cure = "Write the value itself: the place where the agent runs has another one than your shell"
 			} else if err == nil && whole && EnvironmentFor(sp, cell) == nil && r.Name() == "local" && inShell && !(mine && forAll) &&
+				!slices.Contains(auth.Base().RequiredEnv, name) && // left out, it is not named: another credential can come first
 				!notAsInShell.MatchString(name) && !util.Dropped(name, auth.Unset()) &&
 				!slices.Contains(plugin.Withheld(auth, sp, cell, auth.Env(), nil, nil), name) {
 				if signsIn { // ajx knows these names, and hides their values
-					cure = "Leave the line out: on this machine the agent and the checks get " + name + " from your shell. Named in an [auth.*] table, it would be what the agent signs in with"
+					cure = "Leave the line out: on this machine the agent and the checks get " + name + " from your shell. " +
+						"The agent can sign in with it, as it can without this line; named in an [auth.*] table, it can do so in place of another sign-in"
 				} else {
 					cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell. But ajx hides only what the trial gives, so its value can then be shown"
 				}
