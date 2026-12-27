@@ -140,10 +140,11 @@ def _codex_setting(conf):
     return (setting, names, keys, own) if _elsewhere(address, _OPENAI_ITSELF) else ("", [], [], False)
 
 
-# How a text of the trial or of a config.toml names a variable; in JSON a quote has a backslash.
-_KEY_FROM = re.compile(r"\b(?:env_key|bearer_token_env_var)[\\\"']*\s*=[\\\"'\s]*([A-Za-z_]\w*)", re.ASCII)
-_HEADERS_FROM = re.compile(r"\benv_http_headers([\\\"']*\s*=\s*\{[^}]*|[\\\"']*\s*\][^\[]*|\.[^=\n]*=[\\\"'\s]*\w+)", re.ASCII)
-_HEADER_FROM = re.compile(r"([\w-]+)[\\\"']*\s*=[\\\"'\s]*([A-Za-z_]\w*)", re.ASCII)
+# How a text of the trial or of a config.toml names a variable, and a header that carries a secret.
+_KEY_FROM = re.compile(r"\b(?:env_key|bearer_token_env_var)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
+_HEADERS_FROM = re.compile(r"\benv_http_headers([\"']*\s*=\s*\{[^}]*|[\"']*\s*\][^\[]*|\.[^=\n]*=[\"'\s]*\w+)", re.ASCII)
+_HEADER_FROM = re.compile(r"(?<![\w-])([\w-]+)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
+_KEY_HEADER = re.compile(r"(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$")
 _HANDS_OVER = re.compile(r"[\s\"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)", re.ASCII)
 
 
@@ -152,7 +153,7 @@ def named_in(spec):
     can hold a secret or not: for its other headers, and what a runner or a command of the trial hands over by name)"""
     from ..owncopy import small_text   # it needs spec.py, which needs this one
     parts = [spec.get(name) or {} for name in ("reporter", "runner", "auth", "adapters", "environments", "cells")]
-    texts, homes = [json.dumps(parts, default=str)], {own_codex_home()}
+    texts, homes = [re.sub(r"\\.", " ", json.dumps(parts, default=str, ensure_ascii=False))], {own_codex_home()}   # a quote or a line end in a text: a blank
     for one in map(_table, (spec, parts[0], *(one for part in parts[2:5] for one in part.values()), *parts[5])):
         with contextlib.suppress(ValueError):   # whoever needs it says so
             homes.add(codex_home(one.get("codex_home"), _table(one.get("env")).get("CODEX_HOME")) or own_codex_home())
@@ -162,7 +163,7 @@ def named_in(spec):
     keys, others = _KEY_FROM.findall("\n".join(texts)), ",".join(_HANDS_OVER.findall(texts[0])).split(",")
     for found in _HEADERS_FROM.findall("\n".join(texts)):
         for header, name in _HEADER_FROM.findall(found):
-            (keys if known_values.typed_secret(header.replace("-", "_")) or known_values.typed_secret(name) else others).append(name)
+            (keys if _KEY_HEADER.search(header) or known_values.typed_secret(name) else others).append(name)
     return keys, others
 
 

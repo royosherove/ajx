@@ -66,7 +66,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	t.Setenv("CODEX_HOME", t.TempDir())
 	other := t.TempDir()
 	provider := func(home, key, name string) {
-		text := "[model_providers.p]\nbase_url = \"https://p.example.test/v1\"\nenv_key = \"" + key + "\"\nenv_http_headers = { X-Team = \"" + key + "_KEY\", X-Auth-User = \"WHO\", }\n# caf\xe9\nand a line that is no TOML\n"
+		text := "[model_providers.p]\nbase_url = \"https://p.example.test/v1\"\nenv_key = \"" + key + "\"\nenv_http_headers = { X-Team = \"" + key + "_KEY\", X-Auth-User = \"WHO\", x-portkey-config = \"WHO\" }\n# caf\xe9\nand a line that is no TOML\n"
 		if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	provider(os.Getenv("CODEX_HOME"), "OWN", "config.toml")
 	provider(os.Getenv("CODEX_HOME"), "OWN_WORK", "work.config.toml")
 	provider(other, "OTHER", "config.toml")
-	hidden := strings.Fields("OWN OWN_KEY OWN_WORK OTHER OTHER_KEY BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN")
+	hidden := strings.Fields("OWN OWN_KEY OWN_WORK OTHER OTHER_KEY BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN QUOTED_TOKEN TABBED_TOKEN")
 	for _, name := range append(hidden, "NOBODY_TOKEN") {
 		t.Setenv(name, "Made7Up"+name)
 	}
@@ -89,7 +89,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	list := func(items ...any) []any { return items }
 	NoteSecrets(M{"env": M{}, "reporter": M{},
 		"runner":   M{"type": "docker", "args": list("-e", "E_TOKEN", "--env", "ENV_TOKEN", "-eJOINED_TOKEN", "-e", "E_FLAGS", "--env=GATEWAY")},
-		"adapters": M{"mine": M{"execute": list("codex", "-c", `model_providers.q.env_key="BY_COMMAND"`)}},
+		"adapters": M{"mine": M{"execute": list("codex", "-c", `model_providers.q.env_key="BY_COMMAND"`)}, "shell": M{"execute": list("sh", "-c", "docker run \\\n\t-e QUOTED_TOKEN -e \"TABBED_TOKEN\" box")}},
 		"auth": M{"k": M{"type": "codex-provider", "provider": "q", "args": list("--profile", "work", "-c", "model_providers.q.env_key=BY_ARGS"),
 			"config": list(`model_providers.q.env_key="BY_CONFIG"`, `model_providers.q.env_http_headers={ "X-Key" = "BY_HEADER" }`, `model_providers.o.env_key="BY_PLACEHOLDER"`, `model_providers.q.env_http_headers.X-Key="BY_DOT"`)}},
 		"cells": list(M{"id": "a", "harness": "codex", "args": list("--config=model_providers.q.env_key='BY_CELL'"), "env": M{"CODEX_HOME": other}},

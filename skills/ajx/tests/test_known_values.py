@@ -192,13 +192,13 @@ class KnownValuesTest(unittest.TestCase):
     def test_each_variable_that_the_trial_or_codex_names_is_hidden_when_the_shell_has_it(self):
         own, other = (Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(2))
         for home, key, name in ((own, "OWN", "config.toml"), (own, "OWN_WORK", "work.config.toml"), (other, "OTHER", "config.toml")):
-            (home / name).write_text(f'[model_providers.p]\nbase_url = "https://p.example.test/v1"\nenv_key = "{key}"\nenv_http_headers = {{ X-Team = "{key}_KEY", X-Auth-User = "WHO", }}\n# caf\u00e9\nand a line that is no TOML\n', encoding="latin-1")
-        hidden = "OWN OWN_KEY OWN_WORK OTHER OTHER_KEY BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN".split()
+            (home / name).write_text(f'[model_providers.p]\nbase_url = "https://p.example.test/v1"\nenv_key = "{key}"\nenv_http_headers = {{ X-Team = "{key}_KEY", X-Auth-User = "WHO", x-portkey-config = "WHO" }}\n# caf\u00e9\nand a line that is no TOML\n', encoding="latin-1")
+        hidden = "OWN OWN_KEY OWN_WORK OTHER OTHER_KEY BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN QUOTED_TOKEN TABBED_TOKEN".split()
         gates = {name: f"https://bob:{name}-Gate7way@127.0.0.1:9/a" for name in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "GATEWAY")}
         env = {"CODEX_HOME": str(own), "ANTHROPIC_BEDROCK_BASE_URL": "https://plain.example.test/bedrock", **gates, "E_FLAGS": "-mod=vendor", "WHO": "ec2-user", "BY_PLACEHOLDER": "ollama", **{n: "Made7Up" + n for n in (*hidden, "NOBODY_TOKEN")}}
         with mock.patch.dict(os.environ, env):
             specmod.note_secrets({
-                "env": {}, "reporter": {"harness": "console-demo"}, "adapters": {"mine": {"execute": ["codex", "-c", 'model_providers.q.env_key="BY_COMMAND"']}},
+                "env": {}, "reporter": {"harness": "console-demo"}, "adapters": {"mine": {"execute": ["codex", "-c", 'model_providers.q.env_key="BY_COMMAND"']}, "shell": {"execute": ["sh", "-c", 'docker run \\\n\t-e QUOTED_TOKEN -e "TABBED_TOKEN" box']}},
                 "runner": {"type": "docker", "args": ["-e", "E_TOKEN", "--env", "ENV_TOKEN", "-eJOINED_TOKEN", "-e", "E_FLAGS", "--env=GATEWAY"]},
                 "auth": {"k": {"type": "codex-provider", "provider": "q", "args": ["--profile", "work", "-c", "model_providers.q.env_key=BY_ARGS"],
                                "config": ['model_providers.q.env_key="BY_CONFIG"', 'model_providers.q.env_http_headers={ "X-Key" = "BY_HEADER" }', 'model_providers.o.env_key="BY_PLACEHOLDER"', 'model_providers.q.env_http_headers.X-Key="BY_DOT"']}},

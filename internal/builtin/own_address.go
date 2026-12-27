@@ -534,13 +534,15 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 	return setting, names, keys, own
 }
 
-// How a text of the trial or of a config.toml names a variable; in JSON a quote
-// has a backslash.
+// How a text of the trial or of a config.toml names a variable, and a header that
+// carries a secret.
 var (
-	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)[\\"']*[\s\v]*=[\\"'\s\v]*([A-Za-z_]\w*)`)
-	headersFrom = regexp.MustCompile(`\benv_http_headers([\\"']*[\s\v]*=[\s\v]*\{[^}]*|[\\"']*[\s\v]*\][^\[]*|\.[^=\n]*=[\\"'\s\v]*\w+)`)
-	headerFrom  = regexp.MustCompile(`([\w-]+)[\\"']*[\s\v]*=[\\"'\s\v]*([A-Za-z_]\w*)`)
+	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
+	headersFrom = regexp.MustCompile(`\benv_http_headers(["']*[\s\v]*=[\s\v]*\{[^}]*|["']*[\s\v]*\][^\[]*|\.[^=\n]*=["'\s\v]*\w+)`)
+	headerFrom  = regexp.MustCompile(`([\w-]+)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
+	keyHeader   = regexp.MustCompile(`(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$`)
 	handsOver   = regexp.MustCompile(`[\s\v"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\v"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)`)
+	jsonEscape  = regexp.MustCompile(`\\.`)
 )
 
 // NamedIn are the variables from which Codex takes a key (keys): in the
@@ -556,6 +558,7 @@ func NamedIn(sp M) (keys, others []string) {
 			holders = append(holders, util.MapOr(one))
 		}
 	}
+	trial = jsonEscape.ReplaceAllString(trial, " ") // a quote or a line end in a text: a blank
 	homes, text := []string{util.OwnCodexHome()}, trial
 	for _, one := range holders {
 		if home, err := util.CodexHome(one["codex_home"], util.MapOr(one["env"])["CODEX_HOME"]); err == nil && home != "" {
@@ -579,7 +582,7 @@ func NamedIn(sp M) (keys, others []string) {
 	}
 	for _, found := range headersFrom.FindAllStringSubmatch(text, -1) {
 		for _, m := range headerFrom.FindAllStringSubmatch(found[1], -1) {
-			if util.TypedSecret(strings.ReplaceAll(m[1], "-", "_")) || util.TypedSecret(m[2]) {
+			if keyHeader.MatchString(m[1]) || util.TypedSecret(m[2]) {
 				keys = append(keys, m[2])
 			} else {
 				others = append(others, m[2])
