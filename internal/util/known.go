@@ -628,7 +628,7 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 				}
 			}
 			words := strings.Fields(signedPart(value.value, size)[len(signedPart(value.value, max(begin-at, 0))):]) // here a "+" is one
-			if a, b := len(signedPart(value.value, max(begin-at, 0))), len(signedPart(value.value, size)); !sure && isAlnum(bare[to]) && namesIn(value.value, a, b, -1) {
+			if !sure && isAlnum(bare[to]) && nameSigns.MatchString(value.value) && namesIn(value.value, 0, len(value.value), -1) {
 				continue // newCheckoutForm, e2e-tests: no newCheckoutFlow, no e2e-test-password
 			}
 			inside := size >= LongSecret && insideWord.MatchString(value.bare[before:size+1]) && !isAlnum(bare[to])
@@ -640,13 +640,15 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 	return out
 }
 
+var nameSigns = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+
 // humps is newCheckoutFlow.
 var humps = regexp.MustCompile(`^[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}$`)
 
 // namesIn: is each word of a value that text[a:b] touches one that a name can
 // have: newCheckoutFlow, e2e, test? cut: where an output begins in it, or -1;
 // newCheckoutFlow is no name when that is inside one of its words, and e2e is none.
-// Else e2e is one beside a plain word of 4 letters.
+// Else e2e is one beside a word of 4 small letters.
 func namesIn(text string, a, b, cut int) bool {
 	short, long := false, false
 	for _, m := range alnums.FindAllStringIndex(text, -1) {
@@ -655,7 +657,7 @@ func namesIn(text string, a, b, cut int) bool {
 			continue
 		}
 		if plainPart.MatchString(word) {
-			long = long || len(word) >= 4 && lettersOnly.MatchString(word)
+			long = long || len(word) >= 4 && lettersOnly.MatchString(word) && word == strings.ToLower(word)
 			continue
 		}
 		if cut < 0 && len(word) < 4 {

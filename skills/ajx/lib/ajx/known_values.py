@@ -311,22 +311,23 @@ def _broken(bare, needles, hits):
             begin = max((last for _, last in itertools.takewhile(lambda hit: hit[0] < to, itertools.islice(whole, bisect.bisect_left(whole, (at,)), None)) if last <= to), default=at + before)
             word = _part(text, size)[len(_part(text, max(begin - at, 0))):].split()[-1:]   # here a "+" is one
             inside = size >= LONG and _INSIDE.search(value[before:size + 1]) and not bare[to:to + 1].isalnum()
-            if not sure and bare[to:to + 1].isalnum() and _names_in(text, len(_part(text, max(begin - at, 0))), len(_part(text, size))):
+            if not sure and bare[to:to + 1].isalnum() and _NAME_SIGNS.fullmatch(text) and _names_in(text, 0, len(text)):
                 continue   # newCheckoutForm, e2e-tests: no newCheckoutFlow, no e2e-test-password
             if begin == at + before and (sure or inside) or word and not all(map(_PLAIN_BYTES.fullmatch, re.findall(b"[A-Za-z0-9]+", word[0]))):
                 yield at, to, None
 
 
+_NAME_SIGNS = re.compile(b"[A-Za-z0-9_./-]+")
 _HUMPS = re.compile(b"[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}")
 
 
 def _names_in(text, a, b, cut=None):
     """Is each word of a value that text[a:b] touches one that a name can have: newCheckoutFlow, e2e, test? `cut`: where an output begins in it; newCheckoutFlow
-    is no name when that is inside one of its words, and e2e is none. Else e2e is one beside a plain word of 4 letters."""
+    is no name when that is inside one of its words, and e2e is none. Else e2e is one beside a word of 4 small letters."""
     words = [m for m in re.finditer(b"[A-Za-z0-9]+", text) if m.end() > a and m.start() < b]
     odd = [m for m in words if not _PLAIN_BYTES.fullmatch(m[0])]
     if cut is None and any(len(m[0]) < 4 for m in odd):
-        if not any(m not in odd and len(m[0]) >= 4 and m[0].isalpha() for m in words):
+        if not any(m not in odd and len(m[0]) >= 4 and m[0].isalpha() and m[0].islower() for m in words):
             return False
         odd = [m for m in odd if len(m[0]) >= 4]
     return all(_HUMPS.fullmatch(m[0]) and (cut is None or not m.start() < cut < m.end() or text[cut:cut + 1].isupper()) for m in odd)
