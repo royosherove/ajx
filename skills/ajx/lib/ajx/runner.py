@@ -3614,7 +3614,7 @@ class Run(held_sign_in.Holder):
 
     def _salt(self, create):
         """What the marks of setup-left.json are made with, and a sign of the key: the folder is shared, and a weak password could be guessed from a mark."""
-        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state["run_token"] or ""
+        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
         return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
 
     def _note_left(self, left):

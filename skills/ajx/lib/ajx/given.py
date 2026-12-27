@@ -7,6 +7,7 @@ the same, and their verdict counts. The value itself, its length and a digest th
 
 internal/runner/given.go is the same code."""
 
+import contextlib
 import os
 import re
 import secrets
@@ -51,7 +52,8 @@ def add(run):
     new = {m: name for value, name in list(_values.items()) if (m := mark(value)) not in have}
     if new:
         run.state["given"][sign] = {**have, **new}
-        run.save()
+        with contextlib.suppress(OSError):   # the end of the stage says that it failed; the check it comes before did not crash
+            run.save()
 
 
 def gone(run):

@@ -112,10 +112,11 @@ class GivenTest(unittest.TestCase):
     def test_an_attempt_of_an_older_ajx_is_told_once(self):
         self.ajx("prepare,execute", OPENAI_API_KEY=self.key)
         state = json.loads((self.run_dir / "state.json").read_text())
-        del state["given"]
+        del state["given"], state["run_token"]   # the first ones kept none
         (self.run_dir / "state.json").write_text(json.dumps(state))
         told = [self.ajx("verify", OPENAI_API_KEY=self.key).count("did not note which keys and passwords it was given") for _ in range(2)]
         self.assertEqual(told, [1, 0])
+        self.assertTrue(json.loads((self.run_dir / "verify.json").read_text())["checks"][0]["passed"])   # and did not crash
 
     def test_the_products_version_after_the_worker(self):
         plain = self.trial.read_text()
