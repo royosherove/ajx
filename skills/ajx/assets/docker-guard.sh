@@ -1,7 +1,7 @@
 # ajx puts this first in PATH, as docker and docker-compose, while the commands of a trial run. What would remove or stop
 # a container or volume that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
 # lines: ajx_dir, this folder ("theirs": what is not of the attempt; "silent": docker did not say), ajx_at, the stage, ajx_own, the
-# attempt's compose project, and ajx_asked, which docker ajx asked. When the folder is gone meanwhile, nothing is removed. Every name here begins with ajx_: a shell hands a
+# attempt's compose project, and ajx_since, when the first command began (empty: a silent docker's things go only by ajx_own). When the folder is gone meanwhile, nothing is removed. Every name here begins with ajx_: a shell hands a
 # variable of the person on with the value that the script gives it.
 ajx_me=${0##*/} ajx_real= ajx_file= IFS=:
 ajx_been=${AJX_DOCKER_BEEN:-:}$ajx_dir/$ajx_me: # a wrapper of the person that comes back here, or the script of another ajx, gets the docker behind it
@@ -148,7 +148,20 @@ fi
 [ -e "$ajx_t/hit" ] || exit 1
 [ -s "$ajx_t/hit" ] || on "$@"
 if [ -e "$ajx_dir/silent" ]; then
-  [ "$ajx_asked" = "$DOCKER_HOST $DOCKER_CONTEXT" ] || on "$@" # the command goes to another docker than ajx could ask
+  if [ "$ajx_since" ]; then # it can be another docker, or one that is on now: the age of each thing tells
+    ajx_found=$(sort -u "$ajx_t/hit" | while read -r ajx_a ajx_k; do
+      ajx_d=Created
+      [ "$ajx_a" = container ] || ajx_d=CreatedAt
+      ajx_d=$(ask $ajx_g "$ajx_a inspect -f '{{.$ajx_d}}' $(quoted "$ajx_k")" "$@" 2>/dev/null </dev/null) || continue
+      awk -v a="$ajx_d" -v b="$ajx_since" 'function n(t, p, o) {
+        split(t, p, /[^0-9]+/)
+        if (match(t, /[+-][0-9][0-9]:?[0-9][0-9]$/)) { o = substr(t, RSTART); sub(/:/, "", o); o = (o ~ /^-/ ? -1 : 1) * (substr(o, 2, 2) * 60 + substr(o, 4, 2)) }
+        return (((p[1] * 372 + p[2] * 31 + p[3]) * 24 + p[4]) * 60 + p[5] - o) * 60 + p[6]
+      } BEGIN { exit !(n(a) < n(b)) }' </dev/null && echo "$ajx_a $ajx_k"
+    done | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+    [ "$ajx_found" ] || on "$@"
+    no "it would remove or stop what was there before: $ajx_found. If that is meant, do it yourself" "$ajx_found"
+  fi
   grep -qv "^[a-z]* $ajx_own[-_]" "$ajx_t/hit" || on "$@"
   no "docker did not answer when ajx asked what is yours. Run this again" silent
 fi

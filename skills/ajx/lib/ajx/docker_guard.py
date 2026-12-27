@@ -86,9 +86,10 @@ def stands(run, ctx, at):
     if not run.guard_folder:
         _drop(run)   # of an ajx that was killed
         run.guard_folder = run.run_dir.resolve() / _NAME
-    # ajx_asked, for a silent docker: these commands got what ajx asked with, or changed it themselves
-    asked = "' '" if run.environment_profile else '"$DOCKER_HOST $DOCKER_CONTEXT"'
-    script = f" ajx_at={at} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_asked={asked}\n" + _SCRIPT.read_text(encoding="utf-8")
+    # the commands of a profile cannot be given another docker: they name it themselves, and ajx asked the usual one
+    prepare = run.environment_profile and run.state["stages"].get("prepare") or {}
+    since = prepare.get("started_at") or prepare.get("at") or ""
+    script = f" ajx_at={at} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_since={shlex.quote(since)}\n" + _SCRIPT.read_text(encoding="utf-8")
     run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
                        **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
     problem = _make(run)
@@ -294,7 +295,7 @@ class Outside:
     command, that it cannot stand."""
 
     def __init__(self, tmp, say):
-        self.tmp, self.say, self.runs = Path(os.path.abspath(tmp)), say, {}
+        self.tmp, self.say, self.runs, self.since = Path(os.path.abspath(tmp)), say, {}, ""   # since: the first command
 
     def __enter__(self):
         return self
@@ -306,11 +307,13 @@ class Outside:
     def guard(self, env):
         """For ctx["docker_guard"]."""
         global _hung
-        which = f"{env.get('DOCKER_HOST', '')} {env.get('DOCKER_CONTEXT', '')}"
-        key = which
-        if which == " ":   # two homes without docker's settings lead to one docker
+        self.since = self.since or util.now()
+        key = env.get("DOCKER_HOST")   # which docker answers: two homes without docker's settings lead to one
+        if not key:
+            context = env.get("DOCKER_CONTEXT")
             with contextlib.suppress(OSError, ValueError, AttributeError):
-                key = json.loads((Path(env.get("DOCKER_CONFIG") or Path(env.get("HOME") or "/") / ".docker") / "config.json").read_text(encoding="utf-8")).get("currentContext") or " "
+                context = context or json.loads((Path(env.get("DOCKER_CONFIG") or Path(env.get("HOME") or "/") / ".docker") / "config.json").read_text(encoding="utf-8")).get("currentContext")
+            key = f"context {context or 'default'}"
         if key not in self.runs:
             docker, theirs, answered = shutil.which("docker", path=env["PATH"]), [], not _hung   # once is enough for a process
             if not docker:
@@ -325,7 +328,7 @@ class Outside:
                     elif "podman" in " ".join(lines):
                         return None
             run_dir = self.tmp / f"docker{len(self.runs)}"
-            script = f" ajx_at=prepare ajx_own='?' ajx_asked={shlex.quote(which)}\n" + _SCRIPT.read_text(encoding="utf-8")
+            script = f" ajx_at=prepare ajx_own='?' ajx_since={shlex.quote(self.since)}\n" + _SCRIPT.read_text(encoding="utf-8")
             run = self.runs[key] = types.SimpleNamespace(run_dir=run_dir, state={}, save=lambda: None, guard_folder=run_dir / _NAME, guard_files={
                 "theirs": "".join(f"{line}\n" for line in theirs), "silent": None if answered else "", "docker": script, "docker-compose": script})
             if (problem := _make(run)) and theirs:
