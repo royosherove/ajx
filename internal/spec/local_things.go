@@ -148,7 +148,7 @@ func canHoldLocal(path string) bool {
 
 // stackSettled: setup gives the stack of the config at path, whose project_id is own, another name.
 func stackSettled(setup, path, own string) bool {
-	return regexp.MustCompile(`(?m)(?:^|[\s"']|\./)`+regexp.QuoteMeta(path)).MatchString(setup) && strings.Contains(setup, "project_id") && (strings.Contains(setup, own) || strings.Contains(setup, ".*"))
+	return regexp.MustCompile(`(?m)(?:^|[\s"']|\./)`+literal(path)).MatchString(setup) && strings.Contains(setup, "project_id") && (strings.Contains(setup, own) || strings.Contains(setup, ".*"))
 }
 
 // setupBefore is the text of the [[setup]] commands that count as a cure: all, or those above the first one that uses the
@@ -175,6 +175,7 @@ func localThings(sp M, env map[string]string, texts [][2]string) string {
 	id := ""
 	var stacks, things, scripts, says []string
 	starts, dones := map[string][]string{}, map[string]string{}
+	slices.SortStableFunc(texts, func(a, b [2]string) int { return strings.Count(a[0], "/") - strings.Count(b[0], "/") }) // the project's own before those of examples and tests
 	for _, one := range texts {
 		path, text := one[0], one[1]
 		if stackFile.MatchString(path) {
