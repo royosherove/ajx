@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/royosherove/ajx/internal/res"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
@@ -451,7 +450,7 @@ func rawTOML(trial string) M {
 
 func parseTOML(text string) (M, error) {
 	var raw map[string]any
-	if _, err := toml.Decode(util.TOMLText(text), &raw); err != nil {
+	if _, err := util.DecodeTOML(util.TOMLText(text), &raw); err != nil {
 		return nil, err
 	}
 	return util.MapOr(util.Normalize(raw)), nil

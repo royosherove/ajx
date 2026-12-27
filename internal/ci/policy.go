@@ -6,7 +6,6 @@ import (
 	"os"
 	"sort"
 
-	"github.com/BurntSushi/toml"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -46,7 +45,7 @@ func LoadPolicy(path string) (Policy, error) {
 		return p, err
 	}
 	var raw map[string]any
-	if _, err := toml.Decode(util.TOMLText(string(data)), &raw); err != nil {
+	if _, err := util.DecodeTOML(util.TOMLText(string(data)), &raw); err != nil {
 		return p, fmt.Errorf("%s: %v", path, err)
 	}
 	p.Path = path
