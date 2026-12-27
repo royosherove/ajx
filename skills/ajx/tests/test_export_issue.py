@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(HERE))
 
-from ajx import export, export_issue  # noqa: E402
+from ajx import export, export_issue, issue_names  # noqa: E402
 from ajx.util import unmark_page, write_json  # noqa: E402
 from test_export import _layout, _run_cli, _run_dir  # noqa: E402
 
@@ -426,7 +426,7 @@ class AskIssueTest(unittest.TestCase):
             text, summary = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
         self.assertNotIn(value, text)
         self.assertEqual(summary["masked"], {"secret": 4})
-        self.assertIn('["docker", "login", "-u", "bob", "-p", <secret removed>]', text)
+        self.assertIn('["docker", "login", "-u", "bob", "-p", "<secret removed>"]', text)
         self.assertIn("echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>\nmongosh -u bob -p <secret removed> shop", text)
 
     def test_a_value_is_hidden_where_its_name_does_not_stand(self):
@@ -451,12 +451,25 @@ class AskIssueTest(unittest.TestCase):
         value = "Kq8wFakePw7"
         encoded = base64.b64encode(f"bob:{value}".encode()).decode()
         self.assertIn(value, export_issue._known([encoded]))
-        self.assertEqual(export_issue._known(["see build api2server9 createOAuth2Client(x)"]), [])
-        self.assertEqual(export_issue._known(["hunter22!"])[-1], "hunter22")
+        ordinary = "see build api2server9 createOAuth2Client(x)"
+        self.assertEqual(issue_names.whole_values(ordinary, 0, len(ordinary)), [])
+        self.assertEqual(issue_names.whole_values("hunter22!", 0, 9), ["hunter22!", "hunter22"])
         counts = {}
         self.assertEqual(export_issue.mask(f"was <secret removed>\ue001\napi_token {value}", counts), "was <secret removed>\ufffd\napi_token <secret removed>")
         self.assertEqual(counts, {"secret": 1})
         self.assertEqual(export_issue.mask(f"done\n {value} x\n", None, None, True), "done\n <secret removed> x\n")
+
+    def test_what_is_hidden_once_is_hidden_everywhere_whatever_its_signs(self):
+        """Issues of three texts: a command with a made-up password, and two sentences that repeat it. The list is shared
+        with the Go CLI's TestHiddenOnceIsHiddenEverywhere; {C} stands for curl, as the file must pass the secret scan."""
+        for issue in json.loads((HERE / "fixtures" / "issue-hidden-everywhere.json").read_text(encoding="utf-8").replace("{C}", "curl")):
+            first = export_issue._Writer([])
+            for text in issue["texts"]:
+                first.quoted(text)
+            second = export_issue._Writer([], export_issue._known(first.found))
+            got = [second.quoted(text) for text in issue["texts"]]
+            self.assertEqual(got, issue["want"])
+            self.assertFalse([text for text in got if issue["value"] in text], issue["texts"][0])
 
     def test_the_middle_of_a_very_long_text_is_left_out_before_the_mask(self):
         got = export_issue.shorten("a b" * 30000)
