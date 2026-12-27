@@ -242,7 +242,7 @@ class NotMade(unittest.TestCase):
         attempt.cell = {"id": "a", "environment": "box"}
         attempt.runner = mock.Mock(ended=lambda ctx: ended, host_env=lambda *_: {})
         attempt.ctx = lambda: {"workspace": folder}
-        attempt.spec = {"trial": {}, "task": {}, "cells": [], "environments": {"box": {"backend": "container"}}, "setup": [], "preflight": [], "verify": [{"name": str(i), "type": "shell", "run": "x", "location": "environment", "timeout": 5}
+        attempt.spec = {"path": f"{folder}/trial.toml", "trial": {"output_dir": f"{folder}/out"}, "task": {}, "cells": [], "environments": {"box": {"backend": "container"}}, "setup": [], "preflight": [], "verify": [{"name": str(i), "type": "shell", "run": "x", "location": "environment", "timeout": 5}
                                    for i in range(len(answers))]}
         answers = iter(answers)
 
