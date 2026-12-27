@@ -225,3 +225,12 @@ func TestTheFilesOfADatabaseAreOfOneMoment(t *testing.T) {
 		t.Error(err, said)
 	}
 }
+
+func TestADiskWhoseClockIsAheadHoldsNoRunUp(t *testing.T) {
+	if left := stepLeft(time.Now().Add(time.Hour)); left != diskStep {
+		t.Error(left)
+	}
+	if left := stepLeft(time.Now().Add(-time.Hour)); left > 0 {
+		t.Error(left)
+	}
+}

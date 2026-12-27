@@ -455,6 +455,11 @@ func linkText(mark string) string { return stateTail.ReplaceAllString(mark[2:], 
 // diskStep: a kernel stamps files at most every 10 ms.
 const diskStep = 12 * time.Millisecond
 
+// stepLeft is at most one step: the disk's clock can be ahead by hours.
+func stepLeft(written time.Time) time.Duration {
+	return min(diskStep, time.Until(written.Add(diskStep)))
+}
+
 // writtenAt is when a file was last changed.
 func writtenAt(state string) time.Time {
 	n, _ := strconv.ParseInt(strings.Split(state+"    ", " ")[4], 10, 64)
@@ -584,7 +589,7 @@ func (c *keptCopy) databases(skip func(string) bool) error {
 			}
 			for name, state := range of { // a disk counts times in steps: what was written again within one step, only the bytes tell
 				if whole && !holdsNothing(name) && writtenAt(state).After(c.began.Add(-2*diskStep)) {
-					time.Sleep(min(diskStep, time.Until(writtenAt(state).Add(diskStep)))) // the disk's clock can be ahead by hours
+					time.Sleep(stepLeft(writtenAt(state)))
 					for name, state := range of {
 						st, err := os.Lstat(c.look.Folder + "/" + name)
 						whole = whole && (holdsNothing(name) || keptSame(c.k.have[[2]string{name, state}], c.look.Folder+"/"+name) && err == nil && fileState(st) == state)
