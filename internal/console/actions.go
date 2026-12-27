@@ -113,10 +113,10 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	return sp, current, nil
 }
 
-// Start checks readiness when it is missing for this exact plan, records the
-// approval and launches `ajx run --expect-plan <plan>`. The run itself refuses
-// to start if the plan changes after approval. On a task that acts in an
-// account, readiness warnings must be accepted explicitly. Returns the
+// Start checks readiness (when a check counts for this exact plan, only the
+// part that can have changed since), records the approval and launches `ajx run
+// --expect-plan <plan>`. The run itself refuses to start if the plan changes
+// after approval. On a task that acts in an account, readiness warnings must be accepted explicitly. Returns the
 // job_started journal entry.
 func Start(trial string, o StartOpts) (M, error) {
 	plan := o.Plan
@@ -147,11 +147,12 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 		return nil, nil, err
 	}
 	ready := readiness(trial, current)
-	known := knownOwn(ready, o.seen)
+	known, kept := knownOwn(ready, o.seen), readMap(readinessPath(trial))
 	if !(ready["current"] == true && ready["status"] == "ready" && ready["shell"] == shellID() && ready["asks"] != nil) { // an older ajx marked no line
-		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
-			return nil, nil, err
-		}
+		kept = nil
+	}
+	if ready, err = checkPlan(o.Ctx, trial, o.Actor, current, kept); err != nil {
+		return nil, nil, err
 	}
 	if err := mayStart(ready, o.AcceptWarnings, known, o.Via); err != nil {
 		return nil, nil, err
