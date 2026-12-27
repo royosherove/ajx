@@ -1147,18 +1147,25 @@ def _write_ask(w, ask_id, ask, name, run, state, events):
 
 
 def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
-    """Write <dest>/<ASK-ID>-issue.md (dest created with parents) and return the summary with `files` and
-    `dest` added. Raises ExportError as ask_issue does, and when the file exists and `force` is false."""
+    """Write <dest>/<ASK-ID>-issue.md (dest created with parents), and <ASK-ID>-words.txt when `could_be_secret`
+    is too long for the terminal; return the summary with `files` and `dest` added. Raises ExportError as
+    ask_issue does, and when a file exists and `force` is false."""
     text, summary = ask_issue(run_dir, ask_id, home=home)
     dest = Path(dest)
     if dest.exists() and not dest.is_dir():
         raise ExportError(f"{dest} is not a directory")
     target = dest / f"{summary['ask_id']}-issue.md"
-    if (target.exists() or target.is_symlink()) and not force:
-        raise ExportError(f"{target} exists; pass --force to overwrite it")
+    left, words = summary["could_be_secret"], dest / issue_left.file_name(target.name)
+    files = {target: text}
+    if len(left) > issue_left.MOST_TOLD or os.path.lexists(words):   # a list of an earlier export does not stay
+        files[words] = issue_left.whole(left, target.name)
+    for file in files:
+        if os.path.lexists(file) and not force:
+            raise ExportError(f"{file} exists; pass --force to overwrite it")
     make_dest(Path(run_dir), dest)
-    if target.is_symlink():   # never write through a link into another file
-        target.unlink()
-    target.write_text(text, encoding="utf-8")
-    os.chmod(target, 0o644)
-    return {**summary, "files": [target.name], "dest": str(dest)}
+    for file, content in reversed(files.items()):   # the text last: with it comes the word to read it
+        if file.is_symlink():   # never write through a link into another file
+            file.unlink()
+        file.write_text(content, encoding="utf-8")
+        os.chmod(file, 0o644)
+    return {**summary, "files": [file.name for file in files], "dest": str(dest)}

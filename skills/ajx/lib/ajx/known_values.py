@@ -29,8 +29,9 @@ SENSITIVE_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENT
                    "HEADER", "PRIVATE", "CERT")
 
 LONG = 8      # hidden wherever it stands; a shorter value only as a word of its own
-_BEFORE, _AFTER = "\0 \t\r\n\"'`=:,;([{<>&@#?", "\0 \t\r\n\"'`,;)]}<>&@\\#?"
+_BEFORE, _AFTER = "\0\a\x1b \t\r\n\"'`=:,;([{<>&@#?", "\0\a\x1b \t\r\n\"'`,;)]}<>&@\\#?"
 _COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")   # grep --color puts it into a value
+_ESCAPE = re.compile(_COLOUR.pattern + r"|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b(?:[ #%()*+./-]+[0-~]|[78=>cDEHM\\])?")   # and what else a terminal is told: a title, a link, `tput sc`
 _lock = threading.Lock()
 _values = set()
 _sure = {}   # those of them whose variable's name says that they are a secret: 2, a password; 1, a key or a token
@@ -223,6 +224,21 @@ def _needles(values, least=LONG):
     return sorted(out, key=lambda n: (-len(n[0]), n))
 
 
+def _placed(passwords):
+    """_needles for passwords, each with its user or "", that are hidden only in the place of one, whatever stands around it: before an "@" and behind `scheme://user:`, or
+    behind their own user and a ":". No start and no end of one counts."""
+    return [(*needle[:4], 0, (b"", _bare(user)), b"") for user, p in sorted(passwords) if _bare(p).strip() for needle in _needles({f":{p}@"}) if not needle[6]]
+
+
+def _in_place(bare, at, user):
+    before = bare[max(at - 300, 0):at]
+    return before.endswith(user) if user else _USER_OF.search(before) is not None
+
+
+_USER_OF = re.compile(rb"//[^\s/:?#]*\Z")
+_USER_AND_PASSWORD = re.compile(r"(?:^|://)([^\s:/@?#\"'{]{1,64}):([^\s/]+)@", re.A)
+
+
 def _has_signs(told, value):
     """Has `told` all the signs that `value` has? "a-b" is no `"a"-"b"`."""
     for sign in _SIGNS:
@@ -235,7 +251,8 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
     """Where the bytes `raw` hold one of `needles`, in any way of quoting. `start`, `end`: they can begin, or end, inside one; that
     many bytes of it are enough. `broken`: a piece of one can stand anywhere, see _parts. `each`: one that stands inside another too. `depth`: how often codes are read, one text inside another."""
     spans, bare = [], raw.translate(_AS_SPACE, _SIGNS)
-    hits = [(at, at + len(needle[0]), needle) for needle in needles if needle[0] for at in _places(bare, needle[0])]
+    hits = [(at, at + len(needle[0]), needle) for needle in needles if needle[0] for at in _places(bare, needle[0])
+            if needle[5][0] or needle[6] or _in_place(bare, at, needle[5][1])]
     if depth == 3:
         spans += [(at, at + len(needle[1])) for needle in needles if not needle[0] for at in _places(raw, needle[1])]
     if start and (last := _cut_start(raw, needles, start)):
@@ -271,6 +288,11 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
             continue
         while a and raw[a - 1] == 92 and not raw[a:a + 1].isalnum():   # the backslash of its first sign
             a -= 1
+        if not needle[5][0] and not needle[6]:   # _placed: the ":" and the "@" stay
+            a, b = a + 1, b - 1
+            if (quote := raw[a:b].lstrip(b"\\")[:1]) not in (b'"', b"'") or quote == needle[1][1:2]:   # {"http://a.test":"admin@example.org"}
+                spans.append((a, b))
+            continue
         spans.append((a, b, needle))
         if not needle[4] and not needle[6]:   # _as_long takes it
             found = first, last
@@ -333,6 +355,9 @@ def _secret_places(value, parts, known_parts, sure):
 _WORD_FIRST, _WORD_LAST = re.compile(b"[A-Za-z0-9]+"), re.compile(rb"[A-Za-z0-9]+\Z")
 
 
+_PORT = re.compile(b"[0-9]{1,5}")
+
+
 def _plain(m):
     """How long the word is, when it is an everyday one."""
     return len(m[0]) if m and _PLAIN_BYTES.fullmatch(m[0]) else 0
@@ -341,7 +366,7 @@ def _plain(m):
 def _parts(bare, whole, begins):
     """Where a piece of a secret stands, at an edge or in the middle: a command cut its output, or was stopped, and other text stands beside it. 8 characters in a row are
     enough, or 4 at the start of the output (`begins`) or when a line ends behind the start of a value; 4 of them in words that are not everyday ones (`postgres`, `shop-app1`). Words
-    alone count in an address, where `scheme://user:` or `@host` beside them tells that they are the password, and when 8 characters or more are cut inside a word that
+    alone count in an address, where `scheme://user:` or `@host` beside them tells that they are the password (see _placed too), and when 8 characters or more are cut inside a word that
     is not the first, or the last at the start of the output (`correct-horse-bat`). A whole value without its own signs is one too. What stands in a value beside its secret does not count, and neither does what is hidden anyway."""
     known, seeds = _compiled()[-1]
     done, covered, whole = {}, {}, sorted(whole)
@@ -379,7 +404,7 @@ def _parts(bare, whole, begins):
             count, begin = count - max(odd[y] - odd[x], 0), max(begin, y)
         number = i > 0 and not front and bare[a:b].isdigit()   # 123456789, 00000000: they stand in many an output
         if i == 0 and j == len(value) and long and says_so or not number and count >= (1 if says_so and (front or i == 0) else 3) and (long or j == len(value) and (front or line_end and not in_word) and not lone or i == 0 and line_end) \
-                or address and (long and i <= value.rfind(b"/", 0, max(first - 1, 0)) < first < j < last or long and first < i <= last - 4 and last < j == len(value) and bare[a:a + last - i] != value[:first - 1].rpartition(b"/")[2]) \
+                or address and (long and i <= value.rfind(b"/", 0, max(first - 1, 0)) < first < j and (j < last or j == last and not bare[b:b + 1].isalnum() and not _PORT.fullmatch(value, first, last)) or long and first < i <= last - 4 and last < j == len(value) and bare[a:a + last - i] != value[:first - 1].rpartition(b"/")[2]) \
                 or i == 0 and j >= LONG and not bare[b:b + 1].isalnum() and _INSIDE.search(value[first:j + 1]) \
                 or front and i and last - i >= LONG and _INSIDE.search(value[i - 1:last][::-1]):
             covered[which] = b
@@ -485,15 +510,15 @@ def _looks_random(text):
     return any(len(run) >= 24 and len(re.findall("[a-z][0-9]", run)) >= 3 or len(re.sub("[A-Z]?[a-z]{3,}", "", run)) >= 8 and re.search("[a-z]", run) and re.search("[A-Z]", run) and re.search("[0-9][A-Za-z]", run) for run in re.findall("[A-Za-z0-9]{12,}", text))
 
 
-def _secrets_in(value, sure, deeper=2, random=_looks_random):
+def _secrets_in(value, sure, deeper=2, random=_looks_random, passwords=None):
     """(the parts of a value that are a secret of their own, those that are hidden only as a word): the password of an address,
     of "user:password" or beside a name that says so, a token behind "Bearer", and what looks random. psql and redis-cli print it
     alone, or what stands before or behind a raw "/" or "@" in it, when they cannot read an address. `sure`: the name of
-    the variable says that the value is a secret.
+    the variable says that the value is a secret. `passwords` takes them all, also those that are left out: for _placed.
 
-    shortcut: a part that is a short word, or the user, the host or the database too, stays readable: to hide "postgres"
-    would blank ordinary output, and one under 8 characters is not looked for in base64 and hex, which is slow. Upgrade if
-    ajx can tell where in an output a password stands."""
+    shortcut: a part that is a short word, or the user, the host or the database too, stays readable outside an address: to hide
+    "postgres" would blank ordinary output, and one under 8 characters is not looked for in base64 and hex, which is slow. Upgrade
+    if ajx can tell where else in an output a password stands."""
     if (place := bool(_PLACE.search(value)) and _names(value.replace("#", "/"))):
         sure = min(sure, 1)
     parts, maybe, public = set(), {t for t in re.findall("[A-Za-z0-9_-]{12,}", re.sub("//[a-z0-9.-]+|sha256:[0-9a-f]+", " ", value)) if random(t)}, set()
@@ -551,10 +576,12 @@ def _secrets_in(value, sure, deeper=2, random=_looks_random):
     for _ in range(6):   # host:port:database:user:password
         found = {m[1] for m in map(_PAIR.search, found) if m}
         maybe |= found
+    if passwords is not None:
+        passwords |= {p for part in parts | maybe for p in (part, urllib.parse.unquote(part))}
     anywhere, words = set(), set()
     for text in {_decoded(value, 16), *(_decoded(p, 8) for p in parts | maybe)} - {""} if deeper else ():   # a key file in base64, "Basic", what docker keeps
         parts.add(text)
-        for all_of_them, found in zip((anywhere, words), _secrets_in(text, 2, deeper - 1)):
+        for all_of_them, found in zip((anywhere, words), _secrets_in(text, 2, deeper - 1, passwords=passwords)):
             all_of_them |= found
     for given in (parts, maybe, halves):
         for part in {p.strip() for part in given for p in (part, part.rstrip("="), part.strip("{}"), re.sub(r"\\(.)", r"\1", part), urllib.parse.unquote(part))} - public:
@@ -585,7 +612,8 @@ def _compiled():
     with _lock:
         if _ready is None:
             whole = [v for v in _values if len(v) >= LONG]
-            inside = [_secrets_in(v, _sure.get(v, 0)) for v in whole]
+            passwords = {v for v in _values if len(v) < LONG and _sure.get(v) == 2}
+            inside = [_secrets_in(v, _sure.get(v, 0), passwords=passwords) for v in whole]
             parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
             known = [_known_parts(v, set().union(*one)) for v, one in zip(whole, inside)]
             long = {v for v in _values if len(v) >= LONG}
@@ -599,12 +627,13 @@ def _compiled():
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
             as_bytes = lambda items: [v.encode("utf-8", "surrogateescape").decode("latin-1") for v in order(items)]  # noqa: E731
             short = {v for v in _values if len(v) < LONG} | words
-            _ready = (_needles(plain | coded), order(short), order({v for v in short if len(v.encode(errors="replace").translate(None, _SIGNS)) < 4}), _needles(short, 4),
+            placed = _placed({("", p) for p in passwords - parts} | {(m[1], m[2]) for v in _values if "@sha256:" not in v for m in _USER_AND_PASSWORD.finditer(v) if m[1] not in ("npm", "mailto")})
+            _ready = (_needles(plain | coded) + placed, order(short), order({v for v in short if len(v.encode(errors="replace").translate(None, _SIGNS)) < 4}), _needles(short, 4),
                       _needles({part.strip() for v in _values | parts if len(v.splitlines()) > 1 for part in v.splitlines()}),
                       _probes(as_bytes(inner)),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
                       _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}),
-                      _needles(plain), _needles({v for v in values if re.search(r"(?a)[^\w.-]", v)}),
+                      _needles(plain) + placed, _needles({v for v in values if re.search(r"(?a)[^\w.-]", v)}) + placed,
                       _seeds(sorted(one for v, inner, alone, sure in (*((v, set().union(*one), alone, _sure.get(v, 0)) for v, one, alone in zip(whole, inside, known)), *((v, (), (), int(v in alone)) for alone in [set().union(*known)] for v in (plain | words) - _values), *((v, (), (), _sure.get(v, 0)) for v in _values if len(v) < LONG)) if len(v) > 4 for one in _secret_places(v, inner, alone, sure))))
         return _ready
 
@@ -812,8 +841,12 @@ def _through(text, gaps, find):
 
 
 def _hidden(text, find):
-    """`text` without the spans that find(text) gives. Colour codes are looked through: a value can have one in it."""
-    return _without(text, _through(text, [m.span() for m in _COLOUR.finditer(text)], find) if "\x1b" in text else find(text))
+    """`text` without the spans that find(text) gives. Colour codes are looked through: a value can have one in it. With what else a terminal is told it is looked at
+    twice, without that and with it: a title can hold a value too."""
+    if "\x1b" in text and (escapes := [m.span() for m in _ESCAPE.finditer(text)]) != [m.span() for m in _COLOUR.finditer(text)]:
+        text = _without(text, _through(text, escapes, find))
+    colours = [m.span() for m in _COLOUR.finditer(text)] if "\x1b" in text else []
+    return _without(text, _through(text, colours, find) if colours else find(text))
 
 
 _OFFSET_FIRST = re.compile("^([0-9a-f]{4,8}): ", re.M)
