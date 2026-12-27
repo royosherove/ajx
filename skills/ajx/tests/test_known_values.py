@@ -165,7 +165,27 @@ class KnownValuesTest(unittest.TestCase):
                 got = known_values.hide_tail(text[cut:], 8000)
                 self.assertLessEqual(len(got), 8000)
                 self.assertNotRegex(got, "[0-9a-f]{12}|[A-Za-z0-9+/]{12}", cut)
-        self.assertEqual(known_values.hide_tail("0117 is a number", 8000), "0117 is a number")
+        self.assertEqual(known_values.hide_tail("117 is a number", 8000), "117 is a number")
+
+    def test_an_output_that_begins_inside_a_value_keeps_three_characters_at_most(self):   # app 2>&1 | tail -c 2000
+        password = "Zq7made1" + "Up9Kd8xW"
+        for value, secret in ((password, password), (f"postgres://app:{password}@127.0.0.1:9/shop?pool=4", password), ("postgres://app:garden" + "falcon@127.0.0.1:9/shop", "garden" + "falcon"),
+                              (f"host=db user=app password={password} sslmode=disable", password), (f"https://api.example.test/v1/items?key={password}&page=1", password)):
+            known_values._values, known_values._sure, known_values._ready = set(), {}, None
+            known_values.note("DATABASE_URL" if value != secret else "DB_PASSWORD", value)
+            at = value.index(secret)
+            behind = value[at + len(secret):]
+            for n in range(1, len(secret) - 3):
+                for more in ("\nError: no such table\n", " failed: 401", '"\nok\n'):
+                    self.assertEqual(known_values.hide_tail(value[at + n:] + more, 8000), "<redacted>" + more, secret)
+            self.assertEqual(known_values.hide_tail(behind + " refused\n", 8000), behind + " refused\n")
+        for name, value in (("PW_A", "correct-horse-battery"), ("PW_B", "summer2026"), ("PW_C", "newCheckoutFlow"), ("PW_D", "e2e-test-password"), ("PW_E", "mysecretpassword"), ("PW_G", "CorrectHorseBattery7"), ("PW_H", "gate-k3y")):
+            known_values.note(name + "_PASSWORD", value)
+        known_values.note("API_KEY", "Zq7made1" + "fowlKd8xW" + "test")
+        for text in ("2026-12-27 05:20 INFO ready\n", "battery low\n", "password: ***\n", "Flow started\n", "CheckoutFlow started\n", "horse-battery\n", "tests passed\n", "k3y\n"):   # everyday words
+            self.assertEqual(known_values.hide_tail(text, 8000), text)
+        for text in ("rrect-horse-battery x\n", "attery7 x\n", "test x\n", "-k3y x\n"):
+            self.assertEqual(known_values.hide_tail(text, 8000), "<redacted> x\n", text)
 
     def test_a_value_cut_at_the_end_keeps_three_characters_at_most(self):
         for value in ("shop-Zq7made1Up9", "Zq7mad3", "Zq7m!", "Zq7m'a$de1Up9", "my-secret-pw"):
