@@ -1588,13 +1588,13 @@ def cmd_status(args):
             td = (st.get("teardown") or {}).get("status")
             # (one that a dead ajx left "running" is named below, with what repairs it)
             if s == "teardown" and st["stages"].get(s, {}).get("status") in ("done", "interrupted") and td in TEARDOWN_MARKS:
-                mark = TEARDOWN_MARKS[td]
+                mark = "HELD" if render.held(st)[0] else TEARDOWN_MARKS[td]
                 if not older_worker:
                     line = f"{d.name}: {render.teardown_problem(td, st)}" + (f"; see {file}" if (file := d / "teardown.json").exists() else "") + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else "")
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
-                    hand = render.client_cut(st) and not (copied or held or lost or render.teardown_gone(st) or util.worker_may_run(st))
+                    hand = render.steps(st) and not (copied or held or lost or render.teardown_gone(st) or util.worker_may_run(st))
                     if hand:
                         line, again = f"{line}. {render.cleanup_way(st, leftover.cleanup_command(st, d.name))}", False
                     cleanup.append(line)
@@ -1603,7 +1603,7 @@ def cmd_status(args):
                         first.append(step)
             marks.append(mark)
             # a stage that was cut, the worker's too: the attempt is not a whole one, also when a rerun finished the rest
-            bad += v in ("error", "interrupted") or s == "teardown" and mark in TEARDOWN_MARKS.values()
+            bad += v in ("error", "interrupted") or s == "teardown" and (mark in TEARDOWN_MARKS.values() or mark == "HELD")
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"

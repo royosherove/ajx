@@ -138,6 +138,9 @@ func resultsDoc(path string) (int, util.M, error) {
 		run := util.M{"run_id": cut(s["run_id"], resultsTitleMax), "state": state, "verified": field(s["verified"]), "cleanup": field(s["teardown_status"]),
 			"cleanup_confirmed": s["cleanup_confirmed"] == true, "review_status": field(saved["review_status"]),
 			"asks_total": nil, "asks": []any{}}
+		if util.Contains(util.Strings(s["marks"]), "HELD") {
+			run["cleanup_held"] = true // no command was started
+		}
 		if state == "finished" {
 			if runErr != nil || len(saved) == 0 {
 				problems = append(problems, "run.json is missing or unreadable")
@@ -293,7 +296,7 @@ func cmdResults(ns *Namespace) (int, error) {
 	text := func(v any) string { return util.OrStr(util.S(v), "-") }
 	outf("%-24s %-11s %-13s %-12s %-10s %s\n", "run", "state", "verified", "cleanup", "report", "asks")
 	for _, r := range runs {
-		outf("%-24s %-11s %-13s %-12s %-10s %s\n", util.S(r["run_id"]), text(r["state"]), text(r["verified"]), text(r["cleanup"]),
+		outf("%-24s %-11s %-13s %-12s %-10s %s\n", util.S(r["run_id"]), text(r["state"]), text(r["verified"]), text(util.Or(map[bool]any{true: "held"}[r["cleanup_held"] == true], r["cleanup"])),
 			text(r["review_status"]), text(util.Str(r["asks_total"])))
 		for _, problem := range util.Strings(r["problems"]) {
 			outln("  ! " + problem)

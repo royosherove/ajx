@@ -18,6 +18,7 @@ import (
 
 var realThings = sync.OnceValue(func() (list struct {
 	Skip, Dotenv, Assignment, Here *regexp.Regexp
+	StoreHere                      *regexp.Regexp `json:"store_here"`
 	Files, Variables               []struct {
 		What                                               string
 		Name, Holds, Words, Files, Leads, Harmless, Remote *regexp.Regexp

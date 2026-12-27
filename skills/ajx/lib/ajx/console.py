@@ -1127,7 +1127,7 @@ def _analysis_confirm(rid, attempts):
 
 def _cleanup_way(st, run_dir):
     """What a person does in a terminal when no retry can confirm the cleanup; "" else."""
-    if not (render.client_cut(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
+    if not (render.steps(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
             or (st.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS or ((st.get("stages") or {}).get("teardown") or {}).get("status") not in ("done", "interrupted"):
         return ""
     return render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
@@ -1300,6 +1300,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         if worker_may_run(st):
             return f"{rid}: task cleanup is not confirmed: the worker may still run"
+        if render.held(st)[0]:
+            return f"{rid}: task cleanup was not started; resources may still exist"
         if note := envcheck.not_run(st.get("teardown")):
             return f"{rid}: task cleanup was {note.removeprefix('its cleanup was ')}"
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
@@ -1576,7 +1578,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
-        "cleanup_way": _cleanup_way(st, d),
+        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.held(st)[0], 2000) or None,
     }
     return view
 

@@ -3,6 +3,7 @@ package spec
 import (
 	"encoding/json"
 	"errors"
+	"github.com/royosherove/ajx/internal/util"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +24,9 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			Older, Head            map[string]string
 			Workspace              map[string]*string
 			Setup, Live, Old, Done []string
+			Back                   []string
 			Step                   *string
 			YoursOld               bool `json:"yours_old"`
-			Ended                  bool
 			Teardown               []string
 		}
 	}
@@ -66,13 +67,6 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 				put(filepath.Join(project, name), text)
 				put(filepath.Join(workspace, name), text)
 			}
-			for name, text := range c.Workspace {
-				if text == nil {
-					must(os.Remove(filepath.Join(workspace, name)))
-				} else {
-					put(filepath.Join(workspace, name), *text)
-				}
-			}
 			for name, to := range c.Links {
 				must(errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))))
 			}
@@ -91,17 +85,46 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			for i, run := range c.Teardown {
 				teardown = append(teardown[:i], M{"run": run})
 			}
-			var ended time.Time
-			if c.Ended {
-				ended = since.Add(time.Minute)
+			trial, cell := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": teardown}, M{"harness": "claude-code"}
+			leads := Leads(trial, cell, workspace, "salt")
+			for _, run := range c.Done {
+				cmd := exec.Command("/bin/sh", "-c", run)
+				cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
+				_ = cmd.Run()
+				LeadsAfter(trial, cell, leads, run, project, workspace, "salt")
+			}
+			later := func(name, text string) { // the worker's, or git's, after the setup
+				put(filepath.Join(workspace, name), text)
+				must(os.Chtimes(filepath.Join(workspace, name), time.Now(), time.Now().Add(time.Second)))
+			}
+			for _, name := range c.Back {
+				later(name, c.Files[name])
+			}
+			for name, text := range c.Workspace {
+				if text == nil {
+					must(os.Remove(filepath.Join(workspace, name)))
+				} else {
+					later(name, *text)
+				}
 			}
 			live := []string{}
-			undone := StillLeads(M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": teardown}, M{"harness": "claude-code"}, workspace, since, ended, c.Done)
+			undone := StillLeads(trial, cell, leads, project, workspace, "salt")
 			for _, one := range undone {
-				live = append(live, one.File)
+				live = append(live, util.S(one["file"]))
 			}
 			if slices.Sort(live); !slices.Equal(live, c.Live) {
 				t.Fatalf("%q", live)
+			}
+			for _, one := range undone { // it holds until the person says that it may stay
+				path := filepath.Join(workspace, util.S(one["file"]))
+				must(os.Chtimes(path, time.Now(), time.Now().Add(time.Minute)))
+				if len(StillLeads(trial, cell, leads, project, workspace, "salt")) == 0 {
+					t.Error("writing the file again ended it")
+				}
+				must(exec.Command("sh", "-c", Stays+` "$0"`, path).Run())
+			}
+			if again := StillLeads(trial, cell, leads, project, workspace, "salt"); len(again) > 0 {
+				t.Errorf("after a touch: %v", again)
 			}
 			if c.Step != nil && StepFor(undone, workspace, "t0k") != fill(*c.Step) {
 				t.Errorf("%q", StepFor(undone, workspace, "t0k"))

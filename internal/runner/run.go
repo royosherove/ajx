@@ -59,7 +59,7 @@ type Run struct {
 	workerRan       bool     // by this process
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
-	heldBack        bool     // see protect
+	heldBack        M        // see protect
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
@@ -977,6 +977,8 @@ func (r *Run) stagePrepare() error {
 			r.linksChanged(workspace)
 		}
 	}
+	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
+	r.State["leads"] = M{"from": fixture, "files": spec.Leads(r.Spec, r.Cell, workspace, util.S(r.State["run_token"]))} // see protect
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}
@@ -1152,6 +1154,10 @@ func (r *Run) stagePrepare() error {
 				why += "; " + left
 			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
+		}
+		spec.LeadsAfter(r.Spec, r.Cell, util.List(util.Get(r.State, "leads", "files")), util.S(cmd["run"]), fixture, ctx.Workspace, ctx.RunToken)
+		if err := r.save(); err != nil {
+			return err
 		}
 		if r.EnvironmentProfile != nil && util.S(cmd["location"]) == "host" {
 			if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -2004,36 +2010,47 @@ func (r *Run) nothingStarted() bool {
 
 // protect is why no [[teardown]] command may run, "" when they may: a [[setup]] was to take the way to the person's own
 // things out of the workspace, and it still leads there: the attempt ended before that, or git brought the file back. ajx runs no [[setup]] in a cleanup.
-func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
-	var done []string
-	saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
-	for _, rec := range util.Maps(saved) {
-		if exitZero(rec) {
-			done = append(done, util.S(rec["cmd"]))
+func (r *Run) protect(ctx *plugin.Ctx) string {
+	fixture, today := util.S(util.Get(r.State, "leads", "from")), util.S(util.Get(r.Spec, "task", "fixture_dir"))
+	leads := slices.Clone(util.List(util.Get(r.State, "leads", "files")))
+	if fixture == "" || !r.done("prepare") { // what the trial says today counts too; for an older ajx's attempt that is all there is
+		sp := util.Copy(r.Spec)
+		if fixture == "" {
+			fixture = today
+			plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(r.RunDir)), "matrix-plan.json"))
+			sp["setup"] = append(slices.Clone(util.List(sp["setup"])), util.List(spec.AsToday(r.Spec, util.Get(plan, "task_inputs", "setup")))...)
+		}
+		saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
+		for _, one := range util.Maps(spec.Leads(sp, r.Cell, today, ctx.RunToken)) {
+			if slices.ContainsFunc(util.Maps(leads), func(known M) bool { return known["file"] == one["file"] }) {
+				continue
+			}
+			one["open"] = slices.DeleteFunc(util.List(one["open"]), func(cmd any) bool {
+				did := r.done("prepare") || slices.ContainsFunc(util.Maps(saved), func(rec M) bool { return exitZero(rec) && rec["cmd"] == cmd.(M)["run"] })
+				if did {
+					one["did"], one["gone"] = util.Or(one["did"], cmd), util.Get(r.State, "stages", "prepare", "started_at")
+				}
+				return did
+			})
+			leads = append(leads, one)
 		}
 	}
-	since, _ := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
-	var ended time.Time
-	if r.done("prepare") {
-		st, err := os.Stat(filepath.Join(r.RunDir, "setup.json")) // written as the last one ended
-		if err != nil {
-			return ""
-		}
-		ended = st.ModTime()
-	}
-	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, ended, done)
+	undone := spec.StillLeads(r.Spec, r.Cell, leads, fixture, ctx.Workspace, ctx.RunToken)
+	r.State["leads"] = M{"from": fixture, "files": leads}
 	if len(undone) == 0 {
 		return ""
 	}
-	r.heldBack = true
-	why := "for the attempt ended before its [[setup]] had changed that"
-	if r.done("prepare") {
+	why, files := "for the attempt ended before its [[setup]] had changed that", []string{}
+	touch := spec.Stays
+	for _, one := range undone {
+		files = append(files, util.S(one["file"]))
+		touch += " " + util.ShellQuote(filepath.Join(ctx.Workspace, util.S(one["file"])))
+	}
+	if len(util.List(undone[0]["open"])) == 0 {
 		why = "though a [[setup]] was to change that: the worker or git can have brought it back, or that command changed another file"
 	}
-	stays := fmt.Sprintf("%s in the workspace still leads to your own servers or data, %s. %s, then `ajx run <trial> --runs %s --stages %s`. "+
-		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, why, spec.StepFor(undone, ctx.Workspace, ctx.RunToken), r.RunID, retry)
-	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
-	return "ajx did not run this command: " + stays
+	r.heldBack = M{"why": fmt.Sprintf("%s in the workspace still leads to your own servers or data, %s", strings.Join(files, " and "), why), "step": spec.StepFor(undone, ctx.Workspace, ctx.RunToken), "touch": touch}
+	return "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
 }
 
 func (r *Run) stageTeardown() error {
@@ -2192,7 +2209,7 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
-		stays := r.protect(ctx, retry)
+		stays := r.protect(ctx)
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -2244,8 +2261,8 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	if summary["status"] != "ok" {
-		if r.heldBack {
-			summary["held_back"] = true // its way on is in the workspace: that stays
+		if r.heldBack != nil {
+			summary["held_back"] = r.heldBack // its way on is in the workspace: that stays
 		}
 		summary["ended_well"], summary["each_ended_well"] = anyList(r.endedWellOnce()), len(teardown) > 0 && len(r.notEndedWell(teardown, nil)) == 0
 	}
@@ -2283,6 +2300,8 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone. Resources the task created may still "+
 			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
 			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
+	} else if why, _ := render.Held(r.State); why != "" {
+		r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s. %s%s", r.RunID, why, again(), render.TeardownOwed(r.State)))
 	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json%s%s", r.RunID,
 			pyStr(util.Get(r.State, "teardown", "status")), render.Follows(", then ", again()), render.TeardownOwed(r.State)))

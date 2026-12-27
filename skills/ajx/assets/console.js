@@ -2943,7 +2943,7 @@
     const pulse = () => `animation-delay:-${Math.round(performance.now() % PULSE)}ms`;
     const cur = (r) => liveStage(L.s, r);  // a mark an earlier, crashed run left behind is not progress
     const stale = (r) => Boolean(r.current) && !cur(r);
-    const shownStatus = (r, x) => (x.status === "running" && x.name !== cur(r) ? "interrupted" : x.status);
+    const shownStatus = (r, x) => (x.status === "running" && x.name !== cur(r) ? "interrupted" : x.name === "teardown" && r.teardown_held ? "error" : x.status);
     const ids = (list) => list.map((x) => x.id).join(", ");
     const bytes = (n) => (!(n >= 0) ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
     function hk(text) {  // a short key for data-key: worker-chosen file names never go into a selector
@@ -3387,7 +3387,7 @@
         `${(r.recovery || []).length ? "A retry alone does not confirm it. " : ""}${r.cleanup_way}.`.split("`").map((text, i) => i % 2 ? h("code", { text }) : text))
         : left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` })
         : r.left_behind ? h("div", { class: "small", text: `${r.left_behind[0].toUpperCase()}${r.left_behind.slice(1)}.` }) : null;
-      const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
+      const bad = r.teardown_held ? [] : (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
       if (!bad.length) return alive;
       return [alive, h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},
         h("code", { text: c.cmd || "(command)" }), " ",
@@ -3411,6 +3411,7 @@
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
         : td === "ok" ? step(r.teardown_note ? "warn" : "ok", "Task cleanup", r.teardown_note ? `${r.teardown_note.replace("its cleanup was ", "")}.` : r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+          : r.teardown_held ? step("bad", "Task cleanup", `not started: ${r.teardown_held}. What the attempt made may still exist.`, failedCommands(r))
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.", failedCommands(r))
@@ -3688,7 +3689,7 @@
     const td = r.teardown, env = r.environment_cleanup;
     const parts = [];
     if (td === "ok") parts.push(h("span", { class: `badge ${r.teardown_note ? "warn" : "good"}`, title: r.teardown_note || null, text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
-    else if (td === "failed") parts.push(h("span", { class: "badge bad", text: "task cleanup failed" }));
+    else if (td === "failed") parts.push(h("span", { class: "badge bad", text: r.teardown_held ? "task cleanup not started" : "task cleanup failed" }));
     else if (td === "auth_errors") parts.push(h("span", { class: "badge bad", text: "cleanup hit credential errors" }));
     else if (td === "skipped") parts.push(h("span", { class: "badge warn", text: "cleanup did not run" }));
     else if (td === "unfinished" && stageStatus(r, "teardown") === "running") parts.push(h("span", { class: "muted", text: "Task cleanup is running." }));
@@ -3721,7 +3722,7 @@
 
   function runCard(s, r) {
     const ex = r.execute;
-    const pills = r.stages.map((st) => h("span", { class: "pill " + (st.status || ""), title: st.status ? `${st.status} at ${clock(st.at)}` : "not reached", text: st.name }));
+    const pills = r.stages.map((st) => st.name === "teardown" && r.teardown_held ? { ...st, status: "error" } : st).map((st) => h("span", { class: "pill " + (st.status || ""), title: st.status ? `${st.status} at ${clock(st.at)}` : "not reached", text: st.name }));
     const errors = r.stages.filter((st) => st.status === "error" && st.error);
     const timer = ex.status === "running" && ex.timeout_seconds
       ? [h("div", { class: "bar", role: "progressbar", "aria-label": "Time used", "aria-valuemin": "0", "aria-valuemax": String(ex.timeout_seconds), "aria-valuenow": String(ex.elapsed || 0) },
