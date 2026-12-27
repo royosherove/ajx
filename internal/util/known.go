@@ -628,9 +628,6 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 				}
 			}
 			words := strings.Fields(signedPart(value.value, size)[len(signedPart(value.value, max(begin-at, 0))):]) // here a "+" is one
-			if !sure && isAlnum(bare[to]) && nameSigns.MatchString(value.value) && namesIn(value.value, 0, len(value.value), -1) {
-				continue // newCheckoutForm, e2e-tests: no newCheckoutFlow, no e2e-test-password
-			}
 			inside := size >= LongSecret && insideWord.MatchString(value.bare[before:size+1]) && !isAlnum(bare[to])
 			if begin == at+before && (sure || inside) || len(words) > 0 && slices.ContainsFunc(alnums.FindAllString(words[len(words)-1], -1), func(part string) bool { return !plainPart.MatchString(part) }) {
 				out = append(out, foundValue{at, to, nil})
@@ -640,35 +637,22 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 	return out
 }
 
-var nameSigns = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
-
 // humps is newCheckoutFlow.
 var humps = regexp.MustCompile(`^[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}$`)
 
-// namesIn: is each word of a value that text[a:b] touches one that a name can
-// have: newCheckoutFlow, e2e, test? cut: where an output begins in it, or -1;
-// newCheckoutFlow is no name when that is inside one of its words, and e2e is none.
-// Else e2e is one beside a word of 4 small letters.
-func namesIn(text string, a, b, cut int) bool {
-	short, long := false, false
+// everyday: is each word of a value that text[a:b] touches one that stands in any
+// output: test, newCheckoutFlow? That is none when a is inside one of its words.
+func everyday(text string, a, b int) bool {
 	for _, m := range alnums.FindAllStringIndex(text, -1) {
 		word := text[m[0]:m[1]]
-		if m[1] <= a || m[0] >= b {
+		if m[1] <= a || m[0] >= b || plainPart.MatchString(word) {
 			continue
 		}
-		if plainPart.MatchString(word) {
-			long = long || len(word) >= 4 && lettersOnly.MatchString(word) && word == strings.ToLower(word)
-			continue
-		}
-		if cut < 0 && len(word) < 4 {
-			short = true
-			continue
-		}
-		if !humps.MatchString(word) || cut > m[0] && cut < m[1] && (text[cut] < 'A' || text[cut] > 'Z') {
+		if !humps.MatchString(word) || a > m[0] && (text[a] < 'A' || text[a] > 'Z') {
 			return false
 		}
 	}
-	return long || !short
+	return true
 }
 
 // begun: can an output that begins with the last size bytes of a value have been
@@ -685,7 +669,7 @@ func begun(value needle, size int) bool {
 		return true
 	}
 	from := func(size int) int { return len(value.value) - len(signedPart(value.valueBack, size)) }
-	return !namesIn(value.value, from(size), from(form.behind), from(size))
+	return !everyday(value.value, from(size), from(form.behind))
 }
 
 // spelledIn: depth is how often codes are read, one text inside another.

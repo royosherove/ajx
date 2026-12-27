@@ -131,21 +131,13 @@ func TestAnOutputThatBeginsInsideAValueKeepsThreeCharactersAtMost(t *testing.T) 
 		NoteSecret(fmt.Sprintf("PW_%d_PASSWORD", i), value, 1)
 	}
 	NoteSecret("API_KEY", "Zq7made1"+"fowlKd8xW"+"test", 1)
-	for _, text := range []string{"2026-12-27 05:20 INFO ready\n", "battery low\n", "password: ***\n", "Flow started\n", "CheckoutFlow started\n", "horse-battery\n", "tests passed\n", "k3y\n",
-		"in newCheckoutForm.tsx\n", "in e2e-tests/login.spec.ts\n"} { // everyday words
+	for _, text := range []string{"2026-12-27 05:20 INFO ready\n", "battery low\n", "password: ***\n", "Flow started\n", "CheckoutFlow started\n", "horse-battery\n", "tests passed\n", "k3y\n"} { // everyday words
 		if got := HideTail(text, 8000); got != text {
 			t.Errorf("%q: %q", text, got)
 		}
 	}
 	for _, text := range []string{"rrect-horse-battery x\n", "attery7 x\n", "test x\n", "-k3y x\n"} {
 		if got := HideTail(text, 8000); got != "<redacted> x\n" {
-			t.Errorf("%q: %q", text, got)
-		}
-	}
-	NoteSecret("SIGNS_PASSWORD", "TP}ry?-wKD"+"%J/Ns}1nCT", 1)
-	NoteSecret("THREES_PASSWORD", "29d-jRd-"+"x7q-Lw2", 1)
-	for _, text := range []string{"with TP}ry?-wKdone\n", "with 29d-jRd-x7done\n"} { // short words alone are no name
-		if got := HideTail(text, 8000); got != "with <redacted>done\n" {
 			t.Errorf("%q: %q", text, got)
 		}
 	}

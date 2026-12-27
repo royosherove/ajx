@@ -182,15 +182,10 @@ class KnownValuesTest(unittest.TestCase):
         for name, value in (("PW_A", "correct-horse-battery"), ("PW_B", "summer2026"), ("PW_C", "newCheckoutFlow"), ("PW_D", "e2e-test-password"), ("PW_E", "mysecretpassword"), ("PW_G", "CorrectHorseBattery7"), ("PW_H", "gate-k3y")):
             known_values.note(name + "_PASSWORD", value)
         known_values.note("API_KEY", "Zq7made1" + "fowlKd8xW" + "test")
-        for text in ("2026-12-27 05:20 INFO ready\n", "battery low\n", "password: ***\n", "Flow started\n", "CheckoutFlow started\n", "horse-battery\n", "tests passed\n", "k3y\n",
-                     "in newCheckoutForm.tsx\n", "in e2e-tests/login.spec.ts\n"):   # everyday words
+        for text in ("2026-12-27 05:20 INFO ready\n", "battery low\n", "password: ***\n", "Flow started\n", "CheckoutFlow started\n", "horse-battery\n", "tests passed\n", "k3y\n"):   # everyday words
             self.assertEqual(known_values.hide_tail(text, 8000), text)
         for text in ("rrect-horse-battery x\n", "attery7 x\n", "test x\n", "-k3y x\n"):
             self.assertEqual(known_values.hide_tail(text, 8000), "<redacted> x\n", text)
-        for name, value in (("SIGNS", "TP}ry?-wKD" + "%J/Ns}1nCT"), ("THREES", "29d-jRd-" + "x7q-Lw2")):   # short words alone are no name
-            known_values.note(name + "_PASSWORD", value)
-        for text in ("with TP}ry?-wKdone\n", "with 29d-jRd-x7done\n"):
-            self.assertEqual(known_values.hide_tail(text, 8000), "with <redacted>done\n", text)
 
     def test_a_value_cut_at_the_end_keeps_three_characters_at_most(self):
         for value in ("shop-Zq7made1Up9", "Zq7mad3", "Zq7m!", "Zq7m'a$de1Up9", "my-secret-pw"):
