@@ -89,6 +89,13 @@ that a command itself changes otherwise (drops a sign of it, as `make` does with
 project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
 never given, such as one that a command reads from a file.
 
+An attempt can go on in another terminal, where a value that it began with is missing or is another one (a new key, a session token of
+the next day). ajx cannot hide there what it does not have, so what the checks and `[[teardown]]` print is then not written down: the
+record reads `not kept: ...` and names the variable, and the terminal says it once. The commands run as always, and their verdicts count.
+Go on where the value is (under any name) to have the text. To know this, `state.json` holds a mark of each value made with
+`.ajx-console/settings.key`, which stays beside the trial file: without that key nobody can test a guess with a mark, not even of a short password. When the key is gone too, the
+output is not kept either. An attempt that an older ajx began has no marks: ajx says that once and writes the output as it is.
+
 An `http` check that cannot make its request names the url as the trial file has it. When an auth plugin's own
 command fails, the record names the program and leaves its arguments out. When its `cleanup()` fails, ajx
 removes the files that `prepare()` put into the attempt's folders and says so.

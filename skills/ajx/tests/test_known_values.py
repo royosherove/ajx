@@ -342,7 +342,7 @@ class KnownValuesTest(unittest.TestCase):
             (project / file).parent.mkdir()
             (project / file).write_text(text, encoding="utf-8")
         ctx = {"spec": {"env": {}, "cells": [], "reporter": {}}, "workspace": project, "env": {}}
-        with mock.patch.dict(os.environ, {"BY_LATER": "Made7UpNamed"}):
+        with mock.patch.dict(os.environ, {"BY_LATER": "Made7UpNamed"}), mock.patch.object(runner.given, "add"):
             res = runner.Run._command(None, {"run": "echo it is Made7UpLater; echo and Made7UpNamed", "timeout": 20}, ctx, "host")
         self.assertEqual(res["stdout"].splitlines(), ["it is <redacted>", "and <redacted>"])
 
