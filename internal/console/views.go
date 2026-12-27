@@ -712,6 +712,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if planned && (abandoned != nil || current == nil) {
 		waitsFor = runner.WaitsForVariable(sp, rid)
 	}
+	asked := asksView(asksData, marks)
+	if asked["status"] == "generating" && current == nil { // stopped in the middle of it
+		asked = M{"status": "pending"}
+	}
 	return M{
 		"id": rid, "waits_for": waitsFor, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "to_start": toStart, "after_stop": afterStop, "current": current,
@@ -730,7 +734,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"group":               util.MapOr(cell)["group"],
 		"attempt":             attemptOf(rid),
 		"outputs_truncated":   truncated,
-		"asks":                asksView(asksData, marks),
+		"asks":                asked,
 		"result":              result,
 		"model":               model,
 		"models_seen":         listOr(readMap(filepath.Join(d, "telemetry.execute.json"))["model_ids"]),
@@ -965,6 +969,7 @@ func inputsSince(sp M, out string) *spec.InputCheck {
 // What a person does when the inputs changed; with files of theirs that ajx kept, the other.
 const (
 	freshOrUndo      = "Use a fresh output folder, or undo the change: put a changed or missing file back, move a new one away."
+	lookFirst        = "AJX does not know yet whether your own files changed: the next `ajx run` of this trial looks. A fresh output folder gets your folder as it is now."
 	bringBackOrFresh = "Bring your own files back first: this page and ajx status say how. A fresh output folder gets your folder as it is now."
 )
 
@@ -1702,10 +1707,22 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		if part := each[util.S(r["id"])]; part != nil {
 			r["own_files"] = part
 		}
+		r["cleanup_left"] = nil
+	}
+	for _, left := range util.Maps(cleanupsLeft(trial, out)) { // as `ajx status` says it, of a cleanup that has no recorded end
+		for _, r := range runs {
+			if r["id"] == left["id"] && r["teardown"] == nil && r["abandoned"] == nil && r["worker_may_run"] == nil {
+				r["cleanup_left"] = left
+			}
+		}
 	}
 	output := outputView(sp, out, runs)
 	if output["blocker_kind"] == "changed" && len(own) > 0 {
-		output["blocker"] = strings.Replace(util.S(output["blocker"]), freshOrUndo, bringBackOrFresh, 1)
+		says := lookFirst
+		if slices.ContainsFunc(util.Maps(own), func(part M) bool { return util.Truthy(part["kept"]) }) {
+			says = bringBackOrFresh
+		}
+		output["blocker"] = strings.Replace(util.S(output["blocker"]), freshOrUndo, says, 1)
 	}
 	_, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)

@@ -1007,6 +1007,9 @@ func (r *Run) stagePrepare() error {
 	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
 	setups := M{"ended": 0, "of": len(util.Maps(r.Spec["setup"]))} // see protect
 	r.State["setups"] = setups
+	if delete(r.State, "trial_files"); util.Int(setups["of"], 0) > 0 {
+		r.noteTrialFiles("before_setup", spec.CheckInputs(r.Spec).TrialFiles())
+	}
 	r.asksAgain(workspace)
 	if why, err := r.leadsBack(workspace, "setup"); err != nil {
 		return err
@@ -1688,6 +1691,15 @@ func (r *Run) strays() []any {
 	return names
 }
 
+// noteTrialFiles keeps how the files of the trial folder were at one moment, for `ajx compare`; nil: not known.
+func (r *Run) noteTrialFiles(when string, files M) {
+	notes := util.Copy(util.MapOr(r.State["trial_files"]))
+	if delete(notes, when); files != nil {
+		notes[when] = files
+	}
+	r.State["trial_files"] = notes
+}
+
 func (r *Run) stageVerify() (err error) {
 	defer func() {
 		// Without a teardown, what a server writes as it ends belongs to this stage. An interruption runs it itself.
@@ -1737,6 +1749,7 @@ func (r *Run) stageVerify() (err error) {
 	gitSaid, logEnds := gitLog(ctx.CheckEnv)
 	defer logEnds()
 	results := []M{}
+	read, settledOne := spec.CheckInputs(r.Spec).TrialFiles(), false
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
 	if unknown == "" {
@@ -1744,6 +1757,7 @@ func (r *Run) stageVerify() (err error) {
 	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])
+		settledOne = settledOne || settled
 		if settled && !util.Truthy(first[i]["left_running"]) {
 			results = append(results, first[i]) // it judged the world the worker left; that is gone
 			continue
@@ -1862,6 +1876,10 @@ func (r *Run) stageVerify() (err error) {
 		}
 		results = append(results, rec)
 	}
+	if !settledOne { // else the note of those that judged first stays
+		r.noteTrialFiles("before_checks", read)
+	}
+	r.noteTrialFiles("after_checks", spec.CheckInputs(r.Spec).TrialFiles())
 	passed := 0
 	withAuthErrors, notMade, notes, noProgram := []any{}, []any{}, []any{}, []any{}
 	for _, rec := range results {
