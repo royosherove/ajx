@@ -131,8 +131,10 @@ def note(state, run_dir, live=False):
 def note_cut(state, run_dir):
     """Give a [[teardown]] that a signal cut under v1.2.3 the result that this ajx records then: that one marked the stage
     only. Beside a worker that may still run nothing is added: what is said of it comes first."""
-    if _dict(_dict(state.get("stages")).get("teardown")).get("status") == "interrupted" and not state.get("teardown") \
-            and _dict(read(Path(run_dir).parent.parent / "matrix-plan.json").get("task_inputs")).get("teardown") and not worker(state, run_dir):
+    if _dict(_dict(state.get("stages")).get("teardown")).get("status") != "interrupted" or state.get("teardown") or worker(state, run_dir):
+        return
+    commands = _dict(read(Path(run_dir).parent.parent / "matrix-plan.json").get("task_inputs")).get("teardown")
+    if commands and isinstance(commands, list):
         state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
 
 
