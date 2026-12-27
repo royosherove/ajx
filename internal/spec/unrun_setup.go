@@ -10,8 +10,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -26,17 +28,19 @@ const Stays = "touch -t 0102030405"
 var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
-	setting      = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
-	givenValue   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
-	anyValue     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
-	addressValue = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
-	pathValue    = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
-	hereValue    = regexp.MustCompile(`(?i)(?:^|[=@/(;,])(?:localhost|127\.0\.0\.1)(?:$|[:/);,\\])`)
-	insideValue  = regexp.MustCompile(`^\w*sqlite[\w+]*://(?:/?[^/\s]|$)`) // a file beside the settings
-	noPlace      = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)")    // not a place that a command goes to
-	inQuotes     = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
-	plainText    = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
-	sampleWords  = []string{"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
+	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
+	someWord      = regexp.MustCompile(`[\w-]{3,}`)
+	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
+	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
+	anyValue      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
+	addressValue  = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
+	pathValue     = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
+	hereValue     = regexp.MustCompile(`(?i)(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])`)
+	insideValue   = regexp.MustCompile(`^\w*sqlite[\w+]*://(?:/?[^/\s]|$)`) // a file beside the settings
+	noPlace       = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)")    // not a place that a command goes to
+	inQuotes      = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
+	plainText     = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
+	sampleWords   = []string{"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
 
 	commandEnds = regexp.MustCompile(`&&|;|\n`)
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
@@ -87,7 +91,7 @@ func (l *Left) After() {
 		if id != "" {
 			state = told(l.token, l.salt, rel, data)
 		}
-		if !began || util.MapOr(state)["token"] == true {
+		if !began || util.Int(util.MapOr(state)["token"], 0) > 0 {
 			states := util.List(l.was[rel])
 			if len(states) == 0 {
 				states = append(states, l.first(rel))
@@ -168,12 +172,25 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 			byWord[word] = append(byWord[word], name)
 		}
 	}
-	linesOf := func(rel string) M { return util.MapOr(told(token, salt, rel, readSmall(root, rel))["set"]) }
-	list, made, cleaned := realThings(), map[string]bool{}, true // `git clean`, `git stash -u`: nothing that they made is left
+	linesOf := func(rel string) M { // of a file, or of a text behind a \x00
+		if text, is := strings.CutPrefix(rel, "\x00"); is {
+			return util.MapOr(told(token, salt, "", []byte(text))["set"])
+		}
+		return util.MapOr(told(token, salt, rel, readSmall(root, rel))["set"])
+	}
+	list, made := realThings(), map[string]bool{}
+	cleaned := sync.OnceValue(func() bool { // `git clean`, `git stash -u`: nothing that they made is left, but for what git leaves out
+		for rel := range made {
+			if now[rel] != "" && !git(rel, "", "check-ignore", "--no-index") {
+				return false
+			}
+		}
+		return true
+	})
 	for rel, of := range files {
 		states := util.List(of)
 		if last := util.MapOr(states[len(states)-1]); states[0] == false && (last["settings"] == true || len(util.List(last["quoted"])) > 0) && !built(rel) {
-			made[rel], cleaned = true, cleaned && now[rel] == ""
+			made[rel] = true
 		}
 	}
 	look := util.SortedKeys(files)
@@ -213,13 +230,21 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 				back = i
 			}
 		}
+		samples := func() (out []string) {
+			for _, other := range byWord[strings.Join(nameWords(rel)[:min(1, len(nameWords(rel)))], "")] {
+				if other != rel && now[other] != "" && madeFrom(rel, other) {
+					out = append(out, other)
+				}
+			}
+			return out
+		}
 		switch {
-		case was["token"] == true && new["token"] != true:
-			if what = "has no more what a [[setup]] had put in"; id == "" {
+		case util.Int(new["token"], 0) < util.Int(was["token"], 0):
+			if what = "has less of the run token than a [[setup]] had put in"; id == "" {
 				what = "is gone"
 			}
 		case id == "":
-			if (was["settings"] == true && !quiet || code && (made[rel] && cleaned || was["settings"] == true && git(rel, "", "check-ignore", "--no-index"))) && !built(rel) {
+			if (was["settings"] == true && !quiet || code && (made[rel] && cleaned() || was["settings"] == true && git(rel, "", "check-ignore", "--no-index"))) && !built(rel) {
 				what = "is gone"
 			}
 		case list.Skip.MatchString(rel):
@@ -232,18 +257,14 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 			if had[back]["set"] == nil || differ || !quiet && !maps.Equal(its, mine) {
 				what = "is as it was before a [[setup]] changed it"
 			}
+		case furtherDown(was, new, old, samples(), linesOf):
+			what = "gives a name of a [[setup]] another value further down"
 		case code:
-			if was["token"] == true && len(without(texts, new["quoted"])) < len(texts) {
+			if util.Int(was["token"], 0) > 0 && len(without(texts, new["quoted"])) < len(texts) {
 				what = "has a text again that a [[setup]] had taken out"
 			}
 		case !quiet:
-			samples := []string{}
-			for _, other := range byWord[strings.Join(nameWords(rel)[:min(1, len(nameWords(rel)))], "")] {
-				if other != rel && now[other] != "" && madeFrom(rel, other) {
-					samples = append(samples, other)
-				}
-			}
-			what = settingsDiffer(rel, was, mine, its, old, whole, there || len(places(textOf(root, rel))) > 0, samples, linesOf)
+			what = settingsDiffer(was, new, had, old, whole, textOf(root, rel), rel, samples(), linesOf)
 			if what == "" && len(mine) > 0 && len(had) == 0 && !slices.ContainsFunc(util.SortedKeys(mine), func(mark string) bool { return its[mark] != nil }) &&
 				git(rel, "", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature") {
 				what = "has nothing left of what a [[setup]] had put there, and your git has an older one"
@@ -256,30 +277,58 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 	return out
 }
 
-// settingsDiffer compares the lines of a file: mine are those that the setups left there, its those that it has now, old those before.
-func settingsDiffer(rel string, was, mine, its, old M, whole, leads bool, names []string, linesOf func(string) M) string {
-	fresh, kept, again, dotenv := map[string]bool{}, map[string]bool{}, 0, realThings().Dotenv.MatchString(rel)
-	for mark := range its {
-		if mine[mark] == nil && old[mark] != nil {
-			again++
-		}
-		if mine[mark] == nil {
-			fresh[util.S(its[mark])] = true
+// furtherDown: a line of a setup's stands there still, but it is not the last one of its name any more.
+func furtherDown(was, new, old M, samples []string, linesOf func(string) M) bool {
+	its, last := util.MapOr(new["set"]), util.MapOr(new["last"])
+	for name, line := range util.MapOr(was["last"]) {
+		line := util.S(line)
+		if its[line] != nil && old[line] == nil && last[name] != line && !slices.ContainsFunc(samples, func(other string) bool { return linesOf(other)[line] != nil }) {
+			return true
 		}
 	}
-	if again > 0 && (len(was) > 0 || dotenv || again*2 >= len(its)) { // a solution that is written anew has some line of the old one
-		return "has a line again that a [[setup]] had taken out"
+	return false
+}
+
+// settingsDiffer compares the lines of a file as the setups left it (was) and now (new) with what it was before (had, old: its lines).
+func settingsDiffer(was, new M, had []M, old M, whole bool, text, rel string, samples []string, linesOf func(string) M) string {
+	mine, its := util.MapOr(was["set"]), util.MapOr(new["set"])
+	fresh, kept, again, words, half := map[string]bool{}, map[string]bool{}, []string{}, []any{}, len(its)
+	for mark := range its {
+		if mine[mark] == nil {
+			if fresh[util.S(its[mark])] = true; old[mark] != nil {
+				again = append(again, mark)
+			}
+		}
+	}
+	for _, state := range had {
+		words, half = append(words, without(state["words"], was["words"])...), min(half, len(util.MapOr(state["set"])))
+	}
+	if len(again) > 0 { // a solution that is written anew has some line of the old one: then it takes half of either, or one that leads to a place
+		leading := []string{}
+		for _, line := range strings.Split(text, "\n") {
+			if len(places(line)) > 0 {
+				leading = append(leading, line)
+			}
+		}
+		lead := linesOf("\x00" + strings.Join(leading, "\n"))
+		if len(was) > 0 || realThings().Dotenv.MatchString(rel) || len(again)*2 >= half || slices.ContainsFunc(again, func(mark string) bool { return lead[mark] != nil }) {
+			return "has a line again that a [[setup]] had taken out"
+		}
+	}
+	if len(was) > 0 && len(without(words, new["words"])) < len(words) { // in another spelling
+		return "has something again that a [[setup]] had taken out"
 	}
 	for _, name := range mine {
 		kept[util.S(name)] = true
 	}
-	lost, samples := false, M{}
+	lost, sampled := false, M{}
 	for mark := range mine {
 		lost = lost || its[mark] == nil
 	}
-	for _, other := range names {
+	leads := len(was) > 0 || len(places(text)) > 0
+	for _, other := range samples {
 		lines := linesOf(other)
-		maps.Copy(samples, lines)
+		maps.Copy(sampled, lines)
 		for mark, name := range its {
 			if leads && mine[mark] == nil && lines[mark] != nil && (len(was) == 0 || lost || kept[util.S(name)]) {
 				return "has lines of " + other + " that no [[setup]] had put there"
@@ -287,12 +336,7 @@ func settingsDiffer(rel string, was, mine, its, old M, whole, leads bool, names 
 		}
 	}
 	for mark, name := range mine {
-		if dotenv && its[mark] != nil && fresh[util.S(name)] && samples[mark] == nil { // the last one counts
-			return "gives a name of a [[setup]] a second value"
-		}
-	}
-	for mark, name := range mine {
-		if whole && was["settings"] == true && its[mark] == nil && old[mark] == nil && samples[mark] == nil && !fresh[util.S(name)] {
+		if whole && was["settings"] == true && its[mark] == nil && old[mark] == nil && sampled[mark] == nil && !fresh[util.S(name)] {
 			return "lacks a line that a [[setup]] had put there"
 		}
 	}
@@ -354,7 +398,7 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 			for rel := range smallFiles(Resolve(fixture)) {
 				if !quietFile(rel) {
 					for _, m := range anyValue.FindAllStringSubmatch(textOf(fixture, rel), -1) {
-						known[m[1]+"="+m[2]] = true
+						known[m[1]+"="+m[2]], known[m[1]] = true, true
 					}
 				}
 			}
@@ -362,9 +406,9 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 		for _, rel := range moved {
 			text := textOf(root, rel)
 			at := places(text)
-			hostOnly := !strings.Contains(strings.Join(at, ""), "/") // beside a host alone any other value can be the name of the database
-			for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
-				if (hostOnly || slices.Contains(at, m[2])) && !known[m[1]+"="+m[2]] {
+			whole := slices.ContainsFunc(at, func(place string) bool { return strings.Contains(place, "://") && noPage(place) })
+			for _, m := range anyValue.FindAllStringSubmatch(text, -1) { // beside a host alone any other value can be the name of the database
+				if !known[m[1]+"="+m[2]] && (slices.Contains(at, m[2]) || !whole && known[m[1]]) {
 					return ""
 				}
 			}
@@ -593,30 +637,48 @@ func markOf(salt string, data []byte) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// told is what the record has of a file at one moment.
+// told is what the record has of a file at one moment: how often it has the token, each line that gives a name a value (all lines where
+// none does) with its name, the last one of each name, the texts in quotes of source code, the words of other files. No comments.
 func told(token, salt, rel string, data []byte) M {
 	text := string(data)
 	if strings.Contains(text, "\x00") {
 		text = ""
 	}
+	text = lineOfComment.ReplaceAllString(text, "")
 	mark := func(part string) string { return markOf(salt, []byte(plainText.Replace(part)))[:8] }
-	settings, set, quoted := setting.FindAllString(text, -1), M{}, []string{}
+	marks := func(parts []string) []any {
+		out := []string{}
+		for _, part := range slices.Compact(slices.Sorted(slices.Values(parts))) {
+			out = append(out, mark(part))
+		}
+		slices.Sort(out)
+		return anyList(slices.Compact(out))
+	}
+	settings, set, last := setting.FindAllString(text, -1), M{}, M{}
 	lines := settings
 	if len(settings) == 0 {
 		lines = strings.Split(text, "\n")
 	}
 	for _, line := range lines {
-		if strings.TrimSpace(line) != "" { // each line, with its name
-			set[mark(line)] = mark(strings.FieldsFunc(line+"\x00", func(r rune) bool { return strings.ContainsRune("=:{", r) })[0])
+		if strings.TrimSpace(line) == "" {
+			continue
 		}
+		at := mark(line)
+		name := mark(strings.FieldsFunc(strings.TrimPrefix(line, "export ")+"\x00", func(r rune) bool { return strings.ContainsRune("=:{", r) })[0])
+		if set[at] = name; len(settings) > 0 && line[0] != ' ' && line[0] != '\t' { // what stands deeper is of a block
+			last[name] = at
+		}
+	}
+	record := M{"id": markOf(salt, data), "token": 0, "set": set, "last": last, "settings": len(settings) > 0, "quoted": []any{}, "words": []any{}}
+	if token != "" {
+		record["token"] = strings.Count(text, token)
 	}
 	if realThings().Code.MatchString(rel) {
-		for _, one := range inQuotes.FindAllString(text, -1) {
-			quoted = append(quoted, mark(one))
-		}
-		slices.Sort(quoted)
+		record["quoted"] = marks(inQuotes.FindAllString(text, -1))
+	} else if !quietFile(rel) {
+		record["words"] = marks(slices.DeleteFunc(someWord.FindAllString(text, -1), func(word string) bool { return !strings.ContainsFunc(word, unicode.IsLetter) }))
 	}
-	return M{"id": markOf(salt, data), "token": token != "" && strings.Contains(text, token), "set": set, "settings": len(settings) > 0, "quoted": anyList(slices.Compact(quoted))}
+	return record
 }
 
 // OnlyItsOwn: each [[teardown]] can only reach what the attempt made: its command names that by the run token, by compose's project

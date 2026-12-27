@@ -18,15 +18,16 @@ STAYS = "touch -t 0102030405"   # what the person types for a workspace that a t
 _BIG = 1 << 20
 _QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)"
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
-_SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
+_SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _ADDRESS = re.compile(r"(?!https?:|git|ssh:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
-_HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|127\.0\.0\.1)(?:$|[:/);,\\])", re.A | re.I)
+_HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])", re.A | re.I)
 _PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
 _INSIDE = re.compile(r"\w*sqlite[\w+]*://(?:/?[^/\s]|$)", re.A)   # a file beside the settings
 _SAMPLE = {"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
 _NOWHERE = re.compile(r"[$`]|(?:\d+|true|false)\Z", re.A)   # not a place that a command goes to
+_COMMENT = re.compile(r"^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*", re.M)
 _QUOTED = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`\n]*`""")
 
 
@@ -103,7 +104,8 @@ def changed(left, workspace, fixture, token, salt):
         for word in set(_words(name)) if name in now else ():
             by_word.setdefault(word, []).append(name)
     made = [rel for rel, states in files.items() if states[-1] and not states[0] and (states[-1]["settings"] or states[-1]["quoted"]) and not built(rel)]
-    cleaned = not any(rel in now for rel in made)   # `git clean`, `git stash -u`: nothing that they made is left
+    # `git clean`, `git stash -u`: nothing that they made is left, but for what git leaves out.
+    cleaned = functools.cache(lambda: not any(rel in now and not git(rel, "check-ignore", "--no-index") for rel in made))
     for rel in sorted({*files, *(rel for rel in now if rel not in names and not _quiet(rel))}):
         states = files.get(rel) or [False]
         was, had = states[-1] or {}, [state for state in states[:-1] if state and state["id"] != (states[-1] or {}).get("id")]
@@ -113,10 +115,10 @@ def changed(left, workspace, fixture, token, salt):
         quiet, new, code = _quiet(rel), _told(token, salt, rel, data) if data is not None else {}, _has(LIST["code"], rel)
         mine, its, old = was.get("set", {}), new.get("set", {}), {mark for state in had for mark in state.get("set", ())}
         texts = {mark for state in had for mark in state.get("quoted", ())} - set(was.get("quoted", ()))
-        if was.get("token") and not new.get("token"):
-            out[rel] = "is gone" if not new else "has no more what a [[setup]] had put in"
+        if new.get("token", 0) < was.get("token", 0):
+            out[rel] = "is gone" if not new else "has less of the run token than a [[setup]] had put in"
         elif not new:
-            if (was["settings"] and not quiet or code and (rel in made and cleaned or was["settings"] and git(rel, "check-ignore", "--no-index"))) and not built(rel):
+            if (was["settings"] and not quiet or code and (rel in made and cleaned() or was["settings"] and git(rel, "check-ignore", "--no-index"))) and not built(rel):
                 out[rel] = "is gone"
         elif _has(LIST["skip"], rel):
             continue
@@ -125,19 +127,25 @@ def changed(left, workspace, fixture, token, salt):
                 out[rel] = "is back, though a [[setup]] had removed it"
             elif was and ("set" not in back or set(new["quoted"]) != set(was["quoted"]) or not quiet and set(its) != set(mine)):
                 out[rel] = "is as it was before a [[setup]] changed it"
+        elif any(line in its and line not in old and new["last"].get(name) != line and not any(line in settings(other) for other in by_word.get((_words(rel) or [""])[0], ()) if other != rel and _made_from(rel, other))
+                 for name, line in was.get("last", {}).items()):
+            out[rel] = "gives a name of a [[setup]] another value further down"
         elif code:
             if was.get("token") and texts & set(new["quoted"]):
                 out[rel] = "has a text again that a [[setup]] had taken out"
         elif not quiet:
             fresh, lost = {mark: name for mark, name in its.items() if mark not in mine}, set(mine) - set(its)
             samples = [other for other in by_word.get((_words(rel) or [""])[0], ()) if other != rel and _made_from(rel, other)]
-            again, dotenv = (old - set(mine)) & set(its), _has(LIST["dotenv"], rel)
-            if again and (was or dotenv or len(again) * 2 >= len(its)):   # a solution that is written anew has some line of the old one
+            again, words = (old - set(mine)) & set(its), {mark for state in had for mark in state.get("words", ())} - set(was.get("words", ()))
+            text = _text(root, rel)
+            # A solution that is written anew has some line of the old one: then it takes half of either, or one that leads to a place.
+            if again and (was or _has(LIST["dotenv"], rel) or len(again) * 2 >= min(len(its), *(len(state.get("set", ())) for state in had))
+                          or again & set(_told(token, salt, rel, "\n".join(line for line in text.split("\n") if _places(line)).encode("utf-8", "surrogateescape"))["set"])):
                 out[rel] = "has a line again that a [[setup]] had taken out"
-            elif (was or _places(_text(root, rel))) and (sample := next((other for other in samples if any(mark in settings(other) and (not was or lost or name in mine.values()) for mark, name in fresh.items())), None)):
+            elif was and words & set(new["words"]):   # in another spelling
+                out[rel] = "has something again that a [[setup]] had taken out"
+            elif (was or _places(text)) and (sample := next((other for other in samples if any(mark in settings(other) and (not was or lost or name in mine.values()) for mark, name in fresh.items())), None)):
                 out[rel] = f"has lines of {sample} that no [[setup]] had put there"
-            elif dotenv and any(mark in its and name in fresh.values() and not any(mark in settings(other) for other in samples) for mark, name in mine.items()):   # the last one counts
-                out[rel] = "gives a name of a [[setup]] a second value"
             elif was.get("settings") and any(mine[mark] not in fresh.values() and mark not in old and not any(mark in settings(other) for other in samples) for mark in lost) and all("set" in state for state in had):
                 out[rel] = "lacks a line that a [[setup]] had put there"
             elif mine and lost == set(mine) and not had and git(rel, "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature"):
@@ -176,9 +184,11 @@ def own_settings_left(spec, cell, left, workspace, fixture):
         return ""
     if moved := [rel for rel in files if rel in left.was]:
         known = {value for rel in _dates(os.path.realpath(fixture)) if not _quiet(rel) for value in _VALUE.findall(_text(fixture, rel))} if fixture else set()
+        names = {name for name, _ in known}
         for text in (_text(root, rel) for rel in moved):   # beside a host alone any other value can be the name of the database
             places = _places(text)
-            if any((value in places or not any("/" in place for place in places)) and (name, value) not in known for name, value in _VALUE.findall(text)):
+            whole = any(_ADDRESS.match(place) for place in places)
+            if any((name, value) not in known and (value in places or not whole and name in names) for name, value in _VALUE.findall(text)):
                 return ""
     env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
     files = [rel for rel in files if (os.path.basename(rel) in setups or not _differ(root, rel, env))]
@@ -303,13 +313,21 @@ def _mark(salt, data):
 
 
 def _told(token, salt, rel, data):
+    """What the record has of a file at one moment: how often it has the token, each line that gives a name a value (all lines where none
+    does) with its name, the last one of each name, the texts in quotes of source code, the words of other files. No comments."""
     text = "" if b"\0" in data else data.decode("utf-8", "surrogateescape")
-    found = [m[0] for m in _SETTING.finditer(text)]
+    code, body = _has(LIST["code"], rel), _COMMENT.sub("", text)
+    found = [m[0] for m in _SETTING.finditer(body)]
 
     def mark(part):
         return _mark(salt, re.sub(r"""[\s"'`;,]""", "", part, flags=re.A).encode("utf-8", "surrogateescape"))[:8]
-    return {"id": _mark(salt, data), "token": bool(token) and token in text, "settings": bool(found), "quoted": sorted({mark(m) for m in _QUOTED.findall(text)}) if _has(LIST["code"], rel) else [],
-            "set": {mark(line): mark(re.split("[=:{]", line, maxsplit=1)[0]) for line in found or text.split("\n") if line.strip()}}   # each line, with its name
+
+    def named(line):
+        return mark(line), mark(next(part for part in re.split("[=:{]", f"{line.removeprefix('export ')}\0") if part))
+    return {"id": _mark(salt, data), "token": body.count(token) if token else 0, "settings": bool(found), "quoted": sorted({mark(m) for m in _QUOTED.findall(body)}) if code else [],
+            "set": dict(named(line) for line in found or body.split("\n") if line.strip()),
+            "last": {name: line for line, name in (named(line) for line in found if line[0] not in " \t")},   # what stands deeper is of a block
+            "words": [] if _quiet(rel) else sorted({mark(word) for word in set(re.findall(r"[\w-]{3,}", body, re.A)) if re.search("[A-Za-z]", word)})}
 
 
 def only_its_own(spec, cell, workspace):
