@@ -1,0 +1,50 @@
+name: Mac probe (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: APFS clones
+        run: |
+          mount | grep ' / \| /System/Volumes/Data '
+          mkdir -p "$HOME/probe/p/src" && cd "$HOME/probe"
+          dd if=/dev/urandom of=p/big bs=1m count=1500 2>/dev/null
+          python -c "import os; [open(f'p/src/{i}','wb').write(os.urandom(20000)) for i in range(10000)]"
+          cat > probe.py <<'X'
+          import os, shutil, sys, time
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"] + "/skills/ajx/lib")
+          from ajx import kept, project_files
+          spec = {"path": os.path.abspath("t/trial.toml"), "task": {"fixture_dir": os.path.abspath("p")}, "trial": {"output_dir": os.path.abspath("out"), "workspace_root": "/tmp"}}
+          look, store = project_files.look(spec, True), kept.store("out")
+          free, start = shutil.disk_usage(".").free, time.time()
+          store.keep(look, print)
+          print(f"{len(store.have)} files kept in {time.time() - start:.2f} s, {(free - shutil.disk_usage('.').free) / 1e6:.0f} MB less free, no clone on {store.no_clone or 'no disk'}")
+          assert len(store.have) == 10001 and not store.no_clone
+          X
+          python probe.py
+          cd "$GITHUB_WORKSPACE" && rm -rf "$HOME/probe"
+      - name: The Python tests of the changed parts
+        run: |
+          for t in kept project_files asks_first fixture_copy input_files older_ajx dead_worker stages_named run_one_attempt; do
+            echo "== $t"; python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || bad=1
+          done
+          test -z "$bad"
+      - name: The whole Go suite
+        if: ${{ !cancelled() }}
+        env:
+          GOFLAGS: -mod=vendor
+        run: go test -timeout 40m -count=1 ./...
