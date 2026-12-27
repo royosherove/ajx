@@ -1116,7 +1116,9 @@ func databasesIn(marks map[string]string, head func(name string) string) map[str
 			continue
 		}
 		if base := besideIt.ReplaceAllString(name, ""); base != name && strings.HasPrefix(marks[base], "f ") && isDatabase(head(base)) {
-			of[name], of[base] = base, base
+			if own := head(name); own == "" || strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
+				of[name], of[base] = base, base
+			}
 		}
 	}
 	return of
@@ -1226,7 +1228,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 				return "", err
 			}
 		}
-		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + "\n" + one.text})
+		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one) + "\n" + one.text})
 	}
 	for name := range l.gitRepos { // what of it lies here goes only into it
 		at := l.place(name)
@@ -1382,7 +1384,7 @@ func repoBack(kept, place string, strict bool) bool {
 type keptUnit struct {
 	kept, kind, root, top string
 	repo                  string            // the one that it is a part of
-	ref, text             string            // of a commit, c, which kept names: its branch, tag or stash, and the text of a stash
+	ref, text, own        string            // of a commit, c, which kept names: its branch, tag or stash, the text of a stash, a repository of ajx's with it
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
@@ -1456,8 +1458,9 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 				return nil, nil, Errorf("damaged")
 			} else if strings.HasPrefix(one[1], "c ") {
 				first, text, _ := strings.Cut(one[1][2:], "\n")
-				id, ref, _ := strings.Cut(first, " ")
-				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: root + "/" + strings.TrimSuffix(rel, "/"+ref), ref: ref, text: text}
+				words := strings.Split(first+"  ", " ")
+				id, ref := words[0], words[1]
+				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: root + "/" + strings.TrimSuffix(rel, "/"+ref), ref: ref, text: text, own: folder + "/" + words[2]}
 			} else if one[1] == "r" {
 				repos[root+"/"+rel] = true
 			} else if !lexistsThere(folder + "/" + one[0]) {
@@ -1949,10 +1952,20 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 			} else if strings.HasPrefix(unit.ref, "refs/tags/") {
 				what = "tag"
 			}
-			shown, steps = append(shown, "the "+what+" "+ProjectName(name)+" ("+unit.kept[:12]+")"), append(steps, unit.bringsRef())
+			cleaned := ""
+			if step := unit.bringsRef(); step != "" {
+				steps = append(steps, step)
+			} else {
+				cleaned = ", which git has cleaned up since, and ajx has no copy"
+			}
+			shown = append(shown, "the "+what+" "+ProjectName(name)+" ("+unit.kept[:12]+cleaned+")")
 		}
-		said = append(said, fmt.Sprintf("Deleted, and no branch or tag leads to its commits now: %s. To bring it back, which writes over nothing, type `%s`. "+
-			"If that was you, and you need nothing else from there, delete `%s`, and ajx says no more of it.", firstFive(shown, 0), strings.Join(steps, "; "), strings.Join(util.Uniq(looseIn), "` and `")))
+		how := ""
+		if len(steps) > 0 {
+			how = " To bring it back, which writes over nothing, type `" + strings.Join(steps, " && ") + "`."
+		}
+		said = append(said, fmt.Sprintf("Deleted, and no branch or tag leads to its commits now: %s.%s If that was you, and you need nothing else from there, delete `%s`, "+
+			"and ajx says no more of it.", firstFive(shown, 0), how, strings.Join(util.Uniq(looseIn), "` and `")))
 	}
 	named := func(all []copied) (names, places []string) {
 		for _, one := range all {

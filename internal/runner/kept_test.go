@@ -442,14 +442,31 @@ func TestADeletedBranchComesBackWithThePrintedCommand(t *testing.T) {
 	if said := line(); strings.Contains(said, "Deleted") {
 		t.Error(said)
 	}
-	k.sh("cd p; git stash drop -q")
-	if said := line(); !strings.Contains(said, "the stash ") {
-		t.Error(said)
+	k.sh("cd p; git stash drop -q; git branch -qD 'f;x'; git reflog expire --expire=now --all; git gc -q --prune=now") // git cleans the commits up
+	again := regexp.MustCompile("the stash .*over nothing, type `(.*?)`\\.").FindStringSubmatch(line())
+	if again == nil {
+		t.Fatal(line())
 	}
+	k.sh(again[1])
+	k.sh("cd p; git rev-parse 'f;x' | cmp - ../ids 2>&1 | grep -q EOF && git branch -qD 'f;x'")
 	k.sh("rm -r " + regexp.MustCompile("from there, delete `([^`]*)`").FindStringSubmatch(said)[1]) // how it ends for who wants it so
 	if said := line(); strings.Contains(said, "Deleted") {
 		t.Error(said)
 	}
+}
+
+func TestANameIsNoOptionAndAPopIsNoLoss(t *testing.T) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; " + git + " commit -qm own --allow-empty; git update-ref refs/heads/-M HEAD; git reset -q --hard HEAD~1; echo b > a; echo n > n; " + git + " stash -qu; git symbolic-ref HEAD > ../was")
+	k.run(k.trial("cd p; git update-ref -d refs/heads/-M; git stash pop -q; echo more >> a; git reflog expire --expire=now --all", 1), false, allStages...)
+	said := strings.Join(ProjectLines(nil, []string{"a-r1"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json")}, false), "\n")
+	typed := regexp.MustCompile("over nothing, type `(.*?)`\\.").FindStringSubmatch(said)
+	if typed == nil || strings.Contains(said, "the stash") {
+		t.Fatal(said)
+	}
+	k.sh(typed[1])
+	k.sh("cd p; git symbolic-ref HEAD | cmp - ../was; git rev-parse refs/heads/-M")
 }
 
 func TestOnlyFilesAndFoldersAreCopied(t *testing.T) {

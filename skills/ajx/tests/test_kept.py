@@ -614,10 +614,25 @@ class KeptTests(unittest.TestCase):
         self.sh(re.search("over nothing, type `(.*?)`[.]", said)[1])
         self.assertEqual(self.sh("cd p; git rev-parse 'f;x' g-before-* stash@{0} 2>&1 || git for-each-ref --format='%(objectname)' refs/heads/f* refs/heads/g-* refs/stash").stdout.split()[-3:], ids.split())
         self.assertNotIn("Deleted", self.lines()[0])
-        self.sh("cd p; git stash drop -q")
+        self.sh("cd p; git stash drop -q; git branch -qD 'f;x'; git reflog expire --expire=now --all; git gc -q --prune=now")   # git cleans the commits up
         self.assertIn("the stash ", self.lines()[0])
+        self.sh(re.search("over nothing, type `(.*?)`[.]", self.lines()[0])[1])
+        self.assertEqual(self.sh("cd p; git rev-parse 'f;x'").stdout, ids.splitlines(True)[0])
+        self.assertNotIn("Deleted", self.lines()[0])
+        self.sh("cd p; git branch -qD 'f;x'")
         self.sh(f"rm -r {re.search('from there, delete `([^`]*)`', said)[1]}")   # how it ends for who wants it so
         self.assertNotIn("Deleted", self.lines()[0])
+
+    def test_a_name_is_no_option_and_a_pop_is_no_loss(self):
+        git = "git -c user.name=a -c user.email=a@example.com"
+        self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; {git} commit -qm own --allow-empty; git update-ref refs/heads/-M HEAD; git reset -q --hard HEAD~1; echo b > a; echo n > n; {git} stash -qu")
+        self.trial("cd p; git update-ref -d refs/heads/-M; git stash pop -q; echo more >> a; git reflog expire --expire=now --all")
+        self.run_all()
+        said, branch = self.lines()[0], self.sh("git -C p symbolic-ref HEAD").stdout
+        self.assertNotIn("the stash", said)
+        self.sh(re.search("over nothing, type `(.*?)`[.]", said)[1])
+        self.assertEqual(self.sh("git -C p symbolic-ref HEAD").stdout, branch)
+        self.sh("git -C p rev-parse refs/heads/-M")
 
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "
