@@ -75,6 +75,7 @@ func readInputs(out string) M {
 
 // InputCheck is what a comparison of the record with today's files found.
 type InputCheck struct {
+	out     string   // the output folder
 	Changed []string // the verdicts are older than these: "expected.csv (changed)"
 	Unsure  []string // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
 	Doubt   []string // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
@@ -823,7 +824,7 @@ func (c *InputCheck) Unrecorded(sp M) bool {
 // folder. It writes nothing there.
 func CheckInputs(sp M) *InputCheck {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	c := &InputCheck{Record: readInputs(out)}
+	c := &InputCheck{Record: readInputs(out), out: out}
 	states := util.GlobIn(out, "runs/*/state.json")
 	c.Started = len(states) > 0
 	ownPaths := append(util.Strings(sp["_ajx_files"]), util.Strings(c.Record["ajx_files"])...)
@@ -930,6 +931,74 @@ func CheckInputs(sp M) *InputCheck {
 	sort.Strings(paths)
 	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
 	return c
+}
+
+// whoBegan names the attempts that began before a starting file was what it is today, and after; "" when none began after.
+func (c *InputCheck) whoBegan(key string, today any) string {
+	var before, after, unknown []string
+	for _, path := range util.GlobIn(c.out, "runs/*/state.json") {
+		id := filepath.Base(filepath.Dir(path))
+		if got, ok := util.ReadMap(path)["starting_files"].(M); !ok {
+			unknown = append(unknown, id)
+		} else if mark, other := got[key]; other && mark == today {
+			after = append(after, id)
+		} else {
+			before = append(before, id)
+		}
+	}
+	if len(after) == 0 {
+		return ""
+	}
+	text := "; " + strings.Join(after, ", ") + " began after that"
+	if len(before) > 0 {
+		text += ", " + strings.Join(before, ", ") + " before"
+	}
+	if len(unknown) > 0 {
+		text += ", not known of " + strings.Join(unknown, ", ")
+	}
+	return text
+}
+
+// StartedFrom is how today's starting files differ from the record of the output folder, for an attempt that copies them now: a
+// file and what it is today (nil: gone). Empty: they are as recorded. nil: that cannot be known.
+func (c *InputCheck) StartedFrom(sp M) M {
+	if c.Record == nil || c.Record["adopted_at"] != nil {
+		return nil
+	}
+	base := filepath.Dir(Resolve(util.S(sp["path"])))
+	fixture, key := Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), ""
+	if saved := util.MapOr(c.Record["settings"])["key"]; saved != nil {
+		if k := SettingsKey(filepath.Join(base, "x"), false); k != "" && saved == KeyedDigest(k, "key") {
+			key = k
+		}
+	}
+	other := M{}
+	for label := range util.MapOr(c.now["files"]) {
+		now, ok := util.MapOr(c.now["files"])[label].(M)
+		was, had := util.MapOr(c.Record["files"])[label].(M)
+		if !ok || !had {
+			return nil
+		}
+		names := util.Copy(was)
+		for name := range now {
+			names[name] = nil
+		}
+		for name := range names {
+			if label == "trial" && !inside(filepath.Join(base, filepath.FromSlash(name)), fixture) {
+				continue
+			}
+			mark := now[name]
+			if mark != nil && secretFile(name) {
+				if mark = any("keyed"); key != "" {
+					mark = sealMark(key, name, util.S(now[name]))
+				}
+			}
+			if mark != was[name] {
+				other[label+"/"+name] = mark
+			}
+		}
+	}
+	return other
 }
 
 const olderAttempts = "an older ajx made the attempts in this output folder and recorded none of their files, [env] values or worker commands; to be sure, run in a new output folder"
@@ -1173,6 +1242,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+what)
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
+			if starting {
+				what = strings.TrimSuffix(what, ")") + c.whoBegan(r.label+"/"+key, util.List(c.ended[r.label+"/"+key])[0]) + ")"
+			}
 			c.Changed = append(c.Changed, show(key)+what)
 		default:
 			c.Unsure = append(c.Unsure, show(key)+what)

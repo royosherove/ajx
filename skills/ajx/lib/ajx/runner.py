@@ -2376,7 +2376,11 @@ class Run(held_sign_in.Holder):
                 into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
             self._copied_here = True
+            before = inputfiles.check(self.spec).started_from(self.spec)
             shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            self.state.pop("starting_files", None)
+            if before is not None and inputfiles.check(self.spec).started_from(self.spec) == before:   # else one changed while it was copied: not known
+                self.state["starting_files"] = before
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
