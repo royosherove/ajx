@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/res"
@@ -808,14 +809,20 @@ func normalizeInfo(info M) M {
 }
 
 // ServerInfo is this trial's running console (server.json: pid, port, token,
-// url, started_at, trial), or nil when none answers.
+// url, started_at, trial, ajx), or nil when none of this ajx's version answers.
 func ServerInfo(trial string) M {
 	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil
 	}
-	info := readMapOrNil(serverPath(trial))
-	if info == nil || !alive(info["pid"]) || !util.Truthy(info["port"]) {
+	var info M // a console of another ajx is not today's: see otherAjx
+	for _, record := range records(filepath.Dir(trial)) {
+		if record["ajx"] == ajx.Version && alive(record["pid"]) && util.Truthy(record["port"]) {
+			info = record
+			break
+		}
+	}
+	if info == nil {
 		return nil
 	}
 	answer := pingIdentity(info, 2*time.Second)
@@ -867,9 +874,12 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 	s := &server{app: a, http: srv, ln: ln}
 	a.shutdown = s.shutdown
 	link := fmt.Sprintf("http://127.0.0.1:%d/#token=%s", a.port, a.token)
-	s.info = M{"pid": os.Getpid(), "port": a.port, "token": a.token, "url": link, "started_at": util.Now(), "trial": trial}
+	s.info = M{"pid": os.Getpid(), "port": a.port, "token": a.token, "url": link, "started_at": util.Now(), "trial": trial, "ajx": ajx.Version}
 	if foreground {
 		s.info["foreground"] = true
+	}
+	if others := chain(otherAjx(trial)); others != nil {
+		s.info["other"] = others
 	}
 	if err := writePrivate(serverPath(trial), s.info); err != nil {
 		ln.Close()
@@ -917,7 +927,7 @@ func (s *server) finish() {
 	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {
-		os.Remove(serverPath(s.app.trial))
+		dropRecord(s.app.trial)
 	}
 	record(s.app.trial, "console", "console_stopped", nil)
 }
@@ -1064,7 +1074,7 @@ func ForegroundArgv(trial string, port int, openBrowser bool) []string {
 // with "started": true when it was started now and "not_opened": true when it
 // gave no link that is safe on the browser's command line. A console that serves the trial
 // but cannot be reached (server.json is gone or it does not answer) is stopped
-// first, so a trial never gets a second one.
+// first, so a trial never gets a second one. One that another version of ajx started goes on beside it (otherAjx).
 func OpenConsole(trial string, o OpenOpts) (M, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
@@ -1085,7 +1095,7 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 		if err := clearUnreachable(trial); err != nil {
 			return nil, err
 		}
-		os.Remove(serverPath(trial))
+		dropRecord(trial)
 		logPath := filepath.Join(StateDir(trial), "server.log")
 		fh, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -1242,8 +1252,11 @@ func OtherConsole(trial string) (int, string) {
 	if err != nil {
 		return 0, ""
 	}
-	info := readMapOrNil(serverPath(trial))
-	if pid := livePid(info); pid != 0 {
+	for _, info := range records(filepath.Dir(trial)) {
+		pid := livePid(info)
+		if pid == 0 {
+			continue
+		}
 		if other := servesOther(pid, info, trial); other != "" {
 			if proven, _ := isThisConsole(pid, info, trial); proven {
 				return pid, other
@@ -1280,8 +1293,7 @@ func folderOf(path string) string {
 
 // claims reports whether folder still has a server.json naming pid.
 func claims(folder string, pid int) bool {
-	p, ok := intOf(readMapOrNil(filepath.Join(folder, StateDirName, "server.json"))["pid"])
-	return ok && p == pid
+	return recordOf(folder, pid) != nil
 }
 
 // isThisConsole proves, before any signal, that pid is the console server of
@@ -1355,23 +1367,29 @@ func StopConsole(trial string) (bool, error) {
 	}
 	info := readMapOrNil(serverPath(trial))
 	pid := livePid(info)
+	var first []int
+	for _, info := range otherAjxOf(trial, ours) { // the process table does not tell of a foreground one up to 1.2.3
+		first = append(first, livePid(info))
+	}
 	var stale error
 	if pid == 0 {
-		os.Remove(serverPath(trial))
+		dropRecord(trial)
+	} else if slices.Contains(first, pid) {
+		pid = 0
 	} else if proven, kind := isThisConsole(pid, info, trial); !proven {
 		if kind != 0 {
 			return false, Errorf("%s names process %d, which could not be proven to be this trial's console: "+
 				"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
 				"See what is running with: ajx console list", serverPath(trial), pid)
 		}
-		os.Remove(serverPath(trial))
+		dropRecord(trial)
 		stale = Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
 			"See what is running with: ajx console list", serverPath(trial), pid)
 		pid = 0
 	} else if other := servesOther(pid, info, trial); other != "" && !ours(other, trial) {
 		pid = 0
 	}
-	stopped, err := stopServing(trial, pid, ours)
+	stopped, err := stopServing(trial, append(first, pid), ours)
 	if err != nil {
 		return false, err
 	}
@@ -1394,15 +1412,18 @@ func livePid(info M) int {
 // errNoTable: nobody can say which consoles run.
 var errNoTable = &Error{Msg: "the process table could not be read (`ps` failed, and there is no /proc), so it is not known which consoles run", Status: 400}
 
-// stopServing stops first (a pid proven to be a console of the trial; 0 for
+// stopServing stops first (pids proven to be consoles of the trial; 0 for
 // none) and every console in the process table whose path is ours, until a
 // look after the wait finds no other (at most stopRounds times). It returns how many it stopped, and an
-// Error that names each process that is left.
-func stopServing(trial string, first int, ours func(served, trial string) bool) (int, error) {
+// Error that names each process that is left. The consoles of spare get no signal.
+func stopServing(trial string, first []int, ours func(served, trial string) bool, spare ...M) (int, error) {
 	const stopRounds = 5 // something that starts a new console each time must not hold the command forever
 	var sent []int
 	var left []string
 	seen := map[int]bool{os.Getpid(): true}
+	for _, info := range spare {
+		seen[livePid(info)] = true
+	}
 	term := func(pid int) {
 		seen[pid] = true
 		if err := terminate(pid); err == nil {
@@ -1411,10 +1432,16 @@ func stopServing(trial string, first int, ours func(served, trial string) bool) 
 			left = append(left, fmt.Sprintf("process %d is a console of this trial, and the signal was refused", pid))
 		}
 	}
-	if first != 0 {
-		term(first)
+	waited := 0
+	for _, pid := range first { // in turn: today's console puts the record of one that still runs back
+		if pid != 0 {
+			term(pid)
+		}
+		for ; waited < len(sent); waited++ {
+			awaitEnd(sent[waited])
+		}
 	}
-	for waited, round := 0, 1; ; round++ {
+	for round := 1; ; round++ {
 		for ; waited < len(sent); waited++ {
 			awaitEnd(sent[waited])
 		}
@@ -1495,13 +1522,16 @@ func clearUnreachable(trial string) error {
 			"so none was started for %s. Stop that one first: ajx console stop %s", pid, other, trial, other)
 	}
 	info := readMapOrNil(serverPath(trial))
-	pid := livePid(info)
+	pid, others := livePid(info), otherAjx(trial)
+	if len(others) > 0 && livePid(others[0]) == pid {
+		pid = 0
+	}
 	if pid != 0 {
 		if proven, _ := isThisConsole(pid, info, trial); !proven {
 			pid = 0
 		}
 	}
-	if _, err := stopServing(trial, pid, sameTrial); err != nil && err != error(errNoTable) {
+	if _, err := stopServing(trial, []int{pid}, sameTrial, others...); err != nil && err != error(errNoTable) {
 		return Errorf("no new console was started, because one may still serve this trial: %s", err.Error())
 	}
 	return nil
@@ -1574,8 +1604,8 @@ func provenConsole(pid int, command, trial string) bool {
 	if consoleArgv(command) || strings.HasPrefix(command, strings.Join(ajxCommand(), " ")+" console serve ") {
 		return true
 	}
-	info := readMapOrNil(filepath.Join(filepath.Dir(trial), StateDirName, "server.json"))
-	if p, ok := intOf(info["pid"]); !ok || p != pid {
+	info := recordOf(filepath.Dir(trial), pid)
+	if info == nil {
 		return false
 	}
 	proven, _ := isThisConsole(pid, info, trial)
@@ -1630,8 +1660,8 @@ func scanTable(known int) ([]psConsole, bool) {
 }
 
 // ListConsoles lists console servers running for this user, from either CLI:
-// [{pid, elapsed, trial, short, url, started_at}]. short is the folder, or the
-// trial file when it is not trial.toml. An Error says that nobody can tell.
+// [{pid, elapsed, trial, short, url, started_at, other_ajx}]. short is the folder, or the
+// trial file when it is not trial.toml; other_ajx says who started it when that was another version. An Error says that nobody can tell.
 func ListConsoles() ([]M, error) {
 	found := []M{}
 	consoles, ok := scanConsoles(0)
@@ -1639,13 +1669,18 @@ func ListConsoles() ([]M, error) {
 		return nil, errNoTable
 	}
 	for _, c := range consoles {
-		info := readMap(filepath.Join(filepath.Dir(c.trial), StateDirName, "server.json"))
-		var link any
-		if p, _ := intOf(info["pid"]); p == c.pid {
+		info := recordOf(filepath.Dir(c.trial), c.pid)
+		var link, other any
+		if info != nil {
 			link = info["url"]
+			if info["ajx"] != ajx.Version {
+				other = ajxOf(info)
+			}
+		} else {
+			info = readMap(filepath.Join(filepath.Dir(c.trial), StateDirName, "server.json"))
 		}
 		found = append(found, M{"pid": c.pid, "elapsed": c.elapsed, "trial": c.trial, "short": ShortTrial(c.trial),
-			"url": link, "started_at": info["started_at"]})
+			"url": link, "started_at": info["started_at"], "other_ajx": other})
 	}
 	return found, nil
 }

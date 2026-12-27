@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, render, root_inside, runner, spec as specmod
+from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, render, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -3802,6 +3802,108 @@ def _server_path(trial):
     return state_dir(trial) / "server.json"
 
 
+# A console goes on with the program that started it: after an update its page still follows the old rules, and
+# can run a cleanup that this ajx holds back. So it is never handed on as today's. Today's own console starts beside
+# it, and server.json then has the old one's record under "other", to name it until it ends. ajx never ends it by
+# itself: the person may be at work on its page. The Go CLI has the same rules (internal/console/other_ajx.go).
+
+def _records(folder):
+    """What server.json in folder says about its console, then about those that this one started beside."""
+    try:
+        info = json.loads((Path(folder) / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return
+    while isinstance(info, dict):
+        yield info
+        info = info.get("other")
+
+
+def _chain(consoles):
+    """The record for server.json that names these consoles and no ended one; None for none."""
+    first = None
+    for info in reversed(consoles):
+        first = {**{k: v for k, v in info.items() if k != "other"}, **({"other": first} if first else {})}
+    return first
+
+
+def _drop_record(trial):
+    """Remove server.json, but for the records of live consoles in the folder that another ajx started: nothing else may
+    tell of them."""
+    path = _server_path(trial)
+    try:
+        if others := _chain(_other_ajx_of(trial, _in_folder)):
+            _write_private(path, others)
+            return
+    except OSError:
+        pass
+    _forget(path)
+
+
+def _record_of(folder, pid):
+    """What server.json in folder says about the console pid, or None."""
+    return next((info for info in _records(folder) if _pid_of(info) == pid), None)
+
+
+def _other_ajx(trial):
+    """The records of the live consoles of trial that another version of ajx started. One up to 1.2.3 gave no version."""
+    try:
+        trial = trial_file(trial, gone_ok=True)
+    except (ConsoleError, OSError, ValueError, RuntimeError):
+        return []
+    return _other_ajx_of(trial, _same_trial)
+
+
+def _other_ajx_of(trial, ours):
+    """_other_ajx for the consoles whose trial is ours(path, trial): this file's, or any in its folder."""
+    found = []
+    for info in _records(trial.parent):
+        pid = _live_pid(info)
+        if pid is None or info.get("ajx") == __version__:
+            continue
+        served, kind = _served_by(pid)
+        if kind is not True:
+            continue
+        answer = _ping_identity(info, 0.5)
+        if answer is not None:
+            if _pid_of(answer) == pid and ours(str(answer.get("trial") or ""), trial):
+                found.append(info)
+        elif ours(served, trial) or not os.path.isabs(served) and ours(str(info.get("trial") or ""), trial) and _wrote_record(pid, info):
+            found.append(info)   # busy or stopped with Ctrl-Z
+    return found
+
+
+def _wrote_record(pid, info):
+    """Whether pid began shortly before the record of its console was written: a process that took over the pid of a dead
+    console began later."""
+    row = next((parts for line in (_list_ps() or "").split("\n") if len(parts := line.split(None, 4)) == 5 and parts[0] == str(pid)), None)
+    try:
+        at = datetime.fromisoformat(info["started_at"].replace("Z", "+00:00")).timestamp()
+        days, _, clock = row[3].rpartition("-")
+        age = int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":"))))
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    return -2 < at - (time.time() - age) < 60
+
+
+def _ajx_of(info):
+    """The ajx that started a console."""
+    version = info.get("ajx")
+    return f"ajx {version}" if isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,40}", version) else "an older ajx"
+
+
+def other_ajx_says(trial):
+    """What is said about each console of trial that another ajx started."""
+    return [f"a console that {_ajx_of(info)} started still runs for {short_trial(str(info.get('trial') or trial))} (process {_live_pid(info)}). Its page follows "
+            "the rules of that ajx: it can run a cleanup that this one holds back. "
+            f"End it with `kill {_live_pid(info)}`; runs keep going" for info in _other_ajx(trial)]
+
+
+def held_says(trial):
+    """Behind the way on for a cleanup of trial that is held back: "" when no such console runs."""
+    return "".join(f". The page of process {_live_pid(info)}, a console that {_ajx_of(info)} started, would run it: "
+                   f"end that console first with `kill {_live_pid(info)}`" for info in _other_ajx(trial))
+
+
 def _ping_identity(info, timeout=2):
     """Ask the server on info's port, with info's session key, who it is: its answer ({ok, pid,
     trial}), or None when no console accepts that key."""
@@ -3842,8 +3944,9 @@ def server_info(trial):
         trial = trial_file(trial, gone_ok=True)
     except ConsoleError:
         return None
-    info = read_json(_server_path(trial), None)
-    if not isinstance(info, dict) or not _alive(info.get("pid")) or not info.get("port"):
+    # A console of another ajx is not today's: see _other_ajx.
+    info = next((one for one in _records(trial.parent) if one.get("ajx") == __version__ and _alive(one.get("pid")) and one.get("port")), None)
+    if info is None:
         return None
     answer = _ping_identity(info)
     if answer is None:
@@ -3873,9 +3976,11 @@ def make_server(trial, port=0, idle=IDLE_SECONDS, foreground=False):
     app.shutdown = lambda: threading.Thread(target=httpd.shutdown, daemon=True).start()
     url = f"http://127.0.0.1:{app.port}/#token={app.token}"
     info = {"pid": os.getpid(), "port": app.port, "token": app.token, "url": url, "started_at": now(),
-            "trial": str(trial)}
+            "trial": str(trial), "ajx": __version__}
     if foreground:
         info["foreground"] = True
+    if others := _chain(_other_ajx(trial)):
+        info["other"] = others
     _write_private(_server_path(trial), info)
     _remember_output(trial, load(trial)[0])
     record(trial, "console", "console_started", port=app.port)
@@ -4004,7 +4109,7 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
         httpd.server_close()
         _end_starts(trial, app)
         if (read_json(_server_path(trial), {}) or {}).get("pid") == os.getpid():
-            _server_path(trial).unlink(missing_ok=True)
+            _drop_record(trial)
         record(trial, "console", "console_stopped")
         if main:   # a stop sends its signal twice: the second one must not kill what only exits now
             for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -4039,7 +4144,7 @@ _SPAWNED = {}  # servers this process started, so it can reap them when it stops
 def open_console(trial, *, port=0, open_browser=True, timeout=15):
     """Reuse this trial's console or start one in the background; return its server info. A console that
     serves the trial but cannot be reached (server.json is gone or it does not answer) is stopped first,
-    so a trial never gets a second one."""
+    so a trial never gets a second one. One that another version of ajx started goes on beside it (_other_ajx)."""
     trial = trial_file(trial)
     info = server_info(trial)
     if not info:
@@ -4060,7 +4165,7 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
 
 def _start_console(trial, port, timeout):
     _clear_unreachable(trial)
-    _server_path(trial).unlink(missing_ok=True)
+    _drop_record(trial)
     log = state_dir(trial) / "server.log"
     with open(log, "ab") as fh:
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port)],
@@ -4154,10 +4259,9 @@ def other_console(trial):
     folder has room for one console (.ajx-console), and its page shows, starts and edits only its own
     file."""
     trial = trial_file(trial)
-    info = _server_file(trial)
-    pid = _live_pid(info)
-    if pid is not None:
-        other = _serves_other(pid, info, trial)
+    for info in _records(trial.parent):
+        pid = _live_pid(info)
+        other = pid is not None and _serves_other(pid, info, trial)
         if other and _is_this_console(pid, info, trial)[0]:
             return pid, other
     return next(((p, served) for p, _, served in _scan_consoles() or []
@@ -4181,11 +4285,7 @@ def _serves_trial(pid, trial):
 
 def _claims(folder, pid):
     """Whether folder still has a server.json naming pid."""
-    try:
-        info = json.loads((folder / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    return _pid_of(info) == pid
+    return _record_of(folder, pid) is not None
 
 
 def _is_this_console(pid, info, trial):
@@ -4272,9 +4372,12 @@ def stop_console(trial, timeout=5):
     path = _server_path(trial)
     info = _server_file(trial)
     pid = _live_pid(info)
+    first = [_live_pid(one) for one in _other_ajx_of(trial, ours)]   # the process table does not tell of a foreground one up to 1.2.3
     stale = None
     if pid is None:
-        _forget(path)
+        _drop_record(trial)
+    elif pid in first:
+        pid = None
     else:
         proven, kind = _is_this_console(pid, info, trial)
         if not proven and kind is not False:
@@ -4282,13 +4385,13 @@ def stop_console(trial, timeout=5):
                                "it may be another trial's, or one that does not answer. No signal was sent and the file "
                                "was kept. See what is running with: ajx console list")
         if not proven:
-            _forget(path)
+            _drop_record(trial)
             stale = ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
                                  "sent and the stale file was removed. See what is running with: ajx console list")
             pid = None
         elif (other := _serves_other(pid, info, trial)) and not ours(other, trial):
             pid = None
-    stopped = _stop_serving(trial, pid, ours, timeout)
+    stopped = _stop_serving(trial, [one for one in first if one] + [pid] * (pid is not None), ours, timeout)
     if not stopped and stale:
         raise stale
     return stopped > 0
@@ -4305,11 +4408,11 @@ class _NoTable(ConsoleError):
 _STOP_ROUNDS = 5   # something that starts a new console each time must not hold the command forever
 
 
-def _stop_serving(trial, first, ours, timeout=5):
-    """Stop `first` (a pid proven to be a console of the trial, or None) and every console in the process
+def _stop_serving(trial, first, ours, timeout=5, spare=()):
+    """Stop `first` (pids proven to be consoles of the trial) and every console in the process
     table whose path is ours(path, trial), until a look after the wait finds no other (at most
-    _STOP_ROUNDS times). Returns how many it stopped; ConsoleError names each process that is left."""
-    sent, left, seen, waited = [], [], {os.getpid()}, 0
+    _STOP_ROUNDS times). The consoles of `spare` get no signal. Returns how many it stopped; ConsoleError names each process that is left."""
+    sent, left, seen, waited = [], [], {os.getpid(), *map(_live_pid, spare)}, 0
 
     def term(pid):
         seen.add(pid)
@@ -4322,8 +4425,11 @@ def _stop_serving(trial, first, ours, timeout=5):
             return
         sent.append(pid)
 
-    if first is not None:
-        term(first)
+    for pid in first:   # in turn: today's console puts the record of one that still runs back
+        term(pid)
+        for one in sent[waited:]:
+            _await_end(one, timeout)
+        waited = len(sent)
     for turn in itertools.count(1):
         for pid in sent[waited:]:
             _await_end(pid, timeout)
@@ -4402,11 +4508,11 @@ def _clear_unreachable(trial):
                            f"has one console at a time, so none was started for {trial}. Stop that one first: "
                            f"ajx console stop {other}")
     info = _server_file(trial)
-    pid = _live_pid(info)
-    if pid is not None and not _is_this_console(pid, info, trial)[0]:
+    pid, others = _live_pid(info), _other_ajx(trial)
+    if pid is not None and (others and _live_pid(others[0]) == pid or not _is_this_console(pid, info, trial)[0]):
         pid = None
     try:
-        _stop_serving(trial, pid, _same_trial)
+        _stop_serving(trial, [] if pid is None else [pid], _same_trial, spare=others)
     except _NoTable:
         pass
     except ConsoleError as exc:
@@ -4453,11 +4559,8 @@ def _proven_console(pid, command, trial):
     itself (/proc, sysctl) when that matters."""
     if _console_argv(command) or command.startswith(f"{sys.executable} {AJX_BIN} console serve "):
         return True
-    try:
-        info = json.loads((Path(trial).parent / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    return _pid_of(info) == pid and _is_this_console(pid, info, Path(trial))[0]
+    info = _record_of(Path(trial).parent, pid)
+    return info is not None and _is_this_console(pid, info, Path(trial))[0]
 
 
 _SHELLS = ("sh", "bash", "dash", "ash", "zsh", "ksh", "fish")
@@ -4496,18 +4599,20 @@ def _scan_table(known=0):
 
 
 def list_consoles():
-    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]. short is the
-    folder, or the trial file when it is not trial.toml. ConsoleError when nobody can tell."""
+    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at, other_ajx}]. short is the
+    folder, or the trial file when it is not trial.toml; other_ajx says who started it when that was another version. ConsoleError when nobody can tell."""
     found = []
     consoles = _scan_consoles()
     if consoles is None:
         raise _NoTable()
     for pid, elapsed, trial in consoles:
-        info = read_json(Path(trial).parent / STATE_DIR / "server.json", {})
+        own = _record_of(Path(trial).parent, pid)
+        info = own or read_json(Path(trial).parent / STATE_DIR / "server.json", {})
         info = info if isinstance(info, dict) else {}
         found.append({"pid": pid, "elapsed": elapsed, "trial": trial,
                       "short": short_trial(trial),
-                      "url": info.get("url") if _pid_of(info) == pid else None, "started_at": info.get("started_at")})
+                      "url": own.get("url") if own else None, "started_at": info.get("started_at"),
+                      "other_ajx": _ajx_of(own) if own and own.get("ajx") != __version__ else None})
     return found
 
 
