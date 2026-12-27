@@ -1633,7 +1633,10 @@ func hide(text string, start, end, line bool) string {
 	})
 }
 
-var schemeFirst = regexp.MustCompile(`^[a-z][a-z0-9+]{1,18}://`)
+var (
+	schemeFirst = regexp.MustCompile(`^[a-z][a-z0-9+]{1,18}://`)
+	lettersOnly = regexp.MustCompile(`^[A-Za-z]+$`)
+)
 
 // cut tells how many bytes, the signs not counted, at the end of told are the
 // start of a value; at least so many. code: it goes on with what is written as a
@@ -1667,7 +1670,8 @@ func cut(told string, values []needle, only int, code int, least int, backwards 
 			// Behind a quote that is not the value's own it was not cut.
 			own := after != "" && (isSign(after[0]) || after[0] == '!' && back[0] == '\'')
 			plain := code != 0 && after != "" && int(after[0])&(code>>8) != code&0xff && (isAlnum(after[0]) || strings.IndexByte("-_.", after[0]) >= 0)
-			if at := schemeFirst.FindStringIndex(text); at != nil && len(part) <= at[1] { // `postgres`: no secret yet
+			if scheme := schemeFirst.FindStringIndex(text); scheme != nil && len(part) <= scheme[1] || // `postgres`: no secret yet
+				size < LongSecret && at > 0 && lettersOnly.MatchString(bare[at-1:]) { // `host` in localhost
 				continue
 			}
 			if len(part) < len(text) && (!quote || own) && !plain && hasSigns(there, part) {
@@ -1768,8 +1772,8 @@ func cutEnd(told string, values []needle, least, only, whole int) int {
 }
 
 var (
-	endWord   = regexp.MustCompile(`([A-Za-z0-9]{4,})[\s\v]*$`)
-	plainLast = regexp.MustCompile(`^([A-Za-z]?[a-z]+|[A-Z]+|[0-9]+)$`)
+	alnums    = regexp.MustCompile(`[A-Za-z0-9]+`)
+	plainPart = regexp.MustCompile(`^(?:[A-Za-z]?[a-z]+[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+)$`)
 )
 
 // HideTail is Hide for the last keep characters of an output that is stored
@@ -1777,7 +1781,7 @@ var (
 // comes first, so that what is hidden cannot bring back what was dropped. A
 // command that was stopped, or a part of it that died, can end inside a value:
 // no exit code tells, so the end always counts as cut. But grep ends such a line
-// too: behind a line end only a last word that is no plain one counts.
+// too: behind a line end only a last word counts that no name (`shop-app1`) is.
 func HideTail(text string, keep int) string {
 	kept := Tail(text, keep)
 	cut := len(text) - len(kept)
@@ -1789,8 +1793,10 @@ func HideTail(text string, keep int) string {
 			spans = append(spans, span{max(s[0]-cut, 0), s[1] - cut})
 		}
 	}
-	last := endWord.FindStringSubmatch(text[max(len(text)-200, 0):])
-	end := !strings.HasSuffix(text, "\n") || last != nil && !plainLast.MatchString(last[1])
+	end := !strings.HasSuffix(text, "\n")
+	if last := strings.Fields(text[max(len(text)-200, 0):]); !end && len(last) > 0 {
+		end = slices.ContainsFunc(alnums.FindAllString(last[len(last)-1], -1), func(part string) bool { return !plainPart.MatchString(part) })
+	}
 	return hide(without(kept, spans), len(text) >= keep, end, false)
 }
 

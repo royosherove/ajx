@@ -174,10 +174,13 @@ class KnownValuesTest(unittest.TestCase):
             for n in range(1, len(value)):
                 self.assertEqual(known_values.hide_tail("it was " + value[:n], 8000), "it was " + (value[:n] if n < 4 else "<redacted>"), value)
                 self.assertEqual(known_values.hide_tail("connecting to postgres://app:" + value[:n], 8000), "connecting to <redacted>", value)
-        for text in ("web\npostgres", "it is my-secret\n", 'scheme="post"', "it was sho"):
+        known_values.note("DB_DSN", "host=db port=5432 password=Kd8made2Up7")
+        for text in ("web\npostgres", "it is my-secret\n", "Container my-sec1\n", "it is on localhost", 'scheme="post"', "it was sho"):
             self.assertEqual(known_values.hide_tail(text, 8000), text)
         known_values.note("API_KEY", "shop-Zq7made1Up9")
-        self.assertEqual(known_values.hide_tail("it is shop-Zq7m\n", 8000), "it is <redacted>\n")   # grep ended the line
+        known_values.note("OTHER_KEY", "Kd8made2-b7Up")
+        for piece in ("shop-Zq7m", "shop-Zq7made1U", "Kd8made2-b"):   # grep ended the line
+            self.assertEqual(known_values.hide_tail(f"it is {piece}\n", 8000), "it is <redacted>\n")
 
     def test_a_command_that_is_stopped_inside_a_value_keeps_nothing_of_it(self):
         known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")
