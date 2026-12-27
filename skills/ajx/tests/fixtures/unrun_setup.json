@@ -3625,6 +3625,236 @@
    }
   },
   {
+   "name": "all ended well: git brought it back: a default in code",
+   "files": {
+    "config.js": "module.exports = {\n  development: {\n    database: process.env.DB_NAME || 'shop',\n    host: process.env.DB_HOST || '127.0.0.1',\n    dialect: 'mysql',\n  },\n}\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop/t/ config.js"
+   ],
+   "live": [
+    "config.js"
+   ],
+   "done": [
+    "sed -i.bak s/shop/t/ config.js"
+   ],
+   "head": {
+    "config.js": "module.exports = {\n  development: {\n    database: process.env.DB_NAME || 'shop',\n    host: process.env.DB_HOST || '127.0.0.1',\n    dialect: 'mysql',\n  },\n}\n"
+   },
+   "workspace": {
+    "config.js": "module.exports = {\n  development: {\n    database: process.env.DB_NAME || 'shop',\n    host: process.env.DB_HOST || '127.0.0.1',\n    dialect: 'mysql',\n  },\n}\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought it back: Mongoose",
+   "files": {
+    "index.js": "mongoose.connect('mongodb://127.0.0.1:27017', { dbName: 'shop' })\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop/t/ index.js"
+   ],
+   "live": [
+    "index.js"
+   ],
+   "done": [
+    "sed -i.bak s/shop/t/ index.js"
+   ],
+   "head": {
+    "index.js": "mongoose.connect('mongodb://127.0.0.1:27017', { dbName: 'shop' })\n"
+   },
+   "workspace": {
+    "index.js": "mongoose.connect('mongodb://127.0.0.1:27017', { dbName: 'shop' })\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought it back: Initial Catalog",
+   "files": {
+    "appsettings.json": "{\"C\": {\"D\": \"Data Source=localhost;Initial Catalog=Shop;Integrated Security=True\"}}\n"
+   },
+   "setup": [
+    "sed -i.bak s/Shop/T/ appsettings.json"
+   ],
+   "live": [
+    "appsettings.json"
+   ],
+   "done": [
+    "sed -i.bak s/Shop/T/ appsettings.json"
+   ],
+   "head": {
+    "appsettings.json": "{\"C\": {\"D\": \"Data Source=localhost;Initial Catalog=Shop;Integrated Security=True\"}}\n"
+   },
+   "workspace": {
+    "appsettings.json": "{\"C\": {\"D\": \"Data Source=localhost;Initial Catalog=Shop;Integrated Security=True\"}}\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought it back: the name in a key of its own",
+   "files": {
+    ".env": "MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=shop\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop/t/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/shop/t/ .env"
+   ],
+   "head": {
+    ".env": "MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=shop\n"
+   },
+   "workspace": {
+    ".env": "MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=shop\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought it back: a schema that no mark tells",
+   "files": {
+    "profiles.yml": "shop:\n  outputs:\n    dev:\n      type: postgres\n      host: localhost\n      dbname: x\n      schema: prod\n"
+   },
+   "setup": [
+    "sed -i.bak s/prod/t/ profiles.yml"
+   ],
+   "live": [
+    "profiles.yml"
+   ],
+   "done": [
+    "sed -i.bak s/prod/t/ profiles.yml"
+   ],
+   "head": {
+    "profiles.yml": "shop:\n  outputs:\n    dev:\n      type: postgres\n      host: localhost\n      dbname: x\n      schema: prod\n"
+   },
+   "workspace": {
+    "profiles.yml": "shop:\n  outputs:\n    dev:\n      type: postgres\n      host: localhost\n      dbname: x\n      schema: prod\n"
+   }
+  },
+  {
+   "name": "all ended well: another commit of the person's, when all ended well",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "echo X=1 >> .env"
+   ],
+   "live": [],
+   "done": [
+    "echo X=1 >> .env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\nX=1\nY=2\n"
+   }
+  },
+  {
+   "name": "then a [[setup]] fails: git had brought another commit of the person's",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "git show HEAD~1:.env > .env",
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "older": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_test\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_test\n"
+   }
+  },
+  {
+   "name": "then a [[setup]] fails: the keys were renamed",
+   "files": {
+    ".env": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=shop\n"
+   },
+   "setup": [
+    "sed -i.bak s/^DB_/POSTGRES_/ .env",
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/^DB_/POSTGRES_/ .env"
+   ]
+  },
+  {
+   "name": "then a [[setup]] fails: a URL written in parts",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop\n"
+   },
+   "setup": [
+    "printf 'DB_HOST=localhost\\nDB_NAME=shop\\n' > .env",
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "printf 'DB_HOST=localhost\\nDB_NAME=shop\\n' > .env"
+   ]
+  },
+  {
+   "name": "all ended well: the worker adds Redis from the example",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\nREDIS_URL=redis://localhost:6379\n",
+    ".env.example": "REDIS_URL=redis://localhost:6379\n",
+    ".env.test": "DATABASE_URL=postgres://localhost/shop_test\n"
+   },
+   "setup": [
+    "cp .env.test .env"
+   ],
+   "live": [],
+   "done": [
+    "cp .env.test .env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\nREDIS_URL=redis://localhost:6379\n",
+    ".env.example": "REDIS_URL=redis://localhost:6379\n",
+    ".env.test": "DATABASE_URL=postgres://localhost/shop_test\n"
+   },
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_test\nREDIS_URL=redis://localhost:6379\n"
+   }
+  },
+  {
+   "name": "by content: pydantic",
+   "files": {
+    "app/config.py": "class Settings(BaseSettings):\n    postgres_server: str = \"localhost\"\n    postgres_db: str = \"shop\"\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "app/config.py"
+   ]
+  },
+  {
+   "name": "by content: Cassandra",
+   "files": {
+    "application.yml": "spring:\n  cassandra:\n    contact-points: localhost\n    keyspace-name: shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "application.yml"
+   ]
+  },
+  {
    "name": "compose deletes what its file does not say in one line: volumes",
    "files": {
     ".env": "DATABASE_URL=postgres://localhost/shop_dev\n",

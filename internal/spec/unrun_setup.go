@@ -26,7 +26,6 @@ import (
 
 // Leads adds to known the files below at, a workspace, that lead there: each with marks of what does (short and with a salt: they
 // tell no value). sample: a tool does not read it, but a [[setup]] can make a file from it.
-// shortcut: each look reads all files anew, about a second for 1,500; keep their times when a project of 20,000 is slow.
 func Leads(sp, cell M, known []any, from M, at, salt string) []any {
 	later := from["later"] == true // a [[setup]] made what is new
 	l := leadingIn(sp, cell, from, at, salt)
@@ -35,8 +34,14 @@ func Leads(sp, cell M, known []any, from M, at, salt string) []any {
 		return pastFiles.MatchString(filepath.ToSlash(rel)+"/") || knownCache.MatchString(path)
 	}
 	l.b.inner = func(rel string) bool { return !isDir(filepath.Join(l.b.root, rel)) } // what a link to a folder leads to is looked at in its place
+	kept, _ := ledNowhere.LoadOrStore(at+"\x00"+salt, map[string][2]int64{})
+	quiet := kept.(map[string][2]int64)
 	l.b.seen = func(path, rel string) {
 		if pastFiles.MatchString(rel) {
+			return
+		}
+		st, err := os.Stat(path)
+		if err != nil || quiet[rel] == [2]int64{st.ModTime().UnixNano(), st.Size()} {
 			return
 		}
 		if i := slices.IndexFunc(known, func(one any) bool { return one.(M)["file"] == rel }); i >= 0 {
@@ -48,16 +53,25 @@ func Leads(sp, cell M, known []any, from M, at, salt string) []any {
 		sample := realThings().Skip.MatchString(rel) && !stackFile.MatchString(rel)
 		marks, server := l.marks(path, rel, false), !sample && serversIn(path, rel, l.working) > 0
 		if len(marks) > 0 || server || !sample && realThings().Dotenv.MatchString(rel) { // git can bring an older .env
-			one := M{"file": rel, "marks": marks, "server": server, "sample": sample, "all": l.marks(path, rel, true), "at": util.FormatTS(wroteAt(path))}
+			one := M{"text": l.text(path), "file": rel, "marks": marks, "server": server, "sample": sample, "all": l.marks(path, rel, true), "at": util.FormatTS(wroteAt(path))}
 			if later {
 				one["gone"], one["left"] = util.FormatTS(wroteAt(path).Add(time.Millisecond)), one["all"]
 			}
 			known = append(known, one)
+		} else {
+			quiet[rel] = [2]int64{st.ModTime().UnixNano(), st.Size()}
 		}
 	}
 	l.b.look(l.b.root)
+	if from["ended"] == true {
+		ledNowhere.Delete(at + "\x00" + salt)
+	}
 	return known
 }
+
+// ledNowhere are, for each attempt of this process, the files that led nowhere, with their time and size: only what a [[setup]]
+// changed since is read again.
+var ledNowhere sync.Map
 
 // LeadsFrom is what the look at them needs of the starting files: the folder, and the person's processes that work there.
 func LeadsFrom(fixture string) M {
@@ -84,13 +98,13 @@ func LeadsAfter(sp, cell, leads M, workspace, salt string) {
 		one["removed"] = !isFile(path)
 		changed := true
 		if isFile(path) {
-			at, changed = wroteAt(path).Add(time.Millisecond), len(missing) > 0 || one["at"] != util.FormatTS(wroteAt(path))
+			at, changed = wroteAt(path).Add(time.Millisecond), len(missing) > 0 || one["at"] != util.FormatTS(wroteAt(path)) || one["text"] != l.text(path)
 		}
 		if one["server"] == true && serversIn(path, rel, l.working) == 0 {
 			one["stopped"] = true
 		}
 		if one["overridden"] = len(missing) < len(was) && l.overridden(rel, files); changed {
-			one["gone"], one["lost"], one["left"] = util.FormatTS(at), missing, now
+			one["gone"], one["lost"], one["left"], one["left_text"] = util.FormatTS(at), missing, now, l.text(path)
 		}
 	}
 }
@@ -124,7 +138,8 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 		}
 		now := l.marks(path, rel, true)
 		server := one["server"] == true && serversIn(path, rel, l.working) > 0
-		holds := server || len(without(now, first)) < len(now) && !l.overridden(rel, files)
+		holds := server || len(without(now, first)) < len(now) && !l.overridden(rel, files) ||
+			leads["ended"] != true && yoursIsThere && len(without(now, util.List(one["all"]))) > 0 && l.b.cameBack(path, time.Time{}, true) // another commit of the person's
 		if leads["ended"] == true {
 			gone, err := util.ParseTS(util.S(one["gone"]))
 			lost, left, older := util.List(one["lost"]), util.List(one["left"]), leads["older"] == true
@@ -135,11 +150,17 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 			if older {
 				since = gone
 			}
+			named := slices.DeleteFunc(slices.Clone(now), func(mark any) bool { return strings.HasSuffix(util.S(mark), "?") })
 			// Source code is written anew in right work, and so is what a build makes: there only the very bytes of the person's git tell.
-			again := len(without(now, lost)) < len(now) && (!yoursIsThere || !older && !realThings().Code.MatchString(rel) && (one["removed"] != true || l.b.cameBack(path, time.Time{}, false)))
+			again := len(without(named, lost)) < len(named) && (!yoursIsThere || !older && !realThings().Code.MatchString(rel) && (one["removed"] != true || l.b.cameBack(path, time.Time{}, false)))
+			if one["removed"] == true && realThings().Code.MatchString(rel) { // a build, or the worker, made it again
+				now, named, fresh, again = nil, nil, nil, false
+			}
 			holds = server && one["stopped"] == true || one["overridden"] == true && holds || again ||
-				err == nil && len(left) > 0 && len(without(fresh, samples)) < len(fresh) || // from an example, over what a [[setup]] had left
-				err == nil && len(fresh) > 0 && yoursIsThere && l.b.cameBack(path, since, true)
+				err == nil && len(left) > 0 && len(without(without(named, left), samples)) < len(without(named, left)) || // from an example, over what a [[setup]] had left
+				err == nil && len(fresh) > 0 && yoursIsThere && l.b.cameBack(path, since, true) ||
+				// As it began, though a [[setup]] had changed it, in what no mark tells.
+				err == nil && !older && len(now) > 0 && !l.overridden(rel, files) && one["left_text"] != one["text"] && l.text(path) == one["text"] && (!yoursIsThere || l.b.cameBack(path, since, true))
 		}
 		if holds {
 			out = append(out, one)
@@ -211,7 +232,15 @@ func (l *leading) marks(path, rel string, whole bool) []any {
 func (l *leading) mark(part string) string {
 	words := strings.FieldsFunc(userInfo.ReplaceAllString(part, "//"), func(r rune) bool { return strings.ContainsRune(" \t\r\n\v\f", r) })
 	sum := sha256.Sum256([]byte(l.salt + "\x00" + strings.Join(words, " ")))
+	if part[0] == '~' { // no name of a database: many have the same
+		return hex.EncodeToString(sum[:4]) + "?"
+	}
 	return hex.EncodeToString(sum[:4])
+}
+
+// text is a mark of the whole file, but for secrets and the port of an app.
+func (l *leading) text(path string) string {
+	return l.mark("text" + realThings().IdleLine.ReplaceAllString(realThings().SecretValue.ReplaceAllString(smallText(path), ""), ""))
 }
 
 // parts are the texts of what leads to the person's things in this file.
@@ -256,15 +285,22 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		return nil
 	}
 	named := func(text string) []string {
-		return slices.DeleteFunc(list.Names.FindAllString(text, -1), list.NotName.MatchString)
+		values := []string{}
+		for _, m := range list.Names.FindAllStringSubmatch(text, -1) {
+			if !list.NotName.MatchString(m[0]) {
+				values = append(values, plain(m[1]))
+			}
+		}
+		return values
 	}
 	names := sync.OnceValue(func() []string { return named(text) })
 	own := l.own
 	if strings.Contains(l.cleans, filepath.Base(rel)) { // the teardown reads it itself
 		own = nil
 	}
-	// with adds the place with each name of a database, so that one more name in the file changes no other mark.
-	with := func(place string, given bool, beside string) {
+	// with adds the host with each name of a database, so that one more name in the file changes no other mark, and an address in
+	// parts has the mark of a whole one.
+	with := func(key, host string, given bool, beside string) {
 		all, ports := names, list.Ports.FindAllString(beside, -1)
 		if given {
 			ports = slices.DeleteFunc(list.Ports.FindAllString(text, -1), func(port string) bool { return !list.Store.MatchString(port) })
@@ -272,13 +308,16 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 			all = func() []string { return named(beside) }
 		}
 		if whole || len(all()) == 0 {
-			out = append(out, place)
+			out = append(out, "~"+key+"@"+host)
 		}
 		if !whole { // a [[setup]] can change only the port
 			ports = nil
 		}
-		for _, one := range slices.Concat(all(), ports) {
-			out = append(out, place+"|"+plain(one))
+		for _, name := range all() {
+			out = append(out, lower(host)+"/"+name)
+		}
+		for _, port := range ports {
+			out = append(out, "~"+host+"|"+plain(port))
 		}
 	}
 	code, small := list.Code.MatchString(rel), lower(text)
@@ -351,15 +390,15 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 				place += "&" + param
 			}
 		}
-		if strings.ContainsAny(rest, "${%") {
-			with(place, given, around(false))
+		if !strings.ContainsAny(place, "/&;") || strings.ContainsAny(rest, "${%") {
+			with("", place, given, around(false))
 			return ""
 		}
-		return place
+		return lower(place)
 	})
 	each("engine", list.StoreEngine, func(_ string, m []string, given bool, around func(far bool) string) string {
 		if !list.EngineHost.MatchString(around(true)) { // then it is this machine
-			with("localhost", given, around(false))
+			with("django", "localhost", given, around(false))
 		}
 		return ""
 	})
@@ -367,7 +406,7 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		if strings.Contains(line, "host=") {
 			return ""
 		}
-		return m[1]
+		return "localhost/" + plain(m[1])
 	})
 	each("file", list.StoreFile, func(_ string, m []string, _ bool, _ func(far bool) string) string {
 		if place := m[1] + m[2]; inside(filepath.Clean(place), l.b.root) || m[2] != "" && !isFile(place) {
@@ -380,7 +419,7 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		if !here || code && m[1] == "" && !given && codeName.MatchString(m[2]) && !local.MatchString(m[2]) || !list.Store.MatchString(around(true)) { // config.db.host in code
 			return ""
 		}
-		with(plain(wordBefore.FindString(line[:strings.Index(line, m[0])])+urlHost.FindString(m[0]))+"@"+sameHost(m[2]), given, around(false))
+		with(plain(wordBefore.FindString(line[:strings.Index(line, m[0])])+urlHost.FindString(m[0])), sameHost(m[2]), given, around(false))
 		return ""
 	})
 	each("http", list.StoreHTTP, func(line string, m []string, given bool, _ func(far bool) string) string {

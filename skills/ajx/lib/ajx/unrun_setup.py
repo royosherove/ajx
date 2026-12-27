@@ -25,13 +25,15 @@ STAYS = "touch -t 0102030405"   # what the person types for a file that may stay
 
 def leads(spec, cell, known, start, at, salt):
     """Adds to known the files below at, a workspace, that lead there: each with marks of what does (short and with a salt: they
-    tell no value). sample: a tool does not read it, but a [[setup]] can make a file from it.
-    shortcut: each look reads all files anew, about a second for 1,500; keep their times when a project of 20,000 is slow."""
+    tell no value). sample: a tool does not read it, but a [[setup]] can make a file from it."""
     look, out = _Leading(spec, cell, start, at, salt), list(known)
-    have = {one["file"]: one for one in known}
+    have, quiet = {one["file"]: one for one in known}, _LED_NOWHERE.setdefault((at, salt), {})
 
     def seen(path, rel):
-        if waysback.PAST_FILES.search(rel):
+        if waysback.PAST_FILES.search(rel) or not os.path.exists(path):
+            return
+        st = os.stat(path)
+        if quiet.get(rel) == (st.st_mtime_ns, st.st_size):
             return
         if rel in have:
             if not have[rel]["marks"] and not start["ended"]:   # a [[setup]] put it there
@@ -40,14 +42,21 @@ def leads(spec, cell, known, start, at, salt):
         sample = _has(LIST["skip"], rel) and not local_things._STACK.search(rel)
         marks, server = look.marks(path, rel), not sample and servers_in(path, rel, look.working) > 0
         if marks or server or not sample and _has(LIST["dotenv"], rel):   # git can bring an older .env
-            out.append({"file": rel, "marks": marks, "server": server, "sample": sample, "all": look.marks(path, rel, True), "at": _wrote(path)})
+            out.append({"text": look.text(path), "file": rel, "marks": marks, "server": server, "sample": sample, "all": look.marks(path, rel, True), "at": _wrote(path)})
             if start.get("later"):   # a [[setup]] made it
                 out[-1].update(gone=_wrote(path, 1), left=out[-1]["all"])
+        else:
+            quiet[rel] = (st.st_mtime_ns, st.st_size)
     look.ways.seen = seen
     look.ways.inner = lambda rel: not os.path.isdir(os.path.join(look.ways.root, rel))   # what a link to a folder leads to is looked at in its place
     look.ways.leave_out = lambda folder, names: [name for name in names if waysback.PAST_FILES.search(os.path.relpath(f"{folder}/{name}", look.ways.root) + "/") or waysback.KNOWN_CACHE.search(f"{folder}/{name}")]
     look.ways.walk()
+    if start["ended"]:
+        del _LED_NOWHERE[at, salt]
     return out
+
+
+_LED_NOWHERE = {}   # for each attempt of this process, the files that led nowhere, with their time and size: only what a [[setup]] changed since is read again
 
 
 def leads_from(fixture):
@@ -68,8 +77,8 @@ def leads_after(spec, cell, noted, workspace, salt):
             one["stopped"] = True
         one["removed"] = not os.path.isfile(path)
         one["overridden"] = len(missing) < len(one["all"]) and look.overridden(one["file"], noted["files"])
-        if missing or one["removed"] or one["at"] != _wrote(path):
-            one.update(gone=_wrote(path, 1), lost=missing, left=now)
+        if missing or one["removed"] or one["at"] != _wrote(path) or one["text"] != look.text(path):
+            one.update(gone=_wrote(path, 1), lost=missing, left=now, left_text=look.text(path))
 
 
 def _wrote(path, after=0):
@@ -91,16 +100,22 @@ def still_leads(spec, cell, noted, workspace, salt):
         if one["sample"] or not os.path.exists(path) or abs(os.stat(path).st_mtime - 981173100) < 86400:   # in any time zone
             continue
         now, server = set(look.marks(path, rel, True)), one["server"] and servers_in(path, rel, look.working) > 0
-        holds = server or bool(now & first) and not look.overridden(rel, noted["files"])
+        holds = (server or bool(now & first) and not look.overridden(rel, noted["files"])
+                 or not noted["ended"] and yours_is_there and now - set(one["all"]) and _came_back(look.ways, path, 0))   # another commit of the person's
         if noted["ended"]:
             gone, lost, left, older = one.get("gone") and int(util.parse_ts(one["gone"]).timestamp() * 1e9), one.get("lost") or (), set(one.get("left") or ()), noted.get("older")
             if older and gone and os.stat(path).st_mtime_ns > gone:
                 lost = one["marks"]
+            if one.get("removed") and _has(LIST["code"], rel):   # a build, or the worker, made it again
+                now = set()
+            named = {mark for mark in now if not mark.endswith("?")}
             # Source code is written anew in right work, and so is what a build makes: there only the very bytes of the person's git tell.
-            again = now & set(lost) and (not yours_is_there or not older and not _has(LIST["code"], rel) and (not one.get("removed") or _came_back(look.ways, path, 0, False)))
+            again = named & set(lost) and (not yours_is_there or not older and not _has(LIST["code"], rel) and (not one.get("removed") or _came_back(look.ways, path, 0, False)))
             holds = (server and one.get("stopped") or one.get("overridden") and holds or again
-                     or gone and left and (now - left) & samples   # from an example, over what a [[setup]] had left
-                     or gone and now - left and yours_is_there and _came_back(look.ways, path, gone if older else 0))
+                     or gone and left and (named - left) & samples   # from an example, over what a [[setup]] had left
+                     or gone and now - left and yours_is_there and _came_back(look.ways, path, gone if older else 0)
+                     # As it began, though a [[setup]] had changed it, in what no mark tells.
+                     or gone and not older and now and not look.overridden(rel, noted["files"]) and one.get("left_text") != one["text"] == look.text(path) and (not yours_is_there or _came_back(look.ways, path, 0)))
         if holds:
             out.append(one)
     return out
@@ -133,7 +148,11 @@ class _Leading:
     def mark(self, part):
         """A short sign of a part: without a password, for that could be guessed from it."""
         words = [word for word in re.split(r"[ \t\r\n\v\f]+", re.sub(r"(?i)//[^/\s@]*@|pass\w*=[^&\s\"';]*", "//", part, flags=re.A)) if word]
-        return hashlib.sha256(f"{self.salt}\0{' '.join(words)}".encode("utf-8", "surrogateescape")).hexdigest()[:8]
+        return hashlib.sha256(f"{self.salt}\0{' '.join(words)}".encode("utf-8", "surrogateescape")).hexdigest()[:8] + "?" * (part[0] == "~")   # no name of a database: many have the same
+
+    def text(self, path):
+        """A mark of the whole file, but for secrets and the port of an app."""
+        return self.mark("text" + re.sub(LIST["idle_line"], "", re.sub(LIST["secret_value"], "", small_text(path), flags=re.A), flags=re.A))
 
     def parts(self, path, rel, whole):
         """The texts of what leads to the person's things in this file."""
@@ -197,13 +216,14 @@ class _Leading:
                     end = down
             return text[begin:end]
 
-        def add(place, begin, given):   # the place with each name of a database, so that one more name in the file changes no other mark
+        def add(key, host, begin, given):   # the host with each name of a database, so that one more name in the file changes no other mark, and an address in parts has the mark of a whole one
             near = text if given else around(begin, given, False)
-            names, ports = ([m[0] for m in re.finditer(LIST[key], near, re.A)] for key in ("names", "ports"))
-            names = [name for name in names if not _has(LIST["not_name"], name)]
+            names = [_plain(m[1]) for m in re.finditer(LIST["names"], near, re.A) if not _has(LIST["not_name"], m[0])]
+            ports = [m[0] for m in re.finditer(LIST["ports"], near, re.A)]
             if whole or not names:
-                out.append(place)
-            out.extend(f"{place}|{_plain(one)}" for one in names + [port for port in ports if whole and (not given or _has(LIST["store"], port))])   # a [[setup]] can change only the port
+                out.append(f"~{key}@{host}")
+            out.extend(f"{_lower(host)}/{name}" for name in names)
+            out.extend(f"~{host}|{_plain(port)}" for port in ports if whole and (not given or _has(LIST["store"], port)))   # a [[setup]] can change only the port
         for m, _, given, begin in each("store_url"):
             rest = m[2] or m[3] or m[4] or ""
             rest = rest[rest.split("/", 1)[0].rfind("@") + 1:]
@@ -212,14 +232,14 @@ class _Leading:
                 continue
             place, _, params = rest[len(host):].partition("?")
             place = "&".join([_same_host(host) + re.sub(r"\A:(?:5432|3306|27017|6379|1433|5672)\b", "", place).rstrip("/}),;"), *(param for param in params.split("&") if _has(LIST["store_param"], param))])
-            if re.search("[${%]", rest):
-                add(place, begin, given)
+            if not re.search("[/&;]", place) or re.search("[${%]", rest):
+                add("", place, begin, given)
             else:
-                out.append(place)
+                out.append(_lower(place))
         for m, _, given, begin in each("store_engine"):
             if not _has(LIST["engine_host"], around(begin, given)):   # then it is this machine
-                add("localhost", begin, given)
-        out += [m[1] for m, line, *_ in each("store_dbname") if "host=" not in line]
+                add("django", "localhost", begin, given)
+        out += ["localhost/" + _plain(m[1]) for m, line, *_ in each("store_dbname") if "host=" not in line]
         for m, *_ in each("store_file"):
             place = m[1] or m[2]
             if not waysback._inside(os.path.normpath(place), self.ways.root) and (m[1] or os.path.isfile(place)):
@@ -227,7 +247,7 @@ class _Leading:
         for m, line, given, begin in each("store_host"):
             if (_yours(m[2]) or m[2][0] in "(./" or "\\" in m[2]) and not (code and not m[1] and not given and _has(r"^[\w-]*[A-Za-z][\w-]*(?:\.[\w-]+)+\Z", m[2]) and not _has(_LOCAL, m[2])) and _has(LIST["store"], around(begin, given)):   # config.db.host in code
                 key = re.search(r"\w*\Z", line[:line.index(m[0])], re.A)[0] + re.match(r"[\w.-]*", m[0], re.A)[0]
-                add(f"{_plain(key)}@{_same_host(m[2])}", begin, given)
+                add(_plain(key), _same_host(m[2]), begin, given)
         for m, line, given, _ in each("store_http"):
             if _has(LIST["store"], line) and _yours(m[1]) and (given or _has(_LOCAL, m[1]) or m[1].endswith(".supabase.co")):
                 out.append(_same_host(m[1]) + m[0].split(m[1], 1)[1])
