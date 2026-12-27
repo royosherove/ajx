@@ -479,7 +479,7 @@ func needles(values map[string]bool, least int) (out []needle) {
 func placedNeedles(user string, passwords map[string]bool) (out []needle) {
 	places := map[string]bool{}
 	for p := range passwords {
-		if strings.TrimSpace(unsigned(p)) != "" {
+		if strings.Trim(unsigned(p), " \t\n\r\f\v") != "" {
 			places[":"+p+"@"] = true
 		}
 	}
@@ -967,7 +967,7 @@ func spelledIn(text string, values []needle, start, end int, broken bool, depth 
 		}
 		if h.value.placed { // the ":" and the "@" stay
 			a, b = a+1, b-1
-			if first := strings.TrimLeft(text[a:b], `\`)[0]; first != '"' && first != '\'' || first == h.value.value[1] { // {"http://a.test":"admin@example.org"}
+			if rest := strings.TrimLeft(text[a:b], `\`); rest == "" || rest[0] != '"' && rest[0] != '\'' || rest[0] == h.value.value[1] { // {"http://a.test":"admin@example.org"}
 				out = append(out, foundValue{a, b, h.value})
 			}
 			continue

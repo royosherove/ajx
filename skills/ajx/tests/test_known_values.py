@@ -296,7 +296,7 @@ class KnownValuesTest(unittest.TestCase):
             self.assertEqual(known_values.hide_tail(text, 8000), text)
 
         token = "ghp_" + "a1B2c3" * 6
-        for given, printed, secret in ((f"https://{token}:x@example.com/api.git", f"https://{token}:x@example.com/web.git", "a1B2|:x@"), ("postgres://app:r00t:pw@db/shop", "postgres://web:r00t:pw@db2/x", "r00t|pw")):   # a token as the user; a ":" in the password
+        for given, printed, secret in ((f"https://{token}:x@example.com/api.git", f"https://{token}:x@example.com/web.git", "a1B2|:x@"), ("postgres://app:r00t:pw@db/shop", "postgres://web:r00t:pw@db2/x", "r00t|pw"), ("db://app:%5C@db/shop", "db://app:%5C@db2/x", "%5C")):   # a token as the user; a ":" in the password; a backslash
             known_values._values, known_values._sure, known_values._ready = set(), {}, None
             known_values.note("REPO_URL", given)
             self.assertNotRegex(known_values.hide_tail(f"to {printed} (fetch)\n", 8000), secret)

@@ -424,7 +424,7 @@ func TestAWordInThePlaceOfAPasswordIsHiddenInAnyAddress(t *testing.T) { // creat
 	}
 	forgetSecrets(t)
 	token := "ghp_" + strings.Repeat("a1B2c3", 6)
-	for _, v := range [][3]string{{"https://" + token + ":x@example.com/api.git", "https://" + token + ":x@example.com/web.git", "a1B2|:x@"}, {"postgres://app:r00t:pw@db/shop", "postgres://web:r00t:pw@db2/x", "r00t|pw"}} { // a token as the user; a ":" in the password
+	for _, v := range [][3]string{{"https://" + token + ":x@example.com/api.git", "https://" + token + ":x@example.com/web.git", "a1B2|:x@"}, {"postgres://app:r00t:pw@db/shop", "postgres://web:r00t:pw@db2/x", "r00t|pw"}, {"db://app:%5C@db/shop", "db://app:%5C@db2/x", "%5C"}} { // a token as the user; a ":" in the password; a backslash
 		NoteSecret("REPO_URL", v[0], 1)
 		if got := HideTail("to "+v[1]+" (fetch)\n", 8000); regexp.MustCompile(v[2]).MatchString(got) {
 			t.Error(got)
