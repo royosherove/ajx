@@ -2,6 +2,7 @@
 not look for addresses: no list of them is ever whole. It asks when the workspace is not as the [[setup]] commands left it, in a
 file that they set apart, or when not all of them ended well. (Go: internal/spec/unrun_setup.go.)"""
 
+import contextlib
 import functools
 import hashlib
 import os
@@ -9,8 +10,9 @@ import re
 import shlex
 import stat
 import time
+from pathlib import Path
 
-from . import asks, compose_name, root_inside, spec as specmod, waysback
+from . import asks, compose_name, inputfiles, root_inside, spec as specmod, waysback
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
@@ -131,7 +133,7 @@ def changed(left, workspace, fixture, token, salt):
                  for name, line in was.get("last", {}).items()):
             out[rel] = "gives a name of a [[setup]] another value further down"
         elif code:
-            if was.get("token") and texts & set(new["quoted"]):
+            if was.get("token") and texts & set(new["quoted"]) or any(_swapped_back(state.get("framed", {}), was.get("framed", {}), new["framed"]) for state in had):
                 out[rel] = "has a text again that a [[setup]] had taken out"
         elif not quiet:
             fresh, lost = {mark: name for mark, name in its.items() if mark not in mine}, set(mine) - set(its)
@@ -155,6 +157,14 @@ def changed(left, workspace, fixture, token, salt):
     return [f"{rel} {what}" for rel, what in out.items()]
 
 
+def _swapped_back(before, own, there):
+    """`git checkout` and one more edit in source code: a line of a setup's is out, and the one in which it had changed only a text is back.
+    Only when the setups took out no line in another way: what is written anew in place of a stub has some line of the old file."""
+    out, put = {line: frame for line, frame in before.items() if line not in own}, {line: frame for line, frame in own.items() if line not in before}
+    gone = {frame for line, frame in put.items() if line not in there}
+    return len(out) <= len(put) and set(out.values()) <= set(put.values()) and any(line in there and frame in gone for line, frame in out.items())
+
+
 def own_settings(spec, plan):
     """The one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file of the
     project. When there are [[setup]] commands only they can tell whether they change it (see own_settings_left), but for a file that
@@ -174,14 +184,57 @@ def own_settings(spec, plan):
     return _own_settings(cmd, sorted({*([] if spec["setup"] else files), *differ}), differ)
 
 
+def own_notes(spec, plan):
+    """The calm line for a [[teardown]] that can reach more than the attempt's own, where own_settings has no file to name: validate, doctor
+    and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change."""
+    fixture = spec["task"].get("fixture_dir")
+    said = next((said for cell, _ in plan if (said := _own_note(spec, cell, fixture, spec["setup"]))), "") if fixture else ""
+    return [said] if said and not own_settings(spec, plan) else []
+
+
+def _own_note(spec, cell, folder, changed):
+    """"" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env] has an address that is no web page's."""
+    env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
+    apart = any("AJX_RUN_TOKEN" in text for text in (*map(str, env.values()), *(one.get("run") or "" for one in spec["setup"]))) or any(
+        _ADDRESS.match(place) or "://" not in place and _HERE.search(place) for name, value in env.items() for place in _places(f"{name}={value}"))
+    cmd = "" if apart or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) else _reaches(
+        {**spec, "teardown": [one for one in spec.get("teardown") or () if "AJX_RUN_TOKEN" not in one["run"]]}, cell, folder)
+    return cmd and (f"The cleanup `{' '.join(cmd.split())[:80]}` works with your project's own settings{', unless a [[setup]] changes them' if changed else ''}. "
+            "What they lead to (a database, a server) is not a copy.")
+
+
+_TOLD = set()   # where no mark can be written
+
+
+def first_told(spec):
+    """Whether a run says the calm line for the first time for this trial, with these commands. The mark lies beside the console's own."""
+    path = Path(spec["path"]).resolve()
+    texts = [path.name, *("\0".join([key, *(cmd.get("run") or "" for cmd in spec.get(key) or ())]) for key in ("setup", "teardown"))]
+    key = inputfiles.settings_key(path, True)   # a command can hold a password
+    mark = path.parent / ".ajx-console" / "seen" / f"own-settings.{inputfiles.keyed_digest(key, chr(1).join(texts))[:16]}"
+    if mark in _TOLD:
+        return False
+    _TOLD.add(mark)
+    with contextlib.suppress(OSError):
+        mark.parent.mkdir()
+    try:
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def own_settings_left(spec, cell, left, workspace, fixture):
-    """The same after the last [[setup]], for the files that were not told before: "" when one of them put settings of the attempt somewhere,
-    the run token or a place that no file of the project had. A .env that is a copy of .env.example is the project's own still."""
-    if not spec["setup"] or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
-        return ""
+    """The same after the last [[setup]], for the files that were not told before: (the warning, else the calm line). Neither when one of them put
+    settings of the attempt somewhere, the run token or a place that no file of the project had. A .env that is a copy of .env.example is the
+    project's own still."""
+    if not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
+        return "", ""
     root, files = os.path.realpath(workspace), _settings_of(workspace, fixture or workspace)
     if any(left.token and left.token in _text(root, rel) for rel in left.was):
-        return ""
+        return "", ""
     if moved := [rel for rel in files if rel in left.was]:
         known = {value for rel in _dates(os.path.realpath(fixture)) if not _quiet(rel) for value in _VALUE.findall(_text(fixture, rel))} if fixture else set()
         names = {name for name, _ in known}
@@ -189,10 +242,12 @@ def own_settings_left(spec, cell, left, workspace, fixture):
             places = _places(text)
             whole = any(_ADDRESS.match(place) for place in places)
             if any((name, value) not in known and (value in places or not whole and name in names) for name, value in _VALUE.findall(text)):
-                return ""
+                return "", ""
     env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
     files = [rel for rel in files if (os.path.basename(rel) in setups or not _differ(root, rel, env))]
-    return "".join(_own_settings(cmd, files, {}))
+    said = "".join(_own_settings(cmd, files, {})) if spec["setup"] else ""   # without one it was told before the start
+    note = _own_note(spec, cell, workspace, left.was) if fixture and not said else ""
+    return said, note if note and not own_settings(spec, [(one, 1) for one in spec.get("cells") or [cell]]) else ""
 
 
 def _own_settings(cmd, files, differ):
@@ -314,7 +369,8 @@ def _mark(salt, data):
 
 def _told(token, salt, rel, data):
     """What the record has of a file at one moment: how often it has the token, each line that gives a name a value (all lines where none
-    does) with its name, the last one of each name, the texts in quotes of source code, the words of other files. No comments."""
+    does) with its name, the last one of each name, the texts in quotes of source code and each line beside the same line without
+    its texts, the words of other files. No comments."""
     text = "" if b"\0" in data else data.decode("utf-8", "surrogateescape")
     code, body = _has(LIST["code"], rel), _COMMENT.sub("", text)
     found = [m[0] for m in _SETTING.finditer(body)]
@@ -325,6 +381,7 @@ def _told(token, salt, rel, data):
     def named(line):
         return mark(line), mark(next(part for part in re.split("[=:{]", f"{line.removeprefix('export ')}\0") if part))
     return {"id": _mark(salt, data), "token": body.count(token) if token else 0, "settings": bool(found), "quoted": sorted({mark(m) for m in _QUOTED.findall(body)}) if code else [],
+            "framed": {mark(line): mark(_QUOTED.sub("\0", line)) for line in body.split("\n") if line.strip()} if code else {},
             "set": dict(named(line) for line in found or body.split("\n") if line.strip()),
             "last": {name: line for line, name in (named(line) for line in found if line[0] not in " \t")},   # what stands deeper is of a block
             "words": [] if _quiet(rel) else sorted({mark(word) for word in set(re.findall(r"[\w-]{3,}", body, re.A)) if re.search("[A-Za-z]", word)})}
