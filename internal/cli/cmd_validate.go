@@ -170,7 +170,7 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 		r.list("warnings", util.M{"cell": nil, "text": w})
 	}
 	r.doc["notes"] = []any{}
-	for _, n := range append(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan)...) {
+	for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.OwnNotes(sp, plan)) {
 		r.line("NOTE %s", n)
 		r.list("notes", n)
 	}

@@ -91,6 +91,8 @@
   "the server of another attempt can answer": "attempts meet each other",
   "what one installs there (a tool in ~/.local/bin, a setting) the next one finds": "a note: attempts meet each other",
   "on this machine, not in the container, run these checks": "a note: a check that can fail",
+  "works with your project's own settings": "a note, told once: what the person wrote, and most such projects have no store; a file that leads to one is named in a line that asks",
+  ". What they lead to (a database, a server) is not a copy": "the end of that note",
   "A copy lies in another place, and from there that can lead nowhere": "right work can fail",
   "A copy that is made while it writes can be broken": "only the copy is broken; a stop there does not end the person's",
   "so a check would not see the worker's change": "doubt about a check",

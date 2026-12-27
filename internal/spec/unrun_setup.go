@@ -3,6 +3,7 @@ package spec
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -264,7 +265,10 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 		case furtherDown(was, new, old, samples(), linesOf):
 			what = "gives a name of a [[setup]] another value further down"
 		case code:
-			if util.Int(was["token"], 0) > 0 && len(without(texts, new["quoted"])) < len(texts) {
+			back := slices.ContainsFunc(had, func(state M) bool {
+				return swappedBack(util.MapOr(state["framed"]), util.MapOr(was["framed"]), util.MapOr(new["framed"]))
+			})
+			if back || util.Int(was["token"], 0) > 0 && len(without(texts, new["quoted"])) < len(texts) {
 				what = "has a text again that a [[setup]] had taken out"
 			}
 		case !quiet:
@@ -279,6 +283,29 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 		}
 	}
 	return out
+}
+
+// swappedBack: `git checkout` and one more edit in source code: a line of a setup's is out, and the one in which it had changed only a
+// text is back. Only when the setups took out no line in another way: what is written anew in place of a stub has some line of the old file.
+func swappedBack(before, own, there M) bool {
+	out, put, gone := 0, map[any]bool{}, map[any]bool{}
+	for line, frame := range own {
+		if before[line] == nil {
+			out--
+			put[frame] = true
+			gone[frame] = gone[frame] || there[line] == nil
+		}
+	}
+	back := false
+	for line, frame := range before {
+		if own[line] == nil {
+			if out++; !put[frame] {
+				return false
+			}
+			back = back || there[line] != nil && gone[frame]
+		}
+	}
+	return back && out <= 0
 }
 
 // furtherDown: a line of a setup's stands there still, but it is not the last one of its name any more.
@@ -382,19 +409,94 @@ func ownSettings(sp M, plan []PlanItem) []string {
 	return nil
 }
 
-// OwnSettingsLeft is the same after the last [[setup]], for the files that were not told before: "" when one of them put settings of
-// the attempt somewhere, the run token or a place that no file of the project had. A .env that is a copy of .env.example is the
-// project's own still.
-func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
-	run := reaches(sp, cell, workspace)
-	if run == "" || len(util.Maps(sp["setup"])) == 0 || !StartsHere(sp, cell) {
+// OwnNotes is the calm line for a [[teardown]] that can reach more than the attempt's own, where ownSettings has no file to name:
+// validate, doctor and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change.
+func OwnNotes(sp M, plan []PlanItem) []string {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	for _, item := range plan {
+		if fixture == "" {
+			break
+		}
+		if said := ownNote(sp, item.Cell, fixture, len(util.Maps(sp["setup"])) > 0); said != "" {
+			if len(ownSettings(sp, plan)) > 0 {
+				break
+			}
+			return []string{said}
+		}
+	}
+	return nil
+}
+
+// ownNote is "" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env]
+// has an address that is no web page's.
+func ownNote(sp, cell M, folder string, changed bool) string {
+	const token = "AJX_RUN_TOKEN"
+	for name, value := range trialEnv(sp, cell) {
+		if strings.Contains(value, token) || slices.ContainsFunc(places(name+"="+value), noPage) {
+			return ""
+		}
+	}
+	if strings.Contains(setupTexts(sp), token) || !StartsHere(sp, cell) {
 		return ""
+	}
+	loose, teardown := maps.Clone(sp), []any{}
+	for _, cmd := range util.Maps(sp["teardown"]) {
+		if !strings.Contains(util.S(cmd["run"]), token) {
+			teardown = append(teardown, cmd)
+		}
+	}
+	loose["teardown"] = teardown
+	run := reaches(loose, cell, folder)
+	if run == "" {
+		return ""
+	}
+	unless, short := "", []rune(strings.Join(strings.Fields(run), " "))
+	if changed {
+		unless = ", unless a [[setup]] changes them"
+	}
+	return fmt.Sprintf("The cleanup `%s` works with your project's own settings%s. What they lead to (a database, a server) is not a copy.",
+		string(short[:min(80, len(short))]), unless)
+}
+
+var toldHere sync.Map // where no mark can be written
+
+// FirstTold: a run says the calm line for the first time for this trial, with these commands. The mark lies beside the console's own.
+func FirstTold(sp M) bool {
+	path := Resolve(util.S(sp["path"]))
+	texts := []string{filepath.Base(path)}
+	for _, key := range []string{"setup", "teardown"} {
+		text := key
+		for _, cmd := range util.Maps(sp[key]) {
+			text += "\x00" + util.S(cmd["run"])
+		}
+		texts = append(texts, text)
+	}
+	key := SettingsKey(path, true) // a command can hold a password
+	mark := filepath.Join(filepath.Dir(path), consoleState, "seen", "own-settings."+KeyedDigest(key, strings.Join(texts, "\x01"))[:16])
+	if _, told := toldHere.LoadOrStore(mark, true); told {
+		return false
+	}
+	_ = os.Mkdir(filepath.Dir(mark), 0o755)
+	f, err := os.OpenFile(mark, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		f.Close()
+	}
+	return !errors.Is(err, os.ErrExist)
+}
+
+// OwnSettingsLeft is the same after the last [[setup]], for the files that were not told before: the warning, else the calm line.
+// Neither when one of them put settings of the attempt somewhere, the run token or a place that no file of the project had. A .env that
+// is a copy of .env.example is the project's own still.
+func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) (said, note string) {
+	run := reaches(sp, cell, workspace)
+	if run == "" || !StartsHere(sp, cell) {
+		return "", ""
 	}
 	root, from := Resolve(workspace), util.OrStr(fixture, workspace)
 	files, known := settingsOf(root, from), map[string]bool{}
 	for rel := range left.was {
 		if left.token != "" && strings.Contains(textOf(root, rel), left.token) {
-			return ""
+			return "", ""
 		}
 	}
 	if moved := slices.DeleteFunc(slices.Clone(files), func(rel string) bool { return left.was[rel] == nil }); len(moved) > 0 {
@@ -413,7 +515,7 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 			whole := slices.ContainsFunc(at, func(place string) bool { return strings.Contains(place, "://") && noPage(place) })
 			for _, m := range anyValue.FindAllStringSubmatch(text, -1) { // beside a host alone any other value can be the name of the database
 				if !known[m[1]+"="+m[2]] && (slices.Contains(at, m[2]) || !whole && known[m[1]]) {
-					return ""
+					return "", ""
 				}
 			}
 		}
@@ -422,7 +524,22 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 	files = slices.DeleteFunc(files, func(rel string) bool {
 		return !strings.Contains(setups, filepath.Base(rel)) && len(differing(root, rel, env)) > 0
 	})
-	return ownSettingsLine(run, files, nil)
+	if len(util.Maps(sp["setup"])) > 0 { // without one it was told before the start
+		said = ownSettingsLine(run, files, nil)
+	}
+	if said == "" && fixture != "" {
+		note = ownNote(sp, cell, workspace, len(left.was) > 0)
+	}
+	if note != "" {
+		plan := []PlanItem{{Cell: cell, Rep: 1}}
+		for _, one := range util.Maps(sp["cells"]) {
+			plan = append(plan, PlanItem{Cell: one, Rep: 1})
+		}
+		if len(ownSettings(sp, plan)) > 0 {
+			note = ""
+		}
+	}
+	return said, note
 }
 
 func ownSettingsLine(run string, files []string, differs map[string][]string) string {
@@ -678,7 +795,13 @@ func told(token, salt, rel string, data []byte) M {
 		record["token"] = strings.Count(text, token)
 	}
 	if realThings().Code.MatchString(rel) {
-		record["quoted"] = marks(inQuotes.FindAllString(text, -1))
+		framed := M{} // each line, beside the same line without its texts
+		for _, line := range strings.Split(text, "\n") {
+			if strings.TrimSpace(line) != "" {
+				framed[mark(line)] = mark(inQuotes.ReplaceAllLiteralString(line, "\x00"))
+			}
+		}
+		record["quoted"], record["framed"] = marks(inQuotes.FindAllString(text, -1)), framed
 	} else if !quietFile(rel) {
 		record["words"] = marks(slices.DeleteFunc(someWord.FindAllString(text, -1), func(word string) bool { return !strings.ContainsFunc(word, unicode.IsLetter) }))
 	}

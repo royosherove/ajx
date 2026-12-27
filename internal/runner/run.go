@@ -1220,8 +1220,12 @@ func (r *Run) stagePrepare() error {
 		if err := r.noteLeft(left); err != nil {
 			return err
 		}
-		if said := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture); said != "" {
+		said, note := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture)
+		if said != "" {
 			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, said))
+		}
+		if note != "" && spec.FirstTold(r.Spec) {
+			r.Log("NOTE " + note)
 		}
 	}
 	setupEnded = true

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -234,7 +235,7 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
 				}
 			}
-			for _, n := range append(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan)...) {
+			for _, n := range slices.Concat(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan), spec.OwnNotes(sp, plan)) {
 				notes = append(notes, n)
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "NOTE %s\n", n)
