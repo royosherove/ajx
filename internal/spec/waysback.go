@@ -102,7 +102,7 @@ var (
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
 	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|` +
 		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|terminalOutput|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
-	// nextServer is what a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it.
+	// nextServer is what a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it, and a folder can stand there as the settings give it.
 	nextServer = regexp.MustCompile(`^((?:.*?/)?\.next)/(?:.*/)?server/.*\.js$`)
 	turboPack  = regexp.MustCompile(`(?:^|/)[0-9a-f]{16}\.tar\.zst$`)
 	library    = regexp.MustCompile(`^(lib)?([^.]+).*\.(?:so|a|dylib)(?:\.[\d.]+)?$`)
@@ -131,7 +131,7 @@ var (
 	nextflow      = regexp.MustCompile(`^((?:.*/)?\.nextflow)/|^((?:.*/)?[^/]+)/[0-9a-f]{2}/[0-9a-f]{30}/\.command\.`)
 	rustSource    = regexp.MustCompile(`/rustc/[0-9a-f]{40}/|/\.cargo/registry/|[^/]library/(?:std|core|alloc)/`)
 	startsText    = regexp.MustCompile(`^[A-Za-z]`)
-	takesFolder   = regexp.MustCompile(`path\.(?:Dir|Split)\(|"\.\.["/]`)
+	takesFolder   = regexp.MustCompile(`\.Dir\(|path\.Split\(|"/?\.\.["/]`)
 	callsItself   = regexp.MustCompile(`(?m)^(?:[^/\n]|/[^/\n])*\bruntime\.Caller\(0\)`) // not in a comment
 	wordPart      = regexp.MustCompile(`[A-Za-z0-9]+`)
 	member        = regexp.MustCompile(`^[0-9]+ *\x60\n$`)
@@ -164,7 +164,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}, packs: map[string]bool{}}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}, packs: map[string]string{}, folders: map[string]bool{}}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -317,8 +317,9 @@ type waysBack struct {
 	spelled        [][2]string       // the person's folder as a tool can write it (a\/b in JSON, a%20b in an address), and as it is
 	caches         map[string]string // see cacheOf
 	stems          map[string]bool   // the names of the sources and objects that are there
-	packs          map[string]bool   // the folders where Turborepo keeps what it built
+	packs          map[string]string // the folders where Turborepo keeps what it built, and one of its packs
 	asking         map[string]bool   // the Go sources that ask where they lie
+	folders        map[string]bool   // the folders with a Go source that takes the folder of a path
 	unnamed        [][2]string       // compiled files that name no folder so far: see askedWhere
 	keys           []string          // each way to write the folder has one of these
 	binary         map[string]string // of the files that name the person's folder, the binary ones, and what to remove in the workspace: see wayOut
@@ -772,8 +773,8 @@ func (b *waysBack) names(path, rel, own string) {
 	if b.seen != nil {
 		b.seen(path, rel)
 	}
-	if b.texts && turboPack.MatchString(rel) {
-		b.packs[filepath.Dir(rel)] = true
+	if b.texts && turboPack.MatchString(rel) && isFile(strings.TrimSuffix(path, ".tar.zst")+"-meta.json") {
+		b.packs[filepath.Dir(rel)] = rel
 	}
 	if b.texts && makes.MatchString(rel) {
 		stem, _, _ := strings.Cut(filepath.Base(rel), ".")
@@ -817,9 +818,15 @@ func (b *waysBack) names(path, rel, own string) {
 		}
 		return
 	}
-	if b.texts && strings.HasSuffix(rel, ".go") && !strings.Contains("/"+rel, "/vendor/") && callsItself.MatchString(text) && takesFolder.MatchString(text) { // of path or filepath: a log takes the name alone
-		b.asking[rel] = true
+	if b.texts && strings.HasSuffix(rel, ".go") && !strings.Contains("/"+rel, "/vendor/") {
+		if callsItself.MatchString(text) {
+			b.asking[rel] = true
+		}
+		if takesFolder.MatchString(text) { // a log takes the name alone
+			b.folders[filepath.Dir(rel)] = true
+		}
 	}
+
 	for i := 0; i < len(b.spelled) && !source; i++ {
 		text = strings.ReplaceAll(text, b.spelled[i][0], b.spelled[i][1])
 	}
@@ -838,7 +845,7 @@ func (b *waysBack) names(path, rel, own string) {
 		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|:///?|\\[nrt]|(-[A-Za-z]+))(` + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
 			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) || folder[0] == '~' && strings.ContainsAny(m[0][:1], "\"'`") && aliasFiles.MatchString(rel) ||
-				next && (m[0][0] != ':' || strings.Contains(m[2], "/node_modules/")) {
+				next && (m[0][0] != ':' && !(strings.HasSuffix(m[0], m[0][:1]) && isDir(m[2])) || strings.Contains(m[2], "/node_modules/")) {
 				continue
 			}
 			if !source || m[1] != "" || !filepath.IsAbs(folder) {
@@ -1058,9 +1065,11 @@ func glued(person, name string) bool {
 	if _, err := os.Lstat(person + name); err == nil {
 		return false
 	}
-	for i := 1; i < len(name); i++ {
-		if name[i-1] != '/' && name[i] != '/' && isFile(person+"/"+name[i:]) {
-			return true
+	for from := range len(name) {
+		for i := from + 1; i < len(name) && isDir(person+name[:from]); i++ { // Rust names a source as seen from the folder of its package
+			if name[i-1] != '/' && name[i] != '/' && isFile(person+name[:from]+"/"+name[i:]) {
+				return true
+			}
 		}
 	}
 	return rustSource.MatchString(name)
@@ -1075,7 +1084,7 @@ func (b *waysBack) askedWhere() {
 			for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(b.typed)}) {
 				for at := bytes.Index(piece, []byte(person+"/")); at >= 0 && at < to; {
 					rest := piece[at+len(person)+1:]
-					if end := bytes.IndexByte(rest, 0); end > 0 && b.asking[string(rest[:end])] {
+					if end := bytes.IndexByte(rest, 0); end > 0 && b.asking[string(rest[:end])] && b.folders[filepath.Dir(string(rest[:end]))] {
 						return true
 					}
 					next := bytes.Index(rest, []byte(person+"/"))
@@ -1492,10 +1501,10 @@ func (b *waysBack) sayNames() {
 			b.binary[rel] = ""
 		}
 	}
-	gone, packed := map[string]bool{}, ""
+	gone, packed := map[string]bool{}, []string(nil)
 	for _, dir := range slices.Sorted(maps.Keys(b.packs)) {
-		if dir != "." && !b.cured(dir) && !b.tracks(dir) {
-			packed += " " + shellPath(dir)
+		if dir != "." && !b.cured(b.packs[dir]) && !b.tracks(dir) {
+			packed = append(packed, shellPath(dir)+"/*.zst")
 		}
 	}
 	packedAgain := func(rel string) bool { return !b.tracks(rel) } // Turborepo keeps what a build made, and puts it back; that is not in git
@@ -1506,7 +1515,7 @@ func (b *waysBack) sayNames() {
 				gone[part] = b.gone("-rf", part)
 			}
 		}
-		return (gone[thing] || gone[n[0]]) && (packed == "" || !packedAgain(n[0]))
+		return (gone[thing] || gone[n[0]]) && (packed == nil || !packedAgain(n[0]))
 	})
 	if len(b.naming) == 0 {
 		return
@@ -1544,9 +1553,10 @@ func (b *waysBack) sayNames() {
 	if len(single) > 40 { // nobody would type so many
 		single, others = nil, append(others, single...)
 	}
-	if packed != "" && slices.ContainsFunc(files, packedAgain) { // else the build puts the same files back
-		ways = append(ways, "rm -rf"+packed)
+	if packed != nil && slices.ContainsFunc(files, packedAgain) { // else the build puts the same files back
+		single = append(single, packed...)
 	}
+
 	slices.Sort(ways)
 	if ways = slices.Compact(ways); len(single) > 0 {
 		ways = append(ways, "rm -f "+strings.Join(single, " "))

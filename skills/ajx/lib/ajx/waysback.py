@@ -56,12 +56,12 @@ SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/confi
 PAST_FILES = re.compile(
     r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|"
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|terminalOutput|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
-# What a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it.
+# What a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it, and a folder can stand there as the settings give it.
 NEXT_SERVER = re.compile(r"((?:.*?/)?\.next)/(?:.*/)?server/.*\.js\Z")
-TURBO_PACK = re.compile(r"(?:.*/)?[0-9a-f]{16}\.tar\.zst\Z")
+TURBO_PACK = re.compile(r"(?:^|/)[0-9a-f]{16}\.tar\.zst\Z")
 PATHLIB = re.compile(b"pathlib")   # far faster than `in`
 RUST_SOURCE = re.compile(r"/rustc/[0-9a-f]{40}/|/\.cargo/registry/|[^/]library/(?:std|core|alloc)/")
-TAKES_FOLDER = re.compile(r'path\.(?:Dir|Split)\(|"\.\.["/]')
+TAKES_FOLDER = re.compile(r'\.Dir\(|path\.Split\(|"/?\.\.["/]')
 CALLS_ITSELF = re.compile(r"^(?:[^/\n]|/[^/\n])*\bruntime\.Caller\(0\)", re.M | re.A)   # not in a comment
 MAKES = re.compile(r"\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)\Z", re.I | re.A)
 LIBRARY = re.compile(r"(lib)?([^.]+).*\.(?:so|a|dylib)(?:\.[\d.]+)?\Z", re.A)
@@ -179,7 +179,9 @@ def _underscored(name):
 
 def _glued(person, name):
     """name, which stands behind the folder person, is no source file but the name of another one and the next text right behind it, as Rust puts them: data.txt and src/main.rs."""
-    return not os.path.lexists(person + name) and bool(RUST_SOURCE.search(name) or any("/" not in name[i - 1:i + 1] and os.path.isfile(f"{person}/{name[i:]}") for i in range(1, len(name))))
+    return not os.path.lexists(person + name) and bool(RUST_SOURCE.search(name) or any(
+        "/" not in name[i - 1:i + 1] and os.path.isfile(f"{person}{name[:at]}/{name[i:]}")
+        for at in range(len(name)) if os.path.isdir(person + name[:at]) for i in range(at + 1, len(name))))   # Rust names a source as seen from the folder of its package
 
 
 def _opened(path):
@@ -280,7 +282,8 @@ class _WaysBack:
                         for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"), person.replace("%", "%25").replace(" ", "%20"))}
         self.caches = {}   # see cache_of
         self.stems = set()  # the names of the sources and objects that are there
-        self.packs = set()  # the folders where Turborepo keeps what it built
+        self.packs = {}     # the folders where Turborepo keeps what it built, and one of its packs
+        self.folders = set()   # those with a Go source that takes the folder of a path
         self.asking = set()   # the Go sources that ask where they lie
         self.unnamed = []   # compiled files that name no folder so far: see asked_where
         self.keys = {max(re.findall("[A-Za-z0-9]*", os.path.basename(person)), key=len) for person in (self.fixture, self.typed)}   # each way to write the folder has it
@@ -505,8 +508,8 @@ class _WaysBack:
     def names(self, path, rel, own=""):
         """A file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing."""
         self.seen(path, rel)
-        if self.texts and TURBO_PACK.match(rel):
-            self.packs.add(os.path.dirname(rel))
+        if self.texts and TURBO_PACK.search(rel) and os.path.isfile(f"{path.removesuffix('.tar.zst')}-meta.json"):
+            self.packs[os.path.dirname(rel)] = rel
         if self.texts and MAKES.search(rel):
             self.stems.add(_underscored(os.path.basename(rel).partition(".")[0]))
         if self.texts and COVERAGE_DATA.search(rel) and not PAST_FILES.search(rel):
@@ -540,8 +543,9 @@ class _WaysBack:
             if self.texts and not own:   # nobody can write another path into it
                 self.binaries(path, rel, text)
             return
-        if self.texts and rel.endswith(".go") and "/vendor/" not in f"/{rel}" and CALLS_ITSELF.search(text) and TAKES_FOLDER.search(text):   # of path or filepath: a log takes the name alone
-            self.asking.add(rel)
+        if self.texts and rel.endswith(".go") and "/vendor/" not in f"/{rel}":
+            self.asking |= {rel} if CALLS_ITSELF.search(text) else set()
+            self.folders |= {os.path.dirname(rel)} if TAKES_FOLDER.search(text) else set()   # a log takes the name alone
         for name, person in () if source else self.spelled.items():
             text = text.replace(name, person)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
@@ -553,7 +557,7 @@ class _WaysBack:
             for m in re.finditer(r"(?:^|[^\w./-]|:///?|\\[nrt]|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
                 if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
                         or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel) \
-                        or next_ and (m[0][0] != ":" or "/node_modules/" in m[2]):
+                        or next_ and (m[0][0] != ":" and not (m[0][-1] == m[0][0] and os.path.isdir(m[2])) or "/node_modules/" in m[2]):
                     continue
                 if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),
@@ -669,7 +673,7 @@ class _WaysBack:
         for path, rel in self.unnamed if self.asking else ():
             with _opened(path) as handle:
                 parts = _compiled(handle, True) or []
-                if any(os.fsdecode(name) in self.asking for data, _, _ in _pieces(handle, parts) for name in source.findall(data)):
+                if any(name in self.asking and os.path.dirname(name) in self.folders for data, _, _ in _pieces(handle, parts) for name in map(os.fsdecode, source.findall(data))):
                     self.naming.append((rel, self.fixture))
                     self.binary[rel] = self.way_out(rel, handle, parts, True)
 
@@ -854,7 +858,7 @@ class _WaysBack:
             for part in (thing, rel):
                 if part not in gone and not gone.get(thing):
                     gone[part] = self.gone("-rf", part)
-        packed = [_shell_path(folder) for folder in sorted(self.packs, key=os.fsencode) if folder and not self.cured(folder) and not self.tracks(folder)]
+        packed = [_shell_path(folder) + "/*.zst" for folder in sorted(self.packs, key=os.fsencode) if folder and not self.cured(self.packs[folder]) and not self.tracks(folder)]
 
         def packed_again(rel):
             """Turborepo keeps what a build made, and puts it back; that is not in git."""
@@ -870,7 +874,7 @@ class _WaysBack:
             self.binary |= dict.fromkeys(files_only, "")
         ways = [way for rel in files if (way := self.way(rel)[0])]
         left, others = packed and any(map(packed_again, files)), len(ways) < len(files)
-        ways += [f"rm -rf {' '.join(packed)}"] * bool(left)   # else the build puts the same files back
+        ways += [f"rm -f {' '.join(packed)}"] * bool(left)   # else the build puts the same files back
         cure = f"Add a first [[setup]] of its own with run = {self.first(_one_command(ways))}: the tool then makes that anew (build or load again what the task needs of it)" if ways else ""
         if others:
             other = [rel for rel in files if not self.way(rel)[0]]

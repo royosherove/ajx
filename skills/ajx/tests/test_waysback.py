@@ -129,6 +129,7 @@ class WaysBackTests(unittest.TestCase):
         for command, says in (("""mkdir -p proj/lib proj/data && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile""", "broken work can pass. Let a first [[setup]]"),
                               ("echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", 'run = "rm -f lib/libfoo.so"'), ("mkdir projdata", ""), ("""rm -r projdata proj/data && cc -shared -fPIC -DROOT='"'$PWD'/proj-data/x.txt"' a.c -o proj/lib/libfoo.so""", ""),
                               ("""echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txt{}/rustc/0123456789012345678901234567890123456789/x.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
+                              ("""mkdir -p proj/app/src && echo > proj/app/src/m.rs && cc -shared -fPIC -DROOT='"'$PWD'/proj/app/new.txtxsrc/m.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
                               ("""cc -shared -fPIC -DROOT='"'$PWD'/proj/gone/src/x.rs"' a.c -o proj/lib/libfoo.so""", "")):
             with self.subTest(command):
                 subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
