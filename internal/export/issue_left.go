@@ -20,7 +20,7 @@ import (
 // that looks like one of these is not seen.
 
 const (
-	leftOpen, leftClose = "([{<\"'`", ",;:.)]}>\"'`"
+	leftOpen, leftClose = "([{<\"'`_", ",;:.)]}>\"'`_"
 	oddSigns            = "!@#$%^&*~?+"
 	idText              = `(?:[0-9a-f]{7,}|[0-9A-F]{7,}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})`
 	idName              = `(?:^|[^a-z])(?:(?:sha[0-9]*|md5|digest|commit|tree|rev|revision)["'` + "`" + `]?[:= -]{1,3}|(?:etag|id|trace|span|request|build|image|job|run)["'` + "`" + `]?[ ]?[:=-][ ]?)["'` + "`" + `(<]?|/[A-Za-z0-9_./-]+@`
@@ -38,7 +38,7 @@ var (
 	joinedRe     = regexp.MustCompile(`[,;(){}<>|=\[\]\\/:&?]`)
 	anIDRe       = whole(idText)
 	leftIDRe     = regexp.MustCompile(`(?:` + idName + `)\z`)
-	namedIDRe    = whole("(?:[^,;&?{=\"'`]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
+	namedIDRe    = whole("(?:[a-z_./@-]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
 	namedRe      = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|0[xXob][0-9A-Fa-f]{1,16}` +
 		`|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}` +
 		`|` + plainName + `(?:[-_./]` + plainName + `)*`)
@@ -54,7 +54,7 @@ var (
 	codeRe       = whole(`[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+`)
 	codeBeforeRe = regexp.MustCompile(`(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|mfa|login|your) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\z`)
 	leftMarkerRe = regexp.MustCompile(markers + `|^removed>`) // one that was broken over two lines
-	boldSigns    = []string{"**", "__", "~~"}
+	boldSigns    = []string{"**", "~~"}
 )
 
 // madeWord: how made a word looks: 0 for one that somebody wrote or that its
@@ -74,7 +74,7 @@ func madeWord(word, before string) int {
 	low, up := lowerCaseRe.MatchString(word), upperCaseRe.MatchString(word)
 	within := func(tenths int) bool { return size*10 <= runs*tenths }
 	switch {
-	case anIDRe.MatchString(word) && (len(word) < 11 && !(low && up) || leftIDRe.MatchString(before)):
+	case anIDRe.MatchString(word) && (len(word) < 11 && !(low && up) || leftIDRe.MatchString(before) && !strings.Contains(before, "session")):
 		return 0
 	case base64Re.MatchString(word) || slashedRe.MatchString(word) && low && up && within(29):
 		return 3
@@ -94,7 +94,7 @@ func madeWord(word, before string) int {
 		return 2
 	case joinedRe.MatchString(word):
 		return 0
-	case mixed && runs > 2 && (size >= 10 && size <= runs*4 || size >= 8 && within(27)):
+	case mixed && runs > 2 && (size >= 10 && size <= runs*4 || size >= 8 && within(27) || runs > 3 && size == len(word)):
 		return 2
 	case mixed && (size >= 16 || byHandRe.MatchString(strings.TrimLeft(word, "$%-!"))):
 		return 1

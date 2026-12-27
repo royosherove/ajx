@@ -14,12 +14,12 @@ _STRING = re.compile("[^\"'`]+")
 _STRING_OR_WORD, _SIGNED = re.compile("[^ \t\n\"'`]+"), re.compile("=|:-?")
 _PART = re.compile("[^,;(){}<>|=\\[\\]\\\\/:&?@]+")
 _JOINED = re.compile("[,;(){}<>|=\\[\\]\\\\/:&?]")
-_OPEN, _CLOSE = "([{<\"'`", ",;:.)]}>\"'`"
+_OPEN, _CLOSE = "([{<\"'`_", ",;:.)]}>\"'`_"
 _ODD = "!@#$%^&*~?+"
 _ID = "(?:[0-9a-f]{7,}|[0-9A-F]{7,}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"
 _ID_NAME = "(?:^|[^a-z])(?:(?:sha[0-9]*|md5|digest|commit|tree|rev|revision)[\"'`]?[:= -]{1,3}|(?:etag|id|trace|span|request|build|image|job|run)[\"'`]?[ ]?[:=-][ ]?)[\"'`(<]?|/[A-Za-z0-9_./-]+@"
 _AN_ID, _ID_BEFORE = re.compile(_ID), re.compile("(?:" + _ID_NAME + ")\\Z")
-_NAMED_ID = re.compile("(?:[^,;&?{=\"'`]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
+_NAMED_ID = re.compile("(?:[a-z_./@-]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
 _PLAIN = "(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)"
 _NAMED = re.compile(
     "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|0[xXob][0-9A-Fa-f]{1,16}"
@@ -32,7 +32,7 @@ _QUOTED_IN, _SLASHED, _BASE64 = re.compile("[^\"'`][\"'`]+[^\"'`,;:)\\]}]"), re.
 _NOT_ASCII = re.compile("[^\x00-\x7f]")
 _MOST_TOLD, _MOST_SHOWN, _MOST_LINES = 20, 80, 5
 _MARKED = re.compile(_MARKER.pattern + "|^removed>")   # one that was broken over two lines
-_BOLD = ("**", "__", "~~")
+_BOLD = ("**", "~~")
 # Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
 _BY_HAND = re.compile("[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}")
 _CODE = re.compile("[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+")
@@ -50,7 +50,7 @@ def _made(word, before):
         return 0
     mixed, size, runs = _runs(word)
     low, up = word.upper() != word, lower(word) != word
-    if _AN_ID.fullmatch(word) and (len(word) < 11 and not (low and up) or _ID_BEFORE.search(before)):
+    if _AN_ID.fullmatch(word) and (len(word) < 11 and not (low and up) or _ID_BEFORE.search(before) and "session" not in before):
         return 0
     if _BASE64.fullmatch(word) or _SLASHED.fullmatch(word) and low and up and size * 10 <= runs * 29:
         return 3
@@ -66,7 +66,7 @@ def _made(word, before):
         return 2
     if _JOINED.search(word):
         return 0
-    if mixed and runs > 2 and (size >= 10 and size <= runs * 4 or size >= 8 and size * 10 <= runs * 27):
+    if mixed and runs > 2 and (size >= 10 and size <= runs * 4 or size >= 8 and size * 10 <= runs * 27 or runs > 3 and size == len(word)):
         return 2
     return int(mixed and (size >= 16 or bool(_BY_HAND.fullmatch(word.lstrip("$%-!")))))
 
