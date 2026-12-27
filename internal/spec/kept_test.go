@@ -52,6 +52,31 @@ func TestWhatIsTooLargeIsSaid(t *testing.T) {
 	}
 }
 
+func TestWhatIsGoneFromARepositoryWithoutACopyIsSaid(t *testing.T) {
+	was, cloned := keptLimit, cloneFile
+	defer func() { keptLimit, cloneFile = was, cloned }()
+	keptLimit, cloneFile = 1000, func(*os.File, string, string) error { return errNoClone }
+	root, k, look := keptProject(t, map[string]string{"a": "1", ".git/HEAD": "x", ".git/objects/x": "x", ".git/refs/x": "x", ".git/lfs/objects/x": strings.Repeat("x", 2000),
+		".git/modules/s/HEAD": "x", ".git/modules/s/objects/x": "x", ".git/modules/s/refs/x": "x"})
+	before := look()
+	if err := k.Keep(before, "a", func(string) {}, notStopped); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", ".git/lfs", ".git/modules"} {
+		_ = os.RemoveAll(root + "/p/" + name)
+	}
+	now := look()
+	now.Since(before)
+	folder, missing, err := k.Lost(before, now, "a-r1")
+	if err != nil || strings.Join(missing, " ") != ".git/lfs .git/modules/s" {
+		t.Error(missing, err)
+	}
+	said, err := PutBack(folder)
+	if want := "Gone, and ajx has no copy: .git/lfs, .git/modules/s. What an install or a build made, it makes again.\nAll that ajx kept is back."; err != nil || !strings.Contains(said, want) {
+		t.Error(said, err)
+	}
+}
+
 func TestAFileThatIsWrittenAllTheTimeIsSaid(t *testing.T) {
 	cloned := cloneFile
 	defer func() { cloneFile = cloned }()

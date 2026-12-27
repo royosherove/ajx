@@ -37,6 +37,7 @@ CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
 _NAME = re.compile(r"(?:all|.+)-[0-9a-f]{8}", re.S)
 _STATE = re.compile(r" (?:d [0-7]+|f [0-7]+ \d+ -?\d+ -?\d+ \d+)\Z", re.A)
 _LOCKED = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND   # macOS
+NO_COPY = "-"
 _stores, _guard = {}, threading.Lock()
 
 
@@ -439,7 +440,7 @@ class _Copy:
         """A repository whole or not at all. Its objects come last: what names one is never newer than they are."""
         begun = len(self.marks)
         for name in sorted(files, key=lambda name: ("/objects/" in name, os.fsencode(name))):
-            if files[name][0] == "d" or (name, files[name]) in self.store.have:
+            if files[name][0] in "dl-" or (name, files[name]) in self.store.have:
                 continue
             now, fits = self._put(name, False)
             if not fits:
@@ -447,7 +448,7 @@ class _Copy:
                     os.unlink(self.store.have.pop(key))
                 del self.marks[begun:]
                 self.left.append((sum(_size(state) for state in files.values() if state[0] == "f"), repo))
-                files.clear()
+                files.update({name: NO_COPY for name, state in files.items() if state[0] != "d"})   # what of it is gone later is said
                 return
             if now:
                 files[name] = now
@@ -530,11 +531,15 @@ class _Lost:
 
     def __init__(self, store, before, found, attempt):
         self.store, self.before, self.found, self.attempt = store, before, found, attempt
-        self.missing, self.items = [], {}
-        self.repos = {name: state for files in before.repos.values() for name, state in files.items()}
+        self.missing, self.items, self.no_repo = [], {}, set()   # no_repo: repositories without a copy
+        self.in_repos = {name: state for files in before.repos.values() for name, state in files.items()}
+        self.repos = {name: state for name, state in self.in_repos.items() if state != NO_COPY}
+        self.git_repos = git_repos(self.in_repos)
 
     def place(self, name):
         """(folder, name in it): behind a link that leads out it is another folder than the project's."""
+        if name[0] == "/":   # the repository of a worktree or a submodule
+            return os.path.split(name)
         for i in range(len(name) - 1, 0, -1):
             if name[i] == "/" and name[:i] in self.before.real:
                 return self.before.real[name[:i]], name[i + 1:]
@@ -549,7 +554,49 @@ class _Lost:
         else:
             self.missing.append(name)
 
+    def there(self, name):
+        return os.path.lexists("/".join(self.place(name)))
+
+    def beside(self):
+        """What is gone from a repository of git that is there, and that git does not remove by itself: {a name that says it: its
+        files}. Also of one inside another, as a submodule's, or the entry of a worktree. What one is, its content tells."""
+        names, repos, gone, lost = self.in_repos, self.git_repos, {}, {}
+        for repo in repos:
+            outer = os.path.dirname(repo)
+            while outer and outer not in repos and outer != repo_of(repo):   # one of Jujutsu holds one of git
+                outer = os.path.dirname(outer)
+            entry = f"{repo}/commondir" in names
+            part_gone = any(not self.there(f"{repo}/{part}") for part in (("HEAD",) if entry else REPO_PARTS[".git"]))
+            if part_gone and (self.there(repo) or outer and self.there(outer) and self.misses(repo)):
+                gone[repo] = [name for name in names if name == repo or name.startswith(repo + "/")]
+        for name in names:
+            if names[name][0] == "d" or name in self.before.marks or name[0] == "/":
+                continue
+            repo = os.path.dirname(name)
+            while repo and repo not in repos:
+                repo = os.path.dirname(repo)
+            if repo and repo not in gone and not GOES.fullmatch(name[len(repo):]) and not self.there(name) and self.there(repo):
+                top = f"{repo}/{name[len(repo) + 1:].split('/')[0]}"
+                if self.there(top) or top in self.before.marks:
+                    gone[name] = [name]
+                else:
+                    lost[top] = True
+        gone |= {top: [name for name in names if name.startswith(top + "/")] or [top] for top in lost}
+        unread = {*self.before.missing, *self.found.missing}
+        return {} if "." in unread else {name: files for name, files in gone.items() if not any(name.startswith(f"{folder}/") for folder in unread)}
+
+    def misses(self, repo):
+        """The entry of a worktree is of no use when that was removed too, as `git worktree remove` does, and it was not in
+        the project's folder; but a submodule of it has its commits there."""
+        name = f"{repo}/gitdir"
+        if name not in self.repos or any(other.startswith(repo + "/") for other in self.git_repos):
+            return True
+        gitdir, entry = self.store.have.get((name, self.repos[name]), ""), f"{self.before.folder}/{repo}"
+        at = worktree_of(gitdir, entry)
+        return _of_worktree(gitdir, entry) or not os.path.lexists(at) and at.startswith(self.before.folder + "/") and at[len(self.before.folder) + 1:] in self.before.marks
+
     def run(self):
+        from .project_files import commits_gone
         marks, found, torn, databases = self.before.marks, self.found.marks, set(), set()
 
         files = marks | {name: mark for name, mark in found.items() if name not in marks and mark[:2] == "f " and _size(mark)}
@@ -567,6 +614,7 @@ class _Lost:
             elif not holds_nothing(name):
                 databases.add(base_of[name])
 
+        filled = {os.path.dirname(name) for name in marks if not self.before.quiet(name)}
         for name in self.found.lost:
             was, now = marks[name], found.get(name)
             if was[0] == "f" or was[0] == "g" and name in self.repos:
@@ -578,35 +626,71 @@ class _Lost:
                     if below.startswith(name + "/") and mark[0] == "f":
                         changed(below, mark)
                     elif below.startswith(name + "/") and mark == "x":
-                        torn.add(repo_of(below))
+                        torn.add(os.path.dirname(below))
             elif was[0] == "l":
                 if now is None or now[0] != "l" or _link_text(now) != _link_text(was):
                     self.add(name, "l", _link_text(was))
                 if _content(was):
                     changed(name, _content(was), os.path.split(self.before.real[name]))
             elif now is None and was[0] == "x":
-                torn.add(repo_of(name))
-            elif now is None and was[0] == "d":
+                torn.add(os.path.dirname(name))
+            elif now is None and was[0] == "d" and name not in filled:   # what was in it brings it back, or has no copy
                 self.add(name, "d")
         for base, parts in bases.items():   # what a server of the trial wrote to a database is in a new file beside it at first
             if base in databases or any(name not in marks and not holds_nothing(name) for name in parts):
                 for name in parts & marks.keys():   # all of it
                     self.file(name, marks[name])
         for name, state in self.repos.items():   # git writes an object once: other bytes in it are damage
-            if state[0] == "f" and WRITTEN_ONCE.search(name) and repo_of(name) not in torn and (name, state) in self.store.have:
+            once = WRITTEN_ONCE.search(name) if state[0] == "f" else None
+            if once and name[:once.start()] not in torn and (name, state) in self.store.have:
                 place = "/".join(self.place(name))
                 with suppress(OSError):
                     if state_of(os.lstat(place)) != state and not _same(self.store.have[name, state], place):
-                        torn.add(repo_of(name))
-        for repo in torn:   # all of it, too
-            inside = [name for name in self.repos if name.startswith(repo + "/")]
-            self.missing += [] if inside or os.path.lexists(self.before.real.get(repo, "")) else [repo]
+                        torn.add(name[:once.start()])
+        self.before.copies = self.store.have
+        self.found.lacks = commits_gone(self.before, self.found)
+        beside = self.beside()
+        self.found.beside = {name: "changed" if self.there(name) else "gone" for name in beside if f"{name}/HEAD" not in marks}   # else since names it
+        self.missing += [name for name in self.in_repos if name[0] == "/" and not os.path.lexists(name)]
+        self.found.beside |= {name: "gone" for name in self.missing if name[0] == "/"}
+        for name, state in self.repos.items():   # Mercurial and Subversion
+            if state[0] == "f" and STAYS.search(name) and not self.there(name):
+                torn.add(repo_of(name))
+        for repo in {*torn, *self.found.lacks, *beside}:   # all of it, too
+            inside = [name for name in beside.get(repo) or self.repos if name in self.repos and (repo in beside or name.startswith(repo + "/"))]
+            if all(self.repos[name][0] == "d" for name in inside):   # without a copy
+                inside = []
+            there = repo not in beside and all(
+                self.there(name) for name, mark in marks.items() if mark == "x" and os.path.dirname(name) == repo)
+            if not inside and (not there or repo in self.found.lacks):   # there: only the link that led to it is gone
+                self.missing.append(repo)
+                self.no_repo |= {repo} if repo not in beside or repo in self.git_repos else set()
             for name in inside:
-                if self.repos[name][0] == "d":
-                    self.add(name, "d")
+                if self.repos[name][0] in "dl":
+                    self.add(name, self.repos[name][0], self.repos[name][2:])
                 else:
                     self.file(name, self.repos[name])
-        return self.write() if self.items else "", sorted(set(self.missing), key=os.fsencode)
+        missing = set(self.missing)   # what is in a folder that is missing itself says nothing
+        self.missing = sorted((name for name in missing if not any(name[:i] in missing for i, c in enumerate(name) if c == "/")), key=os.fsencode)
+        return self.write() if self.items else "", self.missing
+
+    def without_copy(self):
+        """What is gone and has no copy: [(the outermost folder that is gone with nothing kept in it, or a file; how many files)]."""
+        def there(name):
+            return is_whole("/".join(self.place(name))) if name in self.no_repo else self.there(name)
+        holds, count = set(), {}
+        for name, _, _ in self.items.values():
+            while name := os.path.dirname(name):
+                holds.add(name)
+        lost = {name: 1 for name in self.missing if not there(name)}
+        lost |= {name: sum(mark[:2] == "f " and other.startswith(name + "/") for other, mark in self.before.marks.items()) for name in self.found.quiet_gone}
+        for name, files in lost.items():
+            up = name
+            while name[0] != "/" and name not in self.no_repo and (up := os.path.dirname(up)) and up not in holds and not there(up):
+                name = up
+            count[name] = count.get(name, 0) + files
+        count |= {name: 0 for name in count if name in self.no_repo}   # 0: a repository
+        return sorted(((name, files) for name, files in count.items() if files or name in self.no_repo), key=lambda one: os.fsencode(one[0]))
 
     def write(self):
         folder = f"{self.store.dir}/runs/{self.attempt}-{secrets.token_hex(4)}"
@@ -638,6 +722,15 @@ class _Lost:
                 if kind == "f" and name in self.base_of and not holds_nothing(name):
                     mark = f"b{mark[1:]}"   # its database is not whole without it
                 copied.append((target[len(tmp) + 1:], mark))
+            for name in self.git_repos:   # what of it lies here goes only into it
+                root, rel = self.place(name)
+                if root in roots and os.path.lexists(f"{tmp}/{roots.index(root)}/{rel}"):
+                    copied.append((f"{roots.index(root)}/{rel}", "r"))
+            for name, count in self.without_copy():   # an ajx put-back says it too
+                root, rel = self.place(name)
+                if root not in roots:
+                    roots.append(root)
+                copied.append((f"{roots.index(root)}/{rel}", f"{NO_COPY} {count}"))
             for path, mark in made.items():
                 os.chmod(path, int(mark[2:], 8) | 0o700 if mark[:2] == "d " else 0o755)   # ajx has to read it
             head = [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)]
@@ -688,20 +781,27 @@ def _head(path):
 REFS = re.compile(r"/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)\Z", re.S)
 # What git writes once, and what never goes by itself.
 WRITTEN_ONCE = re.compile(r"/objects/(?:[0-9a-f]{2}/[0-9a-f]{38,}|pack/pack-[0-9a-f]+\.(?:pack|idx))\Z")
-STAYS = re.compile(r"/(?:HEAD|objects|refs|config|config\.worktree|index|shallow|hooks(?:/.*)?|info/(?:exclude|attributes|sparse-checkout)|hgrc|store(?:/(?:data|meta|00).*)?|wc\.db|repo|repo/store(?:/.*)?)?\Z", re.S)
-BY_GIT = re.compile(r"/(?:objects|refs|logs)/")
+# Of Mercurial, Subversion and Jujutsu.
+STAYS = re.compile(r"(?:^|/)\.(?:hg|svn)/(?:hgrc|store/(?:data/.*|meta/.*|00.*)|wc\.db)\Z", re.S)
+# What git and the programs beside it remove by themselves: they pack it, are done with it, or make it again. The rest says that something is lost.
+GOES = re.compile(r"/(?:(?!(?:HEAD|index|packed-refs|config|config\.worktree|description|commondir|gitdir)\Z)[^/]*|(?:objects|refs|rebase-[^/]*|sequencer|NOTES_MERGE_WORKTREE|fsmonitor--daemon)/.*|"
+                  r"logs/(?!HEAD\Z).*|reftable/(?!tables\.list\Z).*|(?:.*/)?(?:[^/]*(?:tmp|cache)[^/]*|incomplete)/.*|(?:.*/)?[^/]*(?:\.lock|\.sw[a-z]|~))", re.S)
+# These decide what git does: only the person brings them back.
+SETTINGS = re.compile(r"/(?:config|config\.worktree|info/[^/]*|hooks(?:/.*)?)\Z", re.S)
 
 
 def lacks_commits(repo, refs):
     """Of the commits that these files name, the repository misses one, or it cannot be asked."""
     from .owncopy import ask_git, small_text   # it imports this module
     named = {ident for path in refs for ident in re.findall("[0-9a-f]{40,64}", small_text(path))} - {"0" * 40, "0" * 64}   # before the first stash there was none
+    if not named and os.path.isdir(f"{repo}/reftable"):   # only git reads that
+        named = set(ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "for-each-ref", "--format=%(objectname)")[0].split())
     if not named:
         return False
     ids = "\n".join(sorted(named)) + "\n"
-    said, why = ask_git(repo, None, ids, "--git-dir=.", "cat-file", "--batch-check")
+    said, why = ask_git(repo, None, ids, "--git-dir=.", "--work-tree=.", "cat-file", "--batch-check")
     if not why:   # and what these commits lead to; a very large repository takes too long for that, and it has the commits
-        why = ask_git(repo, None, ids, "--git-dir=.", "rev-list", "--objects", "--quiet", "--exclude-promisor-objects", "--stdin")[1].replace("time", "")
+        why = ask_git(repo, None, ids, "--git-dir=.", "--work-tree=.", "rev-list", "--objects", "--quiet", "--exclude-promisor-objects", "--stdin")[1].replace("time", "")
     return bool(why) or " missing" in said
 
 
@@ -721,12 +821,73 @@ def repo_of(name):
     return found[0] if found else ""
 
 
+def is_repo(path):
+    """A repository of git, or the entry of a worktree in one."""
+    return os.path.lexists(f"{path}/HEAD") and (os.path.lexists(f"{path}/commondir") or all(os.path.lexists(f"{path}/{part}") for part in REPO_PARTS[".git"]))
+
+
+def is_whole(path):
+    kind = os.path.basename(path)
+    return all(os.path.lexists(f"{path}/{part}") for part in REPO_PARTS[kind]) if kind in REPO_PARTS else is_repo(path)
+
+
+def git_repos(names):
+    """The repositories of git and the entries of worktrees among the files of repositories."""
+    return {name[:-5] for name in names if name.endswith("/HEAD") and (f"{name[:-5]}/commondir" in names or {f"{name[:-5]}/objects", f"{name[:-5]}/refs"} <= names.keys())}
+
+
+def worktree_of(gitdir, entry):
+    """The file .git of the worktree that this file of its entry names, "" for none."""
+    from .owncopy import small_text   # it imports this module
+    text = small_text(gitdir).rstrip("\n") if gitdir else ""
+    return os.path.normpath(os.path.join(entry, text)) if text else ""
+
+
+def repository_named(place):
+    """The folder that a file .git names as its repository, "" for none."""
+    from .owncopy import small_text   # it imports this module
+    found = re.match(r"gitdir: ([^\r\n]+)", small_text(place))
+    return os.path.normpath(os.path.join(os.path.dirname(place), found[1])) if found else ""
+
+
+def _of_worktree(gitdir, entry):
+    """A worktree still names this entry as its repository, or that cannot be told: at its place can be another one now."""
+    at = worktree_of(gitdir, entry)
+    return not at or repository_named(at) == entry
+
+
+def _repo_back(kept, place, strict):
+    """The repository at the place has each file, or the same commits, and what git does not remove by itself."""
+    packed, refs, git = False, [], is_repo(kept)
+    for at, folders, files in os.walk(kept):
+        rel = at[len(kept):]
+        if rel and is_repo(at):
+            folders.clear()
+            if os.path.lexists(place + rel):
+                if not _repo_back(at, place + rel, strict):
+                    return False
+            elif strict or _of_worktree(f"{at}/gitdir", place + rel):   # else it went with its worktree
+                return False
+            continue
+        for path in (at, *(f"{at}/{name}" for name in files)):
+            rel = path[len(kept):]
+            there = os.path.lexists(place + rel)
+            if not there and (strict or rel in ("", "/objects", "/refs", "/store", "/repo") or (path != at and not GOES.fullmatch(rel) if git else STAYS.search(path))):
+                return False
+            if there and (strict or WRITTEN_ONCE.search(rel)) and not _same(path, place + rel):
+                return False
+            packed = packed or not there
+            refs += [path] if REFS.match(rel) else []
+    return not packed or not git or not lacks_commits(place, refs)
+
+
 class _Unit:
     """What comes back, or is named, as one. kind: f a file, l a link, d an empty folder, r a whole repository, p a part of
     one, b a database with the files beside it. root: the folder it was in, top: what stands for that in the store."""
 
     def __init__(self, kept, kind, root, top):
         self.kept, self.kind, self.root, self.top = kept, kind, root, top
+        self.repo = ""   # the one that it is a part of
         self.parts = {}   # of a database: each file in its place, and its copy; "": there was none
 
     def is_back(self, place, strict=False):
@@ -735,28 +896,22 @@ class _Unit:
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
             return False
         if self.kind == "r":
-            packed, refs = False, []
-            for path in (path for at, folders, files in os.walk(self.kept) for path in (at, *(f"{at}/{name}" for name in files))):
-                rel = path[len(self.kept):]
-                there = os.path.lexists(place + rel)
-                if not there and (strict or not rel or STAYS.match(rel) and not BY_GIT.search(rel)) or there and (strict or WRITTEN_ONCE.search(rel)) and not _same(path, place + rel):
-                    return False
-                packed = packed or not there
-                refs += [path] if REFS.match(rel) else []
-            return not packed or os.path.basename(self.kept) != ".git" or not lacks_commits(place, refs)
+            return _repo_back(self.kept, place, strict)
         if self.kind == "b":
             return all(holds_nothing(part) or not _bytes_in(kept) and not _bytes_in(part) or _same(kept, part) for part, kept in self.parts.items())
         return _same(self.kept, place)
 
     def comes_back(self, place, made):
         """`ajx put-back` makes it again. Never where something stands now or the way there leads through a link, and never a
-        database or a part of a repository: what stands beside it can be newer."""
-        at = place
+        database or a setting of a repository: what stands beside it can be newer."""
+        at, within = place, self.repo   # what is in it only while it is there, and no branch without its commits
+        if within and (not is_whole(within) or os.path.basename(place) == "packed-refs" and lacks_commits(within, [self.kept])):
+            return False
         while self.kind not in ("b", "p"):
             try:
                 fits = stat.S_ISDIR(os.lstat(at).st_mode) and at != place and os.path.realpath(at) == at
                 up = at
-                while fits and up not in (self.root, "/"):   # a repository of any name
+                while fits and not within and up not in (self.root, "/"):   # a repository of any name
                     fits, up = not all(os.path.lexists(f"{up}/{part}") for part in REPO_PARTS[".git"]) or made(up), os.path.dirname(up)
                 return fits
             except FileNotFoundError:
@@ -832,7 +987,18 @@ def copy_mark(path):
 def _missing_of(away):
     """The names of those that the person did not move to their places."""
     from .project_files import _plain
-    return [_plain(place) for place in sorted(away or (), key=os.fsencode) if copy_mark(place) not in (away[place], re.sub("^b", "f", away[place]))]
+    return [_plain(place) for place in sorted(away or (), key=os.fsencode) if away[place][0] != NO_COPY and copy_mark(place) not in (away[place], re.sub("^b", "f", away[place]))]
+
+
+def _never_of(away, project):
+    """{the name of what is gone and never had a copy: the same with the number of its files}"""
+    from .project_files import _plain
+    gone = {}
+    for place in sorted(away or (), key=os.fsencode):
+        if away[place][0] == NO_COPY and not (is_whole(place) if away[place][2:] == "0" else os.path.lexists(place)):
+            name, count = _plain(place.removeprefix(f"{project}/")), away[place][2:]
+            gone[name] = f"{name} ({count} files)" if count not in "01" else name
+    return gone
 
 
 def _head_of(folder):
@@ -850,13 +1016,15 @@ def _head_of(folder):
 def _read(folder):
     """(What an attempt lost: {the place where it lay: _Unit}, what was copied but is not in the store any more: {its place:
     what it was}; None when an older ajx wrote no list of it, or that is damaged)."""
-    head, units, away = _head_of(folder), {}, None
+    head, units, away, repos = _head_of(folder), {}, None, set()
     with suppress(OSError, ValueError):
         copied = read_records(f"{folder}/names")[1]
         away = {}
         for name, mark in copied:
-            if not os.path.lexists(f"{folder}/{name}"):
-                top, _, rel = name.partition("/")
+            top, _, rel = name.partition("/")
+            if mark == "r":
+                repos.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
+            elif not os.path.lexists(f"{folder}/{name}"):
                 away[f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}"] = mark
     for i, root in enumerate(os.fsdecode(base64.b64decode(root)) for root in head[2]):
         top = f"{folder}/{i}"
@@ -864,7 +1032,8 @@ def _read(folder):
             continue
         for path, folders, files in os.walk(top, onerror=_fails):
             rel = path[len(top) + 1:]
-            if rel and rel == repo_of(rel) and os.path.lexists(f"{path}/{REPO_PARTS[os.path.basename(rel)][0]}"):
+            repo = repo_of(rel)
+            if repo and (rel == repo and os.path.lexists(f"{path}/{REPO_PARTS[os.path.basename(rel)][0]}") or is_repo(path)):
                 units[f"{root}/{rel}"] = _Unit(path, "r", root, top)
                 folders.clear()
                 continue
@@ -872,7 +1041,15 @@ def _read(folder):
             found += [(f"{path}/{name}", "l") for name in folders if os.path.islink(f"{path}/{name}")]
             for kept, kind in found if files or folders else [(path, "d")]:
                 rel = kept[len(top) + 1:]   # a worktree has a file .git
-                units[root + kept[len(top):]] = _Unit(kept, "p" if repo_of(rel) not in ("", rel) else kind, root, top)
+                repo = repo_of(rel)
+                part = repo not in ("", rel) and (os.path.basename(repo) != ".git" or SETTINGS.search(rel))
+                units[root + kept[len(top):]] = _Unit(kept, "p" if part else kind, root, top)
+    for place, unit in units.items():
+        repo, up = repo_of(place[len(unit.root) + 1:]), os.path.dirname(place)
+        if repo and place != f"{unit.root}/{repo}":
+            while up not in repos and up != f"{unit.root}/{repo}":
+                up = os.path.dirname(up)
+            unit.repo = up
     files = {place: unit.kept for place, unit in units.items() if unit.kind == "f"}   # and what stands beside their places
     for beside in {os.path.dirname(place) for place in files}:
         with suppress(OSError), os.scandir(beside) as entries:
@@ -964,9 +1141,9 @@ def put_back(folder):
         all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
     now = not_back(all)
     unsure = "" if away is not None else " ajx cannot tell whether a copy is missing there, for it has no list of them."
-    if not now.left:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
-        what = "All is back." if away is not None else "What lies there is back."
-        now.lines = [f"{what} The copies stay in `{real}`.{unsure} Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
+    if not now.left or now.only_never:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
+        what = "What lies there is back." if away is None else "All that ajx kept is back." if now.left else "All is back."
+        now.lines = [*now.lines, f"{what} The copies stay in `{real}`.{unsure} Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
     elif unsure:
         now.lines.append(f"The copies stay in `{real}`.{unsure}")
     return "\n".join([said, *now.lines]), f"not brought back: {', '.join(failed)}" if failed else ""
@@ -985,6 +1162,7 @@ class Now:
 
     def __init__(self):
         self.lines, self.command, self.left, self.told = [], "", [], set()
+        self.never, self.only_never = {}, False   # what is gone and has no copy; nothing else is
 
     def end(self):
         """How the person says that their folder is as they want it."""
@@ -1063,6 +1241,7 @@ def not_back(folders, told=(), asked=None):
         brought |= brings
     if gone:
         now.command = "; ".join(dict.fromkeys(commands))   # each of them, also when one before it misses a copy
+        gone.sort(key=lambda name: repo_of(name) not in ("", name))   # the person's own files first
         said.insert(0, f"ajx kept what is gone now: {_some(gone)}. This brings it back and writes over nothing: `{now.command}`.")
 
     def names(all):
@@ -1095,6 +1274,12 @@ def not_back(folders, told=(), asked=None):
         if missing := _missing_of(own.get(folder, ({}, None))[1]):
             said.append(f"Copies that ajx kept are not in `{folder}` any more: {_some(missing)}.")
             now.left += [folder] if folder not in now.left else []
+        if folder in own and (never := _never_of(own[folder][1], os.fsdecode(base64.b64decode((_head_of(folder)[3:] or [""])[0])))):
+            now.never |= never
+            now.left += [folder] if folder not in now.left else []
+    if now.never:
+        now.only_never = not said
+        said.append(f"Gone, and ajx has no copy: {_some([now.never[name] for name in sorted(now.never, key=os.fsencode)])}. What an install or a build made, it makes again.")
     now.lines = said
     return now
 
@@ -1175,6 +1360,8 @@ def now_of(records, asked=None):
             stays = held
     now = not_back(folders[::-1], asked=asked)
     said = now.lines
+    if told := {name for name in missing for one in now.never if f"{name}/".startswith(f"{one}/")}:   # above, in short
+        missing, more = [name for name in missing if name not in told], 0
     if missing:
         said.append(f"ajx has no earlier copy of {_some(missing + [''] * more)}.")
     if stays:
