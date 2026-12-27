@@ -22,14 +22,17 @@ import (
 // (waysback.go), but what changed there can be seen. The Python CLI does the
 // same (project_files.py), and each reads what the other wrote.
 
-// ProjectFiles is a look at the project's folder: what each path was, without
-// any content.
+// ProjectFiles is a look at the project's folder: what each path was. The bytes
+// are kept by kept.go.
 type ProjectFiles struct {
 	Folder  string
 	At      string
 	marks   map[string]string
-	missing []string // folders that could not be read
-	own     []string // folders of ajx's own, of this trial or of another one in the project
+	real    map[string]string            // where each link that leads out leads to
+	repos   map[string]map[string]string // each repository: its files, to be kept; Since says nothing of them
+	lost    []string                     // what Since found changed or gone
+	missing []string                     // folders that could not be read
+	own     []string                     // folders of ajx's own, of this trial or of another one in the project
 }
 
 // quietFiles are written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
@@ -37,13 +40,14 @@ var quietFiles = regexp.MustCompile(`(?:^|/)(?:\.(?:pytest|mypy|ruff)_cache|\.(?
 	`^tags$|(?:^|/)(?:\.(?:eslint|stylelint)cache|\.coverage(?:\.[^/]*)?|[^/]*\.tsbuildinfo|\.aider\.(?:chat|input|llm)\.history[^/]*|\.idea/(?:workspace|usage\.statistics)\.xml|\.vscode/browse\.vc\.db[^/]*|[^/]*\.sublime-workspace|\.DS_Store|\._[^/]*|Thumbs\.db|TAGS|GTAGS|GRTAGS|GPATH|cscope\.out|desktop\.ini|\.directory|\.netrwhist|4913|\.#[^/]*|#[^/]*#|~\$[^/]*|[^/]*~|\.[^/]*\.sw[a-z]|\.[^/]*\.kate-swp|\.goutputstream-[^/]*|\.~lock\.[^/]*#)$`)
 
 // LookAtProject looks at what the copy of the starting files takes, and at what
-// can make git start a command. nil without starting files.
-func LookAtProject(sp M) (*ProjectFiles, error) {
+// can make git start a command. nil without starting files. repos: also at all
+// files of the repositories in it.
+func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return nil, nil
 	}
-	p := &ProjectFiles{Folder: Resolve(fixture), At: util.Now(), marks: map[string]string{}}
+	p := &ProjectFiles{Folder: Resolve(fixture), At: util.Now(), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{}}
 	if !isDir(p.Folder) {
 		return nil, Errorf("%s is not there", p.Folder)
 	}
@@ -102,6 +106,7 @@ func LookAtProject(sp M) (*ProjectFiles, error) {
 				return
 			}
 			p.marks[name] += " " + fileState(st)
+			p.real[name] = real
 			if base == ".git" {
 				git(real, name)
 			} else if st.IsDir() && !seen[real] && (all || !p.leaves(path, name, leaveOut)) {
@@ -112,6 +117,20 @@ func LookAtProject(sp M) (*ProjectFiles, error) {
 			p.marks[name] = "o"
 		case base == ".git":
 			git(path, name)
+			files := map[string]string{name: fileState(info)}
+			p.repos[name] = files
+			_ = filepath.WalkDir(path, func(at string, d os.DirEntry, err error) error {
+				if !repos {
+					return filepath.SkipAll
+				}
+				if err != nil || !d.IsDir() && (!d.Type().IsRegular() || strings.HasSuffix(at, ".lock")) {
+					return nil
+				}
+				if st, err := d.Info(); err == nil {
+					files[name+at[len(path):]] = fileState(st)
+				}
+				return nil
+			})
 		case base == ".hg":
 			visit(filepath.Join(path, "hgrc"), name+"/hgrc", true)
 		case base == ".svn" || base == ".jj" || !all && p.leaves(path, name, leaveOut):
@@ -201,15 +220,32 @@ func linkedOnly(was, is string) bool {
 	return len(a) == 6 && len(b) == 6 && slices.Equal(a[:4], b[:4]) && (a[5] != "1" || b[5] != "1")
 }
 
-// Save writes the look down, with NUL between the records: a name can hold anything else.
+// Save writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones.
 func (p *ProjectFiles) Save(path string) error {
-	head, err := json.Marshal([]any{1, []byte(p.Folder), p.At, len(p.marks)})
+	version, pairs := 1, make([][2]string, 0, len(p.marks))
+	for name, mark := range p.marks {
+		pairs = append(pairs, [2]string{name, mark})
+	}
+	for name, real := range p.real {
+		version, pairs = 2, append(pairs, [2]string{name, "t " + real})
+	}
+	for _, files := range p.repos {
+		for name, state := range files {
+			version, pairs = 2, append(pairs, [2]string{name, "r " + state})
+		}
+	}
+	return writeRecords(path, []any{version, []byte(p.Folder), p.At, len(pairs)}, pairs)
+}
+
+// writeRecords puts NUL between the names and marks: a name can hold anything else.
+func writeRecords(path string, head []any, pairs [][2]string) error {
+	first, err := json.Marshal(head)
 	if err != nil {
 		return err
 	}
-	b := bytes.NewBuffer(append(head, 0))
-	for name, mark := range p.marks {
-		b.WriteString(mark + "\x00" + name + "\x00")
+	b := bytes.NewBuffer(append(first, 0))
+	for _, pair := range pairs {
+		b.WriteString(pair[1] + "\x00" + pair[0] + "\x00")
 	}
 	err = os.WriteFile(path+".tmp", b.Bytes(), 0o600)
 	if err == nil {
@@ -221,27 +257,67 @@ func (p *ProjectFiles) Save(path string) error {
 	return err
 }
 
+// readRecords gives the head, which ends with the number of the pairs, and these.
+func readRecords(path string) (head []any, pairs [][2]string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	parts := strings.Split(string(data), "\x00")
+	if json.Unmarshal([]byte(parts[0]), &head) == nil && len(head) > 0 {
+		if n, _ := util.Num(head[len(head)-1]); len(parts) == int(n)*2+2 {
+			for i := 1; i+1 < len(parts); i += 2 {
+				pairs = append(pairs, [2]string{parts[i+1], parts[i]})
+			}
+			return head, pairs, nil
+		}
+	}
+	return nil, nil, Errorf("what ajx wrote down of it before is damaged")
+}
+
 // ReadProjectFiles reads what Save wrote, in either CLI.
 func ReadProjectFiles(path string) (*ProjectFiles, error) {
-	data, err := os.ReadFile(path)
+	head, pairs, err := readRecords(path)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(string(data), "\x00")
-	var head []any
-	p := &ProjectFiles{marks: map[string]string{}}
-	if json.Unmarshal([]byte(parts[0]), &head) == nil && len(head) == 4 {
-		var folder []byte
-		_ = json.Unmarshal([]byte(`"`+util.S(head[1])+`"`), &folder)
-		p.Folder, p.At = string(folder), util.S(head[2])
-		if n, _ := util.Num(head[3]); head[0] == any(1.0) && len(parts) == int(n)*2+2 {
-			for i := 1; i+1 < len(parts); i += 2 {
-				p.marks[parts[i+1]] = parts[i]
-			}
-			return p, nil
+	if len(head) != 4 || head[0] != any(1.0) && head[0] != any(2.0) {
+		return nil, Errorf("what ajx wrote down of it before is damaged")
+	}
+	var folder []byte
+	_ = json.Unmarshal([]byte(`"`+util.S(head[1])+`"`), &folder)
+	files := map[string]string{}
+	p := &ProjectFiles{Folder: string(folder), At: util.S(head[2]), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{"": files}}
+	for _, pair := range pairs {
+		if state, ok := strings.CutPrefix(pair[1], "r "); ok {
+			files[pair[0]] = state
+		} else if real, ok := strings.CutPrefix(pair[1], "t "); ok {
+			p.real[pair[0]] = real
+		} else {
+			p.marks[pair[0]] = pair[1]
 		}
 	}
-	return nil, Errorf("what ajx wrote down of it before is damaged")
+	return p, nil
+}
+
+// ReadSome: this look could read some of the folders.
+func (p *ProjectFiles) ReadSome(folders []string) bool {
+	return slices.ContainsFunc(folders, func(dir string) bool { return !slices.Contains(p.missing, dir) })
+}
+
+// ProjectGone is the look at a project whose folder is not there any more.
+func ProjectGone(folder string) *ProjectFiles {
+	return &ProjectFiles{Folder: folder, At: util.Now(), marks: map[string]string{}}
+}
+
+// ProjectName is a name that any screen and any JSON reader takes, the same in both CLIs.
+func ProjectName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return '?'
+		}
+		return r
+	}, name)
 }
 
 // Since names what was added, changed or gone since before, sorted; quiet is how
@@ -260,12 +336,7 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 		if quietFiles.MatchString(name) {
 			quiet++
 		} else {
-			files = append(files, strings.Map(func(r rune) rune {
-				if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-					return '?'
-				}
-				return r
-			}, name)+" ("+what+")")
+			files = append(files, ProjectName(name)+" ("+what+")")
 		}
 	}
 	under := map[string]bool{} // folders that hold a path that is gone: that says it
@@ -280,6 +351,7 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 				quiet++
 			} else if is != was {
 				say(name, whatChanged(was, is))
+				p.lose(name)
 			}
 			continue
 		}
@@ -289,6 +361,7 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 		if !under[name] {
 			say(name, "gone")
 		}
+		p.lose(name)
 		for dir := filepath.Dir(name); dir != "." && dir != "/"; dir = filepath.Dir(dir) {
 			under[dir] = true
 		}
@@ -316,6 +389,12 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 	}
 	slices.Sort(files)
 	return files, quiet, unread
+}
+
+func (p *ProjectFiles) lose(name string) {
+	if !quietFiles.MatchString(name) {
+		p.lost = append(p.lost, name)
+	}
 }
 
 // MergeProjectChanges is what two looks one after the other come to: a file that was made and is gone again is no change.
@@ -368,6 +447,9 @@ func JoinProjectChanges(lists ...[]string) []string {
 	return out
 }
 
+// StoppedBeforeLook is why ajx did not look, on the record from the start of an attempt on.
+const StoppedBeforeLook = "it was stopped before it looked again"
+
 // ProjectNote is what a person is told of an attempt's record (state.json,
 // project_folder); "" for nothing. several: for more attempts that say the same. A
 // record that is still open says that ajx did not look, when no ajx works on it.
@@ -393,7 +475,11 @@ func ProjectNote(record any, several bool) string {
 		out = append(out, text)
 	}
 	if why := util.S(rec["not_looked"]); why != "" {
-		out = append(out, "ajx could not see whether your project's folder changed while "+while+" ran: "+why+".")
+		finish := ""
+		if why == StoppedBeforeLook {
+			finish = " When it is finished or cleaned up, ajx names what changed, and how to put it back."
+		}
+		out = append(out, "ajx could not see whether your project's folder changed while "+while+" ran: "+why+"."+finish)
 	}
 	return strings.Join(out, " ")
 }

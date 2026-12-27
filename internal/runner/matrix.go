@@ -809,6 +809,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		run.crowd = together
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	spec.KeptFor(out).Finish()
 	for _, run := range runs {
 		if left := LeftRunning(run.State, run.RunDir); left != "" && err != nil { // else the status after the run says it
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))

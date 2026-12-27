@@ -5,7 +5,7 @@ import json
 import re
 from urllib.parse import quote
 
-from . import __version__, envcheck, inputfiles, mdlite, project_files
+from . import __version__, envcheck, inputfiles, kept, mdlite, project_files
 from .evidence import both_ends
 from .util import SKILL_ROOT, now, seconds_between
 
@@ -441,8 +441,11 @@ def review_notice(run, data):
 
 def project_notice(record):
     """What changed in the person's own folder during the attempt, or that ajx could not look."""
-    note = project_files.note(record)
-    return f'<div class="notice">{esc(note)}</div>' if note else ""
+    note = " ".join(part for part in (project_files.note(record), kept.words([record])) if part)
+    shown = esc(note)
+    if note.count("`") == 2:  # a path can hold one itself: then the words stay as they are
+        shown = re.sub("`([^`]*)`", r"<code>\1</code>", shown)
+    return f'<div class="notice">{shown}</div>' if note else ""
 
 
 def changed_notice(files):

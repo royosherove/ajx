@@ -103,6 +103,13 @@ folder, and an `ajx run` ended since the stop without making the checks. Then ru
 The other files of a run (logs, reports, the event stream) have the ordinary modes
 of new files. Keep the output folder where others cannot enter.
 
+## Copies of your own files
+
+While `ajx run` works, it keeps a copy of the starting files, `.env` and the like included, in
+`~/.local/state/ajx/kept`, and afterwards only of those that an attempt changed or removed. The
+folder is closed to other users and is never part of a report. See "What an attempt changed in
+your own folder" in `skills/ajx/references/artifacts.md`.
+
 ## Handling output
 
 Reports, raw event streams, identity output, archived workspaces, and session

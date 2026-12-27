@@ -61,7 +61,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
 | `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
-| `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say). It changes no verdict. Missing: no starting files, or an older ajx |
+| `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say), `kept[]` (folders outside the reports that hold what was there before), `no_copy` (`count`, `files[]`: changed or gone, and ajx has no earlier copy), `stays` (`why` ajx removed none of its copies, `in` which folder they lie). It changes no verdict. Missing: no starting files, or an older ajx |
 | `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
@@ -334,6 +334,26 @@ in every later run of that attempt, which names it. Only an archive without a cl
   workspace stays there, and a line says so.
 
 What the agent printed, or wrote into a file of its own, is not found this way.
+
+## What an attempt changed in your own folder
+
+A tool in the workspace can still find your project by its full path and write there. ajx
+keeps your files as they were before the first command of an attempt. When one is changed or
+gone afterwards, `run`, `status` and the report name it, with a `cp` command that puts it back.
+ajx never does that by itself: you may have changed the file yourself.
+
+- The copies lie in `~/.local/state/ajx/kept` (`$XDG_STATE_HOME/ajx/kept` when that is set to a
+  full path), never in the reports. Only you can read them. They can hold secrets, such as `.env`.
+- Without a loss they are gone when `ajx run` ends. Else only what was changed or removed stays:
+  until it is back and a new attempt starts, or until the reports are gone and 90 days have passed.
+  When ajx could not look to the end, all copies stay, and it says where they lie. To remove them at once,
+  delete that folder while no `ajx run` is at work.
+- On APFS, xfs and btrfs they take almost no room. Elsewhere ajx copies up to 2 GB, small files
+  first. What it can keep no copy of, it says before the first command.
+- It takes time once for each `ajx run`: for 10,000 small files 3 to 5 seconds on an Intel Mac, under
+  a second on Linux. Files written a moment before can take longer.
+- Not kept: caches, what editors leave (`.DS_Store`, `a~`, Vim's `4913`), an installed
+  `node_modules`, the packages of a virtual environment, folders with a `CACHEDIR.TAG`, files outside the project that no link in it leads to.
 
 ## Git and the output folder
 

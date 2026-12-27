@@ -59,7 +59,7 @@ func TestWhatChangedInTheProjectIsNamed(t *testing.T) {
 			sh(c.Before)
 			sp := M{"path": root + "/p/trial/trial.toml", "task": M{"fixture_dir": root + "/p"},
 				"trial": M{"output_dir": root + "/p/trial/ajx-reports", "workspace_root": root + "/p/all"}}
-			look, err := LookAtProject(sp)
+			look, err := LookAtProject(sp, true)
 			if err == nil {
 				err = look.Save(root + "/look")
 			}
@@ -71,7 +71,7 @@ func TestWhatChangedInTheProjectIsNamed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if look, err = LookAtProject(sp); err != nil {
+			if look, err = LookAtProject(sp, true); err != nil {
 				t.Fatal(err)
 			}
 			if files, _, unread := look.Since(before); strings.Join(files, "|") != strings.Join(c.Expect, "|") || len(unread) > 0 {

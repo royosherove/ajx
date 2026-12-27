@@ -828,11 +828,18 @@ const (
 
 // projectNotice says what changed in the person's own folder during the attempt, or that ajx could not look.
 func projectNotice(record any) string {
-	note := spec.ProjectNote(record, false)
+	note := strings.TrimSpace(spec.ProjectNote(record, false) + " " + spec.KeptWords(record))
 	if note == "" {
 		return ""
 	}
-	return `<div class="notice">` + Esc(note) + `</div>`
+	return `<div class="notice">` + commandShown(note) + `</div>`
+}
+
+func commandShown(note string) string {
+	if strings.Count(note, "`") != 2 { // a path can hold one itself: then the words stay as they are
+		return Esc(note)
+	}
+	return strings.Replace(strings.Replace(Esc(note), "`", "<code>", 1), "`", "</code>", 1)
 }
 
 func changedNotice(files any) string {

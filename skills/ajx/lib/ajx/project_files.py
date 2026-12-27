@@ -1,8 +1,8 @@
 """What stood in the project's folder before an attempt and after it.
 
 No list of ways can name each one that leads a command back to the person's own folder (waysback.py), but what changed there
-can be seen. ajx looks before the first command of an attempt and after its last one, and says what changed. It keeps no
-content. The Go CLI does the same (internal/spec/project.go, internal/runner/project.go), and each reads what the other wrote."""
+can be seen. ajx looks before the first command of an attempt and after its last one, and says what changed. The bytes are
+kept by kept.py. The Go CLI does the same (internal/spec/project.go, internal/runner/project.go), and each reads what the other wrote."""
 
 import base64
 import hashlib
@@ -11,11 +11,12 @@ import os
 import re
 import stat
 import unicodedata
+from contextlib import suppress
 from pathlib import Path
 
-from . import inputfiles, known_values
+from . import inputfiles, kept, known_values
 from . import spec as specmod
-from .owncopy import small_text
+from .owncopy import ask_git, small_text
 from .spec import _inside
 from .util import now
 
@@ -38,11 +39,22 @@ class Look:
 
     def __init__(self, folder, at, marks, missing=()):
         self.folder, self.at, self.marks, self.missing = folder, at, marks, list(missing)
+        self.real = {}   # where each link that leads out leads to
+        self.copies = {}   # the kept bytes, by name and state
+        self.repos = {}   # each repository: its files, to be kept; since says nothing of them
+        self.lost = []   # what since found changed or gone
         self.own = []   # folders of ajx's own, of this trial or of another one in the project
 
+    def quiet(self, name):
+        return bool(QUIET.search(name))
 
-def look(spec):
-    """What the copy of the starting files takes, and what can make git start a command."""
+    def plain(self, name):
+        return _plain(name)
+
+
+def look(spec, repos=False):
+    """What the copy of the starting files takes, and what can make git start a command. repos: also
+    all files of the repositories in it."""
     folder = os.path.realpath(spec["task"]["fixture_dir"])
     if not os.path.isdir(folder):
         raise ValueError(f"{folder} is not there")
@@ -97,7 +109,7 @@ def look(spec):
             return   # gone since
         base = os.path.basename(path)
         if stat.S_ISREG(info.st_mode):
-            marks[name] = _state(info)
+            marks[name] = kept.state_of(info)
         elif stat.S_ISLNK(info.st_mode):
             marks[name] = "l "
             try:
@@ -108,7 +120,8 @@ def look(spec):
                 return
             if _inside(real, folder) or not stat.S_ISDIR(there.st_mode) and not stat.S_ISREG(there.st_mode):
                 return
-            marks[name] += " " + _state(there)
+            marks[name] += " " + kept.state_of(there)
+            found.real[name] = real
             if base == ".git":
                 git(real, name)
             elif stat.S_ISDIR(there.st_mode) and real not in seen and (whole or not leaves(path, name)):
@@ -118,23 +131,22 @@ def look(spec):
             marks[name] = "o"
         elif base == ".git":
             git(path, name)
+            files = found.repos[name] = {name: kept.state_of(info)}
+            for at, below, names in os.walk(path) if repos else ():
+                for one in below + names:
+                    with suppress(OSError):
+                        info = os.lstat(f"{at}/{one}")
+                        if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not one.endswith(".lock"):
+                            files[name + at[len(path):] + "/" + one] = kept.state_of(info)
         elif base == ".hg":
             visit(f"{path}/hgrc", f"{name}/hgrc", True)
         elif base not in (".svn", ".jj") and (whole or not leaves(path, name)):
-            marks[name] = _state(info)
+            marks[name] = kept.state_of(info)
             walk(path, name + "/", whole)
 
-    marks["."] = _state(os.stat(folder))
+    marks["."] = kept.state_of(os.stat(folder))
     walk(folder, "", False)
     return found
-
-
-def _state(info):
-    """It moves with each change of a file, also one that puts its size and time back. The time of a folder moves with each
-    temporary file in it, so only its mode counts."""
-    if stat.S_ISDIR(info.st_mode):
-        return f"d {info.st_mode & 0o7777:o}"
-    return f"f {info.st_mode & 0o7777:o} {info.st_size} {info.st_mtime_ns} {info.st_ctime_ns} {info.st_nlink}"
 
 
 def _git_config_state(text):
@@ -162,25 +174,21 @@ def _linked_only(was, now_is):
 
 
 def save(found, path):
-    """Writes the look down, with NUL between the records: a name can hold anything else."""
-    head = json.dumps([1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(found.marks)])
-    text = "\0".join([head, *(part for name, mark in found.marks.items() for part in (mark, name)), ""])
-    try:
-        with open(os.open(f"{path}.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
-            handle.write(os.fsencode(text))
-        os.replace(f"{path}.tmp", path)
-    except BaseException:
-        Path(f"{path}.tmp").unlink(missing_ok=True)   # the attempt needs that room
-        raise
+    """Writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones."""
+    pairs = [*found.marks.items(), *((name, "t " + real) for name, real in found.real.items()), *((name, "r " + state) for files in found.repos.values() for name, state in files.items())]
+    head = [2 if len(pairs) > len(found.marks) else 1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(pairs)]
+    kept.write_records(path, head, pairs)
 
 
 def read(path):
     """What save wrote, in either CLI."""
-    parts = os.fsdecode(Path(path).read_bytes()).split("\0")
     try:
-        version, folder, at, count = json.loads(parts[0])
-        if version == 1 and len(parts) == 2 * count + 2:
-            return Look(os.fsdecode(base64.b64decode(folder)), at, dict(zip(parts[2::2], parts[1::2])))
+        (version, folder, at, _), pairs = kept.read_records(path)
+        if version in (1, 2):
+            found = Look(os.fsdecode(base64.b64decode(folder)), at, {name: mark for name, mark in pairs if mark[:2] not in ("r ", "t ")})
+            found.repos = {"": {name: mark[2:] for name, mark in pairs if mark[:2] == "r "}}
+            found.real = {name: mark[2:] for name, mark in pairs if mark[:2] == "t "}
+            return found
     except (ValueError, TypeError):
         pass
     raise ValueError("what ajx wrote down of it before is damaged")
@@ -213,11 +221,13 @@ def since(before, found):
                     quiet += 1
                 else:
                     say(name, _what_changed(before.marks[name], found.marks[name]))
+                    found.lost += [] if QUIET.search(name) else [name]
             continue
         if os.path.lexists(f"{found.folder}/{name}") or hidden(name):
             continue   # what the copy leaves out now, or cannot be seen
         if name not in under:
             say(name, "gone")
+        found.lost += [] if QUIET.search(name) else [name]
         while name := os.path.dirname(name):
             under.add(name)
     fresh = [name for name in found.marks if name not in before.marks]
@@ -278,7 +288,9 @@ def note(record, several=False):
                    "If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace."
                    + (" ajx was stopped in between, so this counts what changed in the pause too." if record.get("paused") else ""))
     if record.get("not_looked"):
-        out.append(f"ajx could not see whether your project's folder changed while {during} ran: {record['not_looked']}.")
+        out.append(f"ajx could not see whether your project's folder changed while {during} ran: {record['not_looked']}."
+                   + (" When it is finished or cleaned up, ajx names what changed, and how to put it back."
+                      if record["not_looked"] == STOPPED else ""))
     return " ".join(out)
 
 
@@ -290,66 +302,114 @@ def lines(attempts):
         record = state.get("project_folder")
         if live and isinstance(record, dict) and record.get("not_looked") == STOPPED:
             record = {**record, "not_looked": None}
-        if text := note(record):
+        if (text := note(record)) or kept.words([record]):
             who.setdefault(text, []).append((name, record))
     said = []
+
+    def and_words(text, records):
+        return " ".join(part for part in (text, kept.words(records)) if part)
+
     changed = [(name, state["project_folder"]) for name, state, _ in attempts if ((state.get("project_folder") or {}).get("count") or 0) > 0]
     if len(who) > 2 and len(changed) > 2:   # a watcher writes other files each time: said once, and each attempt's own list is on its record
         files = joined(record["files"] for _, record in changed)
         count = len(files) + sum(record["count"] - len(record["files"]) for _, record in changed)   # more than are kept by name
-        said.append(f"{inputfiles.listing([name for name, _ in changed])}: {note({'count': count, 'files': files}, True)}")
+        said.append(f"{inputfiles.listing([name for name, _ in changed])}: " + and_words(note({"count": count, "files": files}, True), [record for _, record in changed]))
         who = {text: same for text, same in who.items() if not text.startswith("Your project") or "ajx could not see" in text}
-    return said + [f"{inputfiles.listing([name for name, _ in same])}: {note(same[0][1], True) if len(same) > 1 else text}" for text, same in who.items()]
+    return said + [f"{inputfiles.listing([one[0] for one in same])}: " + and_words(
+        note(same[0][1], True) if len(same) > 1 else text, [one[1] for one in same]) for text, same in who.items()]
+
+
+def commits_gone(before, found):
+    """The repositories that miss a commit which a branch, a tag or the stash named before. A branch that a person deletes
+    keeps its commits until git cleans up."""
+    gone = []
+    for repo in sorted((name[:-5] for name, mark in found.marks.items() if name.endswith("/HEAD") and mark == "x"), key=os.fsencode):
+        files = {name: state for part in before.repos.values() for name, state in part.items() if name.startswith(repo + "/") and state[0] == "f"}
+        if all(os.path.lexists(f"{found.folder}/{name}") for name in files):
+            continue
+        named = set()
+        for name, state in files.items():
+            if re.match(r"/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)\Z", name[len(repo):], re.S) and (name, state) in before.copies:
+                named |= set(re.findall("[0-9a-f]{40,64}", small_text(before.copies[name, state])))
+        named.discard("0" * 40)   # before the first stash there was none
+        said, why = ask_git(f"{found.folder}/{repo}", None, "\n".join(sorted(named)) + "\n", "--git-dir=.", "cat-file", "--batch-check") if named else ("", "")
+        if why or " missing" in said:
+            gone.append(repo)
+    return gone
 
 
 class Watch:
     """The two looks of one attempt; run is a runner.Run."""
 
     def __init__(self, run):
-        self.run, self.open, self.path = run, False, run.run_dir / FILE
+        self.run, self.open, self.path, self.kept, self.before = run, False, run.run_dir / FILE, kept.store(run.out_dir), None
 
     def opens(self, mark):
         """The first look; mark is what begins the stage meanwhile. Nothing that goes wrong here stops an attempt: it is said."""
         state = self.run.state
         if self.open or not self.run.spec["task"].get("fixture_dir"):
             return mark()
-        self.open, was = True, state.get("project_folder")
-        if self.path.exists():   # an ajx that was stopped
-            if was and was.get("not_looked") == STOPPED:
-                was["paused"] = True
-            return mark()
-        record = {"since": now(), "count": 0, "files": [], "not_looked": STOPPED}
-        if was:   # an earlier command of the person ran a part of this attempt
-            record["earlier"] = {key: was.get(key) for key in ("count", "files", "not_looked", "paused")}
-            record.update({key: was.get(key) for key in ("since", "count", "files")})
-        elif any(self.run.status(stage) for stage in COMMAND_STAGES):
-            record["earlier"] = {"not_looked": "an older ajx ran a part of it"}
-        state["project_folder"] = record
+        was, why, stopped = state.get("project_folder"), "", self.path.exists()
+        older = not was and not stopped and any(self.run.status(stage) for stage in COMMAND_STAGES)
         mark()   # the state is on disk before any other file
         try:
-            save(look(self.run.spec), self.path)
+            if stopped:   # an ajx that was stopped
+                self.kept.open.add(self.run.run_id)
+                self.before = read(self.path)
+            else:
+                self.before = look(self.run.spec, True)
+                self.kept.keep(self.before, self.run.log, self.run.run_id)
+                save(self.before, self.path)
         except (OSError, ValueError, RecursionError) as exc:
-            record["not_looked"] = known_values.message(exc)
-            self.run.save()
+            why = known_values.message(exc)
+        except BaseException:
+            self.kept.open.discard(self.run.run_id)
+            raise
+        self.open = True   # a stop until here came before any command
+        if stopped and was:
+            if was.get("not_looked") == STOPPED:
+                was["paused"] = True
+            return self.run.save()
+        record = {"since": now(), "count": 0, "files": [], "not_looked": why or STOPPED}
+        if was:   # an earlier command of the person ran a part of this attempt
+            record["earlier"] = {key: was.get(key) for key in ("count", "files", "not_looked", "paused")} | {key: was[key] for key in ("kept", "no_copy", "stays") if key in was}
+            record.update({key: was[key] for key in ("since", "count", "files", "kept", "no_copy", "stays") if key in was})
+        elif older:
+            record["earlier"] = {"not_looked": "an older ajx ran a part of it"}
+        state["project_folder"] = record
+        self.run.save()
 
     def closes(self, left):
         """The second look. left: something that the worker started still runs."""
-        record = self.run.state.get("project_folder")
+        record, before = self.run.state.get("project_folder"), self.before
         if not self.open or not record:
             return
-        if not self.path.exists():   # the first look failed, and the record says why
+        if not before and not self.path.exists():   # the first look failed, and the record says why
             self.open = False
             return
-        files, quiet, why = [], 0, ""
+        files, quiet, why, copies, no_copy, stays = [], 0, "", "", [], ""
         try:
-            before = read(self.path)
-            if before.folder != os.path.realpath(self.run.spec["task"]["fixture_dir"]):
+            before = before or read(self.path)
+            if os.path.realpath(before.folder) != before.folder or not os.path.isdir(before.folder):   # a link is in its place, or nothing
+                why, found = f"{before.folder} is not there", Look(before.folder, now(), {})
+            elif before.folder != os.path.realpath(self.run.spec["task"]["fixture_dir"]):
                 raise ValueError(f"the first look was at {before.folder}")
-            files, quiet, unread = since(before, look(self.run.spec))
+            else:
+                found = look(self.run.spec)
+            files, quiet, unread = since(before, found)
             if unread:
                 why = f"ajx may not read {inputfiles.listing([_plain(name) for name in unread])}"
+                stays = "" if set(unread) <= set(before.missing) else why
+            try:
+                copies, no_copy = self.kept.lost(before, found, self.run.run_id)
+            except OSError as exc:   # the disk is full, for one
+                stays = exc.strerror or str(exc)
+            before.copies = self.kept.have
+            if gone := commits_gone(before, found):
+                stays = f"Commits are gone from {inputfiles.listing([_plain(name) for name in gone])}"
         except (OSError, ValueError, RecursionError) as exc:
-            why = known_values.message(exc)
+            why = stays = known_values.message(exc)
+        stays = stays and not left and self.kept.hold() and {"why": stays, "in": self.kept.dir}
         if left:
             why = "something that its worker started still runs, so ajx looks again when it goes on with this attempt"
         earlier = record.get("earlier") or {}
@@ -358,9 +418,14 @@ class Watch:
         count = len(files) + max(0, (earlier.get("count") or 0) - len(kept))   # more than it kept the names of
         files = files[:MAX_NAMES]
         why = why or earlier.get("not_looked") or ""
+        was, all_kept = earlier.get("no_copy") or {}, [*(earlier.get("kept") or []), *([copies] if copies else [])]
+        names = list(dict.fromkeys([*(was.get("files") or []), *(_plain(name) for name in no_copy)]))
+        more = max(0, (was.get("count") or 0) - len(was.get("files") or []))
+        old = [folder for folder in record.pop("kept", []) if folder not in all_kept]   # of a look that was not the last one
         paused = bool(record.get("paused") or earlier.get("paused"))
         record.update(count=count, files=files, quiet=quiet, until=now())
-        for key, value in (("paused", paused), ("not_looked", why)):
+        for key, value in (("paused", paused), ("not_looked", why), ("kept", all_kept), ("stays", stays or earlier.get("stays")),
+                           ("no_copy", names and {"count": len(names) + more, "files": names[:MAX_NAMES]})):
             record.pop(key, None)
             if value:
                 record[key] = value
@@ -368,8 +433,13 @@ class Watch:
             record.pop("earlier", None)
         try:
             self.run.save()   # on record first
+            for folder in old:
+                self.kept.drop_run(folder)
             if not left:
                 self.path.unlink(missing_ok=True)
+                self.kept.open.discard(self.run.run_id)
+            elif before and not self.path.exists():
+                save(before, self.path)   # a command of the trial removed it
         except OSError:
             pass   # a run saves its state once more at its end
         self.open = False   # not before: a stop that came meanwhile looks again

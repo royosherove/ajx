@@ -232,7 +232,7 @@ it runs names it by a path), get a warning only: the way out is an environment o
 One more line names the other environments that have the project so, however a command calls them: those that conda lists, those of
 virtualenvwrapper, pyenv, mise and asdf, and those in folders such as `venv` or `envs` in the home folder and beside the fixture.
 Not seen: an environment in another place that a script in a script, an included makefile, `nox`, `tox` or `npm test` turns on. Nor a path in packed data (parquet, Avro, joblib with `compress`; for the `*.avro` of an Iceberg table the warning says so), nor, in a compiled C program, a file with the name of a source (`.c`, `.h`) that it writes by its full path, or data that it looks for beside its `__FILE__`: build such a program again in a `[[setup]]`. After the attempts `run`, `status`, `results` and the report say when
-something changed in the fixture itself meanwhile (`project_folder` in `state.json`), whoever did it.
+something changed in the fixture itself meanwhile (`project_folder` in `state.json`), whoever did it, and give the command that puts it back. Show the user that command; do not run it unasked, for it also writes over what they changed meanwhile.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 
