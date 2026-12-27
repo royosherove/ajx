@@ -44,7 +44,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import kept, project_files
+from . import kept, kept_reports, project_files
 from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
@@ -1840,6 +1840,7 @@ class Run(held_sign_in.Holder):
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
+        self.reports = None  # keeps the reports of this call
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._beside_before = None  # what lay in a closed workspace_root before this attempt; None: not known
         self._git_asked = False     # whether git leaves the run folder out is settled
@@ -5433,6 +5434,15 @@ class _Crowd:
             self._tasks.pop(run, None)
 
 
+def _goes(run, stages, keep_workspace):
+    """run.go, and keeps the reports then: a command of a later attempt can delete them."""
+    try:
+        return run.go(stages, keep_workspace)
+    finally:
+        if run.reports and run.state.get("stages"):
+            run.reports.keep(run.run_id)
+
+
 def _go_parallel(runs, parallel, stages, keep_workspace):
     """Run the attempts in pool threads. A signal reaches the main thread only, so a stop is passed
     on: every running attempt takes the interruption path of a single one (worker and its group
@@ -5452,7 +5462,7 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         return noted
 
     def attempt(run):
-        return None if stop_requested() else run.go(stages, keep_workspace)
+        return None if stop_requested() else _goes(run, stages, keep_workspace)
 
     clear_stop()
     replaced = {}
@@ -5740,6 +5750,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
             project_files.looks_again(spec, out, log)
+            reports = kept_reports.Reports(out, log)
+            if reports.back:
+                log(f"NOTE the reports of {inputfiles.listing(reports.back)} were gone, and an ajx before this one was killed or could not put them back. "
+                    "ajx did it now. For new attempts, use a new output_dir.")
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
@@ -5854,14 +5868,28 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             return meta
         together = _Crowd(min(parallel, len(runs)))
         for run in runs:
-            run.crowd = together
+            run.crowd, run.reports = together, reports
+
+        def reports_end():
+            back, lost = reports.end()
+            if back:
+                log(f"NOTE the reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
+                    "ajx put the files back. What was written into one of them before is still in it.")
+            project_files.note_gone(meta, spec, out, runs, lost)
+            reports.ids = []
+            if lost:
+                with suppress(OSError):
+                    write_json(out / "matrix-plan.json", meta)
+
+        reports.begin([run.run_id for run in runs if run.status("archive") != "done"])
         try:
             if parallel == 1:
                 for run in runs:
-                    run.go(stages, keep_workspace)
+                    _goes(run, stages, keep_workspace)
             else:
                 _go_parallel(runs, parallel, stages, keep_workspace)
         except BaseException as stop:   # after a run that ended, its status says it
+            reports_end()
             for run in runs:
                 setups = run.state.get("setups") or {}
                 if isinstance(stop, KeyboardInterrupt) and run.held_back and setups and setups["ended"] < setups["of"]:
@@ -5872,6 +5900,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             project_files.stopped_says(spec, runs, log)
             raise
         finally:
+            reports_end()
             kept.store(out).finish()
             end_owed_check_servers()
             since = inputs_since(spec, skills=not recovery)

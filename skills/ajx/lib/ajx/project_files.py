@@ -16,11 +16,11 @@ from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import inputfiles, kept, known_values
+from . import inputfiles, kept, kept_reports, known_values
 from . import spec as specmod
 from .owncopy import small_text
 from .spec import _inside
-from .util import now
+from .util import now, read_json
 
 # Written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
 QUIET = re.compile(
@@ -345,6 +345,7 @@ def not_back(spec, attempts, asked=None):
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked()
     said, places = _parts_of(attempts, asked)
+    said += gone_reports(spec["trial"]["output_dir"]) if spec else []
     project = ((spec or {}).get("task") or {}).get("fixture_dir")
     if not project:
         return said
@@ -361,12 +362,67 @@ def not_back(spec, attempts, asked=None):
             record = _record(json.loads((path.parent / "state.json").read_text()))
             if record.get("not_looked") == STOPPED:
                 said.append(_part(_earlier([f"{path.parent.name} in {out}"]), note(record), kept.Now(), [], True, True))
-    for store, out, places in kept.orphans(project):
+    for left, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            now.left = [store]
+            now.left = left
             said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
     return said
+
+
+def gone_reports(out):
+    """Parts of not_back for attempts whose reports went while ajx ran, or before it was killed."""
+    from . import runner   # it imports this module
+    said = []
+
+    def tell(who, text):
+        now = kept.Now()
+        now.lines = [f"its reports are gone from `{out}`{text}"]
+        said.append(_part(who, "", now, [], False, False))
+    try:
+        gone = read_json(Path(out) / "matrix-plan.json", {}).get("reports_gone")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        gone = None
+    for name, owed in sorted(gone.items()) if isinstance(gone, dict) else ():
+        if not os.path.lexists(f"{out}/runs/{name}/state.json"):
+            tell(name, ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
+                 + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * (owed is True))
+    if (left := kept_reports.left(out)) and not runner.at_work(out):
+        tell(inputfiles.listing(left), f". ajx still has them in `{kept_reports.place(out)}`: the next `ajx run` of this trial puts them back. If you deleted them yourself, delete that folder too.")
+    return said
+
+
+def sees_reports(out):
+    """For a command that looked at out: nothing is missing there, so no second name of a report stays behind."""
+    from . import runner
+    if os.path.isdir(kept_reports.place(out)) and not runner.at_work(out):
+        with suppress(OSError, runner.LockedError):
+            lock = runner.acquire_lock(Path(out))
+            try:
+                kept_reports.drop(out)
+            finally:
+                runner.release_lock(lock)
+
+
+def note_gone(meta, spec, out, runs, lost):
+    """Writes down which attempts have no reports any more, for gone_reports: true when no finished cleanup is known."""
+    gone = meta.pop("reports_gone", None)
+    gone = {name: owed for name, owed in gone.items() if not os.path.lexists(f"{out}/runs/{name}/state.json")} if isinstance(gone, dict) else {}
+    states = {run.run_id: run.state for run in runs}
+    for name in lost:
+        gone[name] = name not in states or bool(spec["task"].get("teardown")) and (states[name].get("teardown") or {}).get("status") != "ok"
+    if gone:
+        meta["reports_gone"] = gone
+
+
+def trial_on_record(out):
+    """Stands for the trial of an output folder whose trial file is gone, as far as not_back asks for it."""
+    project = ""
+    with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
+        plan = read_json(Path(out) / "matrix-plan.json", {})
+        if project := plan["task_inputs"].get("fixture_dir") or "":
+            project = os.path.normpath(os.path.join(os.path.dirname(plan["trial_file"]), project))
+    return {"task": {"fixture_dir": project}, "trial": {"output_dir": str(out)}}
 
 
 def _record(state):

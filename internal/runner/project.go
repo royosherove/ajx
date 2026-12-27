@@ -303,7 +303,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
 			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
-				spec.Now{Left: []string{one.Store}}, nil, true, true))
+				spec.Now{Left: one.Left}, nil, true, true))
 		}
 	}
 	return parts
@@ -326,9 +326,21 @@ func GoneReports(out string) (parts []M) {
 		tell(id, text)
 	}
 	if left := spec.ReportsLeft(out); len(left) > 0 && LockError(out) == nil {
-		tell(spec.InputList(left), ". An ajx that was killed has a copy: the next `ajx run` of this trial puts them back.")
+		in := "`" + spec.KeptFor(out).Reports() + "`"
+		tell(spec.InputList(left), ". ajx still has them in "+in+": the next `ajx run` of this trial puts them back. If you deleted them yourself, delete that folder too.")
 	}
 	return parts
+}
+
+// SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
+func SeesReports(out string) {
+	if !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil {
+		return
+	}
+	if lock, err := AcquireMatrixLock(out); err == nil {
+		defer lock.Close()
+		spec.DropReports(out)
+	}
 }
 
 // noteGone writes down which attempts have no reports any more, for GoneReports: true when no finished cleanup is known.

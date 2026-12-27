@@ -277,7 +277,7 @@ def _some(names):
 
 
 def _drop_empty(folder):
-    if not os.listdir(f"{folder}/runs") and not _alls(folder):
+    if not os.listdir(f"{folder}/runs") and not _alls(folder) and not os.path.lexists(f"{folder}/reports"):
         Path(f"{folder}/.gitignore").unlink(missing_ok=True)
         os.unlink(f"{folder}/of")
         os.rmdir(f"{folder}/runs")
@@ -292,7 +292,7 @@ def _sweep(place, mine):
             out = os.fsdecode(base64.b64decode(json.loads(Path(f"{folder}/of").read_text())[1]))
             if os.path.islink(folder) or ident != _id(out):
                 continue   # none of ajx's
-            for path, reports in [(f"{folder}/{name}", out) for name in _alls(folder)] + [
+            for path, reports in [(f"{folder}/{name}", out) for name in [*_alls(folder), *(["reports"] if os.path.isdir(f"{folder}/reports") else [])]] + [
                     (f"{folder}/runs/{name}", f"{out}/runs/{name[:-9]}") for name in os.listdir(f"{folder}/runs") if _NAME.fullmatch(name)]:
                 if os.path.islink(path):
                     continue
@@ -1538,14 +1538,16 @@ def of_project(project):
 
 def orphans(project):
     """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
-    [(the store, the output folder, where the copies lie)]"""
+    [(what the person deletes when all is well, the output folder, where the copies lie)]"""
+    from . import kept_reports   # it imports this module
     found = []
     for place, out in _outputs():
         if not os.path.isdir(f"{out}/runs"):
-            of = []
+            of, left = [], []
             for name in sorted(_alls(place)):
                 with suppress(OSError, ValueError, TypeError, IndexError):
                     if os.fsdecode(base64.b64decode(read_records(f"{place}/{name}/marks")[0][1])) == os.path.realpath(project):
                         of.append(f"`{place}/{name}/f`")
-            found += [(place, out, of)] if of else []
+                        left.append(f"{place}/{name}")
+            found += [(left if kept_reports.left(out) else [place], out, of)] if of else []   # else that folder has these too
     return found

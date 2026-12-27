@@ -145,6 +145,11 @@ def parse_toml(text):
     return tomllib.loads(text.removeprefix("\ufeff"))
 
 
+def _way_back(path):
+    from . import kept_reports   # it imports this module
+    return kept_reports.way_back(path)
+
+
 def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
@@ -158,7 +163,7 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
         found = path.exists()
     except OSError:   # a folder on the way may not be searched
         found = False
-    _need(found, f"trial file not found: {path}")
+    _need(found, f"trial file not found: {path}{'' if found else _way_back(path)}")
     text = _text(_read(_candidate(path), "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
     try:
         raw = tomllib.loads(text)
@@ -331,7 +336,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     if saved_profiles is None:
         problem = output_dir_problem(path, prompt_path, trial["output_dir"])
         _need(not problem, f"trial.output_dir {problem}")
-    _need(prompt_path.exists(), f"task prompt not found: {prompt_path}")
+    _need(prompt_path.exists(), f"task prompt not found: {prompt_path}{'' if prompt_path.exists() else _way_back(prompt_path)}")
     prompt_bytes = _read(prompt_path, "task prompt")
     _need(prompt_bytes.strip(), "task prompt is empty")
     if saved_profiles is not None:

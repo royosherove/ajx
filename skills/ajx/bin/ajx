@@ -52,7 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
 from ajx.payers import PAYER_CHANGES, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
@@ -1511,7 +1511,7 @@ def cmd_status(args):
     if path.is_dir() and not (path / "runs").is_dir() and (path / "trial.toml").is_file():
         path = path / "trial.toml"
     if not path.exists():
-        raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory")
+        raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory{kept_reports.way_back(path)}")
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path
     # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
@@ -1744,7 +1744,7 @@ def cmd_status(args):
             bad += bad == bad_before
             if not left:
                 print(f"  {copied}")
-    for line in project_files.lines(trial, ((d.name, st, runner.at_work(out)) for d, st in states)):
+    for line in project_files.lines(trial or project_files.trial_on_record(out), ((d.name, st, runner.at_work(out)) for d, st in states)):
         print(line)
     for line in cleanup:
         print(named(f"CLEANUP NOT CONFIRMED {line}"))
@@ -1767,6 +1767,8 @@ def cmd_status(args):
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)
+    bad = bad or project_files.gone_reports(out)
+    project_files.sees_reports(out)
     return 1 if bad else 0
 
 

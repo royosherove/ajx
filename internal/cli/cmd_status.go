@@ -712,6 +712,7 @@ func status(path string, tail int, skills bool) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	defer runner.SeesReports(out)
 	dirs, err := statusRunDirs(out, sp)
 	if err != nil {
 		return 2, err
@@ -843,6 +844,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 	if err != nil {
 		return 2, nil, err
 	}
+	defer runner.SeesReports(out)
 	dirs, err := statusRunDirs(out, sp)
 	if err != nil {
 		return 2, nil, err

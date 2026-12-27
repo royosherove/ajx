@@ -684,7 +684,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !o.DryRun {
 		var back []string
 		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
-			log(fmt.Sprintf("NOTE the reports of %s were gone when an earlier ajx was killed. ajx put them back from its copy. For new attempts, use a new output_dir.", spec.InputList(back)))
+			log(fmt.Sprintf("NOTE the reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
 		}
 	}
 	var checked *matrixInspection
@@ -890,9 +890,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {
-		log(fmt.Sprintf("NOTE the reports of %s were gone: something removed them while ajx was at work, maybe a command of a later attempt. ajx put them back from its copy.", spec.InputList(back)))
+		log(fmt.Sprintf("NOTE the reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put the files back. What was written into one of them before is still in it.", spec.InputList(back)))
 	}
-	noteGone(meta, sp, out, runs, lost)
+	if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
+	}
 	for _, run := range runs {
 		if setups := util.MapOr(run.State["setups"]); util.Interrupted(err) && run.heldBack != nil && util.Int(setups["ended"], 0) < util.Int(setups["of"], 0) {
 			log(fmt.Sprintf("[%s] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. %s", run.RunID, CleanupAgain(run.State, run.RunDir)))
@@ -905,9 +907,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		stoppedSays(sp, runs, log)
 	}
 	since := InputsSinceFor(sp, !recovery)
-	if len(lost) > 0 && recovery {
-		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
-	}
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run

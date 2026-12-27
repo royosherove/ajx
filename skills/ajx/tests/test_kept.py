@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import kept, project_files, report_ui, runner, spec as specmod  # noqa: E402
+from ajx import kept, kept_reports, project_files, report_ui, runner, spec as specmod  # noqa: E402
 
 SHARED = json.loads((HERE / "fixtures" / "kept.json").read_text())
 
@@ -571,6 +571,73 @@ class KeptTests(unittest.TestCase):
         self.assertTrue(os.path.exists(kept.Store(gone["out"] / "new").dir + "/runs/a-r1-0123abcd"))
         self.assertEqual((self.root / "mine/x").read_text(), "1\n")
         self.assertTrue((self.root / "state/ajx/kept/notes").is_dir() and (self.root / "state/ajx/kept/0123456789ab").is_dir())
+
+    def gone(self):
+        return "\n".join(project_files.lines(project_files.trial_on_record(self.out), []))
+
+    def reports_trial(self, worker, attempts):
+        self.trial(worker.replace("@", str(self.root / "trial/ajx-reports/p/t")), attempts)
+
+    def run_reports(self):
+        self.run_all(["prepare", "execute", "verify", "teardown", "render", "archive"])
+
+    def test_reports_that_a_later_attempt_deletes_come_back(self):
+        self.reports_trial('[ -e n ] || { mkdir -p "$OLDPWD/s"; echo a > "$OLDPWD/s/a"; ln -s a "$OLDPWD/s/l"; chmod 555 "$OLDPWD/s"; }; '
+                                  '[ -e n ] && { ls -lR @/runs/a-r1/workspace | awk \'{print $1, $5, $9}\' > before; chmod -R u+w @; rm -rf @; }; touch n', 2)
+        self.run_reports()
+        self.sh(f"ls -lR {self.out}/runs/a-r1/workspace | awk '{{print $1, $5, $9}}' | cmp - before && test -L {self.out}/runs/a-r1/workspace/s/l && test -e {self.out}/.gitignore "
+                f"&& test -e {self.out}/task-prompt.md && test ! -e state/ajx/kept/*/reports")
+        self.assertEqual((" ".join(self.said).count("NOTE the reports of a-r1 were gone: something deleted them"), self.gone()), (1, ""))
+        self.clean_up()   # it is no copy of another attempt
+        self.sh(f"chmod -R u+w {self.out}; rm -rf {self.out}/runs/a-r1")   # by the person, between two commands
+        self.said.clear()
+        self.run_all(["render"])
+        self.assertEqual((" ".join(self.said).count("were gone"), self.gone()), (0, ""))
+        self.sh(f"test ! -e {self.out}/runs/a-r1/report.html")
+
+    def test_reports_without_a_copy_are_told_as_lost(self):
+        self.reports_trial("[ -e n ] && rm -rf @/runs/a-r1 state; touch n", 2)
+        self.run_reports()
+        self.assertTrue(self.gone().startswith(f"a-r1: its reports are gone from `{self.out}`: something removed them while `ajx run` was at work, and ajx has no copy."), self.gone())
+        self.assertNotIn("No finished cleanup", self.gone())
+        runner.run_matrix(self.spec, stages=["prepare", "execute", "verify", "teardown", "render", "archive"], only_runs=["a-r1"], log=self.said.append)   # it is made again, and then the person removes it
+        self.sh(f"rm -rf {self.out}/runs/a-r1")
+        self.assertEqual(self.gone(), "")
+
+    def test_reports_that_a_killed_run_still_has(self):
+        self.reports_trial("true", 1)
+        self.run_reports()
+
+        def kill(then):
+            kept_reports.Reports(self.out, self.said.append).begin([])
+            kept.store(self.out).finish()
+            self.sh(then)
+        kill("true")
+        project_files.sees_reports(self.out)   # nothing is missing
+        self.sh("test ! -e state/ajx/kept/*/reports")
+        kill(f"mkdir else; rm -rf {self.out}/runs/a-r1; ln -s ../../../../../else {self.out}/runs/a-r1")
+        project_files.sees_reports(self.out)
+        self.assertTrue(self.gone().startswith(f"a-r1: its reports are gone from `{self.out}`. ajx still has them in `{kept_reports.place(self.out)}`"), self.gone())
+        self.assertEqual((kept_reports.Reports(self.out, self.said.append).back, os.listdir(self.root / "else")), ([], []))   # no link is followed
+        self.sh(f"rm {self.out}/runs/a-r1; mv trial/trial.toml aside")
+        with self.assertRaisesRegex(specmod.SpecError, re.escape(f"The reports of a-r1 are gone from `{self.out}` too.")):
+            specmod.load(self.root / "trial/trial.toml")
+        self.sh("mv aside trial/trial.toml")
+        self.run_all(["render"])
+        said = "\n".join(self.said)
+        self.assertEqual((self.gone(), said.count("ajx did it now"), said.count("stage execute: running")), ("", 1, 1), said)
+        self.sh("test ! -e state/ajx/kept/*/reports")
+
+    def test_a_trial_file_that_is_gone_has_a_way_back(self):
+        self.sh("echo a > p/a")
+        self.trial("rm -f p/a p/t.toml")
+        self.sh("cp trial/trial.toml p/t.toml")
+        self.run_reports()
+        with self.assertRaisesRegex(specmod.SpecError, "ajx kept what is gone now: a, t.toml. This brings it back"):
+            specmod.load(self.root / "p/t.toml")
+        with self.assertRaises(specmod.SpecError) as raised:
+            specmod.load(self.root / "p/other.toml")
+        self.assertEqual(str(raised.exception), f"trial file not found: {self.root}/p/other.toml")
 
     def test_what_is_too_large_is_said_and_a_store_that_cannot_be_is_said_once(self):
         self.sh("head -c 3000000 /dev/zero > p/big; echo s > p/small; mkdir p/.git; echo x > p/.git/HEAD; head -c 2000000 /dev/zero > p/.git/pack")
