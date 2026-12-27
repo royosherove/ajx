@@ -70,7 +70,10 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 		}
 	}
 	_, volumes, texts, _, inReach := fixedNames()
-	if inReach != "" {
+	if names, silent := strings.CutPrefix(inReach, dockerSilent); silent {
+		out = append(out, util.AsksFirst("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "+names+". If it is, an attempt that runs such "+
+			"a command works on it, and `down -v` deletes its data. Check again when docker answers, or take the name out of the code: each attempt has one of its own"))
+	} else if inReach != "" {
 		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". If an attempt runs such a command, it works on them, not on its own, and `down -v` deletes "+
 			"their data. ajx cannot tell whether one does. Take the name out of the code: each attempt has one of its own. If nothing of yours is in that project, all is well"))
 	}
@@ -266,8 +269,11 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 	return found, volumes, texts, users, stacksThere(literals, util.S(util.Get(sp, "trial", "output_dir")))
 }
 
+// dockerSilent stands before the names when docker gave no answer about them in time.
+const dockerSilent = "?"
+
 // stacksThere are the names of which docker has a container or a volume now that no attempt made, each with its file. Docker is only
-// asked, and only when there is a name; no answer in two seconds is none.
+// asked, and only when there is a name. No answer in two seconds is no "none": then all names come, after dockerSilent.
 // shortcut: a volume has no folder, so one that was made while an attempt of this trial ran counts as the attempt's.
 func stacksThere(literals [][2]string, out string) string {
 	docker := util.Which("docker")
@@ -275,10 +281,14 @@ func stacksThere(literals [][2]string, out string) string {
 		return ""
 	}
 	const project = "com.docker.compose.project"
-	end, is := time.Now().Add(2*time.Second), map[string]bool{}
+	end, is, silent := time.Now().Add(2*time.Second), map[string]bool{}, ""
 	ask := func(args ...string) []string {
-		if lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), args...); whole {
+		lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), args...)
+		if whole {
 			return lines
+		}
+		if time.Until(end) <= 0 {
+			silent = dockerSilent
 		}
 		return nil
 	}
@@ -299,13 +309,16 @@ func stacksThere(literals [][2]string, out string) string {
 			is[name] = is[name] || !whileAttempt(out, at)
 		}
 	}
+	if slices.ContainsFunc(literals, func(l [2]string) bool { return is[l[0]] }) {
+		silent = "" // one that docker did name is told as such
+	}
 	for _, l := range literals {
-		if is[l[0]] {
+		if is[l[0]] || silent != "" {
 			there = append(there, l[0]+" ("+l[1]+")")
 		}
 	}
 	there = firstOnce(there)
-	return strings.Join(there[:min(3, len(there))], ", ")
+	return silent + strings.Join(there[:min(3, len(there))], ", ")
 }
 
 // whileAttempt: an attempt of the trial was at work at this time. A fresh start has an output folder beside the one before.

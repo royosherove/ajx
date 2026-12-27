@@ -602,11 +602,13 @@ func check(ctx context.Context, trial, actor string) (M, error) {
 		return nil, err
 	}
 	sp, _ := load(trial)
-	return checkPlan(ctx, trial, actor, planSha(trial, sp))
+	return checkPlan(ctx, trial, actor, planSha(trial, sp), nil)
 }
 
-// checkPlan is check for the plan with this id; env is added to what the two commands get.
-func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M, error) {
+// checkPlan is check for the plan with this id; env is added to what the two commands get. kept (or nil) is the last
+// check, passed for this plan and shell. A plan does not hold what docker, git or the PATH have now, so validate
+// always runs anew: when it warns of the same things, kept still counts and doctor is not repeated.
+func checkPlan(ctx context.Context, trial, actor, plan string, kept M, env ...string) (M, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -619,7 +621,9 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 	since, _ := util.ProcessStart(os.Getpid())
 	checking := M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid(), "started": since}
 	_ = writePrivate(readinessPath(trial), checking)
-	record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
+	if kept == nil {
+		record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
+	}
 	var steps []any
 	var asks []string
 	ok, unchecked := true, false
@@ -638,8 +642,15 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			record(trial, "console", "check_stopped", M{"plan": util.Clip(plan, 12)})
 			return nil, errClosing
 		}
+		if kept != nil {
+			if before := util.Maps(kept["steps"]); len(before) > 0 && res["exit_code"] == 0 && slices.Equal(warned(before[0]), warned(res)) {
+				_ = writePrivate(readinessPath(trial), kept)
+				return withOwn(trial, kept), nil
+			}
+			kept = nil
+			record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
+		}
 		asks = append(asks, util.Strings(res["asks"])...)
-		delete(res, "asks")
 		entry := M{"name": step.name}
 		for k, v := range res {
 			entry[k] = v
@@ -712,6 +723,17 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 	}
 	record(trial, actor, "checked", entry)
 	return withOwn(trial, result), nil
+}
+
+// warned is what a step of a check warned of: the lines it marked (a long output is cut) and its warnings.
+func warned(step M) []string {
+	lines := util.Strings(step["asks"])
+	for _, line := range splitLines(util.S(step["output"])) {
+		if strings.HasPrefix(line, "WARNING ") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // splitLines is Python str.splitlines() for \n, \r\n and \r.

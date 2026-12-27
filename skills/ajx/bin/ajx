@@ -1590,7 +1590,7 @@ def cmd_status(args):
             if s == "teardown" and st["stages"].get(s, {}).get("status") in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 if not older_worker:
-                    line = f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}" + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else "")
+                    line = f"{d.name}: {render.teardown_problem(td, st)}" + (f"; see {file}" if (file := d / "teardown.json").exists() else "") + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else "")
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
@@ -2192,7 +2192,7 @@ def cmd_console(args):
     if act == "start":
         consolemod.check_quote(args.quote)
         consolemod.preflight_chat_start(args.trial, args.plan)
-        print(f"{consolemod.start_says(args.trial)}; checking readiness first (ajx validate, then ajx doctor) for this plan...", flush=True)
+        print(f"{consolemod.start_says(args.trial)}; checking readiness first for this plan: ajx validate, then ajx doctor when its last check does not count any more...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); the console shows it live, and "

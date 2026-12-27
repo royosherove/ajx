@@ -1859,6 +1859,7 @@ class Run(held_sign_in.Holder):
             self.state.pop("teardown", None)   # of an earlier prepare, or one that did not end well
             self.state["stages"].pop("teardown", None)
             self.state["setup_started"] = self.state["preflight_made"] = self._older_owes = True
+        older.note_cut(self.state, self.run_dir)
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
