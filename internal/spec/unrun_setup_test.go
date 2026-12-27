@@ -14,6 +14,16 @@ import (
 	"time"
 )
 
+func TestAPasswordIsNoNameOfADatabase(t *testing.T) { // a mark of it could be guessed
+	list := realThings()
+	for name, want := range map[string]bool{"DB_PASSWD": false, "MYSQL_DB_PASSWD": false, "DB_PASSWORD_DEV": false, "DB_PASS_2": false, "DB_PWD": false, "DB_NAME": true, "PASSPORT_DB": true, "DB_NAME_DEV": true} {
+		m := list.Names.FindString(name + "=shop\n")
+		if got := m != "" && !list.NotName.MatchString(m); got != want {
+			t.Error(name, got)
+		}
+	}
+}
+
 // Which files of the workspace still lead to the person's own things though a [[setup]] changes that.
 func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json") // the Python CLI has the same cases

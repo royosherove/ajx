@@ -79,7 +79,7 @@ class KeptTests(unittest.TestCase):
         return project_files.lines((name, state, False) for name, state in self.states().items())
 
     def stores(self):
-        return sorted((self.root / "state/ajx/kept").glob("*"))
+        return sorted((self.root / "state/ajx/kept").glob("[!.]*"))
 
     @unittest.skipUnless(sys.platform == "darwin", "a locked file is one of macOS")
     def test_the_copy_of_a_locked_file_can_be_removed(self):
@@ -276,6 +276,7 @@ class KeptTests(unittest.TestCase):
         self.assertFalse(os.path.exists(kept.Store(gone["out"] / "old").dir))
         self.assertTrue(os.path.exists(kept.Store(gone["out"] / "new").dir + "/runs/a-r1-0123abcd"))
         self.assertEqual((self.root / "mine/x").read_text(), "1\n")
+        self.assertEqual([str(p.relative_to(self.root / "state")) for p in (self.root / "state").rglob(".gitignore")], ["ajx/kept/.gitignore"])   # git add -A in a home that is a repository
         self.assertTrue((self.root / "state/ajx/kept/notes").is_dir() and (self.root / "state/ajx/kept/0123456789ab").is_dir())
 
     def test_what_is_too_large_is_said_and_a_store_that_cannot_be_is_said_once(self):

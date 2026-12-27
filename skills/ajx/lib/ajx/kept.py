@@ -28,7 +28,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .util import now, stop_requested, write_json
+from .util import now, own_folder, stop_requested, write_json
 
 LIMIT = 2 << 30   # of bytes that are copied, for one look; a clone takes no room
 SLOW = 3   # seconds
@@ -146,6 +146,7 @@ class Store:
                 raise OSError(f"{folder} is a link or belongs to another user")
             if info.st_mode & 0o7777 != 0o700:
                 os.chmod(folder, 0o700)
+        own_folder(place, ours=True)   # a .env can be in it, and the home folder can be a git repository
         write_json(f"{self.dir}/of", [1, _b64(self.out)])
         waits = self.waits()
         for name in _alls(self.dir):
