@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+// A value under [env] that stays text is said beside the decision, once; a trial without one says nothing new.
+func TestCISaysAVariableThatStaysTextBesideTheDecision(t *testing.T) {
+	for _, given := range []bool{false, true} {
+		offline(t)
+		t.Setenv("SHOP_TOKEN", "x")
+		trial, _, _ := ciMarkerTrial(t, "\n[[verify]]\nrun = \"test -e out.csv\"\n"+map[bool]string{true: "\n[env]\nSHOP_TOKEN = \"${SHOP_TOKEN}\"\n"}[given])
+		code, text, stderr := run(t, "ci", trial, "--output", filepath.Join(t.TempDir(), "ci"), "--no-synthesis")
+		_, after, _ := strings.Cut(text, "ci: decision passed\n")
+		said := strings.Count(text, "is taken as written")
+		if code != 0 || strings.Contains(text, "ci: WARNING") || given != strings.HasPrefix(after, "ci:   env_taken_as_text: cell fake: SHOP_TOKEN in [env] is taken as written") || said != map[bool]int{true: 1}[given] {
+			t.Errorf("[env] %v: exit %d, %d times\n%s\n%s", given, code, said, text, stderr)
+		}
+	}
+}
+
 // `ajx ci` writes ci-summary.md in the output folder and appends the same
 // text to $GITHUB_STEP_SUMMARY when that is set. It posts nothing itself.
 func TestCIWritesAMarkdownSummaryAndAppendsItToTheStepSummary(t *testing.T) {
