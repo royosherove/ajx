@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import asks, closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
-from .payers import LOGIN_ALONE, PAYER_CHANGES
+from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, empty_credential
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -782,16 +782,15 @@ def runner_type(spec, cell):
     return conf if isinstance(conf, str) else conf.get("type", "local")
 
 
-def _openai_problems(spec, cell, ask, stages=None):
-    """What ask says of the auth type openai-api, of the worker's profile and of the reporter's, for the stages that use it."""
-    from .builtin.codex import OpenAIApi
+def _auth_problems(spec, cell, ask, stages=None):
+    """What ask says of the worker's sign-in and of the reporter's, for the stages that use it. env: what the trial gives that agent."""
     out = []
     for who, stage, item in (("", "execute", cell), ("reporter: ", "extract", {**(spec.get("reporter") or {}), "id": "reporter"})):
         if stages and stage not in stages:
             continue
         try:
             auth = auth_for(spec, item)
-            why = ask(auth) if isinstance(auth, OpenAIApi) else ""
+            why = ask(auth, auth.env() if who else worker_env(spec, cell, auth))
         except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
             why = ""
         out += [who + why] if why else []
@@ -799,8 +798,11 @@ def _openai_problems(spec, cell, ask, stages=None):
 
 
 def missing_keys(spec, cell, stages=None):
-    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api."""
-    return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
+    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api, and a credential that a sign-in
+    names."""
+    from .builtin.codex import OpenAIApi
+    out = _auth_problems(spec, cell, lambda auth, env: auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else empty_credential(auth, env), stages)
+    return [why for why in out if why.removeprefix("reporter: ") == why or why.removeprefix("reporter: ") not in out]   # once for both
 
 
 def _call_of(spec, cell, reporter=False, other=False):
@@ -863,7 +865,7 @@ def _key_warning(spec, plan):
     out, first = {}, ""
     for cell in (None, *(cell for cell, _ in plan)):
         note = _key_problem(spec, cell)[1] if cell else reporter_key_problem(spec)[1]
-        if note.startswith(PAYER_CHANGES) or LOGIN_ALONE in note:
+        if note.startswith(PAYER_CHANGES) or LOGIN_ALONE in note or TOKEN_FIRST in note:
             out.setdefault(note.partition(" Earlier calls")[0], note)
         else:
             first = first or note
@@ -876,6 +878,7 @@ def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
     and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.codex import OpenAIApi
     from .builtin.generic import docker_problems
     def right(table, want):
         return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
@@ -884,7 +887,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + [why for why in [_key_problem(spec, cell)[0]] if why])
+    out = sorted(out + _auth_problems(spec, cell, lambda auth, _: auth.refusal() if isinstance(auth, OpenAIApi) else "") + [why for why in [_key_problem(spec, cell)[0]] if why])
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}

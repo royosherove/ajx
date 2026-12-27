@@ -154,6 +154,9 @@ type RunOpts struct {
 func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, error) {
 	drop := append(append([]string{}, b.StripEnv...), ctx.UnsetEnv...)
 	env := util.MergeEnv(ctx.Env, o.ExtraEnv)
+	if why := EmptyCredential(ctx.Auth, env); why != "" {
+		return nil, errors.New(why)
+	}
 	drop = append(drop, WithheldFrom(ctx, env)...)
 	env = util.MergeEnv(env, ForAgent(ctx.Auth, env, drop))
 	environment := ctx.EnvironmentProfile != nil

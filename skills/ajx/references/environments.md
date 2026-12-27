@@ -364,6 +364,13 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
 - **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or
   the reporter. In `[env]` and in the `env` of a cell a credential can be for the task: there only the key that the type itself needs counts.
 - **Who names none** goes on with what the shell has: no `auth` at all, or `claude-bedrock` or `gemini-vertex` without an account.
+- **An empty one** stops the start: `run` says which variable has no value, starts nothing and ends with exit code 2, because another sign-in of your
+  shell could pay. Set the variable, or take the name out of the table to go on with what the agent finds by itself. An attempt whose worker is done
+  is still cleaned up and shown; its missing report call says the same line and is not made. It holds for `env = { NAME = "${VARIABLE}" }` and for
+  `required_env`, not when the trial gives another credential for the same sign-in, and not for a type that means a saved login
+  (`claude-subscription` with an empty `CLAUDE_CODE_OAUTH_TOKEN` does stop: the token names the account). `run --dry-run` needs no key.
+- **`anthropic-api` without a name in the table** is for the key and for the token. When your shell has both, Claude Code takes `ANTHROPIC_AUTH_TOKEN`,
+  and `validate` and `run` say so in one line.
 - **What the trial gives** stays, wherever it stands. To pay with the variable of your shell, name it:
   `env = { AWS_BEARER_TOKEN_BEDROCK = "${AWS_BEARER_TOKEN_BEDROCK}" }`.
 - **`cursor-login` and `github-login`** mean the saved login alone: on a machine that has only a key, such as a CI runner, leave `auth` out or name

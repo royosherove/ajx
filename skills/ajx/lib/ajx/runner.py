@@ -5402,9 +5402,9 @@ def root_problem(spec, plan):
     return inside
 
 
-def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
-    """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
-    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
+def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=False):
+    """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks the key
+    that it names, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
     whose folder would lie in the person's project. An attempt whose worker, setup or environment profile
     began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
@@ -5417,7 +5417,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         if _has_begun(spec, state, prepare, execute) or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
-        problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)
+        problems = specmod.setting_problems(spec, cell) + ([] if dry_run else specmod.missing_keys(spec, cell, stages))
         if prepare == "done" or not spec["setup"] and not spec["preflight"]:
             problems += specmod.missing_mounts(spec, cell)
         if problems:
@@ -5540,7 +5540,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
-        refuse_start(spec, only_cells, only_runs, stages)
+        refuse_start(spec, only_cells, only_runs, stages, dry_run)
     named = spec.get("_output_name")
     # Asked before the folder is made, which would stand in the way of the link that a person puts back.
     live = beside_record(out, named) or {}
