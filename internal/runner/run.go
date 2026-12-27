@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,6 +89,7 @@ type Run struct {
 	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
+	lookOwed        *bool              // the look after a [[setup]] was stopped; whether that was the last one
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -823,6 +825,11 @@ func EnvironmentFixture(sp M, workspace string) error {
 // copyBegun, in the cache folder, is the workspace of a named environment until all starting files are in it. A kill leaves it there.
 const copyBegun = ".ajx-starting-files"
 
+// leadsBack is spec.LeadsBack that a stop ends.
+func (r *Run) leadsBack(workspace, next string) (string, error) {
+	return util.While(r.goctx, func() string { return spec.LeadsBack(r.Spec, workspace, next) })
+}
+
 func (r *Run) stagePrepare() error {
 	if util.Truthy(r.Spec["_cleanup_only"]) {
 		return spec.Errorf("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -966,7 +973,8 @@ func (r *Run) stagePrepare() error {
 			into = filepath.Join(util.S(paths["cache_dir"]), copyBegun)
 		}
 		r.copiedHere = true
-		if err := copyTree(fixture, into, leaveOut); err != nil {
+		done := util.SayWhenSlow()
+		if err := copyTree(r.goctx, fixture, into, leaveOut); err != nil {
 			return err
 		}
 		if into != workspace {
@@ -974,7 +982,8 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		left, err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil)
+		left, err := spec.OwnCopyUntil(r.goctx, r.Spec, workspace, r.EnvironmentProfile == nil)
+		done()
 		if err != nil {
 			return err
 		}
@@ -990,10 +999,17 @@ func (r *Run) stagePrepare() error {
 	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
 	leads := spec.LeadsFrom(fixture) // see protect
 	if leads["ended"] = len(util.Maps(r.Spec["setup"])) == 0; leads["ended"] != true && fixture != "" {
-		leads["files"] = spec.Leads(r.Spec, r.Cell, nil, leads, workspace, util.S(r.State["run_token"]))
+		token := util.S(r.State["run_token"])
+		files, err := util.While(r.goctx, func() []any { return spec.Leads(r.Spec, r.Cell, nil, leads, workspace, token) })
+		if err != nil {
+			return err
+		}
+		leads["files"] = files
 	}
 	r.State["leads"] = leads
-	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
+	if why, err := r.leadsBack(workspace, "setup"); err != nil {
+		return err
+	} else if why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}
 	ctx := r.Ctx()
@@ -1166,14 +1182,25 @@ func (r *Run) stagePrepare() error {
 			if problem := util.S(res["error"]); problem != "" {
 				why = problem
 			}
-			if left := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
+			if left, _ := r.leadsBack(ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
 				why += "; " + left
 			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
-		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
-		leads["ended"] = i == len(util.Maps(r.Spec["setup"]))-1
-		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken) // what it made can lead there too
+		ended := i == len(util.Maps(r.Spec["setup"]))-1
+		after := util.DeepCopy(leads).(M) // a stop leaves the first as it is
+		r.lookOwed = &ended               // a stop leaves the look after this [[setup]] to the cleanup, see protect
+		_, err = util.While(r.goctx, func() M {
+			spec.LeadsAfter(r.Spec, r.Cell, after, ctx.Workspace, ctx.RunToken)
+			after["ended"] = ended
+			after["files"] = spec.Leads(r.Spec, r.Cell, util.List(after["files"]), after, ctx.Workspace, ctx.RunToken) // what it made can lead there too
+			return after
+		})
+		if err != nil {
+			return err
+		}
+		r.lookOwed = nil
+		maps.Copy(leads, after)
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -1190,7 +1217,9 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); why != "" {
+	if why, err := r.leadsBack(ctx.Workspace, "worker"); err != nil {
+		return err
+	} else if why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -2050,7 +2079,12 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 			one["gone"], one["overridden"] = util.Or(util.Get(r.State, "stages", "prepare", "started_at"), util.Get(r.State, "stages", "prepare", "at")), strings.Contains(fmt.Sprint(setups), "override")
 		}
 	}
-	if leads["ended"] != true { // what the last [[setup]] left
+	if r.lookOwed != nil { // a stop came after a [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
+		leads = util.DeepCopy(leads).(M)
+		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
+		leads["ended"], r.lookOwed = *r.lookOwed, nil
+		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
+	} else if leads["ended"] != true { // what the last [[setup]] left
 		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
 	}
 	r.State["leads"] = leads

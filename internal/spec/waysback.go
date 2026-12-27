@@ -135,7 +135,6 @@ var (
 	callsItself   = regexp.MustCompile(`(?m)^(?:[^/\n]|/[^/\n])*\bruntime\.Caller\(0\)`) // not in a comment
 	wordPart      = regexp.MustCompile(`[A-Za-z0-9]+`)
 	member        = regexp.MustCompile(`^[0-9]+ *\x60\n$`)
-	control       = regexp.MustCompile(`[\x00-\x08\x0e-\x1a]`) // of a small binary file with no zero in it
 	longerName    = regexp.MustCompile(`^[\w.-]+(/?)`)
 	nextflowMakes = regexp.MustCompile(`^(?:[0-9a-f]{2}|stage-.*|tmp|collect-file|conda|singularity)$`)
 	combines      = regexp.MustCompile(`\bcoverage[ \t]+combine\b|--cov-append\b`)
@@ -803,7 +802,11 @@ func (b *waysBack) names(path, rel, own string) {
 		b.stored(path, rel, text)
 		return
 	}
-	if m := gradlePlace.FindStringSubmatch(text); m != nil && filepath.Base(rel) == "gradle.properties" && isFile(m[1]+"/configuration-cache/configuration-cache.lock") {
+	var m []string
+	if filepath.Base(rel) == "gradle.properties" {
+		m = gradlePlace.FindStringSubmatch(text)
+	}
+	if m != nil && isFile(m[1]+"/configuration-cache/configuration-cache.lock") {
 		b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s puts Gradle's project cache in %s by the full path, so a workspace uses yours."+
 			" A build there that has your Gradle home too (with cache = \"shared\", or a script or login shell that sets GRADLE_USER_HOME) works in your folder: it overwrites and deletes files there. "+
 			"Take org.gradle.projectcachedir out of the file, or give a path as seen from the project", rel, m[1]))})
@@ -812,7 +815,7 @@ func (b *waysBack) names(path, rel, own string) {
 	if b.notebook == "" && (strings.HasSuffix(rel, ".ipynb") && !strings.Contains(rel, ".ipynb_checkpoints/") || textName.MatchString(rel) && textNotebook.MatchString(text)) {
 		b.notebook = rel
 	}
-	if text == "" || strings.Contains(text, "\x00") || b.maybe(text) && control.MatchString(text) {
+	if text == "" || strings.Contains(text, "\x00") || b.maybe(text) && strings.ContainsFunc(text, control) {
 		if b.texts && own == "" { // nobody can write another path into it
 			b.binaries(path, rel, text)
 		}
@@ -1101,6 +1104,9 @@ func (b *waysBack) askedWhere() {
 		done()
 	}
 }
+
+// control is a letter of a small binary file with no zero in it.
+func control(r rune) bool { return r <= 8 || 0x0e <= r && r <= 0x1a }
 
 func (b *waysBack) maybe(text string) bool {
 	return slices.ContainsFunc(b.keys, func(key string) bool { return strings.Contains(text, key) })

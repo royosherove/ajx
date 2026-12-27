@@ -162,7 +162,10 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 			unfilled = append(unfilled, why+". `ajx run` starts nothing here until then")
 		}
 	}
-	for _, w := range slices.Concat(trialWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp), util.Uniq(unfilled)) {
+	done := util.SayWhenSlow()
+	warnings := trialWarnings(sp, plan)
+	done()
+	for _, w := range slices.Concat(warnings, envcheck.ShellSyntaxWarnings(sp), util.Uniq(unfilled)) {
 		r.line("WARNING %s", w)
 		r.list("warnings", util.M{"cell": nil, "text": w})
 	}
@@ -177,7 +180,9 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 		return 1, err
 	}
 	defer os.RemoveAll(tmp)
+	done = util.SayWhenSlow()
 	ws, err := envcheck.ScratchWorkspace(sp, tmp)
+	done()
 	if err != nil {
 		return 1, err
 	}

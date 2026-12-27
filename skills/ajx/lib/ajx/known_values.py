@@ -175,21 +175,29 @@ _BEFORE_SECRET = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s:/@?#]*:(?=\S*@))?|
 _NAMED_FIRST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?\s]*|[\w.-]+(?: [\w.-]+)?=[\s\S]*")
 
 
+def _bare(text):
+    return text.encode("utf-8", "surrogateescape").translate(_AS_SPACE, _SIGNS)
+
+
+def _tokens(value, bare):
+    """A part that _secrets_in does not know, a token in the path: 8 characters or more, letters and digits. The host, the user and the names of settings are none."""
+    first = len(_bare(m[0])) if (m := _NAMED_FIRST.match(value)) else 0
+    return [m for m in re.finditer(b"[A-Za-z0-9]{8,}", bare) if m.start() >= first and _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])]
+
+
 def _public(value, parts):
     """Where in a value, without the signs, its secret begins, whether that is the password of an address, and how much stands behind its last secret: 0 when no form tells.
-    A random key has parts too, and a part that _secrets_in does
-    not know, a token in the path, looks like one: 8 characters or more, letters and digits. The host, the user and the names of settings are none."""
-    bare = lambda text: text.encode("utf-8", "surrogateescape").translate(_AS_SPACE, _SIGNS)  # noqa: E731
+    A random key has parts too."""
+    bare = _bare
     if not (form := _BEFORE_SECRET.match(value)):
         return 0, False, 0
-    first = len(bare(m[0])) if (m := _NAMED_FIRST.match(value)) else 0
-    tokens = lambda text: [m for m in re.finditer(b"[A-Za-z0-9]{8,}", text) if m.start() >= first and _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])]  # noqa: E731
+    tokens = lambda text: _tokens(value, text)  # noqa: E731
     at = min([at for part in parts if (at := bare(value).find(bare(part))) >= 0] + [len(bare(form[0]))] * bool(form[1]), default=0)
     ends = [bare(value).rfind(bare(part)) + len(bare(part)) for part in parts if bare(part) in bare(value)] + [len(bare(value[:value.rfind("@")]))] * bool(form[1])
     behind = len(bare(value)) - max(ends + [m.end() for m in tokens(bare(value))]) if ends else 0
     if form[1] and at == len(bare(form[0])):
         return at, True, behind
-    return next((m.start() for m in tokens(bare(value)[:at])), at), False, behind
+    return next((m.start() for m in tokens(bare(value)) if m.start() < at), at), False, behind
 
 
 def _needles(values, least=LONG):
@@ -225,7 +233,7 @@ def _has_signs(told, value):
 
 def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
     """Where the bytes `raw` hold one of `needles`, in any way of quoting. `start`, `end`: they can begin, or end, inside one; that
-    many bytes of it are enough. A `start` below 0: nobody knows that something was cut there, so everyday words stay, see _begun. `broken`: so can what a part of the output holds, see _broken. `each`: one that stands inside another too. `depth`: how often codes are read, one text inside another."""
+    many bytes of it are enough. `broken`: a piece of one can stand anywhere, see _parts. `each`: one that stands inside another too. `depth`: how often codes are read, one text inside another."""
     spans, bare = [], raw.translate(_AS_SPACE, _SIGNS)
     hits = [(at, at + len(needle[0]), needle) for needle in needles if needle[0] for at in _places(bare, needle[0])]
     if depth == 3:
@@ -236,9 +244,8 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
         hits += _cut_end(raw, needles, end, len(bare))
         for needle in needles:
             hits += [(first, last, (b"", b"", needle[2], b"", 0, None, needle[6])) for first, last, _ in _cut_end(raw, [(*needle[:5], (needle[0], b""), b"")], max(end - len(needle[6]), 1), len(bare))] if needle[6] else []
-    if broken:
-        hits += [*_broken(bare, needles, hits)]
-    gone = [m.start() - i for i, m in enumerate(_SIGN.finditer(raw))] if hits else []   # how many bytes of `bare` stand before each sign
+    signs = lambda: [m.start() - i for i, m in enumerate(_SIGN.finditer(raw))]   # noqa: E731  (how many bytes of `bare` stand before each)
+    gone, whole = signs() if hits else [], []
     hits.sort(key=lambda hit: (hit[0], -hit[1]))
     found = 0, 0   # the last one, in `bare`
     for first, last, needle in hits:
@@ -247,6 +254,7 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
         a, b = first + bisect.bisect_right(gone, first), last + bisect.bisect_right(gone, last - 1)
         if needle is None:   # a cut one
             spans.append((a if first else 0, b if last < len(bare) else len(raw)))
+            whole.append((first, last))
             continue
         for sign in reversed(needle[2]):   # the value's own signs before it and behind it
             while a > 0 and raw[a - 1] != sign and raw[a - 1] in _SIGNS:
@@ -266,6 +274,10 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
         spans.append((a, b, needle))
         if not needle[4] and not needle[6]:   # _as_long takes it
             found = first, last
+            whole.append(found)
+    if broken and (parts := [*_parts(bare, whole, not start)]):
+        gone = gone or signs()
+        spans += [(first + bisect.bisect_right(gone, first) if first else 0, last + bisect.bisect_right(gone, last - 1) if last < len(bare) else len(raw)) for first, last in parts]
     told = _codes_read(raw) if depth else None
     if told is not None and (inner := _spelled(told, needles, start, end, each, broken, depth - 1)):
         read, less = [], 0   # each code: where it begins and ends in `told`, and in `raw`
@@ -288,51 +300,90 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
 _INSIDE = re.compile(rb"(?:[^A-Za-z][A-Za-z]{2,}|[^0-9][0-9]{2,})\Z")   # a word or a number goes on, and it is not the first
 
 
-def _broken(bare, needles, hits):
-    """The starts of a value that something else follows: a program was stopped inside it, and the next one went on. A piece whose
-    last word can be a name (`postgres`, `shop-app1`) is none, but when it ends inside a word of the value that is not its first (`correct-horse-bat`), or when
-    `scheme://user:` before it tells that it is the password; what is
-    hidden in it anyway does not count, and neither does what stands in the value before its secret (`postgres://shopUser:`)."""
-    whole, starts, public = sorted((first, last) for first, last, _ in hits), {}, _compiled()[-1]
-    for value, text, *_, eaten in needles:
-        if eaten or len(value) < 5:
+_HUMPS = re.compile(b"[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}")   # newCheckoutFlow
+
+
+def _known_parts(value, parts):
+    """Those of the parts of a value that are secret alone: "x;Server=db", "x sslmode=disable" and "x@host/path" say more than the secret x."""
+    return {p for p in parts if p != value and not value.startswith("arn:") and not any(q != p and p.startswith(q) and p[len(q)] in " \t\r\n;&,\"'@" for q in parts)}
+
+
+def _secret_places(value, parts, known_parts, sure):
+    """What _parts asks of a value, for each spelling of it without the signs: it; where its secret begins and ends; whether `scheme://user:` before that tells that it is a
+    password; how many bytes of it are a piece: 8, its signs counted; how many bytes before each place are secret and in no everyday word, and the same for words like
+    newCheckoutFlow. These two for a piece at an edge, where all from the first secret part to the last counts, and for one in the middle, where only what is known to be
+    secret does: a host, a project or an account beside it stands in many an output. The last says whether anything is known to be."""
+    all_secret = (sure or value in parts and value != value.lower()) and not (_BEFORE_SECRET.match(value) or "://" in value or value.startswith("arn:"))
+    for bare, signs in {needle[0]: len(needle[1]) - len(needle[0]) for needle in _needles({value}, 4) if not needle[6]}.items():
+        at, address, behind = _public(value, parts)
+        at, end = min(at, len(bare)), len(bare) - (len(_bare(value[value.rfind("@"):])) if address else behind)
+        known = [(m, m + len(part)) for part in {_bare(part) for part in known_parts} if part for m in _places(bare, part)] + [(at, end)] * address
+        counts = []
+        for spans in [(at, end)], [(0, len(bare))] if all_secret else known:
+            secret, odd, humps = (bytearray(len(bare)) for _ in range(3))
+            for a, b in spans:
+                secret[a:b] = b"\1" * (b - a)
+            for m in re.finditer(b"[A-Za-z0-9]+|[!#^~*?|<>]", bare):
+                if not _PLAIN_BYTES.fullmatch(m[0]):
+                    (humps if _HUMPS.fullmatch(m[0]) else odd)[slice(*m.span())] = secret[slice(*m.span())]
+            counts.append(tuple((0, *itertools.accumulate(of)) for of in (odd, humps)))
+        yield bare, at, end, address, LONG - (min(signs, 2) if all_secret else 0), *counts, bool(all_secret or known)
+
+
+_WORD_FIRST, _WORD_LAST = re.compile(b"[A-Za-z0-9]+"), re.compile(rb"[A-Za-z0-9]+\Z")
+
+
+def _plain(m):
+    """How long the word is, when it is an everyday one."""
+    return len(m[0]) if m and _PLAIN_BYTES.fullmatch(m[0]) else 0
+
+
+def _parts(bare, whole, begins):
+    """Where a piece of a secret stands, at an edge or in the middle: a command cut its output, or was stopped, and other text stands beside it. 8 characters in a row are
+    enough, or 4 at the start of the output (`begins`) or when a line ends behind the start of a value; 4 of them in words that are not everyday ones (`postgres`, `shop-app1`). Words
+    alone count in an address, where `scheme://user:` or `@host` beside them tells that they are the password, and when 8 characters or more are cut inside a word that
+    is not the first, or the last at the start of the output (`correct-horse-bat`). A whole value without its own signs is one too. What stands in a value beside its secret does not count, and neither does what is hidden anyway."""
+    known, seeds = _compiled()[-1]
+    done, covered, whole = {}, {}, sorted(whole)
+    reach = [0, *itertools.accumulate((to for _, to in whole), max)]   # how far those go that begin before a place
+    for at, which, i in sorted((at, *place) for four in seeds.keys() & {bare[i:i + 4] for i in range(len(bare) - 3)} for at in _places(bare, four) for place in seeds[four]):
+        if at < done.get((which, at - i), 0) or at + 4 <= covered.get(which, 0):   # a value can repeat itself
             continue
-        if value[:4] not in starts:   # many keys begin alike
-            starts[value[:4]] = [*_places(bare, value[:4])]
-        done, (before, sure) = 0, public.get(value, (0, False, 0))[:2]
-        for at in starts[value[:4]]:
-            if at < done or (near := bare[at + 4:at + LONG]) != value[4:LONG] and b"\n" not in near and b"\r" not in near:
-                continue
-            size = bisect.bisect_left(range(len(value) + 1), True, 5, key=lambda size: not bare.startswith(value[:size], at)) - 1   # noqa: B023  (so much of it stands there)
-            to = at + size
-            done = to
-            if size == len(value) or to == len(bare) or size < before + (1 if sure else 4) or size < LONG and bare[to] not in b"\r\n":
-                continue
-            begin = max((last for _, last in itertools.takewhile(lambda hit: hit[0] < to, itertools.islice(whole, bisect.bisect_left(whole, (at,)), None)) if last <= to), default=at + before)
-            word = _part(text, size)[len(_part(text, max(begin - at, 0))):].split()[-1:]   # here a "+" is one
-            inside = size >= LONG and _INSIDE.search(value[before:size + 1]) and not bare[to:to + 1].isalnum()
-            if begin == at + before and (sure or inside) or word and not all(map(_PLAIN_BYTES.fullmatch, re.findall(b"[A-Za-z0-9]+", word[0]))):
-                yield at, to, None
-
-
-_HUMPS = re.compile(b"[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}")
-
-
-def _everyday(text, a, b):
-    """Is each word of a value that text[a:b] touches one that stands in any output: test, newCheckoutFlow? That is none when `a` is inside one of its words."""
-    return all(_PLAIN_BYTES.fullmatch(m[0]) or _HUMPS.fullmatch(m[0]) and (a <= m.start() or text[a:a + 1].isupper())
-               for m in re.finditer(b"[A-Za-z0-9]+", text) if m.end() > a and m.start() < b)
-
-
-def _begun(value, text, size):
-    """Can an output that begins with the last `size` bytes of a value have been cut there? `value` and `text` are read backwards. Not when
-    these are everyday words (`2026`, `test`), but when they go on inside a word that is not the last (`rrect-horse`), or the rest of an address behind them tells that they
-    are its password. What stands in the value behind its secret does not count."""
-    before, sure, behind = _compiled()[-1].get(value[::-1], (0, False, 0))
-    if size < behind + 4:
-        return False
-    a, b = (len(text) - len(_part(text, n)) for n in (size, behind))
-    return sure and behind and size < len(value) - before or size >= behind + LONG and _INSIDE.search(value[behind:size + 1]) is not None or not _everyday(text[::-1], a, b)
+        value, first, last, address, enough, edge, middle, says_so = known[which]
+        a, b, j = at, at + 4, i + 4
+        while a and i and bare[a - 1] == value[i - 1]:
+            a, i = a - 1, i - 1
+        while b < len(bare) and j < len(value) and bare[b] == value[j]:
+            b, j = b + 1, j + 1
+        done[which, a - i] = b
+        if i == 0 and b == len(bare) and j < len(value) or not (says_so or i == 0 or begins and a == 0 and j == len(value)):
+            continue
+        if reach[bisect.bisect_left(whole, (a + max(first - i, 0) + 1,))] >= b - max(j - last, 0):
+            covered[which] = b
+            continue
+        front, long = begins and a == 0 and j == len(value), j - i >= enough   # front: the output begins inside the value
+        odd, humps = edge if i == 0 or front else middle
+        lone = b < len(bare) and bare[a:b + 1].isalpha()   # `test` in tests
+        line_end = bare[b:b + 1] in (b"\r", b"\n")
+        in_word = bare[max(a - 1, 0):a].isalnum()
+        # What is there of the first and of the last word can be an everyday one, `test` of test7Kq2x, but not when it begins inside a word.
+        inside = front or long and value[max(i - 1, 0):i].isalnum()
+        c = i if inside else i + _plain(_WORD_FIRST.match(bare, a, b))
+        d = j if inside and (front or bare[a:b].isalnum()) else j - _plain(_WORD_LAST.search(bare, a, b))
+        count = odd[max(c, d)] - odd[c] + (humps[max(c, d)] - humps[c] if i == 0 or not value[i:i + 1].isupper() and not in_word else 0)
+        begin = c
+        for f, t in itertools.islice(whole, bisect.bisect_left(whole, (a,)), None):   # what is hidden in it anyway
+            if f >= b or says_so:
+                break
+            x, y = min(max(i + f - a, begin), d), min(i + t - a, d)
+            count, begin = count - max(odd[y] - odd[x], 0), max(begin, y)
+        number = i > 0 and not front and bare[a:b].isdigit()   # 123456789, 00000000: they stand in many an output
+        if i == 0 and j == len(value) and long and says_so or not number and count >= (1 if says_so and (front or i == 0) else 3) and (long or j == len(value) and (front or line_end and not in_word) and not lone or i == 0 and line_end) \
+                or address and (long and i <= value.rfind(b"/", 0, max(first - 1, 0)) < first < j < last or long and first < i <= last - 4 and last < j == len(value) and bare[a:a + last - i] != value[:first - 1].rpartition(b"/")[2]) \
+                or i == 0 and j >= LONG and not bare[b:b + 1].isalnum() and _INSIDE.search(value[first:j + 1]) \
+                or front and i and last - i >= LONG and _INSIDE.search(value[i - 1:last][::-1]):
+            covered[which] = b
+            yield a, b
 
 
 def _as_long(raw, a, b, needle=None):
@@ -536,6 +587,7 @@ def _compiled():
             whole = [v for v in _values if len(v) >= LONG]
             inside = [_secrets_in(v, _sure.get(v, 0)) for v in whole]
             parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
+            known = [_known_parts(v, set().union(*one)) for v, one in zip(whole, inside)]
             long = {v for v in _values if len(v) >= LONG}
             coded = {f for v in long | {v for v in parts if '"' in v and "\n" not in v and len(v) < 200} for f in forms(v)}
             inner = {part for v in _values | parts | words if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v)))}
@@ -553,7 +605,7 @@ def _compiled():
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
                       _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}),
                       _needles(plain), _needles({v for v in values if re.search(r"(?a)[^\w.-]", v)}),
-                      {needle[0]: at for v, one in zip(whole, inside) if any(at := _public(v, one[0] | one[1])) for needle in _needles({v})})
+                      _seeds(sorted(one for v, inner, alone, sure in (*((v, set().union(*one), alone, _sure.get(v, 0)) for v, one, alone in zip(whole, inside, known)), *((v, (), (), int(v in alone)) for alone in [set().union(*known)] for v in (plain | words) - _values), *((v, (), (), _sure.get(v, 0)) for v in _values if len(v) < LONG)) if len(v) > 4 for one in _secret_places(v, inner, alone, sure))))
         return _ready
 
 
@@ -621,6 +673,18 @@ def _probes(values):
             if seen[four] <= 8 and (public or counts[i] < counts[i + 4]):
                 out.setdefault(four, []).append((len(known), i))
         known.append((value, counts))
+    return known, out
+
+
+def _seeds(known):
+    """(what _parts looks for, {4 bytes of a secret: [(which, where in it)], of the same 4 the first eight}): every fourth place, and the last."""
+    out = {}
+    for which, (value, first, last, address, _, (odd, humps), *_) in enumerate(known):
+        for i in sorted({*range(0, len(value) - 3, 4), len(value) - 4}):
+            if odd[i + 4] > odd[i] or humps[i + 4] > humps[i] or address and first - 4 < i < last or i in (0, len(value) - 4):
+                there = out.setdefault(value[i:i + 4], [])
+                if sum(one == which for one, _ in there) < 8:
+                    there.append((which, i))
     return known, out
 
 
@@ -833,7 +897,7 @@ def hide(text, start=False, end=False, line=False, broken=False):
     line of a value that has several."""
     if not isinstance(text, str) or not text:
         return text
-    start, end, text = 4 if start else -4 if broken else 0, end and 4, without_said(text)
+    start, end, text = 4 if start else 0, end and 4, without_said(text)
     if not _values:
         return text
     found, short, tiny, short_quoted, lines, probes, plain_short, keys, plain, quoted, _ = _compiled()
@@ -853,9 +917,9 @@ _A_CODE_GOES_ON = 0, 1   # any: no sign fits
 _SCHEME = re.compile(rb"[a-z][a-z0-9+]{1,18}://")
 
 
-def _cut(told, needles, code, least, begun=None):
+def _cut(told, needles, code, least):
     """How many bytes, the signs not counted, at the end of `told` are the start of a value. `code`: one that goes on with what
-    is written as a code, or with the sign that _left_code tells. `least`: how many it has to be. `begun`: what else has to be true of it."""
+    is written as a code, or with the sign that _left_code tells. `least`: how many it has to be."""
     bare, most, back = told.translate(_AS_SPACE, _SIGNS), least - 1, told[::-1]
     quote = back[:1] in (b"'", b'"', b"`") and not (back[:1] == b"'" and bare.endswith(b"!"))   # git writes '\!' for one sign
     for value, text in needles:
@@ -872,8 +936,7 @@ def _cut(told, needles, code, least, begun=None):
                 # Behind a quote that is not the value's own it was not cut.
                 if (scheme := _SCHEME.match(text)) and len(part) <= scheme.end() or size < LONG and at and bare[at - 1:].isalpha():
                     pass   # `postgres`: no secret yet; `host` in localhost
-                elif len(part) < len(text) and (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and after and after[0] & code[0] != code[1] and (after.isalnum() or after in (b"-", b"_", b"."))) and _has_signs(there, part) \
-                        and (not begun or begun(value, text, size)):
+                elif len(part) < len(text) and (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and after and after[0] & code[0] != code[1] and (after.isalnum() or after in (b"-", b"_", b"."))) and _has_signs(there, part):
                     most = size
             at = bare.find(first, at + 1)
     return most if most >= least else 0
@@ -894,7 +957,7 @@ def _cut_start(told, needles, least):
     head = told[mark:mark + 10 + 7 * max((len(n[1]) for n in needles), default=0)]
     back = [n[5] for n in needles]
     skips = [0, *(k for k in range(1, 13) if _CODE_ENDED.fullmatch(head, 0, k))]
-    return max((mark + k + most for k in skips if (most := _cut(head[k:][::-1], back, _left_code(head[:k]), abs(least), _begun if least < 0 else None))), default=0)
+    return max((mark + k + most for k in skips if (most := _cut(head[k:][::-1], back, _left_code(head[:k]), least))), default=0)
 
 
 def _left_code(left):
@@ -924,7 +987,7 @@ def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped. A command
     that was stopped, or a part of it that died, can end inside a value: no exit code tells, so the end always counts as cut.
-    And what the next program printed can stand behind it: _broken. The start can be cut by the command itself (`tail -c 2000`): _begun."""
+    And what the next program printed can stand behind it: _parts. The start can be cut by the command itself (`tail -c 2000`)."""
     cut = max(len(text) - keep, 0)
     size = len(text.encode("utf-8", "replace"))
     # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
@@ -934,7 +997,7 @@ def hide_tail(text, keep):
 
 def hide_cut(text):
     """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
-    return hide(text, end=True)
+    return hide(text, end=True, broken=True)
 
 
 def hide_line(line):
