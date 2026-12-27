@@ -253,7 +253,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 			if held := strings.Contains(out, "and the cleanup can delete it: "+c.held+". Look") || c.held == "silent" && strings.Contains(out, "docker gave ajx no whole answer"); held != (c.held != "") || held == (saw != "") || held == (r.code == 0) {
 				t.Errorf("%s %s: exit %d, %q\n%s\n%s", which, c.name, r.code, saw, first.stdout+first.stderr, out)
 			}
-			said[i] = regexp.MustCompile(`\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
+			said[i] = regexp.MustCompile(`\d\d:\d\d:\d\d|-p [0-9a-f]{10}`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
 		}
 		diff(t, c.name, said[0], said[1])
 	}

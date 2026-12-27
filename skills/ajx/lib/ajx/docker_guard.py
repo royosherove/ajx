@@ -48,8 +48,9 @@ def attempt(method):
 
 def _remove(folder):
     with contextlib.suppress(OSError):   # a command can have closed it, or put something else there
+        if folder.is_symlink() or folder.is_file():
+            folder.unlink()
         folder.chmod(0o700)
-        folder.is_dir() or folder.unlink()
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -80,6 +81,8 @@ def _make(run):
     """Writes the folder. Where that cannot be done the commands run as ever: what this ajx knows without it decides."""
     folder = run.guard_folder
     try:
+        if folder.is_symlink():   # never into another folder
+            folder.unlink()
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in run.guard_files.items():
             if text is None:

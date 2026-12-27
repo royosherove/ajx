@@ -92,6 +92,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 
 // makeGuard writes the folder. Where that cannot be done the commands run as ever: what this ajx knows without it decides.
 func (r *Run) makeGuard() bool {
+	if info, err := os.Lstat(r.guardFolder); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(r.guardFolder) // never into another folder
+	}
 	err := os.MkdirAll(r.guardFolder, 0o777)
 	fresh := filepath.Join(r.guardFolder, "new")
 	for name, text := range r.guardFiles {
@@ -126,7 +129,9 @@ func (r *Run) guardEnds() {
 }
 
 func removeGuard(folder string) {
-	_ = os.Chmod(folder, 0o700) // a command can have closed it
+	if info, err := os.Lstat(folder); err == nil && info.IsDir() {
+		_ = os.Chmod(folder, 0o700) // a command can have closed it
+	}
 	_ = os.RemoveAll(folder)
 }
 
