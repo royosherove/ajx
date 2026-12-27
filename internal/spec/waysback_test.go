@@ -190,7 +190,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
-// Debug information and the name of a source file say nothing, that of a script does. A pickle of Python 3.12 has a path in parts.
+// Debug information and the name of a source file in a trace say nothing, that of a script does. A pickle of Python 3.12 has a path in parts.
 func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler")
@@ -202,11 +202,11 @@ func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
 	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 	write("proj/pathlib.pkl", "\x80\x04\x8c\x07pathlib\x8c\x09PosixPath("+strings.ReplaceAll(root[1:]+"/proj", "/", "\x94\x8c\x04")+"\x94")
+	write("proj/t.c", "extern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
 	for _, c := range []struct{ flags, setup, says string }{
-		{"", "", ""}, {`-DDATA='"'$PWD'/run.py"'`, "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o test", ""}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o", "test names"},
+		{"-DDATA=__FILE__", "", ""}, {`-DDATA='"'$PWD'/run.py"'`, "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o test", ""}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o", "test names"},
 	} {
 		cmd := exec.Command("sh", "-c", `cc -g `+c.flags+` -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM`)
 		cmd.Dir = root + "/proj"
@@ -220,6 +220,92 @@ func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 		}
 		if len(found) != 1 || c.says == "" || !strings.Contains(strings.Replace(found[0], "pathlib.pkl and test name", "test names", 1), c.says) {
 			t.Errorf("%+v: %q", c, found)
+		}
+	}
+}
+
+// A library that no build file makes is not in the command that removes. Rust puts two texts together: the folder and data/x.txt, data.txt and the name of a source.
+func TestALibraryThatNothingMakesIsNotRemoved(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler")
+	}
+	root := Resolve(t.TempDir())
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	for _, c := range []struct{ command, says string }{
+		{`mkdir -p proj/lib proj/data && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile`, "in full, and so does each copy: what uses that path works in your folder, not in the workspace, and may change or delete files there. Right work can then fail, and broken work can pass. Let a first [[setup]]"},
+		{"echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", `run = "rm -f lib/libfoo.so"`}, {"mkdir projdata", ""}, {`rm -r projdata proj/data && cc -shared -fPIC -DROOT='"'$PWD'/proj-data/x.txt"' a.c -o proj/lib/libfoo.so`, ""},
+		{`echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txt{}/rustc/0123456789012345678901234567890123456789/x.rs"' a.c -o proj/lib/libfoo.so`, `run = "rm -f lib/libfoo.so"`},
+		{`mkdir -p proj/app/src && echo > proj/app/src/m.rs && cc -shared -fPIC -DROOT='"'$PWD'/proj/app/new.txtxsrc/m.rs"' a.c -o proj/lib/libfoo.so`, `run = "rm -f lib/libfoo.so"`},
+		{`cc -shared -fPIC -DROOT='"'$PWD'/proj/gone/src/x.rs"' a.c -o proj/lib/libfoo.so`, ""},
+	} {
+		cmd := exec.Command("sh", "-c", c.command)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if found := StartingFileWarnings(sp); len(found) != min(1, len(c.says)) || c.says != "" && !strings.Contains(found[0], c.says) {
+			t.Errorf("%s: %q", c.command, found)
+		}
+	}
+}
+
+// All of every large file is looked into, also where two of the pieces that are read meet.
+func TestAPathAnywhereInALargeFileIsNamed(t *testing.T) {
+	root := Resolve(t.TempDir())
+	if err := os.Mkdir(root+"/proj", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	put := func(name, text string, at int64) {
+		t.Helper()
+		f, err := os.Create(root + "/proj/" + name)
+		if err == nil {
+			_, err = f.WriteAt([]byte(text), at)
+			err = errors.Join(err, f.Truncate(40<<20), f.Close())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 8 {
+		put(fmt.Sprintf("a%d.npy", i), "", 0)
+	}
+	for _, at := range []int{20 << 20, 4<<20 - 5, 4 << 20, 4<<20 + 1, 4<<20 - len(root+"/proj")} {
+		put("warehouse.duckdb", "\x00"+root+"/proj2/x\x00", int64(at))
+		if found := StartingFileWarnings(sp); len(found) != 0 {
+			t.Errorf("%d: %q", at, found)
+		}
+		put("warehouse.duckdb", "\x00"+root+"/proj/x\x00", int64(at))
+		if found := StartingFileWarnings(sp); len(found) != 1 || !strings.Contains(found[0], "warehouse.duckdb names ") {
+			t.Errorf("%d: %q", at, found)
+		}
+	}
+}
+
+// Each Go program has the names of its sources; it matters when one of them asks for its place.
+func TestAGoProgramThatLooksBesideItsSourceIsNamed(t *testing.T) {
+	root := Resolve(t.TempDir())
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	if err := errors.Join(os.MkdirAll(root+"/proj/bin", 0o755), os.WriteFile(root+"/proj/go.mod", []byte("module e.com/tool\n\ngo 1.21\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for i, asks := range []string{"runtime.Caller(1)", "filepath.Base(at)", ""} {
+		says := i / 2
+		cmd := exec.Command("go", "build", "-o", "bin/tool")
+		text := "package main\n\nimport (\n\"path/filepath\"\n\"runtime\"\n)\n\nfunc main() { _, at, _, _ := runtime.Caller(0); println(filepath.Dir(at)) }\n"
+		if asks != "" {
+			text = strings.Replace(strings.Replace(text, "runtime.Caller(0)", strings.Replace(asks, "filepath.Base(at)", "runtime.Caller(0)", 1), 1), "filepath.Dir(at)", "filepath.Base(at)", 1)
+		}
+		cmd.Dir = root + "/proj"
+		if err := os.WriteFile(root+"/proj/main.go", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Env = append(os.Environ(), "GOFLAGS=")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if found := StartingFileWarnings(sp); len(found) != says || says == 1 && !strings.Contains(found[0], `run = "rm -f bin/tool"`) {
+			t.Errorf("%q: %q", asks, found)
 		}
 	}
 }

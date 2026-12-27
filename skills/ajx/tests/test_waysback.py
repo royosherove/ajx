@@ -106,18 +106,69 @@ class WaysBackTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cc"), "no C compiler")
     def test_a_compiled_program_that_names_the_folder_is_named(self):
-        """Debug information and the name of a source file say nothing, that of a script does. A pickle of Python 3.12 has a path in parts."""
-        self.write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
+        """Debug information and the name of a source file in a trace say nothing, that of a script does. A pickle of Python 3.12 has a path in parts."""
+        (self.root / "proj").mkdir(exist_ok=True)
         (self.root / "proj/pathlib.pkl").write_bytes(b"\x80\x04\x8c\x07pathlib\x8c\x09PosixPath(" + os.fsencode(self.root / "proj")[1:].replace(b"/", b"\x94\x8c\x04") + b"\x94")
         script, data = """-DDATA='"'$PWD'/run.py"'""", """-DDATA='"'$PWD'/golden/a.txt"'"""
-        for flags, setup, says in (("", "", "pathlib.pkl names"), (script, "", 'run = "rm -f t.o test": the tool then makes that anew'), (data, "rm -f t.o test", "pathlib.pkl names"), (data, "rm -f t.o", "pathlib.pkl and test name")):
+        self.write("proj/Makefile", "test: t.o\n")
+        for flags, setup, says in (("-DDATA=__FILE__", "", "pathlib.pkl names"), (script, "", 'run = "rm -f t.o test": the tool then makes that anew'), (data, "rm -f t.o test", "pathlib.pkl names"), (data, "rm -f t.o", "pathlib.pkl and test name")):
             with self.subTest(setup=setup, flags=flags):
+                self.write("proj/t.c", "extern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
                 subprocess.run(["sh", "-c", f'cc -g {flags} -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM'], cwd=self.root / "proj", check=True)
-                spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [{"run": setup}], "verify": [],
-                        "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
-                found = waysback.starting_file_warnings(spec)
+                found = self.lines(setup)
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(says, found[0])
+
+    def lines(self, setup=""):
+        return waysback.starting_file_warnings({"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [{"run": setup}], "verify": [],
+                                                "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}})
+
+    @unittest.skipUnless(shutil.which("cc"), "no C compiler")
+    def test_a_library_that_nothing_makes_is_not_removed(self):
+        """A library that no build file makes is not in the command that removes. Rust puts two texts together: the folder and data/x.txt, data.txt and the name of a source."""
+        for command, says in (("""mkdir -p proj/lib proj/data && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile""", "broken work can pass. Let a first [[setup]]"),
+                              ("echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", 'run = "rm -f lib/libfoo.so"'), ("mkdir projdata", ""), ("""rm -r projdata proj/data && cc -shared -fPIC -DROOT='"'$PWD'/proj-data/x.txt"' a.c -o proj/lib/libfoo.so""", ""),
+                              ("""echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txt{}/rustc/0123456789012345678901234567890123456789/x.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
+                              ("""mkdir -p proj/app/src && echo > proj/app/src/m.rs && cc -shared -fPIC -DROOT='"'$PWD'/proj/app/new.txtxsrc/m.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
+                              ("""cc -shared -fPIC -DROOT='"'$PWD'/proj/gone/src/x.rs"' a.c -o proj/lib/libfoo.so""", "")):
+            with self.subTest(command):
+                subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
+                found = self.lines()
+                self.assertEqual(len(found), bool(says), found)
+                self.assertIn(says, "".join(found))
+
+    def test_a_path_anywhere_in_a_large_file_is_named(self):
+        """All of every large file is looked into, also where two of the pieces that are read meet."""
+        (self.root / "proj").mkdir(exist_ok=True)
+        person = os.fsencode(self.root / "proj")
+
+        def put(name, text, at):
+            with open(self.root / "proj" / name, "wb") as handle:
+                handle.seek(at)
+                handle.write(text)
+                handle.truncate(40 << 20)
+        for i in range(8):
+            put(f"a{i}.npy", b"", 0)
+        for at in (20 << 20, (4 << 20) - 5, 4 << 20, (4 << 20) + 1, (4 << 20) - len(person)):
+            with self.subTest(at):
+                put("warehouse.duckdb", b"\0" + person + b"2/x\0", at)
+                self.assertEqual(self.lines(), [])
+                put("warehouse.duckdb", b"\0" + person + b"/x\0", at)
+                found = self.lines()
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("warehouse.duckdb names ", found[0])
+
+    @unittest.skipUnless(shutil.which("go"), "no Go")
+    def test_a_go_program_that_looks_beside_its_source_is_named(self):
+        """Each Go program has the names of its sources; it matters when one of them asks for its place."""
+        self.write("proj/go.mod", "module e.com/tool\n\ngo 1.21\n")
+        for asks, takes, says in (("1", "Base", 0), ("0", "Base", 0), ("0", "Dir", 1)):
+            with self.subTest(asks=asks, takes=takes):
+                self.write("proj/main.go", f'package main\n\nimport (\n"path/filepath"\n"runtime"\n)\n\nfunc main() {{ _, at, _, _ := runtime.Caller({asks}); println(filepath.{takes}(at)) }}\n')
+                subprocess.run(["go", "build", "-o", "bin/tool"], cwd=self.root / "proj", check=True, env={**os.environ, "GOFLAGS": "", "GOCACHE": str(self.root / "gocache"), "GOTOOLCHAIN": "local"})
+                found = self.lines()
+                self.assertEqual(len(found), says, found)
+                self.assertIn('run = "rm -f bin/tool"' * says, "".join(found))
 
     def test_a_gradle_cache_that_git_tracks_is_named(self):
         """It stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out."""
