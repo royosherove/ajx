@@ -20,15 +20,16 @@ func authProblems(sp, cell M, stages []string, keys bool) (out []string) {
 		who, stage string
 		cell       M
 	}{{"", "execute", cell}, {"reporter: ", "extract", reporter}} {
-		if len(stages) > 0 && !util.Contains(stages, of.stage) {
+		calls := len(stages) == 0 || util.Contains(stages, of.stage)
+		if !calls && !(keys && of.who == "" && util.Contains(stages, "prepare")) { // [[setup]] gets the same table
 			continue
 		}
 		if made, err := AuthFor(sp, of.cell, ""); err == nil { // whoever needs it says the error
 			why := ""
 			auth, openai := made.(*builtin.OpenAIAPI)
-			if openai && keys {
+			if openai && keys && calls {
 				why = auth.MissingKey(nil, auth.Unset())
-			} else if openai {
+			} else if openai && !keys {
 				why = auth.Refusal()
 			}
 			if keys && why == "" && (!openai || auth.Refusal() == "") { // SettingProblems says that one

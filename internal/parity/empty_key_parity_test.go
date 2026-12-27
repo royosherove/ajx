@@ -19,7 +19,7 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const says = "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+	const says = "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
 	const token = "WARNING auth anthropic-api: ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY, because Claude Code takes the token first. To pay with the key, write "
 	for _, which := range []string{"go", "py"} {
 		t.Run(which, func(t *testing.T) {
