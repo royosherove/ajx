@@ -833,6 +833,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		"a log":                       {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), check, ""},
 		"changed in the run":          {side(after, "fixture", base, nil, util.M{"trial/expected.csv": []any{"ddd 3", "changed"}}), "", check},
 		"came in the run":             {side(after, "fixture", base, nil, util.M{"trial/cases/b": []any{"ddd 3", "changed"}}), "", check},
+		"a file of one name in both":  {began(t, side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3", "trial/b": "x 1"}, nil), util.M{"fixture/trial/b": nil}), "", ""},
 		"it began after a change":     {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": "ccc 3"}), start, ""},
 		"a file had gone as it began": {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": nil}), start, ""},
 		"it did not note its files":   {began(t, side(after, "fixture", base, nil, nil), nil), "", start},

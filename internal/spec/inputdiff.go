@@ -27,6 +27,7 @@ type inputSide struct {
 	around        bool                 // the starting files hold the trial folder
 	fixture       bool                 // there are starting files
 	under         string               // where they are in the record: "trial/<folder>/"
+	inside        string               // what stands for the trial's folder when it is one of them
 }
 
 type inputMark struct{ mark, key string } // key is the file's name in the record, "<folder>/<file>"
@@ -51,6 +52,15 @@ func CompareInputs(before, after SettingsSide) (checked, starting InputDiff) {
 	return checked, b.compare(a, own[0], own[1])
 }
 
+// startName is a file of the record by its way from the folder of the starting files, so that two trials can be compared. With
+// the trial's folder inside them, a file there is not the one of the same name beside it.
+func (s inputSide) startName(key string) string {
+	if name, own := strings.CutPrefix(key, "fixture/"); own {
+		return name
+	}
+	return s.inside + strings.TrimPrefix(key, s.under)
+}
+
 // startsOf are the starting files that the attempts of this side got; nil when one of them did not record it.
 func (s inputSide) startsOf(side SettingsSide) map[string]inputMark {
 	if s.starts == nil || s.around && s.trial == nil {
@@ -60,9 +70,9 @@ func (s inputSide) startsOf(side SettingsSide) map[string]inputMark {
 	for name, mark := range s.starts {
 		files[name] = mark
 	}
-	if s.around { // each file beside the trial is a starting file too. shortcut: of two with one name the trial's counts, name both when somebody meets it
-		for name, mark := range s.trial {
-			files[name] = mark
+	if s.around { // each file beside the trial is a starting file too
+		for _, mark := range s.trial {
+			files[s.startName(mark.key)] = mark
 		}
 	}
 	if len(files) == 0 && !s.fixture {
@@ -83,7 +93,7 @@ func (s inputSide) startsOf(side SettingsSide) map[string]inputMark {
 			}
 		}
 		for key, mark := range marks {
-			name := strings.TrimPrefix(strings.TrimPrefix(key, "fixture/"), s.under)
+			name := s.startName(key)
 			if before, known := seen[key]; i > 0 && (!known || before != mark) {
 				mark = "other" // than another attempt of this side
 			}
@@ -429,7 +439,7 @@ func readSide(out string) inputSide {
 	if s.fixture = fixture != ""; fixture == "." {
 		s.under = "trial/"
 	} else if s.under = "trial/" + fixture + "/"; strings.HasPrefix(fixture, "../") || fixture == ".." {
-		s.under = "trial/" // around: also what is beside the trial
+		s.under, s.inside = "trial/", "(folder of the trial)/"
 	}
 	_, outside := files["fixture"]
 	switch {

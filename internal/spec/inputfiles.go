@@ -75,14 +75,15 @@ func readInputs(out string) M {
 
 // InputCheck is what a comparison of the record with today's files found.
 type InputCheck struct {
-	out     string   // the output folder
-	Changed []string // the verdicts are older than these: "expected.csv (changed)"
-	Unsure  []string // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
-	Doubt   []string // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
-	Older   bool     // attempts of an older ajx are there: Changed is not known
-	Unknown string   // why (some of) the files cannot be compared; "" when all were
-	Record  M        // the record the attempts were made with, nil when there is none
-	Started bool     // the output folder holds attempts
+	out     string       // the output folder
+	notes   map[string]M // attempt -> its starting_files, read once
+	Changed []string     // the verdicts are older than these: "expected.csv (changed)"
+	Unsure  []string     // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
+	Doubt   []string     // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
+	Older   bool         // attempts of an older ajx are there: Changed is not known
+	Unknown string       // why (some of) the files cannot be compared; "" when all were
+	Record  M            // the record the attempts were made with, nil when there is none
+	Started bool         // the output folder holds attempts
 	now     M
 	ended   M // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
 }
@@ -936,9 +937,14 @@ func CheckInputs(sp M) *InputCheck {
 // whoBegan names the attempts that began before a starting file was what it is today, and after; "" when none began after.
 func (c *InputCheck) whoBegan(key string, today any) string {
 	var before, after, unknown []string
-	for _, path := range util.GlobIn(c.out, "runs/*/state.json") {
-		id := filepath.Base(filepath.Dir(path))
-		if got, ok := util.ReadMap(path)["starting_files"].(M); !ok {
+	if c.notes == nil {
+		c.notes = map[string]M{}
+		for _, path := range util.GlobIn(c.out, "runs/*/state.json") {
+			c.notes[filepath.Base(filepath.Dir(path))], _ = util.ReadMap(path)["starting_files"].(M)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(c.notes)) {
+		if got := c.notes[id]; got == nil || today == any("keyed") { // without its key a secret file cannot be compared
 			unknown = append(unknown, id)
 		} else if mark, other := got[key]; other && mark == today {
 			after = append(after, id)
@@ -974,6 +980,7 @@ func (c *InputCheck) StartedFrom(sp M) M {
 	}
 	other := M{}
 	for label := range util.MapOr(c.now["files"]) {
+		root := map[string]string{"trial": base, "fixture": fixture}[label]
 		now, ok := util.MapOr(c.now["files"])[label].(M)
 		was, had := util.MapOr(c.Record["files"])[label].(M)
 		if !ok || !had {
@@ -984,7 +991,8 @@ func (c *InputCheck) StartedFrom(sp M) M {
 			names[name] = nil
 		}
 		for name := range names {
-			if label == "trial" && !inside(filepath.Join(base, filepath.FromSlash(name)), fixture) {
+			path := filepath.Join(root, filepath.FromSlash(name))
+			if _, recorded := was[name]; !inside(path, fixture) || !recorded && otherTrial(path) { // the record leaves another trial's file out
 				continue
 			}
 			mark := now[name]

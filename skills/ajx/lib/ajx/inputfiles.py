@@ -57,6 +57,7 @@ class InputCheck:
         self.started = False  # the output folder holds attempts
         self.now = {}
         self.out = None       # the output folder
+        self.notes = None     # attempt -> its starting_files, read once
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
 
     def started_from(self, spec):
@@ -74,7 +75,8 @@ class InputCheck:
             if files is None or not isinstance(was, dict):
                 return None
             for name in {**was, **files}:
-                if label == "trial" and not specmod._inside(os.path.join(base, name), fixture):
+                path = os.path.join(base if label == "trial" else fixture, name)
+                if not specmod._inside(path, fixture) or name not in was and _other_trial(path):   # the record leaves another trial's file out
                     continue
                 mark = files.get(name)
                 if mark is not None and _secret_file(name):
@@ -86,10 +88,13 @@ class InputCheck:
     def who_began(self, key, today):
         """The attempts that began before a starting file was what it is today, and after; "" when none began after."""
         before, after, unknown = [], [], []
-        for path in sorted(self.out.glob("runs/*/state.json")):
-            got = _dict(read_json(path, {})).get("starting_files")
-            to = unknown if not isinstance(got, dict) else after if key in got and got[key] == today else before
-            to.append(path.parent.name)
+        if self.notes is None:
+            self.notes = {path.parent.name: _dict(read_json(path, {})).get("starting_files") for path in sorted(self.out.glob("runs/*/state.json"))}
+        for name, got in self.notes.items():
+            if not isinstance(got, dict) or today == "keyed":   # without its key a secret file cannot be compared
+                unknown.append(name)
+            else:
+                (after if key in got and got[key] == today else before).append(name)
         if not after:
             return ""
         return (f"; {', '.join(after)} began after that" + (f", {', '.join(before)} before" if before else "")
