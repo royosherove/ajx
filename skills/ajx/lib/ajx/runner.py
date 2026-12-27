@@ -2486,6 +2486,8 @@ class Run(held_sign_in.Holder):
                         self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
+                    if left and res["exit_code"] == 0:
+                        self._look_owed = left, i   # a stop leaves the look after this [[setup]] to the cleanup, see _protect
                     docker_guard.after(self)
                     setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                                "stopped_at", "stdout", "stderr", "location")})
@@ -2494,7 +2496,6 @@ class Run(held_sign_in.Holder):
                         led = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{led and '; ' + led}")
                     if left:
-                        self._look_owed = left, i   # a stop leaves the look after this [[setup]] to the cleanup, see _protect
                         util.say_when_slow()(left.after)()
                         self._look_owed = None
                     self.state["setups"]["ended"] = i
@@ -3597,11 +3598,12 @@ class Run(held_sign_in.Holder):
         only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup."""
         workspace, token, setups = str(ctx["workspace"]), ctx["run_token"] or "", self.state.get("setups")
         if self._look_owed:   # a stop came after this [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
-            (look, at), self._look_owed = self._look_owed, None
+            look, at = self._look_owed
             look.after()
             setups["ended"] = at
             if at == setups["of"]:
                 self._note_left(look)
+            self._look_owed = None
         if unrun_setup.stays(workspace):
             self.state["teardown_may_run"] = True   # its own commands can write in the folder
         if self.state.get("teardown_may_run") or unrun_setup.only_its_own(self.spec, self.cell, workspace):

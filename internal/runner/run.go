@@ -2325,7 +2325,7 @@ func (r *Run) stageTeardown() error {
 		}
 		r.tellOtherShell(ctx)
 		stays := r.protect(ctx)
-		if stays == "" {
+		if stays == "" && !r.interrupted() {
 			stays = r.othersStack(ctx)
 		}
 		if err := r.checkInterrupt(); err != nil { // these looks take time in a big project
