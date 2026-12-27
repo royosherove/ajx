@@ -168,6 +168,7 @@ var (
 	nextFieldRe  = regexp.MustCompile(`^[)\]} \t]*[,:]`)
 	// A single quote written inside single quotes: '\'' and '"'"', which open
 	// and close a string of the inner command.
+	anyQuoteRe     = regexp.MustCompile(`\\*["']`)
 	innerQuoteRe   = regexp.MustCompile(`^(?:'\\{1,8}''|'\\{0,8}"'\\{0,8}"')`)
 	otherQuotesRe  = regexp.MustCompile(`^(?:'"[^"\\\n]*"'|"'[^'\n]*'")`) // -p'"value"', where the outer string stops for a moment
 	plainItemsRe   = regexp.MustCompile(`^,[ \t]*`)
@@ -265,10 +266,11 @@ type aWord struct{ end, next int }
 var noWord = aWord{-1, -1}
 
 // shellWord reads the word at at; noWord at the end of the command. inside:
-// the command stands inside a string, where a line end may be written out. A
+// the quotes of the strings that the command stands in, each between blanks,
+// where a line end may be written out ("": there are none, "?": not known). A
 // quote that closes that string ends the word only: in "$(cat "a b")" and
 // "..." + x + "..." the command goes on behind it.
-func shellWord(text string, at int, inside bool) aWord {
+func shellWord(text string, at int, inside string) aWord {
 	i, afterString, end := at, false, lineEnd(text, at)
 scan:
 	for steps := 1; i < len(text); steps++ {
@@ -318,7 +320,7 @@ scan:
 				slashes++
 			}
 			if slashes > 8 || !oneOf(text, i+slashes, `"'`) {
-				if ((slashes == 3 || slashes == 6) && oneOf(text, i+slashes, "nr")) || (inside && slashes <= 8 && oneOf(text, i+slashes, "nrt")) {
+				if ((slashes == 3 || slashes == 6) && oneOf(text, i+slashes, "nr")) || (inside != "" && slashes <= 8 && oneOf(text, i+slashes, "nrt")) {
 					break scan
 				}
 				if slashes%2 == 1 && oneOf(text, i+slashes, "\n") {
@@ -326,7 +328,7 @@ scan:
 					break scan
 				}
 				// An odd one takes the next character with it, and so do two before a blank in a JSON text.
-				if slashes%2 == 1 || (inside && slashes == 2 && oneOf(text, i+2, " ")) {
+				if slashes%2 == 1 || (inside != "" && slashes == 2 && oneOf(text, i+2, " ")) {
 					slashes++
 				}
 				i = min(len(text), i+slashes)
@@ -362,8 +364,8 @@ scan:
 				continue
 			}
 		}
-		if !starts {
-			if after == len(text) || oneOf(text, after, " \t\n,;|&)]}") || (inside && oneOf(text, after, `\`)) {
+		if !starts && (inside == "?" || strings.Contains(inside, " "+text[i:after]+" ") || stringEnd(text, i, slashes, text[after-1], true) < 0) {
+			if after == len(text) || oneOf(text, after, " \t\n,;|&)]}") || (inside != "" && oneOf(text, after, `\`)) {
 				break
 			}
 			if oneOf(text, after, `"'`) && !(fresh || oneOf(text, i-1, "$:,%") || oneOf(text, after+1, text[after-1:after])) {
@@ -407,8 +409,8 @@ scan:
 	return aWord{i, -1}
 }
 
-func betweenWords(inside bool) *regexp.Regexp {
-	if inside {
+func betweenWords(inside string) *regexp.Regexp {
+	if inside != "" {
 		return betweenWrittenRe
 	}
 	return betweenRe
@@ -510,7 +512,7 @@ const (
 
 type wordKey struct {
 	form   wordForm
-	inside bool
+	inside string
 	at     int
 }
 
@@ -613,7 +615,9 @@ func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) 
 			if at.form != yamlForm && start > foundAt.at && !runsStringRe.MatchString(last) &&
 				(len(inner) < len(word) || strings.Contains(word, " -") || (strings.HasPrefix(word, "-") && strings.Contains(word, " "))) {
 				foundAt.at = stop - len(inner)
-				foundAt.inside = foundAt.inside || foundAt.form == listForm
+				if foundAt.inside == "" && foundAt.form == listForm {
+					foundAt.inside = "?"
+				}
 				foundAt.form = shellForm
 				more = append(more, reading{foundAt, met})
 			}
@@ -677,6 +681,7 @@ func toolPlaces(text string) [][2]int {
 func toolSpans(text string) [][2]int {
 	s := toolScan{text: text, words: map[wordKey]aWord{}, seen: map[visitKey]bool{}}
 	start, end, quote := 0, -1, -1 // of the line, and its first quote
+	opened, readTo := " ", 0       // the quotes that are open there
 	for _, run := range runRe.FindAllStringIndex(text, -1) {
 		if !oneOf(text, run[1], " \t\n\\\"'`^,") {
 			continue
@@ -700,8 +705,21 @@ func toolSpans(text string) [][2]int {
 			if i := strings.IndexAny(text[start:end], `"'`); i >= 0 {
 				quote = start + i
 			}
+			opened, readTo = " ", start
 		}
-		at := wordKey{inside: quote < run[0], at: run[1]}
+		for _, sign := range anyQuoteRe.FindAllString(text[readTo:run[0]], -1) {
+			sign = " " + sign + " "
+			if i := strings.Index(opened, sign); i >= 0 {
+				opened = opened[:i+1]
+			} else {
+				opened += sign[1:]
+			}
+		}
+		readTo = run[0]
+		at := wordKey{at: run[1]}
+		if quote < run[0] {
+			at.inside = opened
+		}
 		if m := opensRe.FindStringSubmatchIndex(text[at.at:]); m != nil && m[2] == 0 {
 			at.at += m[1]
 			if gap := toItemRe.FindStringIndex(text[at.at:]); gap != nil {
@@ -730,7 +748,7 @@ func toolSpans(text string) [][2]int {
 	}
 	for _, m := range argsFirstRe.FindAllStringSubmatchIndex(text, -1) {
 		for _, tool := range passwordTools[strings.ToLower(text[m[4]:m[5]])] {
-			s.command(tool, wordKey{form: listForm, inside: true, at: m[2]})
+			s.command(tool, wordKey{form: listForm, inside: "?", at: m[2]})
 		}
 	}
 	return s.spans
@@ -766,12 +784,12 @@ func (k *masker) hide(text string, spans [][2]int, marker string) string {
 	for i := 0; i < len(spans); {
 		start, stop := spans[i][0], spans[i][1]
 		for ; i < len(spans) && spans[i][0] <= stop; i++ {
+			k.take(text, spans[i][0], spans[i][1])
 			stop = max(stop, spans[i][1])
 		}
 		if start == stop || maskedAlreadyRe.MatchString(text[start:stop]) {
 			continue
 		}
-		k.found = append(k.found, text[start:stop])
 		b.WriteString(text[last:start])
 		switch {
 		case marker != "":

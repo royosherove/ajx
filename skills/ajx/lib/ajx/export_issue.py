@@ -331,6 +331,7 @@ _YAML_ITEM = re.compile("(?:[^ \\t\\n\\\\]|\\\\+[^n\\n\\\\])+(?:[ \\t]+(?:[^ \\t
 _OPENS = re.compile("[A-Za-z$]{0,2}(\\\\{0,8})([\"'])")   # with a prefix, as in f"..." and b'...'
 _CLOSES = re.compile("(?:\\\\{0,8}[\"'])+")
 _NEXT_FIELD = re.compile("[)\\]} \\t]*[,:]")
+_ANY_QUOTE = re.compile("\\\\*[\"']")
 _STRING = {'"': re.compile("\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\""), "'": re.compile("'(?:[^'\\\\\\n]|\\\\[^\\n])*'")}
 _SHELL_STRING = {'"': _STRING['"'], "'": re.compile("'[^'\\n]*'(?:\\\\{1,8}''[^'\\n]*'){0,20}")}   # 'it'\\''s' is one word
 # A single quote written inside single quotes: '\\'' and '"'"', which open and close a string of the inner command.
@@ -384,8 +385,8 @@ def _line_end(text, at):
 
 def _shell_word(text, at, inside):
     """(end of the word at `at`, start of the next word or -1), or None at the end of the command.
-    `inside`: the command stands inside a string, where a line end may be written out. A quote that closes
-    that string ends the word only: in "$(cat "a b")" and "..." + x + "..." the command goes on behind it."""
+    `inside`: the quotes of the strings that the command stands in, each between blanks, where a line end may be
+    written out ("": there are none, "?": not known). A quote that closes that string ends the word only: in "$(cat "a b")" and "..." + x + "..." the command goes on behind it."""
     i, size, after_string, steps = at, len(text), False, 0
     line_end = _line_end(text, at)
     while i < size:
@@ -421,7 +422,7 @@ def _shell_word(text, at, inside):
                     i += slashes - 1   # a line continuation ends the word
                     break
                 # An odd one takes the next character with it, and so do two before a blank in a JSON text.
-                i = min(size, i + slashes + (slashes % 2 or (inside and slashes == 2 and follows == " ")))
+                i = min(size, i + slashes + (slashes % 2 or (bool(inside) and slashes == 2 and follows == " ")))
                 continue
             c = follows
         if c not in "\"'":
@@ -443,7 +444,7 @@ def _shell_word(text, at, inside):
         if between:
             i, after_string = between.end(), True
             continue
-        if not starts:
+        if not starts and (inside == "?" or f" {text[i:after]} " in inside or _string_end(text, i, slashes, c, _SHELL_STRING) < 0):
             if follows == "" or follows in " \t\n,;|&)]}" or (inside and follows == "\\"):
                 break
             if follows in "\"'" and not (fresh or text[i - 1] in "$:,%" or text[after + 1:after + 2] == c):
@@ -576,7 +577,7 @@ def _read_words(text, at, met, next_word, inside, tool, seen, spans, more):
         if not hit:
             if next_word is not _yaml_item and start > found_at and (word[:1] in (" ", "\t") or " -" in word or word[:1] == "-" and " " in word) \
                     and not _RUNS_STRING.fullmatch(last):
-                more.append((start + len(word) - len(word.lstrip(" \t")), met, _shell_word, inside or next_word is _list_item))
+                more.append((start + len(word) - len(word.lstrip(" \t")), met, _shell_word, inside or ("?" if next_word is _list_item else "")))
             continue
         flag, sep, cut = hit
         if cut >= 0:
@@ -598,7 +599,7 @@ def _read_words(text, at, met, next_word, inside, tool, seen, spans, more):
 def _tool_places(text):
     """Spans of the password argument of the tools in TOOLS, on a command line, in a command inside a string and in
     a list of arguments. Every name is read on its own, so a value read too far never hides the next command."""
-    spans, seen, line_end, line_start, quote = [], {}, -1, 0, -1
+    spans, seen, line_end, line_start, quote, opened, read_to = [], {}, -1, 0, -1, " ", 0
     text = _FOLDED.sub(lambda m: m.group(1) + m.group(2).replace("\n", " "), text)
     for run in _RUN.finditer(text):
         name, at = run.group().lower(), run.end()
@@ -618,7 +619,12 @@ def _tool_places(text):
             start = line_start = text.rfind("\n", 0, run.start()) + 1
             quotes = [q for q in (text.find("\"", start, line_end), text.find("'", start, line_end)) if q >= 0]
             quote = min(quotes) if quotes else line_end
-        inside, next_word = quote < run.start(), _shell_word
+            opened, read_to = " ", start
+        for match in _ANY_QUOTE.finditer(text, read_to, run.start()):
+            sign = f" {match.group()} "
+            opened = opened[:opened.index(sign) + 1] if sign in opened else opened + sign[1:]
+        read_to = run.start()
+        inside, next_word = opened if quote < run.start() else "", _shell_word
         closes = _OPENS.match(text, at)
         if closes and closes.start(1) == at:
             at = closes.end()
@@ -641,7 +647,7 @@ def _tool_places(text):
             _tool_spans(text, at, tool, next_word, inside, seen, spans)
     for match in _ARGS_FIRST.finditer(text):
         for tool in _TOOLS.get(match.group(2).lower(), ()):
-            _tool_spans(text, match.start(1), tool, _list_item, True, seen, spans)
+            _tool_spans(text, match.start(1), tool, _list_item, "?", seen, spans)
     return spans
 
 
@@ -652,11 +658,11 @@ def _hide(text, spans, found, marker=_S):
     while i < len(spans):
         start, end = spans[i]
         while i < len(spans) and spans[i][0] <= end:
+            found += issue_names.whole_values(text, *spans[i])
             end = max(end, spans[i][1])
             i += 1
         if start == end or _MASKED_ALREADY.fullmatch(text, start, end):
             continue
-        found.append(text[start:end])
         out.append(text[last:start] + (marker or (_HIDDEN if text[start] in "\"'" else _HIDDEN_ESCAPED if text[start] == "\\" else _HIDDEN_BARE)))
         last = end
     out.append(text[last:])
@@ -707,7 +713,7 @@ def _mask_here_documents(text, found):
         body = text[match.end():end - len(line_end)] if end > match.end() else ""
         if not body or _MASKED_ALREADY.fullmatch(body):
             continue
-        found.append(body)
+        found += issue_names.whole_values(text, match.end(), end - len(line_end))
         out.append(text[pos:match.end()] + _S)
         pos = end - len(line_end)
     out.append(text[pos:])
@@ -728,7 +734,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
                 kept = match.group(keep) if keep else ""
                 value = match.group(0)[len(kept):]
                 if kind == "secret":
-                    found.append(value)
+                    found.extend(issue_names.whole_values(match.string, match.start() + len(kept), match.end()))
                 elif counts is not None:
                     counts[kind] = counts.get(kind, 0) + 1
                 return kept + replacement
@@ -738,12 +744,19 @@ def mask(text, counts=None, found=None, named=False, known=()):
         groups = [g for g in match.groups() if g is not None]
         if not groups or _MASKED_ALREADY.fullmatch(groups[1]):
             return match.group(0)   # a rule that keeps its match, or an earlier pass has masked it
-        found.append(groups[1])
+        start = match.start() + len(groups[0])
+        found.extend(issue_names.whole_values(match.string, start, start + len(groups[1])))
         return groups[0] + _S + "".join(groups[2:])
     text = shorten(text)
     before = text.count(_S)
     # What is hidden first is one character while the rules run, as they take a value up to the next blank.
     text = _ANY_HIDDEN.sub("\ufffd", text)
+    found += issue_names.in_addresses(text)
+    if not known:   # as they stand, before a rule for something else takes a part of one
+        for span in _tool_places(text):
+            found += issue_names.whole_values(text, *span)
+    for value in known:   # before any rule: a rule can hide a part of a value, and then the rest is no longer known
+        text = text.replace(value, _HIDDEN_BARE)
     text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
@@ -757,8 +770,6 @@ def mask(text, counts=None, found=None, named=False, known=()):
     alone = issue_names.lines_alone(text)
     text = _hide(text, _tool_places(text) + (_tool_places(alone) if alone != text else []), found)
     text = _LATER[1].sub(later, text)
-    for value in known:
-        text = text.replace(value, _S)
     text = _hide(text, issue_names.nearby(text, named), found)
     if counts is not None and text.count(_S) > before:
         counts["secret"] = counts.get("secret", 0) + text.count(_S) - before
@@ -930,19 +941,34 @@ def _command(event):
     return _str(event.get("input"))
 
 
+_JSON_SIGNS = {"&": "\\u0026", "<": "\\u003c", ">": "\\u003e"}
+_HTML_SIGNS = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "'": "&#39;"}
+
+
+def _written(value):
+    """The ways one value is written: as it is, in JSON, in a string of the shell or in one inside it, in YAML and SQL,
+    in an address, in HTML, in base64."""
+    json_text = value.replace("\\", "\\\\").replace('"', '\\"')
+    shell_text = json_text.replace("$", "\\$").replace("`", "\\`")
+    quoted = [text.replace("'", "'\"'\"'") for text in (value, shell_text)]
+    encoded = base64.b64encode(value.encode("utf-8", "replace")).decode()
+    return (value, json_text, shell_text, *quoted, quoted[0].replace("'", "'\"'\"'"), value.replace("'", "'\\''"), value.replace("'", "''"),
+            "".join(_JSON_SIGNS.get(c, c) for c in json_text),
+            "".join(c if c > "\x7f" or c.isalnum() or c in "-_.~" else "%%%02X" % ord(c) for c in value),
+            "".join(_HTML_SIGNS.get(c, c) for c in value), encoded, encoded.rstrip("="))
+
+
 def _known(found):
-    """The words of the values that were hidden, to hide them where no name stands beside them; as base64 too,
+    """The values that were hidden, to hide them where no name stands beside them: each way they are written,
     and what they are when they are base64."""
     known = set()
     for value in found:
-        for word in issue_names.secret_words(value):
-            encoded = base64.b64encode(word.encode()).decode()
-            known.update((word, encoded, encoded.rstrip("=")))
-            try:
-                plain = base64.b64decode(word + "=" * (-len(word) % 4), validate=True).decode("ascii")
-            except ValueError:
-                continue
-            known.update(issue_names.secret_words(plain))
+        known.update(_written(value))
+        try:
+            plain = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("ascii")
+        except ValueError:
+            continue
+        known.update(issue_names.whole_values(plain, 0, len(plain)))
     return sorted(known, key=lambda word: (-len(word), word))
 
 
