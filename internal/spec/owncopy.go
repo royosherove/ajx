@@ -3,6 +3,7 @@ package spec
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,18 +35,23 @@ import (
 // An environment profile takes no link in its starting folder: there links is
 // false, and OwnLinks makes them once the environment is prepared. left: the records of the person's running helpers, which it left out.
 func OwnCopy(sp M, workspace string, links bool) (left []string, err error) {
+	return OwnCopyUntil(context.Background(), sp, workspace, links)
+}
+
+// OwnCopyUntil is OwnCopy that a stop ends.
+func OwnCopyUntil(ctx context.Context, sp M, workspace string, links bool) (left []string, err error) {
 	if err := takeOut(sp, workspace); err != nil {
 		return nil, err
 	}
 	made := &madeInCopy{}
-	err = ownCopy{links: links, rest: true, made: made, leaveOut: FixtureLeavesOut(sp)}.of(sp, workspace)
+	err = ownCopy{stop: ctx, links: links, rest: true, made: made, leaveOut: FixtureLeavesOut(sp)}.of(sp, workspace)
 	sort.Strings(made.left)
 	return made.left, err
 }
 
 // OwnLinks makes only the links that OwnCopy left out.
 func OwnLinks(sp M, workspace string) error {
-	return ownCopy{links: true, made: &madeInCopy{}}.of(sp, workspace)
+	return ownCopy{stop: context.Background(), links: true, made: &madeInCopy{}}.of(sp, workspace)
 }
 
 func (c ownCopy) of(sp M, workspace string) error {
@@ -140,6 +146,7 @@ type ownCopy struct {
 	links, rest        bool   // what to settle: links; repositories and Python environments
 	leaveOut           func(path string) bool
 	made               *madeInCopy
+	stop               context.Context
 }
 
 // counterpart is the workspace's copy of the resolved path, "" for what was not copied.
@@ -195,6 +202,9 @@ func (c ownCopy) walk(src, dst string) error {
 	}
 	var record os.FileInfo // of a process of the person's, in this folder
 	for _, e := range entries {
+		if c.stop.Err() != nil {
+			return util.ErrInterrupted
+		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if e.Name() == ".git" {
 			c.made.repos = append(c.made.repos, struct{ from, at string }{src, dst})
@@ -562,6 +572,10 @@ func serversIn(path, rel string, working map[int]int) (first int) {
 		return 0
 	}
 	text, wrote := smallText(path), util.FormatTS(st.ModTime())
+	digits := strings.FieldsFunc(text, func(r rune) bool { return r < '0' || r > '9' })
+	if !slices.ContainsFunc(digits, func(one string) bool { pid, _ := strconv.Atoi(one); return working[pid] != 0 }) {
+		return 0 // most files: the rest is slow
+	}
 	numbers := number.FindAllStringIndex(text, -1)
 	sure, all := false, true
 	for _, at := range numbers {

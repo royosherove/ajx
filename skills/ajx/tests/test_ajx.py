@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod, worker_owner  # noqa: E402
+from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod, unrun_setup, worker_owner  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
@@ -856,6 +856,23 @@ harness = "fake"
             self.assertEqual((list(tmp.glob("made-*")), list((tmp / "ws").iterdir())), ([], []))
             self.assertEqual((tmp / "setups").read_text(), "x\n")
             self.assertEqual(_run_cli(["status", str(tmp / "trial.toml")])[0], 1)
+
+    def test_a_stop_in_the_look_after_a_setup_that_ended_well_counts_it(self):   # Go: TestAStopInTheLookAfterASetup
+        for setups, ran in ((1, True), (2, False)):
+            with self.subTest(setups=setups), tempfile.TemporaryDirectory() as tmp:
+                self._trial(Path(tmp), setup='[[setup]]\nrun = "true"\n' * setups + f'[[teardown]]\nrun = "touch {tmp}/ran"\n')
+                spec = specmod.load(Path(tmp) / "trial.toml")
+                run, real, cut = runner.Run(spec, spec["cells"][0], 1, [].append), unrun_setup.Left.after, []
+
+                def after(left):
+                    if not cut:
+                        cut.append(True)
+                        raise KeyboardInterrupt("synthetic Ctrl-C")
+                    real(left)
+                with mock.patch.object(unrun_setup.Left, "after", after), self.assertRaises(KeyboardInterrupt):
+                    run.go(None, True)
+                self.assertEqual((Path(tmp, "ran").exists(), run.state["setups"]["ended"], (run.run_dir / "setup-left.json").exists()), (ran, 1, ran))
+                self.assertTrue(ran or run.held_back["why"].startswith("[[setup]] 2 of 2 did not end well"), run.held_back)
 
     def test_teardown_asked_for_before_setup_does_not_answer_for_a_later_setup(self):
         with tempfile.TemporaryDirectory() as tmp:

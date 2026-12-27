@@ -45,8 +45,10 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckFixture(sp, o); err != nil {
 		return nil, err
 	}
-	if err := CheckStart(sp, o); err != nil {
-		return nil, err
+	if problem, err := util.While(ctx, func() error { return CheckStart(sp, o) }); err != nil {
+		return nil, &interruptError{}
+	} else if problem != nil {
+		return nil, problem
 	}
 	if !o.DryRun && (len(o.Stages) == 0 || util.Contains(o.Stages, "prepare") || util.Contains(o.Stages, "execute")) { // it can start a worker
 		// Asked before the folder is made, which would stand in the way of one that a person puts back.
@@ -641,9 +643,12 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
 	}
-	checked, err := inspectMatrix(sp, o)
+	var checked *matrixInspection
+	problem, err := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err })
 	if err != nil {
-		return nil, err
+		return nil, &interruptError{}
+	} else if problem != nil {
+		return nil, problem
 	}
 	if !checked.recovery && !o.DryRun && sp["_version_asked"] == nil {
 		if err := RefuseToday(ctx, sp, log); err != nil {
@@ -708,14 +713,23 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				starts = append(starts, plan[i])
 			}
 		}
-		warnings := spec.RunnerWarnings(sp, starts)
-		if len(starts) > 0 {
-			warnings = append(append(warnings, spec.StartingFileWarnings(sp)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...)
-			warnings = append(warnings, spec.OwnServerWarnings(sp, starts)...)
+		warnings, err := util.While(ctx, func() []string { return spec.RunnerWarnings(sp, starts) })
+		if err != nil {
+			return nil, &interruptError{}
 		}
-		if !o.DryRun {
-			warnings = append(warnings, PreparedInside(sp, plan)...)
+		more, err := util.While(ctx, func() (more []string) {
+			if len(starts) > 0 {
+				more = slices.Concat(spec.StartingFileWarnings(sp), spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts))
+			}
+			if !o.DryRun {
+				more = append(more, PreparedInside(sp, plan)...)
+			}
+			return more
+		})
+		if err != nil {
+			return nil, &interruptError{}
 		}
+		warnings = append(warnings, more...)
 		for _, w := range warnings {
 			log("WARNING " + w)
 		}

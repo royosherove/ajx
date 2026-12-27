@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +40,9 @@ func (r *Run) projectOpens(mark func() error) error {
 	if stopped { // an ajx that was stopped
 		store.Opens(r.RunID)
 		r.projectBefore, err = spec.ReadProjectFiles(path)
-	} else if r.projectBefore, err = spec.LookAtProject(r.Spec, true); err == nil {
+	} else if r.projectBefore, err = r.lookAtProject(); util.Interrupted(err) {
+		return err
+	} else if err == nil {
 		if err := store.Keep(r.projectBefore, r.RunID, r.Log, r.interrupted); err != nil {
 			return err // a stop, before any command
 		}
@@ -70,6 +73,18 @@ func (r *Run) projectOpens(mark func() error) error {
 	}
 	r.State["project_folder"] = record
 	return r.save()
+}
+
+func (r *Run) lookAtProject() (*spec.ProjectFiles, error) {
+	type looked struct {
+		files *spec.ProjectFiles
+		err   error
+	}
+	seen, err := util.While(r.goctx, func() (l looked) {
+		l.files, l.err = spec.LookAtProject(r.Spec, true)
+		return l
+	})
+	return seen.files, cmp.Or(err, seen.err)
 }
 
 // projectCloses is the second look.

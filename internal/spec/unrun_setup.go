@@ -67,8 +67,11 @@ func NewLeft(workspace, fixture, token, salt string) *Left {
 	return l
 }
 
-// After: one more [[setup]] ended well.
-func (l *Left) After() {
+// After is how it is when one more [[setup]] ended well. A stopped look goes on alone (util.While), so l itself stays as it is.
+func (l *Left) After() *Left {
+	next := *l
+	l = &next
+	l.dates, l.ids, l.was = maps.Clone(l.dates), maps.Clone(l.ids), maps.Clone(l.was)
 	now, began := smallFiles(l.root), len(l.dates) == 0 // then it brings the project: only what has the token was put there for the attempt
 	for rel := range now {
 		if _, was := l.dates[rel]; !was {
@@ -96,13 +99,14 @@ func (l *Left) After() {
 			if len(states) == 0 {
 				states = append(states, l.first(rel))
 			}
-			l.was[rel] = append(states, state)
+			l.was[rel] = slices.Concat(states, []any{state})
 		}
 		if l.ids[rel] = id; id == "" {
 			delete(l.ids, rel)
 		}
 	}
 	l.dates = now
+	return l
 }
 
 // first is what the file was before the first [[setup]]: the person's folder has it still.

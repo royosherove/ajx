@@ -82,6 +82,8 @@ type Run struct {
 	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
+	lookOwed        *spec.Left         // how it was before a [[setup]] that ended well, when the look after that was stopped
+	lookAt          int                // the number of that [[setup]]
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -816,6 +818,11 @@ func EnvironmentFixture(sp M, workspace string) error {
 // copyBegun, in the cache folder, is the workspace of a named environment until all starting files are in it. A kill leaves it there.
 const copyBegun = ".ajx-starting-files"
 
+// leadsBack is spec.LeadsBack that a stop ends.
+func (r *Run) leadsBack(workspace, next string) (string, error) {
+	return util.While(r.goctx, func() string { return spec.LeadsBack(r.Spec, workspace, next) })
+}
+
 func (r *Run) stagePrepare() error {
 	if util.Truthy(r.Spec["_cleanup_only"]) {
 		return spec.Errorf("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -959,7 +966,8 @@ func (r *Run) stagePrepare() error {
 			into = filepath.Join(util.S(paths["cache_dir"]), copyBegun)
 		}
 		r.copiedHere = true
-		if err := copyTree(fixture, into, leaveOut); err != nil {
+		done := util.SayWhenSlow()
+		if err := copyTree(r.goctx, fixture, into, leaveOut); err != nil {
 			return err
 		}
 		if into != workspace {
@@ -967,7 +975,8 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		left, err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil)
+		left, err := spec.OwnCopyUntil(r.goctx, r.Spec, workspace, r.EnvironmentProfile == nil)
+		done()
 		if err != nil {
 			return err
 		}
@@ -984,7 +993,9 @@ func (r *Run) stagePrepare() error {
 	setups := M{"ended": 0, "of": len(util.Maps(r.Spec["setup"]))} // see protect
 	r.State["setups"] = setups
 	r.asksAgain(workspace)
-	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
+	if why, err := r.leadsBack(workspace, "setup"); err != nil {
+		return err
+	} else if why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}
 	ctx := r.Ctx()
@@ -1120,9 +1131,12 @@ func (r *Run) stagePrepare() error {
 	}
 	setupResults := []any{}
 	var left *spec.Left
-	salt, key := r.salt(true)
+	salt, _ := r.salt(true)
 	if len(util.Maps(r.Spec["teardown"])) > 0 {
-		left = spec.NewLeft(ctx.Workspace, fixture, ctx.RunToken, salt)
+		var err error
+		if left, err = util.While(r.goctx, func() *spec.Left { return spec.NewLeft(ctx.Workspace, fixture, ctx.RunToken, salt) }); err != nil {
+			return err
+		}
 	}
 	setupDone := func(done func()) func() {
 		return func() {
@@ -1160,13 +1174,17 @@ func (r *Run) stagePrepare() error {
 			if problem := util.S(res["error"]); problem != "" {
 				why = problem
 			}
-			if left := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
+			if left, _ := r.leadsBack(ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
 				why += "; " + left
 			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		if left != nil {
-			left.After()
+			r.lookOwed, r.lookAt = left, i+1 // a stop leaves the look after this [[setup]] to the cleanup, see protect
+			if left, err = util.While(r.goctx, left.After); err != nil {
+				return err
+			}
+			r.lookOwed = nil
 		}
 		setups["ended"] = i + 1
 		if err := r.save(); err != nil {
@@ -1182,9 +1200,7 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	if left != nil {
-		record := left.Record()
-		record["key"] = key
-		if err := r.writeJSON("setup-left.json", record); err != nil {
+		if err := r.noteLeft(left); err != nil {
 			return err
 		}
 		if said := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture); said != "" {
@@ -1195,7 +1211,9 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); why != "" {
+	if why, err := r.leadsBack(ctx.Workspace, "worker"); err != nil {
+		return err
+	} else if why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -2049,12 +2067,25 @@ func (r *Run) salt(create bool) (salt, sign string) {
 	return token, ""
 }
 
+func (r *Run) noteLeft(left *spec.Left) error {
+	record := left.Record()
+	_, record["key"] = r.salt(true)
+	return r.writeJSON("setup-left.json", record)
+}
+
 // protect is why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial
 // wants it only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup.
 func (r *Run) protect(ctx *plugin.Ctx) string {
 	setups, left := util.MapOr(r.State["setups"]), util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
 	if spec.StaysAsItIs(ctx.Workspace) {
 		r.State["teardown_may_run"] = true // its own commands can write in the folder
+	}
+	if r.lookOwed != nil { // a stop came after this [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
+		look := r.lookOwed.After()
+		r.lookOwed, setups["ended"] = nil, r.lookAt
+		if r.lookAt == util.Int(setups["of"], 0) && r.noteLeft(look) == nil {
+			left = util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
+		}
 	}
 	if r.State["teardown_may_run"] == true || spec.OnlyItsOwn(r.Spec, r.Cell, ctx.Workspace) {
 		return ""
@@ -2067,8 +2098,10 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 	case ended < of:
 		r.heldBack = M{"why": fmt.Sprintf("[[setup]] %d of %d did not end well, so the workspace can still lead to your own databases or servers", ended+1, of), "step": look}
 	case spec.HasNotes(left) && left["key"] == key:
-		told := spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken, salt)
-		if len(told) == 0 {
+		told, err := util.While(r.goctx, func() []string {
+			return spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken, salt)
+		})
+		if err != nil || len(told) == 0 { // a stop: the caller sees it, and starts nothing
 			return ""
 		}
 		if len(told) > 3 {

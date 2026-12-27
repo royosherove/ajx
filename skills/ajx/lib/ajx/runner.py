@@ -1957,6 +1957,7 @@ class Run(held_sign_in.Holder):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
         is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
         self.project = project_files.Watch(self)
+        self._look_owed = None   # the look after a [[setup]] that ended well was stopped: that look, and the number of the [[setup]]
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
             self.state["place"] = {"run_dir": self.made_in}
@@ -2376,12 +2377,12 @@ class Run(held_sign_in.Holder):
                 into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
             self._copied_here = True
-            shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
             self.state.pop("helpers_left_out", None)
-            if left := owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile):
+            if left := util.say_when_slow()(owncopy.own_copy)(self.spec, paths["workspace"], links=not self.environment_profile):
                 self.state["helpers_left_out"] = left   # only for who wonders where they are
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
@@ -2390,7 +2391,7 @@ class Run(held_sign_in.Holder):
         fixture = self.spec["task"].get("fixture_dir") or ""
         self.state["setups"] = {"ended": 0, "of": len(self.spec["setup"])}   # see _protect
         self._asks_again(paths["workspace"])
-        if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
+        if why := util.say_when_slow()(waysback.leads_back)(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -2445,7 +2446,7 @@ class Run(held_sign_in.Holder):
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        left = unrun_setup.Left(str(ctx["workspace"]), fixture, self.state["run_token"], self._salt(True)[0]) if self.spec["teardown"] else None
+        left = util.say_when_slow()(unrun_setup.Left)(str(ctx["workspace"]), fixture, self.state["run_token"], self._salt(True)[0]) if self.spec["teardown"] else None
         try:
             with self._trial_commands():
                 for i, cmd in enumerate(self.spec["setup"], 1):
@@ -2461,7 +2462,9 @@ class Run(held_sign_in.Holder):
                         led = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{led and '; ' + led}")
                     if left:
-                        left.after()
+                        self._look_owed = left, i   # a stop leaves the look after this [[setup]] to the cleanup, see _protect
+                        util.say_when_slow()(left.after)()
+                        self._look_owed = None
                     self.state["setups"]["ended"] = i
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
@@ -2472,7 +2475,7 @@ class Run(held_sign_in.Holder):
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
         if left:
-            write_record(self.run_dir / "setup-left.json", {**left.record(), "key": self._salt(True)[1]})
+            self._note_left(left)
             if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):
                 self.log(f"[{self.run_id}] WARNING {said}")
         if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
@@ -3546,10 +3549,19 @@ class Run(held_sign_in.Holder):
         key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state["run_token"] or ""
         return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
 
+    def _note_left(self, left):
+        write_record(self.run_dir / "setup-left.json", {**left.record(), "key": self._salt(True)[1]})
+
     def _protect(self, ctx):
         """Why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial wants it
         only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup."""
         workspace, token, setups = str(ctx["workspace"]), ctx["run_token"] or "", self.state.get("setups")
+        if self._look_owed:   # a stop came after this [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
+            (look, at), self._look_owed = self._look_owed, None
+            look.after()
+            setups["ended"] = at
+            if at == setups["of"]:
+                self._note_left(look)
         if unrun_setup.stays(workspace):
             self.state["teardown_may_run"] = True   # its own commands can write in the folder
         if self.state.get("teardown_may_run") or unrun_setup.only_its_own(self.spec, self.cell, workspace):
@@ -5596,7 +5608,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
-        refuse_start(spec, only_cells, only_runs, stages, dry_run)
+        util.say_when_slow()(refuse_start)(spec, only_cells, only_runs, stages, dry_run)
     named = spec.get("_output_name")
     # Asked before the folder is made, which would stand in the way of the link that a person puts back.
     live = beside_record(out, named) or {}
@@ -5630,7 +5642,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         # Cleanup of recorded attempts is not held up by a report file or a change.
-        inputs = None if recovery else refuse_output(spec, plan, stages=stages)
+        inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
             refuse_today(spec, log)
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
@@ -5677,9 +5689,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else []):
-                log(f"WARNING {warning}")
-            for warning in prepared_inside(spec, plan) if not dry_run else ():
+            with util.say_when_slow():
+                warnings = specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else [])
+                warnings += prepared_inside(spec, plan) if not dry_run else []
+            for warning in warnings:
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
                 log(f"NOTE {note}")

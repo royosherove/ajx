@@ -68,7 +68,7 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 				cmd := exec.Command("/bin/sh", "-c", run)
 				cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
 				_ = cmd.Run()
-				left.After()
+				left = left.After()
 			}
 			record := M{}
 			text, err := json.Marshal(left.Record())
@@ -167,7 +167,7 @@ func TestTheSameAfterTheSetups(t *testing.T) {
 			cmd := exec.Command("/bin/sh", "-c", run)
 			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
 			_ = cmd.Run()
-			left.After()
+			left = left.After()
 			setup = append(setup, M{"run": run})
 		}
 		sp := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": []any{M{"run": "make reset"}}}
@@ -209,7 +209,7 @@ func TestALookAtOneLongLineIsShort(t *testing.T) {
 	left := NewLeft(dir, "", "t0k", "salt")
 	_ = os.WriteFile(filepath.Join(dir, "b.js"), []byte(line), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("t0k"+line), 0o644)
-	left.After()
+	left = left.After()
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("B="+line), 0o644)
 	if told := Changed(left.Record(), dir, "", "t0k", "salt"); len(told) != 1 || time.Since(at) > 5*time.Second {
 		t.Errorf("%q in %s", told, time.Since(at))
