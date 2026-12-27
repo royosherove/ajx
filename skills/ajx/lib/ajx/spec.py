@@ -835,15 +835,17 @@ def runner_type(spec, cell):
     return conf if isinstance(conf, str) else conf.get("type", "local")
 
 
-def _auth_problems(spec, cell, ask, stages=None):
-    """What ask says of the worker's sign-in and of the reporter's, for the stages that use it. env: what the trial gives that agent."""
+def _auth_problems(spec, cell, ask, stages=None, setup=None):
+    """What ask says of the worker's sign-in and of the reporter's, for the stages that use it. env: what the trial gives that agent.
+    setup: what to ask of the worker's when only [[setup]] gets its table."""
     out = []
     for who, stage, item in (("", "execute", cell), ("reporter: ", "extract", {**(spec.get("reporter") or {}), "id": "reporter"})):
-        if stages and stage not in stages:
+        calls = not stages or stage in stages
+        if not calls and (who or not setup or "prepare" not in stages):
             continue
         try:
             auth = auth_for(spec, item)
-            why = ask(auth, auth.env() if who else worker_env(spec, cell, auth))
+            why = (ask if calls else setup)(auth, auth.env() if who else worker_env(spec, cell, auth))
         except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
             why = ""
         out += [who + why] if why else []
@@ -854,10 +856,12 @@ def missing_keys(spec, cell, stages=None):
     """What a start lacks and `ajx validate` only warns of: the key or another variable that a sign-in names."""
     from .builtin.codex import OpenAIApi
 
+    def unfilled(auth, env):
+        return "" if isinstance(auth, OpenAIApi) and auth.refusal() else named_but_missing(auth, env)   # setting_problems says that one
+
     def lacks(auth, env):
-        why = auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else ""
-        return why or ("" if isinstance(auth, OpenAIApi) and auth.refusal() else named_but_missing(auth, env))   # setting_problems says that one
-    out = _auth_problems(spec, cell, lacks, stages)
+        return isinstance(auth, OpenAIApi) and auth.missing_key({}, auth.unset()) or unfilled(auth, env)
+    out = _auth_problems(spec, cell, lacks, stages, unfilled)
     return [why for why in out if why.removeprefix("reporter: ") == why or why.removeprefix("reporter: ") not in out]   # once for both
 
 

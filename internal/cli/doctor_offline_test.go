@@ -150,7 +150,7 @@ func TestDoctorOfflineDoesNotJudgeMissingLogin(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, _ := run(t, "doctor", path); code != 1 || !strings.Contains(out, "missing env var AJX_TEST_ABSENT_CREDENTIAL") {
+	if code, out, _ := run(t, "doctor", path); code != 1 || !strings.Contains(out, "has no value for AJX_TEST_ABSENT_CREDENTIAL") {
 		t.Fatalf("online doctor must report the missing credential: %d %s", code, out)
 	}
 	code, out, _ := run(t, "doctor", path, "--offline")

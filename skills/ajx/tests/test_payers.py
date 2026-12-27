@@ -65,6 +65,9 @@ class PayersTest(unittest.TestCase):
         for case in FIXTURE["empty"]:
             with self.loaded(case) as spec:
                 self.assertEqual(specmod.missing_keys(spec, spec["cells"][0]), case["missing"])
+                auth = specmod.auth_for(spec, spec["cells"][0])   # doctor names a missing variable only when a start does
+                said = [one for one in payers.problems(auth, specmod.worker_env(spec, spec["cells"][0], auth)) if "MY_KEY" in one or "SHOP_TOKEN" in one]
+                self.assertEqual(said, [one for one in case["missing"] if not one.startswith("reporter: ") and one in said], "doctor")
 
 
 if __name__ == "__main__":
