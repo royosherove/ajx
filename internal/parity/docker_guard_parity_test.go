@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,10 +17,10 @@ func TestParityDockerGuard(t *testing.T) {
 		Docker string
 		Theirs map[string]string
 		Cases  []struct {
-			Name, Setup, Check, Teardown, Held string
-			Files                              map[string]string
-			Left                               []string
-			Theirs, Off, Old, Older            bool
+			Name, Setup, Worker, Check, Teardown, Held string
+			Files                                      map[string]string
+			Left                                       []string
+			Theirs, Off, Old, Older                    bool
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
@@ -36,10 +37,7 @@ func TestParityDockerGuard(t *testing.T) {
 			if c.Setup != "" {
 				more = "[[setup]]\nrun = '''" + c.Setup + "'''\n"
 			}
-			if c.Check == "" {
-				c.Check = "true"
-			}
-			dir := printedTrial(t, "true", c.Check, c.Teardown, more)
+			dir := printedTrial(t, cmp.Or(c.Worker, "true"), cmp.Or(c.Check, "true"), c.Teardown, more)
 			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
 			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
 				t.Fatal(err)
@@ -75,7 +73,7 @@ func TestParityDockerGuard(t *testing.T) {
 			why, _ := teardown["held_back"].(map[string]any)
 			text, _ := why["why"].(string)
 			_, held, _ := strings.Cut(text, "did not make: ")
-			if !slices.Equal(left, c.Left) || held != c.Held || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(out, "CLEANUP NOT CONFIRMED") != (c.Held != "") {
+			if !slices.Equal(left, c.Left) || c.Held != "?" && (held != c.Held || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(out, "CLEANUP NOT CONFIRMED") != (c.Held != "")) {
 				t.Errorf("%s: %s: left %v, held %q, cleanup %v\n%s", which, c.Name, left, held, teardown["status"], out)
 			}
 			if stays, _ := filepath.Glob(dir + "own/runs/a-r1/docker-guard*"); len(stays) > 0 {
@@ -86,10 +84,12 @@ func TestParityDockerGuard(t *testing.T) {
 			}
 			own, _ := state["compose_project"].(string)
 			way, _ := json.Marshal(why)
-			if ways[i] = strings.ReplaceAll(string(way), own, "OWN"); c.Held != "" && !strings.Contains(ways[i], "docker compose -p OWN down -v") {
+			if ways[i] = strings.ReplaceAll(string(way), own, "OWN"); c.Held != "" && c.Held != "?" && !strings.Contains(ways[i], "docker compose -p OWN down -v") {
 				t.Errorf("%s: %s: the way on does not name the attempt's own project: %s", which, c.Name, way)
 			}
 		}
-		diff(t, c.Name, ways[0], ways[1])
+		if c.Held != "?" {
+			diff(t, c.Name, ways[0], ways[1])
+		}
 	}
 }

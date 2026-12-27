@@ -3,6 +3,7 @@ package runner
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -40,6 +41,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 	if !set || path == "" {
 		path = os.Getenv("PATH")
 	}
+	r.afterDocker = func() {}
 	docker, folder := dockerIn(path), filepath.Join(resolvePath(r.RunDir), "docker-guard")
 	if r.EnvironmentProfile != nil || !commands || docker == "" || strings.ContainsRune(folder, os.PathListSeparator) { // no such folder can stand in PATH
 		return func() {}, nil
@@ -63,7 +65,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 	if !answered {
 		files["silent"] = ""
 	}
-	text := "#!/bin/sh\nG=" + util.ShellQuote(folder) + " AT=" + at + "\n" + res.MustText("assets/docker-guard.sh")
+	text := "#!/bin/sh\nG=" + util.ShellQuote(folder) + " AT=" + at + " OWN=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + "\n" + res.MustText("assets/docker-guard.sh")
 	for _, name := range []string{"docker", "docker-compose"} {
 		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
 			files[name] = text
@@ -76,10 +78,17 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 	}
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{"PATH": folder + string(os.PathListSeparator) + path})
 	r.guardFolder = folder
-	return func() {
-		if r.guardFolder = ""; exists(filepath.Join(folder, "brought")) {
+	r.afterDocker = func() { // after a command of a setup or a check: what it brought is the attempt's, and what was not run is told, also when the command hid it
+		if names := r.guardHeld(); names != "" {
+			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, strings.Replace(util.S(r.heldDocker(names)["why"]), " of the cleanup", "", 1)))
+		}
+		if os.Remove(filepath.Join(folder, "brought")) == nil {
 			r.lookAtDocker(docker, env, false, true)
 		}
+	}
+	return func() {
+		r.afterDocker()
+		r.guardFolder, r.afterDocker = "", func() {}
 		_ = os.RemoveAll(folder)
 	}, nil
 }
@@ -87,6 +96,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 // guardHeld is what a command since the last call would have removed and was not run: names, "silent" when docker had not answered; "".
 func (r *Run) guardHeld() string {
 	note := filepath.Join(r.guardFolder, "held")
+	for end := time.Now().Add(2 * time.Second); r.guardFolder != "" && time.Now().Before(end) && len(util.GlobIn(r.guardFolder, "[0-9]*")) > 0; { // one in the background still asks docker
+		time.Sleep(20 * time.Millisecond)
+	}
 	if r.guardFolder == "" || !exists(note) {
 		return ""
 	}
@@ -134,19 +146,31 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 		var lines []string
 		lines, whole = util.AskDocker(2*time.Second, docker, env, args...)
 		for _, line := range lines {
-			rows = append(rows, append(strings.Split(line, "\t"), "", "", ""))
+			rows = append(rows, append(strings.Split(line, "\t"), "", "", "", ""))
 		}
 		return rows
 	}
-	project := `{{.Label "` + composeProject + `"}}` + "\t"
-	containers := ask("ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t"+project+`{{.Label "`+composeProject+`.working_dir"}}`)
-	volumes := ask("volume", "ls", "--format", "{{.Name}}\t"+project)
+	containers := ask("ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t"+`{{.Label "`+composeProject+`"}}`+"\t"+`{{.Label "`+composeProject+`.working_dir"}}`+"\t{{.CreatedAt}}")
+	volumes := ask("volume", "ls", "-q")
+	if whole && len(volumes) > 0 {
+		words := []string{"volume", "inspect", "--format", "{{.Name}}\t" + `{{index .Labels "` + composeProject + `"}}` + "\t{{.CreatedAt}}"}
+		for _, row := range volumes {
+			words = append(words, row[0])
+		}
+		volumes = ask(words...)
+		whole = len(volumes) > 0 // one can be gone by now: the answer has the others
+	}
 	if !whole {
 		r.dockerHangs = time.Since(began) >= 2*time.Second // waited for once
 		return nil, false
 	}
 	seen := util.Map(r.State["docker_seen"])
 	first = first && seen == nil
+	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command
+	begins, err := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
+	old := func(made time.Time, bad error) bool {
+		return late && err == nil && bad == nil && made.Add(time.Second).Before(begins)
+	}
 	set := func(into map[string]bool, keys any) map[string]bool {
 		for _, key := range util.Strings(keys) {
 			into[key] = true
@@ -186,43 +210,36 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 		if brought && known != nil && !known[mine] && !theirs[key] && !inAttempt {
 			ours[mine] = true
 		}
-		isTheirs := theirs[key] || !inAttempt && !ours[mine] && !earlier[mine] && (first || where != "")
+		isTheirs := theirs[key] || !inAttempt && !ours[mine] && !earlier[mine] && (first || where != "" || old(time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(row[4]), "", "", "")[:3], " "))))
 		tell("container "+name, key, isTheirs)
 		if row[2] != "" {
 			whose[row[2]] = whose[row[2]] || isTheirs
 		}
 	}
-	named := map[string]bool{}
-	for _, keys := range []map[string]bool{ours, earlier} {
-		for key := range keys {
-			name, _, _ := strings.Cut(key, " ")
-			named[name] = true
-		}
-	}
+	start, err1 := util.ParseTS(util.S(util.Get(r.State, "execute", "started_at")))
+	stop, err2 := util.ParseTS(util.S(util.Get(r.State, "execute", "stopped_at")))
 	for _, row := range volumes {
-		key, project := guardKey("volume", row[0]), row[1]
+		key, project := guardKey("volume", row[0], row[2]), row[1] // one that was removed and made again is another one
 		if now[key] = true; project != "" && project == own {
 			continue
 		}
 		others, there := whose[project]
-		made, mine := brought && known != nil && !known[key] && !theirs[key] && !others, ""
-		if made || named[key] {
-			if at := ask("volume", "inspect", "--format", "{{.CreatedAt}}", row[0]); len(at) > 0 {
-				mine = key + " " + at[0][0]
-			}
-			whole = true
+		if brought && known != nil && !known[key] && !theirs[key] && !others {
+			ours[key] = true
 		}
-		if made && mine != "" {
-			ours[mine] = true
-		}
-		isTheirs := project != "" && (others || !there)
+		made, err := util.ParseTS(row[2])
+		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
+		isTheirs := project != "" && (others || !there && !byWorker) || project == "" && old(made, err)
 		if first {
-			isTheirs = isTheirs || project == "" || notIts[key]
+			isTheirs = project == "" || others || !there || notIts[key]
 		}
-		tell("volume "+row[0], key, theirs[key] || isTheirs && !(mine != "" && (ours[mine] || earlier[mine])))
+		tell("volume "+row[0], key, theirs[key] || isTheirs && !ours[key] && !earlier[key])
 	}
 	r.dockerKnown = now
 	record := M{}
+	if late {
+		record["late"] = true
+	}
 	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours} {
 		record[name] = anyList(slices.Sorted(maps.Keys(keys)))
 	}

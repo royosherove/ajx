@@ -64,6 +64,7 @@ type Run struct {
 	guardFolder     string   // see guardDocker, and the next two
 	dockerKnown     map[string]bool
 	dockerHangs     bool
+	afterDocker     func()
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
 	waits           string // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
@@ -1155,6 +1156,7 @@ func (r *Run) stagePrepare() error {
 		if err != nil {
 			return err
 		}
+		r.afterDocker()
 		setupResults = append(setupResults, pick(res, "cmd", "exit_code", "timed_out", "started_at",
 			"stopped_at", "stdout", "stderr", "location"))
 		if err := r.writeJSON("setup.json", setupResults); err != nil {
@@ -1759,6 +1761,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
+			r.afterDocker()
 			said := r.judge(check, res, before, ctx)
 			notes := []string{said, spec.OwnServerNote(r.Spec, check, r.Cell, res, own, said), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
 			note = strings.Join(slices.DeleteFunc(notes, func(text string) bool { return text == "" }), "; ")

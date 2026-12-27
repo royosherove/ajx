@@ -2459,6 +2459,7 @@ class Run(held_sign_in.Holder):
                         self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
+                    docker_guard.after(self)
                     setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
@@ -2837,6 +2838,7 @@ class Run(held_sign_in.Holder):
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
+                docker_guard.after(self)
                 res = dict(res)
                 note = "; ".join(filter(None, (said := self._judge(check, res, before, ctx), own_server.note(self, check, res, own, said), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()

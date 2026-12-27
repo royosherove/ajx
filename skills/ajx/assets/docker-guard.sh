@@ -1,6 +1,7 @@
 # ajx puts this first in PATH, as docker and docker-compose, while the commands of a trial run. What would remove or stop
 # a container or volume that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
-# lines: G, this folder ("theirs": what is not of the attempt), and AT, the stage.
+# lines: G, this folder ("theirs": what is not of the attempt; "silent": docker did not say), AT, the stage, and OWN, the attempt's
+# compose project. When the folder is gone meanwhile, nothing is removed.
 me=${0##*/} real= IFS=:
 set -f
 for d in $PATH; do
@@ -17,7 +18,7 @@ for a; do
   i=$((i + 1))
   if [ "$skip" ]; then skip=; continue; fi
   case $a in
-  -c | --context | -H | --host | -l | --log-level | --config | --tlscacert | --tlscert | --tlskey | \
+  -c | --context | -H | --host | -l | --log-level | --config | --workdir | --tlscacert | --tlscert | --tlskey | \
     -f | --file | -p | --project-name | --profile | --env-file | --project-directory | --parallel | --progress | --ansi) skip=1 ;;
   -*) ;;
   compose | container | volume | system | stack) if [ "$group" ]; then verb=$a; else group=$a g=$i; fi ;;
@@ -36,10 +37,10 @@ teardown:.rm | teardown:.kill | teardown:.stop | teardown:container.rm | teardow
   exec "$real" "$@"
   ;;
 esac
-[ -s "$G/theirs" ] || [ -e "$G/silent" ] || exec "$real" "$@"
+[ -s "$G/theirs" ] || [ -e "$G/silent" ] || [ ! -e "$G/theirs" ] || exec "$real" "$@"
 
 t=$G/$$
-mkdir "$t" || exit 1
+{ mkdir "$t" && : >"$t/hit"; } 2>/dev/null || { echo "ajx did not run this $me command: the commands of the trial are over" >&2; exit 1; }
 trap 'rm -rf "$t"' EXIT
 trap 'exit 130' HUP INT TERM
 on() { rm -rf "$t"; exec "$real" "$@"; }
@@ -61,10 +62,7 @@ no() {
   echo "$2" >>"$G/held"
   exit 1
 }
-if [ -e "$G/silent" ]; then
-  ask $g "ps -q" "$@" >"$t/out" 2>&1 </dev/null || on "$@"
-  no "docker did not answer when ajx asked what is yours. Run this again" silent
-fi
+ask $g "ps -q" "$@" >"$t/out" 2>&1 </dev/null || on "$@" # docker is off: it says so itself
 
 if [ "$group" = compose ]; then # compose itself tells what it would do, with the same words and variables
   j=0 plain= piped=
@@ -88,22 +86,15 @@ if [ "$group" = compose ]; then # compose itself tells what it would do, with th
       set -- "$@" "$a"
     done
     exec "$real" "$@" </dev/null
-  ) >"$t/out" 2>&1
-  code=$?
-  if [ $code != 0 ] && grep -qi 'unknown flag\|no such option\|dry-run\|^usage' "$t/out"; then # before 2.16
+  ) >"$t/out" 2>&1 || { # one before 2.16, or a file that cannot be read twice: then the containers of the project
+    : >"$t/out"
     ids=$(ask $n "ps -a -q" "$@" 2>/dev/null </dev/null | tr '\n' ' ')
-    [ ! "$ids" ] || ask $g "container inspect -f 'container {{.Name}}' $ids" "$@" >"$t/hit" 2>/dev/null </dev/null
-  elif [ $code != 0 ] && [ "$piped" ]; then
-    on "$@"
-  elif [ $code != 0 ]; then
-    cat "$t/out" >&2
-    exit $code
-  else
-    sed -n 's/^.*Container \([^ ]*\) .*$/container \1/p; s/^.*Volume \([^ ]*\) .*$/volume \1/p' "$t/out" >"$t/hit"
-    sed -n 's/^.*Going to remove //p' "$t/out" | tr -d , | tr ' ' '\n' | sed 's/^/container /' >>"$t/hit"
-  fi
+    [ ! "$ids" ] || ask $g "container inspect -f 'container {{.Name}}' $ids" "$@" 2>/dev/null </dev/null | tr -d / >"$t/hit"
+  }
+  sed -n 's/^.*Container \([^ ]*\) .*$/container \1/p; s/^.*Volume \([^ ]*\) .*$/volume \1/p' "$t/out" >>"$t/hit"
+  sed -n 's/^.*Going to remove //p' "$t/out" | tr -d , | tr ' ' '\n' | sed 's/^/container /' >>"$t/hit"
 else
-  i=0 skip= all= volumes= only= ids=
+  i=0 skip= volumes= only= ids=
   for a; do
     i=$((i + 1))
     [ $i -gt $n ] || continue
@@ -116,10 +107,7 @@ else
     -t | --time | --timeout | -s | --signal) skip=v ;;
     --filter) skip=f ;;
     --filter=label=*) only="$only --filter $(quoted "${a#--filter=}")" ;;
-    --all) all=1 ;;
-    --volumes) volumes=1 ;;
-    --*) ;;
-    -*a*) all=1 ;;
+    --volumes*) volumes=1 ;;
     -* | *[!A-Za-z0-9_./-]*) ;;
     *)
       case $group in
@@ -133,14 +121,19 @@ else
       ;;
     esac
   done
-  [ ! "$ids" ] || ask $g "container inspect -f 'container {{.Name}}' $ids" "$@" >>"$t/hit" 2>/dev/null </dev/null
+  [ ! "$ids" ] || ask $g "container inspect -f 'container {{.Name}}' $ids" "$@" 2>/dev/null </dev/null | tr -d / >>"$t/hit"
   if [ "$verb" = prune ]; then
     [ "$group" = volume ] || ask $g "ps -a --filter status=exited --filter status=created --filter status=dead $only --format 'container {{.Names}}'" "$@" >>"$t/hit" 2>/dev/null </dev/null
-    [ "$group$all" = volume1 ] || only="$only --filter label=com.docker.volume.anonymous"
     [ "$group$volumes" = container ] || [ "$group$volumes" = system ] || ask $g "volume ls --filter dangling=true $only --format 'volume {{.Name}}'" "$@" >>"$t/hit" 2>/dev/null </dev/null
   fi
 fi
+[ -e "$t/hit" ] || exit 1
 [ -s "$t/hit" ] || on "$@"
-found=$(sed 's,^container /,container ,' "$t/hit" | sort -u | grep -Fx -f "$G/theirs" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+if [ -e "$G/silent" ]; then
+  grep -qv "^[a-z]* $OWN[-_]" "$t/hit" || on "$@"
+  no "docker did not answer when ajx asked what is yours. Run this again" silent
+fi
+found=$(sort -u "$t/hit" | grep -Fx -f "$G/theirs" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+[ -e "$G/theirs" ] || exit 1
 [ "$found" ] || on "$@"
 no "it would remove or stop what this attempt did not make: $found. If that is meant, do it yourself" "$found"

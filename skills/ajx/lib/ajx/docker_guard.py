@@ -13,7 +13,8 @@ from pathlib import Path
 from . import compose_left, compose_name, inputfiles, util
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "assets" / "docker-guard.sh"
-_PROJECT = '{{.Label "com.docker.compose.project"}}\t'
+_CONTAINER = '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.CreatedAt}}'
+_VOLUME = '{{.Name}}\t{{index .Labels "com.docker.compose.project"}}\t{{.CreatedAt}}'
 
 
 def _key(*words):
@@ -40,7 +41,7 @@ def stands(run, ctx, at):
     if run.environment_profile or not commands or not names or os.pathsep in str(folder):   # no such folder can stand in PATH
         return
     run.docker_ctx = {**ctx, "check_env": dict(ctx.get("check_env") or {})}
-    theirs = _look(run, at == "prepare")
+    theirs = _look(run, first=at == "prepare")
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(shutil.which("docker", path=path), None, "--version", most=2)[0]):
         return   # one that does not know these questions
     shutil.rmtree(folder, ignore_errors=True)   # of an ajx that was killed
@@ -49,7 +50,7 @@ def stands(run, ctx, at):
     if theirs is None:
         (folder / "silent").touch()
     for name in names:
-        (folder / name).write_text(f"#!/bin/sh\nG={shlex.quote(str(folder))} AT={at}\n" + _SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+        (folder / name).write_text(f"#!/bin/sh\nG={shlex.quote(str(folder))} AT={at} OWN={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
         (folder / name).chmod(0o755)
     ctx["check_env"] = {**(ctx.get("check_env") or {}), "PATH": str(folder) + os.pathsep + path}
     run.guard_folder = folder
@@ -58,6 +59,9 @@ def stands(run, ctx, at):
 def held(run):
     """What a command since the last call would have removed and was not run: names, "silent" when docker had not answered; ""."""
     note = run.guard_folder and run.guard_folder / "held"
+    end = time.monotonic() + 2
+    while note and time.monotonic() < end and any(each.is_dir() for each in run.guard_folder.iterdir()):   # one in the background still asks docker
+        time.sleep(0.02)
     if not note or not note.exists():
         return ""
     lines = note.read_text(encoding="utf-8").splitlines()
@@ -65,16 +69,25 @@ def held(run):
     return "silent" if "silent" in lines else ", ".join(dict.fromkeys(lines))
 
 
+def after(run):
+    """After a command of a setup or a check: what it brought is the attempt's, and what was not run is told, also when the command hid it."""
+    folder = run.guard_folder
+    if names := held(run):
+        run.log(f"[{run.run_id}] WARNING {run._held_docker(names)['why'].replace(' of the cleanup', '')}")
+    if folder and (folder / "brought").exists():
+        (folder / "brought").unlink()
+        _look(run, True)
+
+
 def _ends(run):
+    after(run)
     folder, run.guard_folder = run.guard_folder, None
     if not folder:
         return
-    if (folder / "brought").exists():
-        _look(run, brought=True)
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def _look(run, first=False, brought=False):
+def _look(run, brought=False, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME"]; None when docker gives no answer.
     first: before the first command of the attempt. brought: a command since the last look has made something, so what is new is the attempt's."""
     ctx = run.docker_ctx
@@ -85,15 +98,21 @@ def _look(run, first=False, brought=False):
 
     def ask(*args):
         lines, whole = compose_left.ask(docker, env, *args, most=2)
-        return [(line + "\t\t\t").split("\t") for line in lines] if whole else None
+        return [(line + "\t\t\t\t").split("\t") for line in lines] if whole else None
     began = time.monotonic()
-    containers = ask("ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t" + _PROJECT + '{{.Label "com.docker.compose.project.working_dir"}}')
-    volumes = None if containers is None else ask("volume", "ls", "--format", "{{.Name}}\t" + _PROJECT)
+    containers = ask("ps", "-a", "--no-trunc", "--format", _CONTAINER)
+    volumes = None if containers is None else ask("volume", "ls", "-q")
+    if volumes:   # one can be gone by now: the answer has the others
+        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *(name for name, *_ in volumes), most=2)[0]] or None
     if volumes is None:
         run.docker_hangs = time.monotonic() - began >= 2   # waited for once
         return None
     first = first and "docker_seen" not in run.state
-    seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": []})
+    seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
+    begins = compose_name._seconds((run.state["stages"].get("prepare") or {}).get("started_at")) if seen.get("late") else None
+
+    def old(made):
+        return begins is not None and made is not None and made + 1 < begins
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
     others = [inputfiles._dict(state.get("docker_seen")) for folder in _beside(run.spec) for *_, state in inputfiles._attempts(folder, every=True)] if first else []
     earlier = {key for one in others for key in one.get("ours") or ()}
@@ -106,7 +125,7 @@ def _look(run, first=False, brought=False):
             theirs.add(key)
             found.append(f"{kind} {name}")
         return is_theirs
-    for ident, names, project, folder, *_ in containers:
+    for ident, names, project, folder, at, *_ in containers:
         name = next((each for each in names.split(",") if "/" not in each), names)
         mine, where = _key("container", ident), os.path.realpath(folder) if folder else ""
         new.add(mine)
@@ -116,30 +135,23 @@ def _look(run, first=False, brought=False):
         key = _key("container", name, project) if project else mine
         if key not in theirs and made and not in_attempt:
             ours.add(mine)
-        is_theirs = tell("container", name, key, key in theirs or not in_attempt and mine not in ours and mine not in earlier and bool(first or folder))
+        is_theirs = tell("container", name, key, key in theirs or not in_attempt and mine not in ours and mine not in earlier and bool(first or folder or old(compose_name._seconds(' '.join(at.split()[:3]), '%Y-%m-%d %H:%M:%S %z'))))
         if project:
             whose[project] = whose.get(project) or is_theirs
-    names_ours = {key.partition(" ")[0] for key in ours | earlier}
-
-    def created(name):
-        at = ask("volume", "inspect", "--format", "{{.CreatedAt}}", name)
-        return f"{_key('volume', name)} {at[0][0]}" if at else ""
-    for name, project, *_ in volumes:
-        key = _key("volume", name)
+    execute = inputfiles._dict(run.state.get("execute"))
+    start, stop = (compose_name._seconds(execute.get(key)) for key in ("started_at", "stopped_at"))
+    for name, project, at, *_ in volumes:
+        key, made = _key("volume", name, at), compose_name._seconds(at)   # one that was removed and made again is another one
         new.add(key)
         if project and project == own:
             continue
-        made = brought and known is not None and key not in known and key not in theirs and not whose.get(project)
-        mine = created(name) if made or key in names_ours else ""
-        if made and mine:
-            ours.add(mine)
-        if first:
-            is_theirs = whose.get(project, True) or not project or key in not_its
-        else:
-            is_theirs = bool(project) and whose.get(project, True)
-        tell("volume", name, key, key in theirs or is_theirs and not (mine and mine in ours | earlier))
+        if key not in theirs and not whose.get(project) and brought and known is not None and key not in known:
+            ours.add(key)
+        by_worker = project not in whose and None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
+        is_theirs = whose.get(project, True) or not project or key in not_its if first else whose.get(project, not by_worker) if project else old(made)
+        tell("volume", name, key, key in theirs or is_theirs and key not in ours and key not in earlier)
     run.docker_known = new
-    if seen != (now := {"theirs": sorted(theirs), "ours": sorted(ours)}):
+    if seen != (now := {**seen, "theirs": sorted(theirs), "ours": sorted(ours)}):
         run.state["docker_seen"] = now
         run.save()
     return found
