@@ -17,28 +17,10 @@ import (
 // The list for both CLIs is assets/real-things.json. The Python CLI does the same (real_things.py).
 
 var realThings = sync.OnceValue(func() (list struct {
-	Skip, Dotenv, Assignment, Here   *regexp.Regexp
-	Aside, Code, Store, Names, Ports *regexp.Regexp // from here to OwnOnly: see leading.stores
-	StoreURL                         *regexp.Regexp `json:"store_url"`
-	IdleLine                         *regexp.Regexp `json:"idle_line"`
-	SecretValue                      *regexp.Regexp `json:"secret_value"`
-	NotName                          *regexp.Regexp `json:"not_name"`
-	StoreScheme                      *regexp.Regexp `json:"store_scheme"`
-	NoStore                          *regexp.Regexp `json:"no_store"`
-	StoreParam                       *regexp.Regexp `json:"store_param"`
-	StoreEngine                      *regexp.Regexp `json:"store_engine"`
-	EngineHost                       *regexp.Regexp `json:"engine_host"`
-	StoreDBName                      *regexp.Regexp `json:"store_dbname"`
-	StoreFile                        *regexp.Regexp `json:"store_file"`
-	StoreHost                        *regexp.Regexp `json:"store_host"`
-	StoreHTTP                        *regexp.Regexp `json:"store_http"`
-	StoreName                        *regexp.Regexp `json:"store_name"`
-	StoreNamed                       *regexp.Regexp `json:"store_named"`
-	EnvName                          *regexp.Regexp `json:"env_name"`
-	EnvHost                          *regexp.Regexp `json:"env_host"`
-	OwnOnly                          *regexp.Regexp `json:"own_only"`
-	Words                            map[string][]string
-	Files, Variables                 []struct {
+	Skip, Dotenv, Assignment, Here *regexp.Regexp
+	Aside, Code                    *regexp.Regexp // from here to OwnOnly: see unrun_setup.go
+	OwnOnly                        *regexp.Regexp `json:"own_only"`
+	Files, Variables               []struct {
 		What                                               string
 		Name, Holds, Words, Files, Leads, Harmless, Remote *regexp.Regexp
 		Beside                                             bool `json:"beside_files"`
