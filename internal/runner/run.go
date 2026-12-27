@@ -606,6 +606,7 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 	if _, ok := cmd["location"]; !ok || cmd["location"] == nil {
 		location = defaultLocation
 	}
+	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
 		return res, util.ErrInterrupted
@@ -1848,6 +1849,7 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 			err = runtimeErr("%v", p)
 		}
 	}()
+	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
 	return plug.Run(check, ctx)
 }
 
