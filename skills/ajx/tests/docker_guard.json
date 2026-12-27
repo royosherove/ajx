@@ -195,7 +195,7 @@
    "theirs": true
   },
   {
-   "name": "no guard can be made for the checks",
+   "name": "the guard cannot lie in the reports for the checks",
    "teardown": "docker compose -p shop down -v",
    "left": [
     "container shop-db-1",
@@ -204,8 +204,96 @@
    ],
    "held": "container shop-db-1, volume shop_data",
    "setup": "rm -rf HERE/own/runs/a-r1/docker-guard; echo x >HERE/own/runs/a-r1/docker-guard",
-   "theirs": true,
-   "says": "ajx cannot stand before docker"
+   "theirs": true
+  },
+  {
+   "name": "a profile whose commands run here",
+   "teardown": "docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "more": "environment = \"dev\"\nconfig = \"clean\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nenv = { A = \"b\" }\n[env]\nPATH = \"HERE/bin:/usr/bin:/bin\"\n[environments.dev]\nbackend = \"local\"\n",
+   "theirs": true
+  },
+  {
+   "name": "a profile and location = host",
+   "teardown": "true",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "more": "environment = \"dev\"\nconfig = \"clean\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nenv = { A = \"b\" }\n[env]\nPATH = \"HERE/bin:/usr/bin:/bin\"\n[environments.dev]\nbackend = \"local\"\n[[teardown]]\nrun = 'docker compose -p shop down -v'\nlocation = \"host\"\n",
+   "theirs": true
+  },
+  {
+   "name": "a profile: its own stack beside theirs",
+   "teardown": "docker compose down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "",
+   "more": "environment = \"dev\"\nconfig = \"clean\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nenv = { A = \"b\" }\n[env]\nPATH = \"HERE/bin:/usr/bin:/bin\"\n[environments.dev]\nbackend = \"local\"\n",
+   "setup": "docker compose up -d",
+   "theirs": true
+  },
+  {
+   "name": "a profile: a check would remove theirs",
+   "teardown": "true",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "",
+   "more": "environment = \"dev\"\nconfig = \"clean\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nenv = { A = \"b\" }\n[env]\nPATH = \"HERE/bin:/usr/bin:/bin\"\n[environments.dev]\nbackend = \"local\"\n",
+   "check": "! docker compose -p shop down -v",
+   "theirs": true
+  },
+  {
+   "name": "a : in the output path",
+   "teardown": "docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "out": "own/22:05",
+   "theirs": true
+  },
+  {
+   "name": "a : in the output path: its own stack beside theirs",
+   "teardown": "docker compose down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "",
+   "out": "own/22:05",
+   "setup": "docker compose up -d",
+   "theirs": true
+  },
+  {
+   "name": "the guard can stand nowhere",
+   "teardown": "docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "?",
+   "out": "own/22:05",
+   "tmp": "t:mp",
+   "says": "no [[teardown]] command was started: ajx cannot stand before docker (no folder with a : in its name can stand in PATH: ",
+   "theirs": true
   },
   {
    "name": "docker is off",

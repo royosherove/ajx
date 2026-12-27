@@ -31,7 +31,7 @@ from . import asks, compose_name, doctor_compose, erroroutput, known_values, own
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe, withheld_from
 from .payers import named_but_missing
-from .util import child_env, env_name_matches, one_line, run_shell
+from .util import child_env, env_name_matches, guarded, one_line, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
 CREDENTIAL_PATTERNS = (
@@ -560,7 +560,7 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
                                    if local or not ctx.get("environment_profile") else None)
         cmd = spec["task"].get("identity_cmd")
         shell = view["shell"]
-        report["task_identity"] = identity_result(cmd, cwd, view["effective"], shell) if cmd and local else None
+        report["task_identity"] = identity_result(cmd, cwd, guarded(ctx, view["effective"]), shell) if cmd and local else None
         # What a command that omits the task's --profile acts as: with Bedrock, the model's own account.
         report["default_aws_identity"] = (identity_result(DEFAULT_AWS_IDENTITY, cwd, view["effective"], shell)
                                           if local and uses_aws(spec, auth, view) else None)

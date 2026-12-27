@@ -17,10 +17,10 @@ func TestParityDockerGuard(t *testing.T) {
 		Docker string
 		Theirs map[string]string
 		Cases  []struct {
-			Name, Setup, Worker, Check, Teardown, More, Held, Says string
-			Files                                                  map[string]string
-			Left                                                   []string
-			Theirs, Off, Old, Older                                bool
+			Name, Setup, Worker, Check, Teardown, More, Held, Says, Out, Tmp string
+			Files                                                            map[string]string
+			Left                                                             []string
+			Theirs, Off, Old, Older                                          bool
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
@@ -38,6 +38,12 @@ func TestParityDockerGuard(t *testing.T) {
 				more += "[[setup]]\nrun = '''" + c.Setup + "'''\n"
 			}
 			dir := printedTrial(t, cmp.Or(c.Worker, "true"), cmp.Or(c.Check, "true"), c.Teardown, more)
+			out, tmp := cmp.Or(c.Out, "own"), dir+cmp.Or(c.Tmp, "tmp")
+			trial, _ := os.ReadFile(dir + "trial.toml")
+			put(t, dir+"trial.toml", strings.Replace(string(trial), `"own"`, `"`+out+`"`, 1))
+			if err := os.Mkdir(tmp, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
 			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
 				t.Fatal(err)
@@ -57,7 +63,7 @@ func TestParityDockerGuard(t *testing.T) {
 					put(t, dir+"d/"+name, "")
 				}
 			}
-			out := typed(t, which, dir, "export PATH="+dir+"bin:$PATH; ajx run trial.toml --no-synthesis")
+			said := typed(t, which, dir, "export TMPDIR="+tmp+" PATH="+dir+"bin:$PATH; ajx run trial.toml --no-synthesis")
 			var left []string
 			for column, file := range []string{"v", "c"} { // the name stands first, or second
 				text, _ := os.ReadFile(dir + "d/" + file)
@@ -68,19 +74,21 @@ func TestParityDockerGuard(t *testing.T) {
 				}
 			}
 			slices.Sort(left)
-			state := readJSON(dir + "own/runs/a-r1/state.json")
+			state := readJSON(dir + out + "/runs/a-r1/state.json")
 			teardown, _ := state["teardown"].(map[string]any)
 			why, _ := teardown["held_back"].(map[string]any)
 			text, _ := why["why"].(string)
 			_, held, _ := strings.Cut(text, "did not make: ")
-			if !slices.Equal(left, c.Left) || c.Held != "?" && (held != c.Held || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(out, "CLEANUP NOT CONFIRMED") != (c.Held != "")) {
-				t.Errorf("%s: %s: left %v, held %q, cleanup %v\n%s", which, c.Name, left, held, teardown["status"], out)
+			if !slices.Equal(left, c.Left) || c.Held != "?" && (held != c.Held || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(said, "CLEANUP NOT CONFIRMED") != (c.Held != "")) {
+				t.Errorf("%s: %s: left %v, held %q, cleanup %v\n%s", which, c.Name, left, held, teardown["status"], said)
 			}
-			if !strings.Contains(out, c.Says) || strings.Contains(out, "Traceback") || strings.Contains(out, "panic:") {
-				t.Errorf("%s: %s: not %q\n%s", which, c.Name, c.Says, out)
+			if !strings.Contains(said, c.Says) || strings.Contains(said, "Traceback") || strings.Contains(said, "panic:") {
+				t.Errorf("%s: %s: not %q\n%s", which, c.Name, c.Says, said)
 			}
-			if stays, _ := filepath.Glob(dir + "own/runs/a-r1/docker-guard*"); len(stays) > 0 {
-				t.Errorf("%s: %s: %v stays", which, c.Name, stays)
+			for _, place := range []string{dir + out + "/runs/a-r1/docker-guard*", tmp + "/ajx-docker-guard*"} {
+				if stays, _ := filepath.Glob(place); len(stays) > 0 {
+					t.Errorf("%s: %s: %v stays", which, c.Name, stays)
+				}
 			}
 			if seen, _ := json.Marshal(state["docker_seen"]); strings.Contains(string(seen), "shop") {
 				t.Errorf("%s: %s: a name of the person is on record: %s", which, c.Name, seen)
@@ -93,6 +101,52 @@ func TestParityDockerGuard(t *testing.T) {
 		}
 		if c.Held != "?" {
 			diff(t, c.Name, ways[0], ways[1])
+		}
+	}
+}
+
+// TestParityDoctorsDockerGuard: the [[preflight]] of doctor, and of the doctor in ci, removes no stack that was there before; one of its own goes.
+func TestParityDoctorsDockerGuard(t *testing.T) {
+	var table struct {
+		Docker string
+		Theirs map[string]string
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
+	if err := json.Unmarshal(data, &table); err != nil {
+		t.Fatal(err)
+	}
+	profile := "environment = \"dev\"\nconfig = \"clean\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nenv = { A = \"b\" }\n[env]\nPATH = \"HERE/bin:/usr/bin:/bin\"\n[environments.dev]\nbackend = \"local\"\n"
+	const upDown = "docker compose -p shop up -d && docker compose -p shop down -v"
+	for _, c := range []struct {
+		name, more, task, run, where, says string
+		theirs                             bool
+	}{
+		{"theirs", "", "", upDown, "environment", "would remove or stop what was there before: container shop-db-1, volume shop_data", true},
+		{"theirs, hidden", "", "", upDown + " || true", "environment", "WARNING a docker command was not run, because it would remove or stop what was there before: container shop-db-1, volume shop_data", true},
+		{"theirs, a profile", profile, "", upDown, "environment", "container shop-db-1, volume shop_data", true},
+		{"theirs, a profile and host", profile, "", upDown, "host", "container shop-db-1, volume shop_data", true},
+		{"theirs, an identity command", "", "identity_cmd = 'docker compose -p shop down -v'\n", "true", "environment", "container shop-db-1, volume shop_data", true},
+		{"its own", "", "", upDown, "environment", "preflight p: ok", false},
+	} {
+		for _, which := range []string{"py", "go"} {
+			dir := printedTrial(t, "true", "true", "true", c.more+"[[preflight]]\nname = \"p\"\nrun = '''"+c.run+"'''\nlocation = \""+c.where+"\"\n")
+			trial, _ := os.ReadFile(dir + "trial.toml")
+			put(t, dir+"trial.toml", strings.Replace(string(trial), "[task]\n", "[task]\n"+c.task, 1))
+			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
+			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range table.Theirs {
+				if !c.theirs {
+					text = ""
+				}
+				put(t, dir+"d/"+name, text)
+			}
+			said := typed(t, which, dir, "export PATH="+dir+"bin:$PATH; ajx doctor trial.toml")
+			volumes, _ := os.ReadFile(dir + "d/v")
+			if there := strings.Contains(string(volumes), "shop_data"); there != c.theirs || !strings.Contains(said, c.says) || strings.Contains(said, "Traceback") {
+				t.Errorf("%s: %s: theirs is there: %v, not %q\n%s", which, c.name, there, c.says, said)
+			}
 		}
 	}
 }

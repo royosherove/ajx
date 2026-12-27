@@ -8,12 +8,15 @@ import hashlib
 import os
 import shlex
 import shutil
+import tempfile
 import time
+import types
 from pathlib import Path
 
-from . import compose_left, compose_name, inputfiles, util
+from . import compose_left, compose_name, environments, inputfiles, unrun_setup, util
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "assets" / "docker-guard.sh"
+_NAME = "docker-guard"
 _CONTAINER = '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.CreatedAt}}'
 _VOLUME = '{{.Name}}\t{{index .Labels "com.docker.compose.project"}}\t{{.CreatedAt}}'
 
@@ -42,8 +45,15 @@ def attempt(method):
         finally:
             after(run)
             run.guard_folder = None
-            _remove(run.run_dir / "docker-guard")   # also that of an ajx that was killed
+            _drop(run)   # also those of an ajx that was killed
     return run_attempt
+
+
+def _drop(run):
+    _remove(run.run_dir / _NAME)
+    made = str(run.state.get("docker_guard") or "")
+    if os.path.dirname(made) == os.path.normpath(tempfile.gettempdir()) and os.path.basename(made).startswith(f"ajx-{_NAME}-"):
+        _remove(Path(made))
 
 
 def _remove(folder):
@@ -55,31 +65,85 @@ def _remove(folder):
 
 
 def stands(run, ctx, at):
-    """Puts the script first in the PATH of these commands. at: prepare, verify or teardown."""
-    commands = [cmd for key in ("setup", "preflight", "verify", "teardown") for cmd in run.spec.get(key) or () if cmd.get("run")]
-    path = (ctx.get("check_env") or {}).get("PATH") or os.environ.get("PATH") or ""
-    names = [name for name in ("docker", "docker-compose") if shutil.which(name, path=path) and shutil.which("docker", path=path)]
-    folder = run.run_dir.resolve() / "docker-guard"
-    if run.environment_profile or not commands or not names or os.pathsep in str(folder):   # no such folder can stand in PATH
+    """Makes the script stand before docker for these commands. at: prepare, verify or teardown. util.guarded puts it into the PATH of each command."""
+    here = not run.environment_profile or run.environment_profile["backend"] == "local"
+    commands = [cmd for key in ("setup", "preflight", "verify", "teardown") for cmd in run.spec.get(key) or () if cmd.get("run") and (here or cmd.get("location") == "host")]
+    run.guard_asked, run.guard_missing = True, None
+    docker, _, path = _here(run, ctx)
+    if not commands or not docker:
         return
     run.docker_ctx = {**ctx, "check_env": dict(ctx.get("check_env") or {})}
     if at == "teardown":   # one that was only slow before is asked once more, and longer: without an answer nothing is removed
         run.docker_hangs, run.docker_waits = False, 5
     theirs = _look(run, first=at == "prepare")
-    if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(shutil.which("docker", path=path), None, "--version", most=2)[0]):
-        return   # one that does not know these questions
+    if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(docker, None, "--version", most=2)[0]):   # it does not know these questions
+        if at == "prepare" and compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"):
+            run.log(f"[{run.run_id}] NOTE docker is podman here, and ajx does not stand before podman: a command that removes your own container or volume is not stopped")
+        return
     if not run.guard_folder:
-        _remove(folder)   # of an ajx that was killed
-    run.guard_folder = folder
-    script = f"#!/bin/sh\nG={shlex.quote(str(folder))} AT={at} OWN={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8")
-    run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None, **{name: script for name in names}}
-    if _make(run):
-        ctx["check_env"] = {**(ctx.get("check_env") or {}), "PATH": str(folder) + os.pathsep + path}
+        _drop(run)   # of an ajx that was killed
+        run.guard_folder = run.run_dir.resolve() / _NAME
+    script = f" ajx_at={at} ajx_own={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8")
+    run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
+                       **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
+    problem = _make(run)
+    if not problem and not run.environment_profile:   # for a plugin of the trial that starts its own
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), "PATH": str(run.guard_folder) + os.pathsep + path}
+    elif problem and at == "teardown" and (theirs is None or theirs):   # the one place where a docker command can take what is not the attempt's: the person looks first
+        what = "docker gave ajx no whole answer" if theirs is None else f"docker has what this attempt did not make: {', '.join(theirs[:3])}" + (f" and {len(theirs) - 3} more" if len(theirs) > 3 else "")
+        run.guard_missing = {"why": f"ajx cannot stand before docker ({problem}), and {what}. So the cleanup could remove your own containers or volumes",
+                             "step": f"Look what the cleanup would remove. If that is only the attempt's own, type `{unrun_setup.STAYS} {shlex.quote(str(ctx['workspace']))}`"}
+    elif problem:
+        _tell(run, problem)
+
+
+def _here(run, ctx):
+    """The docker that the commands on this machine find, None for none, what it gets, and all their places for programs."""
+    given = ctx.get("check_env") or {}
+    if run.environment_profile:   # its commands have one of two PATHs, and nothing of the person's that leads to another docker (environments.host_env)
+        path = os.pathsep.join(filter(None, (os.environ.get("PATH"), environments._PATH, given.get("PATH"))))
+        return shutil.which("docker", path=path), {"PATH": path, "HOME": "/nonexistent"}, path
+    env = util.child_env(given, ctx.get("unset_env") or ())
+    path = env.setdefault("PATH", util.SHELL_PATH)
+    return path and shutil.which("docker", path=path), env, path
+
+
+def now(run, ctx):
+    """The folder for the command that starts now, None when it needs none. An earlier one can have removed the reports, and the folder in them."""
+    if not run.guard_asked:   # no stage has asked: a version command after a cleanup that was held
+        stands(run, ctx, "verify")
+    if run.guard_folder and not (run.guard_folder / "docker").exists() and (problem := _make(run)):
+        _tell(run, problem)
+    return run.guard_folder
 
 
 def _make(run):
-    """Writes the folder. Where that cannot be done the commands run as ever: what this ajx knows without it decides."""
+    """Writes the folder: in the reports, or in a folder of its own where that one cannot serve. Without any the commands run as ever: the caller says the problem."""
+    problem = _write(run)
+    if problem:
+        with contextlib.suppress(OSError):
+            made = tempfile.mkdtemp(prefix=f"ajx-{_NAME}-")
+            run.state["docker_guard"], run.guard_folder = made, Path(made)
+            os.chmod(made, 0o755)
+            with contextlib.suppress(OSError):   # as in _look
+                run.save()
+            problem = _write(run)
+    if problem:
+        _drop(run)
+        run.guard_folder = None
+    return problem
+
+
+def _tell(run, problem):
+    if not run.guard_told:
+        run.guard_told = True
+        run.log(f"[{run.run_id}] WARNING ajx cannot stand before docker in this attempt, so a command that removes your own container or volume is not stopped: {problem}")
+
+
+def _write(run):
     folder = run.guard_folder
+    if os.pathsep in str(folder):
+        return f"no folder with a : in its name can stand in PATH: {folder}"
     try:
         if folder.is_symlink():   # never into another folder
             folder.unlink()
@@ -88,20 +152,15 @@ def _make(run):
             if text is None:
                 (folder / name).unlink(missing_ok=True)
                 continue
+            if name.startswith("docker"):
+                text = f"#!/bin/sh\najx_dir={shlex.quote(str(folder))}{text}"
             (folder / "new").write_text(text, encoding="utf-8")
             (folder / "new").chmod(0o755)
             os.replace(folder / "new", folder / name)   # a command in the background can ask now
-        return True
     except OSError as exc:
-        run.log(f"[{run.run_id}] WARNING ajx cannot stand before docker in this attempt, so a command that removes your own container or volume is not stopped: {exc}")
-        run.guard_folder = None
-        return False
-
-
-def before(run):
-    """Before a command: an earlier one can have removed the reports, and the folder in them."""
-    if run and run.guard_folder and not (run.guard_folder / "docker").exists():   # none: a command without an attempt
-        _make(run)
+        return str(exc)
+    # a disk mounted with noexec: a shell goes on to the next docker
+    return "" if os.access(folder / "docker", os.X_OK) else f"no program can be started from {folder}"
 
 
 def held(run):
@@ -130,8 +189,7 @@ def _look(run, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME"]; None when docker gives no answer.
     first: before the first command of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's."""
     ctx = run.docker_ctx
-    env = util.child_env(ctx["check_env"], ctx.get("unset_env") or ())
-    docker = shutil.which("docker", path=env.get("PATH"))
+    docker, env, _ = _here(run, ctx)
     if not docker or run.docker_hangs:
         return None
 
@@ -210,3 +268,45 @@ def _beside(spec):
     """The output folders of the trial: a fresh start has one of its own."""
     out = os.path.dirname(spec["trial"].get("output_dir") or "")
     return [each.path for each in os.scandir(out)] if out and os.path.isdir(out) else []
+
+
+class Outside:
+    """Stands before docker for the commands that a trial starts outside an attempt: those of doctor, and the version command. No attempt made anything
+    there, so all that docker has before the first of them is the person's. tmp: a folder that the caller removes. say: tells the person, before the
+    command, that it cannot stand."""
+
+    def __init__(self, tmp, say):
+        self.tmp, self.say, self.runs = Path(tmp), say, {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for run in self.runs.values():
+            _drop(run)
+
+    def guard(self, env):
+        """For ctx["docker_guard"]."""
+        which = tuple(env.get(name) for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "HOME"))   # which docker answers
+        if which not in self.runs:
+            docker = shutil.which("docker", path=env["PATH"])
+            if not docker or "podman" in " ".join(compose_left.ask(docker, env, "--version", most=2)[0]):
+                return None
+            theirs, answered = compose_left.ask(docker, env, "ps", "-a", "--format", "container {{.Names}}", most=5)
+            if answered:
+                volumes, answered = compose_left.ask(docker, env, "volume", "ls", "--format", "volume {{.Name}}", most=5)
+                theirs = [*theirs, *volumes]
+            run_dir = self.tmp / f"docker{len(self.runs)}"
+            script = " ajx_at=prepare ajx_own='?'\n" + _SCRIPT.read_text(encoding="utf-8")
+            run = self.runs[which] = types.SimpleNamespace(run_dir=run_dir, state={}, save=lambda: None, guard_folder=run_dir / _NAME, guard_files={
+                "theirs": "".join(f"{line}\n" for line in theirs), "silent": None if answered else "", "docker": script, "docker-compose": script})
+            if (problem := _make(run)) and theirs:
+                self.say(f"WARNING ajx cannot stand before docker here, so a command that removes your own container or volume is not stopped: {problem}")
+        return self.runs[which].guard_folder
+
+    def held(self):
+        """What commands since the last call would have removed; ""."""
+        names = next(filter(None, map(held, self.runs.values())), "")
+        if names == "silent":
+            return "a docker command was not run: docker gave ajx no whole answer before it, so ajx cannot tell what is yours"
+        return names and f"a docker command was not run, because it would remove or stop what was there before: {names}"

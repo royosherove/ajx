@@ -1102,7 +1102,7 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		cmd := util.Str(util.Get(sp, "task", "identity_cmd"))
 		report["task_identity"] = nil
 		if cmd != "" && local {
-			report["task_identity"] = IdentityResult(ctx.Context(), cmd, cwd, eff, shell)
+			report["task_identity"] = IdentityResult(ctx.Context(), cmd, cwd, ctx.Guarded(eff), shell)
 		}
 		report["default_aws_identity"] = nil
 		if local && UsesAWS(sp, auth, view) {

@@ -1,6 +1,7 @@
 """The script that stands before docker (assets/docker-guard.sh), alone: docker_guard.json has the words, and a docker for tests. The lists behind
 it are asked in both CLIs by TestParityDockerGuard, with the same table."""
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -34,7 +35,7 @@ class DockerGuardTest(unittest.TestCase):
             (self.state / name).write_text(text, encoding="utf-8")
         for name in ("docker", "docker-compose"):
             quoted = str(guard).replace("'", "'\\''")
-            self.put(guard / name, f"#!/bin/sh\nG='{quoted}' AT={at}\n" + (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
+            self.put(guard / name, f"#!/bin/sh\najx_dir='{quoted}' ajx_at={at}\n" + (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
         (guard / "theirs").write_text(theirs, encoding="utf-8")
         (guard / "held").unlink(missing_ok=True)
         done = subprocess.run(["/bin/sh", "-c", 'PATH="$1:$2:$PATH"; ' + command, "sh", str(guard), str(self.real)], input=stdin, capture_output=True, text=True, timeout=60)
@@ -53,6 +54,14 @@ class DockerGuardTest(unittest.TestCase):
     def test_all_else_comes_as_it_was_typed(self):
         done, held, _ = self.run_it("docker cp 'a  b' '' '*' \"it's\"; echo $?")
         self.assertEqual((done.stdout, held), ("<cp><a  b><><*><it's>7\n", ""))
+
+    def test_a_variable_of_the_person_comes_as_it_was(self):
+        script = (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8")
+        names = {*re.findall(r"(?:^|[\s;(])(\w+)=", script, re.M), *re.findall(r"^ *for (\w+)", script, re.M)} - {"IFS", "AJX_DOCKER_BEEN", "AJX_DOCKER_ASKS", "COMPOSE_PROGRESS"}
+        self.assertEqual({name for name in names if not name.startswith("ajx_") and name not in ("label", "status", "dangling")}, set())
+        self.put(self.real / "docker", '#!/bin/sh\necho "$group $file $me $a $n"\n')
+        done, *_ = self.run_it("export group=payments file=f me=m a=a n=n; docker compose up -d")
+        self.assertEqual(done.stdout, "payments f m a n\n", done.stderr)
 
     def test_a_wrapper_that_runs_the_next_docker_which_is_not_its_own(self):
         own = self.dir / "own"

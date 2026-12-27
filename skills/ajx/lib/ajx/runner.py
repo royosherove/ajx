@@ -20,6 +20,7 @@ Rules:
 
 import copy
 import errno
+import functools
 try:
     import fcntl
 except ImportError:  # a platform with no kernel file lock: acquire_lock refuses to run there
@@ -34,6 +35,7 @@ import shutil
 import signal
 import socket
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -556,6 +558,12 @@ def met(spec):
             "cut_images": sorted(cut_images)}
 
 
+@functools.lru_cache(maxsize=None)
+def _tell_once(text):
+    """The version command is asked once for each cell."""
+    print(f"ajx: {text}", file=sys.stderr)
+
+
 def version_outside(spec, cell):
     """What product_version_cmd prints for a cell outside an attempt, in a scratch copy of the starting files (the
     command may be one of them); None for a cell in a container, and when no such copy can be made (an environment
@@ -565,11 +573,12 @@ def version_outside(spec, cell):
         return None, ""
     cmd = spec["trial"]["product_version_cmd"]
     try:
-        with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp, docker_guard.Outside(tmp, _tell_once) as docker:
             envcheck.scratch_workspace(spec, tmp)
             ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
+            ctx["docker_guard"] = docker.guard
             return product_version(
-                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=place.child_env(ctx["check_env"], ctx["unset_env"]), raw=True)
+                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=util.guarded(ctx, place.child_env(ctx["check_env"], ctx["unset_env"])), raw=True)
                 if profile else context_shell(cmd, ctx, timeout=60, raw=True))
     except (OSError, RuntimeError, ValueError, shutil.Error):
         return None, ""
@@ -1820,6 +1829,7 @@ class Run(held_sign_in.Holder):
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_files = docker_known = None   # see docker_guard.py
+    guard_asked, guard_told, guard_missing = False, False, None
     docker_hangs, docker_waits = False, 2
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -2312,6 +2322,7 @@ class Run(held_sign_in.Holder):
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
             "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "pulled": self._image_pulled, "ends_all": self._ends_all,
         }
+        ctx["docker_guard"] = lambda env: docker_guard.now(self, ctx)
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True, drop)
         if self.environment_profile and ctx["home_dir"] and not archived:
@@ -2329,7 +2340,6 @@ class Run(held_sign_in.Holder):
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
-        docker_guard.before(self)
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
 
@@ -2885,7 +2895,6 @@ class Run(held_sign_in.Holder):
                 git_log.read()
                 try:
                     specmod.note_workspace(self.spec, ctx["workspace"])
-                    docker_guard.before(self)
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
@@ -3686,6 +3695,9 @@ class Run(held_sign_in.Holder):
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
                 docker_guard.stands(self, ctx, "teardown")
+                if self.guard_missing and not self.state.get("teardown_may_run"):
+                    self.held_back = self.guard_missing
+                    stays = f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:

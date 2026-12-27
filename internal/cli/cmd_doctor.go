@@ -1008,6 +1008,8 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	ctx := r.ctx
 	ok := true
 	memo, toolAnswers := map[string]any{}, map[string]util.M{}
+	docker := &runner.Outside{Tmp: tmp, Say: func(text string) { r.line("    %s", text) }}
+	defer docker.Ends()
 	once := func(key string, fn func() any) any {
 		if v, seen := memo[key]; seen {
 			return v
@@ -1472,7 +1474,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				env, _ = savedSignInEnv(auth, eff)
 			}
 			ti := once("tool\x00"+identCmd+"\x00"+shell+"\x00"+envSig(env), func() any {
-				return envcheck.IdentityResult(ctx, identCmd, ws, env, shell)
+				return envcheck.IdentityResult(ctx, identCmd, ws, docker.Guarded(env), shell)
 			}).(util.M)
 			checks["task_identity"] = ti
 			label := fmt.Sprintf("task identity (worker tool shell, %s): ", util.Str(checks["tool_shell"]))
@@ -1617,7 +1619,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			if g.copied != nil {
 				env, _ = savedSignInEnv(g.copied, env)
 			}
-			res := envcheck.IdentityResult(ctx, identCmd, ws, env, "")
+			res := envcheck.IdentityResult(ctx, identCmd, ws, docker.Guarded(env), "")
 			gdoc["task_identity"] = identityDoc(res)
 			if !util.Truthy(res["ok"]) && signs != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,
@@ -1678,10 +1680,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			return func(cmd util.M) util.M {
 				limit := util.Int(cmd["timeout"], 600)
 				if g.ctx == nil || inside(cmd) {
-					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: env})
+					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: docker.Guarded(env)})
 				}
 				at := g.ctx.Clone()
-				at.Go = ctx
+				at.Go, at.DockerGuard = ctx, docker.Guard
 				return plugin.ContextShell(util.Str(cmd["run"]), at, limit, "host")
 			}
 		}
@@ -1699,6 +1701,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		if problem != "" {
 			gdoc["warnings"] = append(util.List(gdoc["warnings"]), problem)
+		}
+		if held := docker.Held(); held != "" { // also when the command hid it
+			r.line("    WARNING %s", held)
+			gdoc["warnings"] = append(util.List(gdoc["warnings"]), held)
 		}
 		if err != nil {
 			return false, err
