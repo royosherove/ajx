@@ -68,6 +68,28 @@ class UnrunSetupTests(unittest.TestCase):
                 self.assertEqual(len(said), bool(case["says"]), said)
                 self.assertTrue(not said or said[0].startswith(case["says"]) and "shop" not in said[0], said)
 
+    def test_the_same_after_the_setups(self):
+        for case in SHARED["after"]:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
+                project, workspace = Path(tmp) / "proj", Path(tmp) / "ws"
+                for folder in (project, workspace):
+                    folder.mkdir()
+                    put(folder, case["files"])
+                left = unrun_setup.Left(str(workspace), str(project), "t0k")
+                for run in case["setup"]:
+                    subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
+                    left.after()
+                spec = {"task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
+                        "setup": [{"run": run} for run in case["setup"]], "teardown": [{"run": "make reset"}]}
+                said = unrun_setup.own_settings_left(spec, {"id": "a", "harness": "sh1"}, left, str(workspace), str(project))
+                self.assertTrue(said.startswith(case["says"]) and bool(said) == bool(case["says"]), said)
+
+    def test_a_record_that_is_not_whole(self):
+        whole = {"files": {".env": [False, {"id": "a"}]}, "names": []}
+        self.assertTrue(unrun_setup.has_notes(whole))
+        for bad in (None, {}, [], {"x": 1}, {**whole, "files": []}, {"files": {}}, {**whole, "files": {".env": []}}, {**whole, "files": {".env": [False, {}]}}):
+            self.assertFalse(unrun_setup.has_notes(bad), bad)
+
     def test_a_workspace_that_may_stay(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertFalse(unrun_setup.stays(tmp))

@@ -31,6 +31,7 @@ var (
 	anyValue     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?[\w.-]+["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue    = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
+	hereValue    = regexp.MustCompile(`(?i)\b(?:localhost|127\.0\.0\.1)\b`)
 	insideValue  = regexp.MustCompile(`^\w*sqlite[\w+]*://(?:/?[^/\s]|$)`) // a file beside the settings
 	noPlace      = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)")    // not a place that a command goes to
 	inQuotes     = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
@@ -124,6 +125,17 @@ func (l *Left) Record() M {
 	return M{"files": l.was, "names": names}
 }
 
+// HasNotes: the record is whole.
+func HasNotes(left M) bool {
+	files, ok := left["files"].(M)
+	_, named := left["names"].([]any)
+	for _, of := range files {
+		states, _ := of.([]any)
+		ok = ok && len(states) > 1 && !slices.ContainsFunc(states, func(state any) bool { return state != false && util.S(util.MapOr(state)["id"]) == "" })
+	}
+	return ok && named
+}
+
 // Changed is what is not as the [[setup]] commands left it: each such file with what is different, in words without a value.
 func Changed(left M, workspace, fixture, token string) (out []string) {
 	root, files, names := Resolve(workspace), util.MapOr(left["files"]), util.Strings(left["names"])
@@ -146,7 +158,14 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 		folder := filepath.Dir(rel)
 		return folder != "." && git(folder, "/", "check-ignore", "--no-index")
 	}
-	list := realThings()
+	linesOf := func(rel string) M { return util.MapOr(told(token, rel, readSmall(root, rel))["set"]) }
+	list, made, cleaned := realThings(), map[string]bool{}, true // `git clean`, `git stash -u`: nothing that they made is left
+	for rel, of := range files {
+		states := util.List(of)
+		if last := util.MapOr(states[len(states)-1]); states[0] == false && (last["settings"] == true || len(util.List(last["quoted"])) > 0) && !built(rel) {
+			made[rel], cleaned = true, cleaned && now[rel] == ""
+		}
+	}
 	look := util.SortedKeys(files)
 	for rel := range now {
 		if _, changed := files[rel]; !changed && !known[rel] && !quietFile(rel) {
@@ -174,43 +193,44 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 		if id == util.S(was["id"]) {
 			continue
 		}
-		what, quiet, there := "", quietFile(rel), len(was) > 0
-		mine, its := util.List(was["set"]), util.List(new["set"])
-		back := slices.IndexFunc(had, func(state M) bool { return state["id"] == id && id != was["id"] })
+		what, quiet, there, code := "", quietFile(rel), len(was) > 0, list.Code.MatchString(rel)
+		mine, its := util.MapOr(was["set"]), util.MapOr(new["set"])
+		old, texts, whole, back := M{}, []any{}, true, -1
+		for i, state := range had {
+			maps.Copy(old, util.MapOr(state["set"]))
+			texts, whole = append(texts, without(state["quoted"], was["quoted"])...), whole && state["set"] != nil
+			if state["id"] == id && id != was["id"] {
+				back = i
+			}
+		}
 		switch {
 		case was["token"] == true && new["token"] != true:
 			if what = "has no more what a [[setup]] had put in"; id == "" {
 				what = "is gone"
 			}
 		case id == "":
-			if was["settings"] == true && (!quiet || list.Code.MatchString(rel) && git(rel, "", "check-ignore", "--no-index")) && !built(rel) {
+			if (was["settings"] == true && !quiet || code && (made[rel] && cleaned || was["settings"] == true && git(rel, "", "check-ignore", "--no-index"))) && !built(rel) {
 				what = "is gone"
 			}
-		case new["token"] == true || list.Skip.MatchString(rel):
+		case list.Skip.MatchString(rel) || !there && built(rel):
 		case back >= 0 && !there:
-			if !quiet && !built(rel) {
+			if !quiet {
 				what = "is back, though a [[setup]] had removed it"
 			}
 		case back >= 0:
-			if had[back]["set"] == nil || len(without(new["quoted"], was["quoted"])) > 0 || !quiet && len(without(its, mine))+len(without(mine, its)) > 0 {
+			differ := len(without(new["quoted"], was["quoted"]))+len(without(was["quoted"], new["quoted"])) > 0
+			if had[back]["set"] == nil || differ || !quiet && !maps.Equal(its, mine) {
 				what = "is as it was before a [[setup]] changed it"
 			}
-		case !quiet && (there || !built(rel)):
-			old, fresh := []any{}, without(its, mine)
-			for _, state := range had {
-				old = append(old, util.List(state["set"])...)
+		case code:
+			if was["token"] == true && len(without(texts, new["quoted"])) < len(texts) {
+				what = "has a text again that a [[setup]] had taken out"
 			}
-			if len(without(fresh, old)) < len(fresh) {
-				what = "has a line again that a [[setup]] had taken out"
-			} else if len(mine) > 0 && len(without(mine, its)) == len(mine) && len(had) == 0 && git(rel, "", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature") {
+		case !quiet:
+			what = settingsDiffer(rel, was, mine, its, old, whole, names, now, linesOf)
+			if what == "" && len(mine) > 0 && len(had) == 0 && !slices.ContainsFunc(util.SortedKeys(mine), func(mark string) bool { return its[mark] != nil }) &&
+				git(rel, "", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature") {
 				what = "has nothing left of what a [[setup]] had put there, and your git has an older one"
-			} else if !there || len(without(mine, its)) > 0 {
-				for _, other := range names {
-					if other != rel && now[other] != "" && madeFrom(rel, other) && len(without(fresh, told(token, other, readSmall(root, other))["set"])) < len(fresh) {
-						what = "has lines of " + other + " that no [[setup]] had put there"
-						break
-					}
-				}
 			}
 		}
 		if what != "" {
@@ -220,9 +240,46 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 	return out
 }
 
-func isThere(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
+// settingsDiffer compares the lines of a file: mine are those that the setups left there, its those that it has now, old those before.
+func settingsDiffer(rel string, was, mine, its, old M, whole bool, names []string, now map[string]string, linesOf func(string) M) string {
+	fresh, kept := map[string]bool{}, map[string]bool{}
+	for mark := range its {
+		if mine[mark] == nil && old[mark] != nil {
+			return "has a line again that a [[setup]] had taken out"
+		} else if mine[mark] == nil {
+			fresh[util.S(its[mark])] = true
+		}
+	}
+	for _, name := range mine {
+		kept[util.S(name)] = true
+	}
+	lost, samples := false, M{}
+	for mark := range mine {
+		lost = lost || its[mark] == nil
+	}
+	for _, other := range names {
+		if other == rel || now[other] == "" || !madeFrom(rel, other) {
+			continue
+		}
+		lines := linesOf(other)
+		maps.Copy(samples, lines)
+		for mark, name := range its {
+			if mine[mark] == nil && lines[mark] != nil && (len(was) == 0 || lost || kept[util.S(name)]) {
+				return "has lines of " + other + " that no [[setup]] had put there"
+			}
+		}
+	}
+	for mark, name := range mine {
+		if realThings().Dotenv.MatchString(rel) && its[mark] != nil && fresh[util.S(name)] { // the last one counts
+			return "gives a name of a [[setup]] a second value"
+		}
+	}
+	for mark, name := range mine {
+		if whole && was["settings"] == true && its[mark] == nil && old[mark] == nil && samples[mark] == nil && !fresh[util.S(name)] {
+			return "lacks a line that a [[setup]] had put there"
+		}
+	}
+	return ""
 }
 
 // ownSettings is the one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file
@@ -261,23 +318,40 @@ func ownSettings(sp M, plan []PlanItem) []string {
 }
 
 // OwnSettingsLeft is the same after the last [[setup]], for the files that were not told before: "" when one of them put settings of
-// the attempt somewhere.
+// the attempt somewhere, the run token or a place that no file of the project had. A .env that is a copy of .env.example is the
+// project's own still.
 func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 	run := reaches(sp, cell, workspace)
 	if run == "" || len(util.Maps(sp["setup"])) == 0 || !StartsHere(sp, cell) {
 		return ""
 	}
-	root, files, env, setups := Resolve(workspace), []string{}, trialEnv(sp, cell), setupTexts(sp)
+	root, from := Resolve(workspace), util.OrStr(fixture, workspace)
+	files, known := settingsOf(root, from), map[string]bool{}
 	for rel := range left.was {
-		if text := textOf(root, rel); left.token != "" && strings.Contains(text, left.token) || !quietFile(rel) && len(places(text)) > 0 {
+		if left.token != "" && strings.Contains(textOf(root, rel), left.token) {
 			return ""
 		}
 	}
-	for _, rel := range settingsOf(root, util.OrStr(fixture, root)) {
-		if _, changed := left.was[rel]; !changed && (strings.Contains(setups, filepath.Base(rel)) || len(differing(root, rel, env)) == 0) {
-			files = append(files, rel)
+	if moved := slices.DeleteFunc(slices.Clone(files), func(rel string) bool { return left.was[rel] == nil }); len(moved) > 0 {
+		if fixture != "" {
+			for rel := range smallFiles(Resolve(fixture)) {
+				if !quietFile(rel) {
+					for _, place := range places(textOf(fixture, rel)) {
+						known[place] = true
+					}
+				}
+			}
+		}
+		for _, rel := range moved {
+			if slices.ContainsFunc(places(textOf(root, rel)), func(place string) bool { return !known[place] }) {
+				return ""
+			}
 		}
 	}
+	env, setups := trialEnv(sp, cell), setupTexts(sp)
+	files = slices.DeleteFunc(files, func(rel string) bool {
+		return !strings.Contains(setups, filepath.Base(rel)) && len(differing(root, rel, env)) > 0
+	})
 	return ownSettingsLine(run, files, nil)
 }
 
@@ -382,10 +456,10 @@ func settingsOf(root, fixture string) (sure []string) {
 	return sure
 }
 
-// places are the values that lead to a place out of the workspace: an address or a full path.
+// places are the values that lead to a place out of the workspace: an address, this machine by its name, or a full path.
 func places(text string) (out []string) {
 	for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
-		if (strings.Contains(m[1], "://") || pathValue.MatchString(m[1])) && !insideValue.MatchString(m[1]) {
+		if (strings.Contains(m[1], "://") || hereValue.MatchString(m[1]) || pathValue.MatchString(m[1])) && !insideValue.MatchString(m[1]) {
 			out = append(out, m[1])
 		}
 	}
@@ -394,7 +468,7 @@ func places(text string) (out []string) {
 
 func noPage(value string) bool {
 	at := addressValue.FindStringSubmatch(value)
-	return at != nil && !strings.EqualFold(at[1], "http:") && !strings.EqualFold(at[1], "https:")
+	return !strings.Contains(value, "://") && hereValue.MatchString(value) || at != nil && !strings.EqualFold(at[1], "http:") && !strings.EqualFold(at[1], "https:")
 }
 
 func textOf(root, rel string) string {
@@ -433,11 +507,13 @@ func AsksAgain(workspace string) {
 	}
 }
 
-// madeFrom: other can be the sample of rel, by its name: .env.example of .env, database.yml.dist of database.yml.
+// madeFrom: other can be the sample of rel, by its name: .env.example of .env, also in another folder, database.yml.dist of database.yml.
 func madeFrom(rel, other string) bool {
 	a, b := strings.FieldsFunc(filepath.Base(rel), wordEnds), strings.FieldsFunc(filepath.Base(other), wordEnds)
-	return filepath.Dir(rel) == filepath.Dir(other) && len(a) > 0 && len(b) > 0 && a[0] == b[0] && (realThings().Skip.MatchString(other) ||
-		!slices.ContainsFunc(a, func(word string) bool { return !slices.Contains(b, word) }) && slices.ContainsFunc(b, func(word string) bool { return !slices.Contains(a, word) }))
+	in := func(a, b []string) bool {
+		return !slices.ContainsFunc(a, func(word string) bool { return !slices.Contains(b, word) })
+	}
+	return len(a) > 0 && len(b) > 0 && a[0] == b[0] && (realThings().Skip.MatchString(other) || filepath.Dir(rel) == filepath.Dir(other) && in(a, b) && !in(b, a))
 }
 
 // quietFile: source code is written anew in right work, and no tool reads prose for its settings.
@@ -495,25 +571,24 @@ func told(salt, rel string, data []byte) M {
 	if strings.Contains(text, "\x00") {
 		text = ""
 	}
-	marks := func(lines []string) []any {
-		out := []string{}
-		for _, line := range lines {
-			if strings.TrimSpace(line) != "" {
-				out = append(out, markOf(salt, []byte(plainText.Replace(line)))[:8])
-			}
-		}
-		slices.Sort(out)
-		return anyList(slices.Compact(out))
-	}
-	settings, quoted := setting.FindAllString(text, -1), []any{}
-	if realThings().Code.MatchString(rel) {
-		quoted = marks(inQuotes.FindAllString(text, -1))
-	}
+	mark := func(part string) string { return markOf(salt, []byte(plainText.Replace(part)))[:8] }
+	settings, set, quoted := setting.FindAllString(text, -1), M{}, []string{}
 	lines := settings
 	if len(settings) == 0 {
 		lines = strings.Split(text, "\n")
 	}
-	return M{"id": markOf(salt, data), "token": salt != "" && strings.Contains(text, salt), "set": marks(lines), "settings": len(settings) > 0, "quoted": quoted}
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" { // each line, with its name
+			set[mark(line)] = mark(strings.FieldsFunc(line+"\x00", func(r rune) bool { return strings.ContainsRune("=:{", r) })[0])
+		}
+	}
+	if realThings().Code.MatchString(rel) {
+		for _, one := range inQuotes.FindAllString(text, -1) {
+			quoted = append(quoted, mark(one))
+		}
+		slices.Sort(quoted)
+	}
+	return M{"id": markOf(salt, data), "token": salt != "" && strings.Contains(text, salt), "set": set, "settings": len(settings) > 0, "quoted": anyList(slices.Compact(quoted))}
 }
 
 // OnlyItsOwn: each [[teardown]] can only reach what the attempt made: its command names that by the run token, by compose's project
@@ -540,4 +615,9 @@ func FewOf(files []string) string {
 		files = append(slices.Clone(files[:3]), fmt.Sprintf("%d more files", len(files)-3))
 	}
 	return strings.Join(files, " and ")
+}
+
+func isThere(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }

@@ -2052,7 +2052,7 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 	switch {
 	case ended < of:
 		r.heldBack = M{"why": fmt.Sprintf("[[setup]] %d of %d did not end well, so the workspace can still lead to your own databases or servers", ended+1, of), "step": look}
-	case len(left) > 0:
+	case spec.HasNotes(left):
 		told := spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken)
 		if len(told) == 0 {
 			return ""
@@ -2063,7 +2063,7 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 		}
 		r.heldBack = M{"why": fmt.Sprintf("%s, %s, so the workspace can lead to your own databases or servers now", since, spec.FewOf(told)),
 			"step": "Set that right in " + ctx.Workspace, "or": "If the cleanup may use it as it is, type " + touch + " in place of the first step"}
-	case len(setups) > 0 && of == 0: // it ended before the worker
+	case len(setups) > 0 && of == 0 && r.Status("execute") == "": // it ended before the worker
 		return ""
 	default:
 		r.heldBack = M{"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}

@@ -142,6 +142,47 @@ func TestATeardownThatRunsWithTheProjectsOwnSettings(t *testing.T) {
 	}
 }
 
+func TestTheSameAfterTheSetups(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct{ After []leftCase }
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.After) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.After {
+		project, workspace, setup := t.TempDir(), t.TempDir(), []any{}
+		for name, text := range c.Files {
+			for _, folder := range []string{project, workspace} {
+				path := filepath.Join(folder, name)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		left := NewLeft(workspace, project, "t0k")
+		for _, run := range c.Setup {
+			cmd := exec.Command("/bin/sh", "-c", run)
+			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
+			_ = cmd.Run()
+			left.After()
+			setup = append(setup, M{"run": run})
+		}
+		sp := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": []any{M{"run": "make reset"}}}
+		if said := OwnSettingsLeft(sp, M{"harness": "claude-code"}, left, workspace, project); !strings.HasPrefix(said, c.Says) || (said == "") != (c.Says == "") {
+			t.Errorf("%s: %q", c.Name, said)
+		}
+	}
+}
+
+func TestARecordThatIsNotWhole(t *testing.T) {
+	for text, whole := range map[string]bool{`{"files": {".env": [false, {"id": "a"}]}, "names": []}`: true, `{}`: false, `{"x": 1}`: false, `{"files": [], "names": []}`: false,
+		`{"files": {}}`: false, `{"files": {".env": []}, "names": []}`: false, `{"files": {".env": [false, {}]}, "names": []}`: false} {
+		var left M
+		if err := json.Unmarshal([]byte(text), &left); err != nil || HasNotes(left) != whole {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+}
+
 func TestAWorkspaceThatMayStay(t *testing.T) {
 	dir := t.TempDir()
 	if StaysAsItIs(dir) || exec.Command("sh", "-c", Stays+` "$0"`, dir).Run() != nil || !StaysAsItIs(dir) {

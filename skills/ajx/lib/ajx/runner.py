@@ -3549,22 +3549,22 @@ class Run(held_sign_in.Holder):
             self.state["teardown_may_run"] = True   # its own commands can write in the folder
         if self.state.get("teardown_may_run") or unrun_setup.only_its_own(self.spec, self.cell, workspace):
             return ""
+        told = None   # no notes: they are lost, or an older ajx made the attempt
         try:
             left = read_json(self.run_dir / "setup-left.json", None)
-        except ValueError:
-            left = None
-        left = left if isinstance(left, dict) and isinstance(left.get("files"), dict) and isinstance(left.get("names"), list) else None
+            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token) if unrun_setup.has_notes(left) else None
+        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+            pass
         touch = f"`{unrun_setup.STAYS} {shlex.quote(workspace)}`"
         look = f"Look what the cleanup would reach from {workspace}. If that is only the attempt's own, type {touch}"
         if setups and setups["ended"] < setups["of"]:
             self.held_back = {"why": f"[[setup]] {setups['ended'] + 1} of {setups['of']} did not end well, so the workspace can still lead to your own databases or servers", "step": look}
-        elif left:
-            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token)
+        elif told is not None:
             if not told:
                 return ""
             self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {unrun_setup.few_of(told)}, so the workspace can lead to your own databases or servers now",
                               "step": f"Set that right in {workspace}", "or": f"If the cleanup may use it as it is, type {touch} in place of the first step"}
-        elif setups and not setups["of"]:   # it ended before the worker
+        elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
         else:
             self.held_back = {"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
