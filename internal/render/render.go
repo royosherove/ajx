@@ -156,6 +156,9 @@ func ByHand(state M) string {
 	return " --cleaned-by-hand"
 }
 
+// OtherConsole says that a page of another ajx would run a cleanup that is held back; the CLI sets it for its trial.
+var OtherConsole = func() string { return "" }
+
 // CleanupWay is the way on for a cleanup that is not confirmed, in the order that works: command repeats it.
 func CleanupWay(state M, command string) string {
 	why, step := Held(state)
@@ -167,7 +170,7 @@ func CleanupWay(state M, command string) string {
 		if or != "" {
 			or = " " + or + "."
 		}
-		return step + ", then `" + command + "`." + or + " Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then"
+		return step + ", then `" + command + "`." + or + " Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then" + OtherConsole()
 	case ByHand(state) != "":
 		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
 			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand

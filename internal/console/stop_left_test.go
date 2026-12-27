@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -178,7 +179,7 @@ func TestAConsoleThatIgnoresTheSignalIsNeverCalledStopped(t *testing.T) {
 			}
 			pid, running := standIn(t, deaf, "console", "serve", d.trial, "--port", "0")
 			until(t, 5*time.Second, func() bool { return servesTrial(pid, d.trial) && exists(deaf+".ready") })
-			writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": d.trial})
+			writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": d.trial, "ajx": ajx.Version})
 			want := fmt.Sprintf("not stopped: process %d is a console of this trial and still runs after the signal.", pid)
 			if ok, err := StopConsole(d.trial); ok || err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("stop said %v, %v", ok, err)
