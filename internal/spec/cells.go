@@ -297,7 +297,7 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 		out = append(out, fmt.Sprintf("%s start the same command%s: a difference between their results is chance, not a setting",
 			namedCells(ids), why))
 	}
-	return append(append(out, textWarnings(sp, plan)...), keyWarning(sp, plan)...)
+	return append(append(out, TextWarnings(sp, plan)...), keyWarning(sp, plan)...)
 }
 
 var (
@@ -309,9 +309,9 @@ var (
 	otherInside  = []string{"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"}
 )
 
-// textWarnings names values under [env] with a variable that a person expects
+// TextWarnings names values under [env] with a variable that a person expects
 // to be filled in, as under [auth]: the worker gets the text.
-func textWarnings(sp M, plan []PlanItem) (out []string) {
+func TextWarnings(sp M, plan []PlanItem) (out []string) {
 	known := util.Environ()
 	for _, name := range plugin.EnvRefs(util.Compact(sp["auth"])) {
 		known[name] = ""
@@ -345,11 +345,21 @@ func textWarnings(sp M, plan []PlanItem) (out []string) {
 			if _, over := filled[name]; len(texts) == 0 || over || isolated && slices.Contains(CacheVars, name) || filledLater.MatchString(name) && !whole {
 				continue
 			}
-			place := fmt.Sprintf(`a table of its own such as [auth.mine], with type = "%s", and auth = "mine" in the cell`, auth.Name())
+			kind := auth.Name()
+			if !auth.Base().Named && (kind == "cursor-login" || kind == "github-login") {
+				kind = "inherit" // written in the trial, these mean the login alone: a key of the shell would pay no more
+			}
+			place := fmt.Sprintf(`a table of its own such as [auth.mine], with type = "%s", and auth = "mine" in the cell`, kind)
 			if util.MapOr(sp["auth"])[auth.Base().Profile] != nil {
 				place = "[auth." + auth.Base().Profile + "]"
 			}
 			cure := fmt.Sprintf("Set %s in the env of %s: there ajx fills in %s", name, place, strings.Join(util.Uniq(braced), ", "))
+			// One that this agent signs in with: named in the table, it would pay in place of what pays today (payers.go).
+			signsIn := plugin.SignsIn(auth, name)
+			if signsIn {
+				cure = fmt.Sprintf("In the env of an [auth.*] table %s would be what the agent signs in with. When only the task needs it, give it another name there, "+
+					"such as TASK_%s, and set %s from that in the commands that need it", name, name, name)
+			}
 			_, inShell := os.LookupEnv(name)
 			_, forAll := util.MapOr(sp["env"])[name]
 			_, mine := own[name]
@@ -359,7 +369,11 @@ func textWarnings(sp M, plan []PlanItem) (out []string) {
 			} else if err == nil && whole && EnvironmentFor(sp, cell) == nil && r.Name() == "local" && inShell && !(mine && forAll) &&
 				!notAsInShell.MatchString(name) && !util.Dropped(name, auth.Unset()) &&
 				!slices.Contains(plugin.Withheld(auth, sp, cell, auth.Env(), nil, nil), name) {
-				cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell"
+				if signsIn { // ajx knows these names, and hides their values
+					cure = "Leave the line out: on this machine the agent and the checks get " + name + " from your shell. Named in an [auth.*] table, it would be what the agent signs in with"
+				} else {
+					cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell. But ajx hides only what the trial gives, so its value can then be shown"
+				}
 			}
 			said.add(fmt.Sprintf("%s in %s is taken as written, so the agent and the checks get the text %s, not the value. %s",
 				name, map[bool]string{true: "its env", false: "[env]"}[mine], strings.Join(util.Uniq(texts), ", "), cure), id)

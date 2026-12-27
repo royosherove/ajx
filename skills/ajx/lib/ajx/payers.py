@@ -47,6 +47,13 @@ def agent_of(auth):
     return first if first in PAYERS else ""
 
 
+def signs_in(auth, name):
+    """The agent takes this variable as a credential, and the sign-in type is not for it alone. Named in the [auth.*] table, it
+    would pay."""
+    return name not in (getattr(auth, "required_env", None) or ()) and any(
+        name in rank.split("|") for order in PAYERS.get(agent_of(auth), ()) for rank in order)
+
+
 def _is_on(value):
     """"0" and its like switch a variable such as CLAUDE_CODE_USE_BEDROCK off."""
     return (value or "").strip().lower() not in ("", "0", "false", "no", "off")

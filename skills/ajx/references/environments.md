@@ -380,18 +380,27 @@ there is the text `${TOKEN}`, not your token. AJX fills in `${VAR}` in the `env`
 
 ```toml
 [auth.mine]                          # the cell says auth = "mine"
-type = "inherit"                     # the sign-in type that the cell uses anyway
+type = "inherit"                     # or the sign-in type that the cell names; the line of ajx says which
 env = { SHOP_TOKEN = "${SHOP_TOKEN}" }
 ```
 
 | Where the agent runs | A variable of your shell |
 |---|---|
-| this machine, no environment profile | the agent and the checks have it anyway: write nothing. Not when `unset` of the sign-in names it, and not `GIT_*`, `CLAUDE*`, `BASH_ENV` or a cache folder: ajx or the agent can drop or set those |
+| this machine, no environment profile | the agent and the checks have it anyway, so you need not write it. But ajx hides only what the trial gives: for a secret write `required_env = ["SHOP_TOKEN"]` in `[auth.*]`, or its `env` as above, else a command that prints it shows it. They do not have it when `unset` of the sign-in names it, and not `GIT_*`, `CLAUDE*`, `BASH_ENV` or a cache folder: ajx or the agent can drop or set those |
 | `[runner] type = "docker"` | the checks have it; for the agent name it in `[auth.*]` as above. A path such as `$HOME` is another one in there: write it out |
 | `[runner] type = "wrapper"` | it depends on the prefix: `ssh`, `sudo` and `docker exec` pass nothing on, `nice` and the like all |
 | an `[environments.*]` profile, local or container | name it in `[auth.*]` as above. A path such as `$HOME` is another one in there: write it out |
 
-`validate`, `doctor` and `run` say it in one line when a value under `[env]` holds `${NAME}` or `$NAME` of a variable that your shell has or an
+With Cursor or Copilot, `type = "cursor-login"` or `"github-login"` in such a table means the saved login alone: a key in your shell pays no more.
+`inherit` keeps what paid before.
+
+**A variable that the agent itself signs in with** (`ANTHROPIC_API_KEY` for Claude Code, `GH_TOKEN` for Copilot, and the others in the table above) is a
+sign-in when an `[auth.*]` table names it, in `env` or `required_env`: the agent then pays with it. When only the task needs it, write no line for it: the
+agent and the checks get it from your shell, and AJX hides these by name. Where they do not get it (docker, an environment profile), or when your
+shell's value should reach the task alone, give it another name there, `env = { TASK_ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}" }`, and
+set the real name in the commands that need it: `ANTHROPIC_API_KEY="$TASK_ANTHROPIC_API_KEY" ./shop`.
+
+`validate`, `doctor`, `run` and `ajx ci` say it in one line when a value under `[env]` holds `${NAME}` or `$NAME` of a variable that your shell has or an
 `[auth.*]` table fills in. They say nothing of `EDITOR`, `VISUAL`, `PAGER`, `BASH_ENV`, `PS1` or a name that ends in `_COMMAND` or `_CMD`: a shell
 reads such a value again and fills it in then.
 

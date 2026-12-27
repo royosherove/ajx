@@ -600,6 +600,65 @@ func TestACheckThatHidesItsErrorsDoesNotPassInSilence(t *testing.T) {
 	}
 }
 
+// TestLinesThatCanMakeTheVerdictWrongStandInTheLog: the log is what people read.
+// Only the variable that stays text is a doubt in the result files.
+func TestLinesThatCanMakeTheVerdictWrongStandInTheLog(t *testing.T) {
+	t.Setenv("SHOP_TOKEN", "x")
+	trial := writeTrial(t, 1, `[env]
+SHOP_TOKEN = "${SHOP_TOKEN}"
+[[setup]]
+run = "make --key=never-shown; true"
+[[verify]]
+name = "page"
+run = "curl -fs localhost:8123/x"
+[[verify]]
+name = "bash"
+run = "[[ -s out.csv ]]"
+[[verify]]
+name = "never"
+run = "echo done"
+[[teardown]]
+run = "true"
+`)
+	text, _ := os.ReadFile(trial)
+	text = []byte(strings.Replace(string(text), "[task]\n", "parallel = 2\nmax_budget_usd = 1\n[task]\n", 1) + "modle = \"x\"\n")
+	os.WriteFile(trial, text, 0o644)
+	good, said := attempt{outcome: "succeeded", teardown: "ok"}, ""
+	say := func(line string) { said += line + "\n" }
+	h := hooks(0, fakeRun(map[string]attempt{"a-r1": good, "b-r1": good}, nil))
+	h.Validate = func(string, []string) ([]string, util.M, error) {
+		return []string{"WARNING task prompt still holds the placeholder text from ajx init: x", "WARNING of another kind"}, util.M{}, nil
+	}
+	h.Doctor = func(string) (int, []string, error) {
+		return 0, []string{"    WARNING this differs from the worker's tool shell identity: x"}, nil
+	}
+	code, result, junit := evaluate(t, Options{Trial: trial, Say: say}, h)
+	for _, want := range []string{"'modle' in cell b is not a cell key", "start the same command", "enforces max_budget_usd", "parallel = 2, and the check 'page'", "uses [[ ... ]] tests",
+		"always passes", "[[setup]] 1 counts as done when 'make' fails", "task prompt still holds the placeholder", "this differs from the worker's"} {
+		if strings.Count(said, want) != 1 || strings.Index(said, want) < strings.Index(said, "ci: doctor ready") {
+			t.Errorf("%q stands %d times in the log", want, strings.Count(said, want))
+		}
+	}
+	if strings.Contains(said, "never-shown") || strings.Contains(said, "of another kind") {
+		t.Error("the log holds what it should not")
+	}
+	const line = "cells a, b: SHOP_TOKEN in [env] is taken as written"
+	if code != ExitPassed || strings.Count(codes(result), "env_taken_as_text/warning") != 1 || strings.Contains(said, line) { // cmd_ci says it beside the decision
+		t.Errorf("exit %d, reasons %s\n%s", code, codes(result), said)
+	}
+	if md := SummaryMarkdown(result); !strings.Contains(md, "SHOP\\_TOKEN in \\[env\\] is taken as written") || !strings.Contains(md, "so its value can then be shown") || strings.Contains(md, "modle") {
+		t.Errorf("summary:\n%s", md)
+	}
+	if !strings.Contains(junit, "note: "+line) || strings.Contains(junit, "modle") {
+		t.Errorf("junit:\n%s", junit)
+	}
+	said = ""
+	code, result, _ = evaluate(t, Options{Trial: trial, Say: say}, hooks(1, nil)) // a preflight can have needed the value
+	if code != ExitInconclusive || !strings.Contains(codes(result), "env_taken_as_text/warning") {
+		t.Errorf("not ready: exit %d, reasons %s", code, codes(result))
+	}
+}
+
 // TestALeftWorkerIsNoConfirmedCleanup: also without a [[teardown]], and also
 // when the trial no longer plans the attempt.
 func TestALeftWorkerIsNoConfirmedCleanup(t *testing.T) {

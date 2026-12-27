@@ -60,6 +60,14 @@ func AgentOf(auth Auth) string {
 	return ""
 }
 
+// SignsIn: the agent takes this variable as a credential, and the sign-in type
+// is not for it alone. Named in the [auth.*] table, it would pay.
+func SignsIn(auth Auth, name string) bool {
+	return !util.Contains(auth.Base().RequiredEnv, name) && slices.ContainsFunc(Payers[AgentOf(auth)], func(order []string) bool {
+		return slices.Contains(strings.Split(strings.Join(order, "|"), "|"), name)
+	})
+}
+
 // isOn: "0" and its like switch a variable such as CLAUDE_CODE_USE_BEDROCK off.
 func isOn(value string) bool {
 	return !util.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(strings.TrimSpace(value)))

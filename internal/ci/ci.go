@@ -423,6 +423,10 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, text, nil))
 	}
 	sp["_version_asked"] = true // the run does not ask again
+	texts := spec.TextWarnings(sp, plan)
+	for _, line := range texts { // before doctor: a preflight that needs the value stops there. The caller says it beside the decision
+		unsure = append(unsure, reason("env_taken_as_text", SevWarning, line, nil))
+	}
 	s.mu.Lock()
 	if s.done {
 		code := util.Int(s.result["exit_code"], ExitInterrupted)
@@ -494,11 +498,14 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: doctor ready")
 	}
 
-	for _, line := range spec.CellWarnings(sp, plan) { // doctor does not know --output
-		if strings.HasPrefix(line, builtin.PayerChanges) {
+	said := s.notSaidByRun(sp, plan, slices.Concat(lines, dlines))
+	said = slices.DeleteFunc(said, func(line string) bool {
+		payer := strings.HasPrefix(line, builtin.PayerChanges)
+		if payer { // before it pays. doctor does not know --output
 			s.o.Say("ci: WARNING " + line)
 		}
-	}
+		return payer || util.Contains(texts, line)
+	})
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1
@@ -524,14 +531,10 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() {
 		s.o.Say("ci: " + line)
 	}
-	hidden := spec.HiddenErrorChecks(sp)
-	for _, line := range hidden {
+	for _, line := range said {
 		s.o.Say("ci: WARNING " + line)
 	}
-	passedOver := spec.LostFailureWarnings(sp, true, "verify")
-	for _, line := range passedOver {
-		s.o.Say("ci: WARNING " + line)
-	}
+	hidden, passedOver := spec.HiddenErrorChecks(sp), spec.LostFailureWarnings(sp, true, "verify")
 	decision, code, reasons := s.evaluate()
 	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
 		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `" + s.StatusCommand() + "` says what may be left"
@@ -568,6 +571,23 @@ func (s *Session) run(ctx context.Context) int {
 		decision, code = Inconclusive, ExitInconclusive
 	}
 	return s.finish(decision, code, reasons...)
+}
+
+// notSaidByRun are the warnings of validate and doctor that can make the verdict
+// wrong or the run dangerous and that the run's own log does not hold. That log
+// has what the matrix says before the first worker (runner.RunMatrixLocked) and
+// what each attempt finds. A program that a check did not find is told by the
+// attempt. printed is what validate and doctor wrote.
+func (s *Session) notSaidByRun(sp util.M, plan []spec.PlanItem, printed []string) (out []string) {
+	for _, line := range printed { // only the commands themselves can tell these
+		text, warning := strings.CutPrefix(strings.TrimSpace(line), "WARNING ")
+		if warning && (strings.HasPrefix(text, "task prompt still holds the placeholder") || strings.HasPrefix(text, "this differs from the worker's tool shell identity")) {
+			out = append(out, text)
+		}
+	}
+	return uniq(slices.Concat(out, spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan), spec.BudgetWarnings(sp, plan), spec.LifetimeWarnings(sp, plan),
+		spec.HTTPCheckWarnings(sp, plan), spec.PortWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp), spec.CheckWarnings(sp),
+		spec.LostFailureWarnings(sp, true, "setup", "preflight", "verify", "teardown")))
 }
 
 func cellsInOrder(plan []spec.PlanItem) []any {

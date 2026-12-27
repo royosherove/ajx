@@ -94,6 +94,8 @@
  },
  "part": {
   "a table of its own such as [auth.mine], with type": "cure",
+  "table \u0000 would be what the agent signs in with. When only the task needs it": "cure",
+  "Leave the line out: on this machine the agent and the checks get": "cure",
   "Write the value itself: the place where the agent runs": "cure",
   "Or leave the line out: on this machine the agent and the checks": "cure",
   "In place of its external: write external": "cure",

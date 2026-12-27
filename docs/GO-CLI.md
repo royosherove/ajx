@@ -749,11 +749,18 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
 `verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
 (warning), `check_errors_hidden` (warning), `check_failure_passed_over` (warning),
+`env_taken_as_text` (warning: a value under `[env]` holds `${NAME}` and stays that text, so the verdict can be wrong; the message names the way that works),
 `check_program_missing` (warning), `check_note` (warning: a check is in doubt, its answer can say something else than it
 seems to, for example because a program from before the attempt can have answered it; the decision stands), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `cleanup_by_hand` (warning: the person confirmed it, and
 the message names each `[[teardown]]` command that had not ended well and was not run again), `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
+
+The log also holds each other warning of `validate` and `doctor` that can make the
+verdict wrong or the run dangerous, once, as `ci: WARNING ...` before the decision: a
+cell key that ajx does not know, cells that start the same command, checks that
+attempts with `parallel` can answer for each other, a check that always passes, a spend cap that the
+agent does not enforce, and the like. They change no decision and are no reason.
 
 A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
 the reason `no_checks`, before `doctor` and before any worker starts. The
