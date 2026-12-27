@@ -307,8 +307,13 @@ func Mask(text string, counts map[string]int) string {
 // masker masks the texts of one issue.
 type masker struct {
 	counts map[string]int
-	found  []string // the values taken for a secret
+	found  []string // the values taken for a secret, as they stand in the text
 	known  []string // values that are secret wherever they stand
+}
+
+// take notes the value between start and end as one that is a secret.
+func (k *masker) take(text string, start, end int) {
+	k.found = append(k.found, wholeValues(text, start, end)...)
 }
 
 // mask: named says that the text is what a command that names a secret
@@ -318,6 +323,15 @@ func (k *masker) mask(text string, named bool) string {
 	before := strings.Count(text, secretMarker)
 	// What is hidden first is one character while the rules run, as they take a value up to the next blank.
 	text = anyHiddenRe.ReplaceAllString(text, "\ufffd")
+	k.found = append(k.found, inAddresses(text)...)
+	if len(k.known) == 0 { // as they stand, before a rule for something else takes a part of one
+		for _, span := range toolPlaces(text) {
+			k.take(text, span[0], span[1])
+		}
+	}
+	for _, value := range k.known { // before any rule: a rule can hide a part of a value, and then the rest is no longer known
+		text = strings.ReplaceAll(text, value, hiddenBare)
+	}
 	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
 		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
@@ -332,9 +346,6 @@ func (k *masker) mask(text string, named bool) string {
 		text = k.maskLater(laterRes[0], text)
 	}
 	text = k.maskLater(laterRes[1], k.maskTools(text))
-	for _, value := range k.known {
-		text = strings.ReplaceAll(text, value, secretMarker)
-	}
 	text = k.hide(text, nearby(text, named), secretMarker)
 	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
 		k.counts["secret"] += n
@@ -384,7 +395,7 @@ func (k *masker) maskHereDocuments(text string) string {
 		if body == "" || maskedAlreadyRe.MatchString(body) {
 			continue
 		}
-		k.found = append(k.found, body)
+		k.take(text, m[1], end-len(lineEnd))
 		b.WriteString(text[pos:m[1]] + secretMarker)
 		pos = end - len(lineEnd)
 	}
@@ -408,7 +419,7 @@ func (k *masker) maskLater(re *regexp.Regexp, text string) string {
 		if 2*g >= len(m) || maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
 			b.WriteString(text[m[0]:m[1]]) // a rule that keeps its match, or an earlier pass has masked it
 		} else {
-			k.found = append(k.found, text[m[2*g+2]:m[2*g+3]])
+			k.take(text, m[2*g+2], m[2*g+3])
 			b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker + text[m[2*g+3]:m[1]])
 		}
 		last = m[1]
@@ -440,7 +451,7 @@ func (k *masker) maskFirst(text string) string {
 				b.WriteString(text[m[2*r.keep]:kept])
 			}
 			if r.kind == "secret" {
-				k.found = append(k.found, text[kept:m[1]])
+				k.take(text, kept, m[1])
 			} else if k.counts != nil {
 				k.counts[r.kind]++
 			}
@@ -675,23 +686,44 @@ func newWriter(rules []Rule, known []string) *writer {
 	return &writer{rules: rules, replacements: M{}, masker: masker{counts: map[string]int{}, known: known}}
 }
 
-// knownValues are the words of the values that were hidden, to hide them where
-// no name stands beside them; as base64 too, and what they are when they are
+var (
+	inJSON = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	asHTML = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;", "'", "&#39;")
+	// An address writes the first as a number, but for the second.
+	plainByteRe = regexp.MustCompile(`[\x00-\x7f]`)
+	plainSignRe = regexp.MustCompile(`[A-Za-z0-9_.~-]`)
+)
+
+// written: the ways one value is written: as it is, in JSON, in a string of the
+// shell or in one inside it, in YAML and SQL, in an address, in HTML, in base64.
+func written(value string) []string {
+	inner := func(text string) string { return strings.ReplaceAll(text, "'", `'"'"'`) }
+	jsonText := inJSON.Replace(value)
+	shellText := strings.NewReplacer("$", `\$`, "`", "\\`").Replace(jsonText)
+	return []string{value, jsonText, shellText, inner(value), inner(shellText), inner(inner(value)), strings.ReplaceAll(value, "'", `'\''`), strings.ReplaceAll(value, "'", "''"),
+		strings.NewReplacer("&", `\u0026`, "<", `\u003c`, ">", `\u003e`).Replace(jsonText),
+		plainByteRe.ReplaceAllStringFunc(value, func(c string) string {
+			if plainSignRe.MatchString(c) {
+				return c
+			}
+			return fmt.Sprintf("%%%02X", c[0])
+		}),
+		asHTML.Replace(value), base64.StdEncoding.EncodeToString([]byte(value)), base64.RawStdEncoding.EncodeToString([]byte(value))}
+}
+
+// knownValues are the values that were hidden, to hide them where no name
+// stands beside them: each way they are written, and what they are when they are
 // base64.
 func knownValues(found []string) []string {
 	known := map[string]bool{}
 	for _, value := range found {
-		for _, word := range secretWordsOf(value) {
-			known[word] = true
-			known[base64.StdEncoding.EncodeToString([]byte(word))] = true
-			known[base64.RawStdEncoding.EncodeToString([]byte(word))] = true
-			plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(word, "="))
-			if err != nil || bytes.ContainsFunc(plain, func(r rune) bool { return r >= utf8.RuneSelf }) {
-				continue
-			}
-			for _, inner := range secretWordsOf(string(plain)) {
-				known[inner] = true
-			}
+		texts := written(value)
+		plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(value, "="))
+		if err == nil && !bytes.ContainsFunc(plain, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			texts = append(texts, wholeValues(string(plain), 0, len(plain))...)
+		}
+		for _, text := range texts {
+			known[text] = true
 		}
 	}
 	return slices.SortedFunc(maps.Keys(known), func(a, b string) int {
