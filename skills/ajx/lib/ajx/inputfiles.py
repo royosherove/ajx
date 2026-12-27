@@ -38,7 +38,7 @@ INPUTS_FILE = "input-files.json"
 MAX_FILES, MAX_WHOLE, MAX_BYTES = 100000, 64 << 20, 1 << 30
 CHANGED_SINCE = "Changed since these runs:"
 NOT_KNOWN = "It is not known whether"   # begins the text for attempts of an older ajx (InputCheck.since)
-CHANGED_SINCE_HELP = ("The results are from before that change, and the worker or a check may depend on it. "
+CHANGED_SINCE_HELP = ("A result from before that change is not about today's files, and the worker or a check may depend on it. "
                       "To check today's files and settings, run in a new output directory.")
 _STARTED = time.time()
 _MARKS = {}   # (path, read whole) -> (stats, mark): one process reads an unchanged file once
@@ -56,7 +56,49 @@ class InputCheck:
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
         self.now = {}
+        self.out = None       # the output folder
+        self.notes = None     # attempt -> its starting_files, read once
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
+
+    def started_from(self, spec):
+        """How today's starting files differ from the record of the output folder, for an attempt that copies them now: a file and
+        what it is today (None: gone). Empty: they are as recorded. None: that cannot be known."""
+        if self.record is None or self.record.get("adopted_at") is not None:
+            return None
+        base = os.path.dirname(str(Path(spec["path"]).resolve()))
+        fixture, other = str(Path(spec["task"]["fixture_dir"]).resolve()), {}
+        key = settings_key(os.path.join(base, "x"), False)
+        if not key or _dict(self.record.get("settings")).get("key") != keyed_digest(key, "key"):
+            key = ""
+        for label, files in self.now["files"].items():
+            was = _dict(self.record.get("files")).get(label)
+            if files is None or not isinstance(was, dict):
+                return None
+            for name in {**was, **files}:
+                path = os.path.join(base if label == "trial" else fixture, name)
+                if not specmod._inside(path, fixture) or name not in was and _other_trial(path) and not _only_starting(path, base, fixture):   # the record leaves another trial's file out
+                    continue
+                mark = files.get(name)
+                if mark is not None and _secret_file(name):
+                    mark = _seal(key, name, mark) if key else "keyed"
+                if mark != was.get(name):
+                    other[f"{label}/{name}"] = mark
+        return other
+
+    def who_began(self, key, today):
+        """The attempts that began before a starting file was what it is today, and after; "" when none began after."""
+        before, after, unknown = [], [], []
+        if self.notes is None:
+            self.notes = {path.parent.name: _dict(read_json(path, {})).get("starting_files") for path in sorted(self.out.glob("runs/*/state.json"))}
+        for name, got in self.notes.items():
+            if not isinstance(got, dict) or today == "keyed":   # without its key a secret file cannot be compared
+                unknown.append(name)
+            else:
+                (after if key in got and got[key] == today else before).append(name)
+        if not after:
+            return ""
+        return (f"; {', '.join(after)} began after that" + (f", {', '.join(before)} before" if before else "")
+                + (f", not known of {', '.join(unknown)}" if unknown else ""))
 
     def note_end(self, spec):
         """Record what differs now that a run has ended. A file that is put back later must not make the verdicts
@@ -648,6 +690,7 @@ def check(spec):
             stream.flush()
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
+    c.out = out
     record = _read(out / INPUTS_FILE)
     c.started = any((out / "runs").glob("*/state.json"))
     if c.started and _dict(record.get("files")):
@@ -925,7 +968,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             c.unsure.append(f"{name} ({what})")
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
-            c.changed.append(f"{name} ({what})")
+            c.changed.append(f"{name} ({what}{c.who_began(f'{label}/{key}', end[0]) if starting else ''})")
         else:
             c.unsure.append(f"{name} ({what})")
 

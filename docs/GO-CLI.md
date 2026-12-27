@@ -543,7 +543,8 @@ line `Never compared:`. One of them is what a command reads outside the trial fo
 of your project, and ajx does not know it. Each check that runs a command is named there, and the first line of a fair pair says
 that it is fair only as far as ajx looked. The pair is not fair either when the two output folders' records
 (`input-files.json`) differ in the files in the trial folder (a check can read each of them) or in the starting files; then the text does not call the checks the same, and
-names each file with a short digest or `not there`. A folder without
+names each file with a short digest or `not there`. Each attempt notes how its starting files differ from that record as it begins (`starting_files` in its `state.json`), so two attempts of one
+folder are compared by what each of them got. An attempt without that note (an older ajx) has starting files that are not known. A folder without
 that record (an older ajx, a run folder copied out of its output folder), a saved output
 of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
 `files in the trial folder` or `starting files`. The text then names the conditions that are the same and the
