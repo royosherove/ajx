@@ -615,17 +615,22 @@ run = "curl -fs localhost:8123/x"
 name = "bash"
 run = "[[ -s out.csv ]]"
 [[verify]]
-name = "never"
-run = "echo done"
+name = "web"
+type = "http"
+url = "http://me:never-shown@localhost:8124/x?key=never-shown"
+[[verify]]
+run = "echo never-shown"
+[[setup]]
+run = "[[ never-shown = x ]] && true"
 [[teardown]]
 run = "true"
 `)
 	text, _ := os.ReadFile(trial)
-	text = []byte(strings.Replace(string(text), "[task]\n", "parallel = 2\nmax_budget_usd = 1\n[task]\n", 1) + "modle = \"x\"\n")
+	text = []byte(strings.Replace(string(text), "[task]\n", "parallel = 2\nmax_budget_usd = 1\n[task]\n", 1) + "modle = \"x\"\n[[cells]]\nid = \"c\"\nharness = \"fake\"\nenvironment = \"box\"\nauth = \"box\"\n[auth.box]\ntype = \"env\"\nenv = { BOX_KEY = \"made-up\" }\n[environments.box]\nbackend = \"container\"\nimage = \"sha256:" + strings.Repeat("c", 64) + "\"\n")
 	os.WriteFile(trial, text, 0o644)
 	good, said := attempt{outcome: "succeeded", teardown: "ok"}, ""
 	say := func(line string) { said += line + "\n" }
-	h := hooks(0, fakeRun(map[string]attempt{"a-r1": good, "b-r1": good}, nil))
+	h := hooks(0, fakeRun(map[string]attempt{"a-r1": good, "b-r1": good, "c-r1": good}, nil))
 	h.Validate = func(string, []string) ([]string, util.M, error) {
 		return []string{"WARNING task prompt still holds the placeholder text from ajx init: x", "WARNING of another kind"}, util.M{}, nil
 	}
@@ -633,8 +638,8 @@ run = "true"
 		return 0, []string{"    WARNING this differs from the worker's tool shell identity: x"}, nil
 	}
 	code, result, junit := evaluate(t, Options{Trial: trial, Say: say}, h)
-	for _, want := range []string{"'modle' in cell b is not a cell key", "start the same command", "enforces max_budget_usd", "parallel = 2, and the check 'page'", "uses [[ ... ]] tests",
-		"always passes", "[[setup]] 1 counts as done when 'make' fails", "task prompt still holds the placeholder", "this differs from the worker's"} {
+	for _, want := range []string{"'modle' in cell b is not a cell key", "start the same command", "enforces max_budget_usd", "parallel = 2, and the checks 'page', 'web'", "(bash) uses [[ ... ]] tests",
+		"the check 'verify 4' always passes", "[[setup]] 2 (setup 2) uses", "the http check 'web' asks http://localhost:8124/x on this machine", "[[setup]] 1 counts as done when 'make' fails", "task prompt still holds the placeholder", "this differs from the worker's"} {
 		if strings.Count(said, want) != 1 || strings.Index(said, want) < strings.Index(said, "ci: doctor ready") {
 			t.Errorf("%q stands %d times in the log", want, strings.Count(said, want))
 		}
@@ -643,7 +648,7 @@ run = "true"
 		t.Error("the log holds what it should not")
 	}
 	const line = "cells a, b: SHOP_TOKEN in [env] is taken as written"
-	if code != ExitPassed || strings.Count(codes(result), "env_taken_as_text/warning") != 1 || strings.Contains(said, line) { // cmd_ci says it beside the decision
+	if code != ExitPassed || strings.Count(codes(result), "env_taken_as_text/warning") != 2 || strings.Contains(said, line) { // cmd_ci says it beside the decision
 		t.Errorf("exit %d, reasons %s\n%s", code, codes(result), said)
 	}
 	if md := SummaryMarkdown(result); !strings.Contains(md, "SHOP\\_TOKEN in \\[env\\] is taken as written") || !strings.Contains(md, "so its value can then be shown") || strings.Contains(md, "modle") {

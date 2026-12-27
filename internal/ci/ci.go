@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -585,9 +586,32 @@ func (s *Session) notSaidByRun(sp util.M, plan []spec.PlanItem, printed []string
 			out = append(out, text)
 		}
 	}
-	return uniq(slices.Concat(out, spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan), spec.BudgetWarnings(sp, plan), spec.LifetimeWarnings(sp, plan),
+	out = uniq(slices.Concat(out, spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan), spec.BudgetWarnings(sp, plan), spec.LifetimeWarnings(sp, plan),
 		spec.HTTPCheckWarnings(sp, plan), spec.PortWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp), spec.CheckWarnings(sp),
 		spec.LostFailureWarnings(sp, true, "setup", "preflight", "verify", "teardown")))
+	// Others read this log, and an argument or an address can hold a secret. A
+	// command without a name has its own text as name.
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+		for i, c := range util.Maps(sp[key]) {
+			run, address := util.S(c["run"]), util.S(c["url"])
+			for at, line := range out {
+				for _, text := range []string{strings.TrimSpace(run), util.S(c["name"])} {
+					if label := fmt.Sprintf("%s %d", key, i+1); strings.ContainsAny(text, " \t\n") && strings.Contains(run, text) {
+						line = strings.ReplaceAll(strings.ReplaceAll(line, spec.Repr(text), spec.Repr(label)), text, label)
+					}
+				}
+				if u, err := url.Parse(address); address != "" && (err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "") {
+					short := "its address"
+					if err == nil {
+						short = u.Scheme + "://" + u.Host + u.EscapedPath()
+					}
+					line = strings.ReplaceAll(line, address, short)
+				}
+				out[at] = line
+			}
+		}
+	}
+	return out
 }
 
 func cellsInOrder(plan []spec.PlanItem) []any {
