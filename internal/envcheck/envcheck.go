@@ -498,6 +498,8 @@ func WorkerView(sp M, h plugin.Harness, auth plugin.Auth, ctx *plugin.Ctx) M {
 		process = util.ChildEnv(merged, drop)
 	}
 	layers := h.SettingsEnv(process, ctx.Workspace)
+	spec.NoteSettings(layers) // again, with the workspace: setup can have brought the project
+	spec.NoteCallers(sp, ctx.Workspace)
 	effective, source := util.MergeEnv(process), map[string]string{}
 	for _, layer := range layers {
 		for k, v := range layer.Env {
