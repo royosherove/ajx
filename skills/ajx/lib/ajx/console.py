@@ -3837,20 +3837,39 @@ def _other_ajx(trial):
         trial = trial_file(trial, gone_ok=True)
     except (ConsoleError, OSError, ValueError, RuntimeError):
         return []
+    return _other_ajx_of(trial, _same_trial)
+
+
+def _other_ajx_of(trial, ours):
+    """_other_ajx for the consoles whose trial is ours(path, trial): this file's, or any in its folder."""
     found = []
     for info in _records(trial.parent):
         pid = _live_pid(info)
         if pid is None or info.get("ajx") == __version__:
             continue
+        served, kind = _served_by(pid)
+        if kind is not True:
+            continue
         answer = _ping_identity(info, 0.5)
         if answer is not None:
-            if _pid_of(answer) == pid and _same_trial(str(answer.get("trial") or ""), trial):
+            if _pid_of(answer) == pid and ours(str(answer.get("trial") or ""), trial):
                 found.append(info)
-            continue
-        served, kind = _served_by(pid)
-        if kind is True and (_same_trial(served, trial) or not os.path.isabs(served) and _same_trial(str(info.get("trial") or ""), trial)):
+        elif ours(served, trial) or not os.path.isabs(served) and ours(str(info.get("trial") or ""), trial) and _wrote_record(pid, info):
             found.append(info)   # busy or stopped with Ctrl-Z
     return found
+
+
+def _wrote_record(pid, info):
+    """Whether pid began shortly before the record of its console was written: a process that took over the pid of a dead
+    console began later."""
+    row = next((parts for line in (_list_ps() or "").split("\n") if len(parts := line.split(None, 4)) == 5 and parts[0] == str(pid)), None)
+    try:
+        at = datetime.fromisoformat(info["started_at"].replace("Z", "+00:00")).timestamp()
+        days, _, clock = row[3].rpartition("-")
+        age = int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":"))))
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    return -2 < at - (time.time() - age) < 60
 
 
 def _ajx_of(info):
@@ -4346,24 +4365,18 @@ def stop_console(trial, timeout=5):
     path = _server_path(trial)
     info = _server_file(trial)
     pid = _live_pid(info)
-
-    def unproven(pid):
-        return ConsoleError(f"{path} names process {pid}, which could not be proven to be this trial's console: "
-                            "it may be another trial's, or one that does not answer. No signal was sent and the file "
-                            "was kept. See what is running with: ajx console list")
-    first = []
-    for one in _other_ajx(trial):   # the process table does not tell of a foreground one up to 1.2.3
-        if (other := _live_pid(one)) != pid:
-            if not _is_this_console(other, one, trial)[0]:
-                raise unproven(other)
-            first.append(other)
+    first = [_live_pid(one) for one in _other_ajx_of(trial, ours)]   # the process table does not tell of a foreground one up to 1.2.3
     stale = None
     if pid is None:
         _forget(path)
+    elif pid in first:
+        pid = None
     else:
         proven, kind = _is_this_console(pid, info, trial)
         if not proven and kind is not False:
-            raise unproven(pid)
+            raise ConsoleError(f"{path} names process {pid}, which could not be proven to be this trial's console: "
+                               "it may be another trial's, or one that does not answer. No signal was sent and the file "
+                               "was kept. See what is running with: ajx console list")
         if not proven:
             _forget(path)
             stale = ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
@@ -4371,7 +4384,7 @@ def stop_console(trial, timeout=5):
             pid = None
         elif (other := _serves_other(pid, info, trial)) and not ours(other, trial):
             pid = None
-    stopped = _stop_serving(trial, first + [pid] * (pid is not None), ours, timeout)
+    stopped = _stop_serving(trial, [one for one in first if one] + [pid] * (pid is not None), ours, timeout)
     if not stopped and stale:
         raise stale
     return stopped > 0

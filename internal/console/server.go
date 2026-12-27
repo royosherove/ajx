@@ -1368,26 +1368,20 @@ func StopConsole(trial string) (bool, error) {
 	}
 	info := readMapOrNil(serverPath(trial))
 	pid := livePid(info)
-	unproven := func(pid int) error {
-		return Errorf("%s names process %d, which could not be proven to be this trial's console: "+
-			"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
-			"See what is running with: ajx console list", serverPath(trial), pid)
-	}
 	var first []int
-	for _, info := range otherAjx(trial) { // the process table does not tell of a foreground one up to 1.2.3
-		if other := livePid(info); other != pid {
-			if proven, _ := isThisConsole(other, info, trial); !proven {
-				return false, unproven(other)
-			}
-			first = append(first, other)
-		}
+	for _, info := range otherAjxOf(trial, ours) { // the process table does not tell of a foreground one up to 1.2.3
+		first = append(first, livePid(info))
 	}
 	var stale error
 	if pid == 0 {
 		os.Remove(serverPath(trial))
+	} else if slices.Contains(first, pid) {
+		pid = 0
 	} else if proven, kind := isThisConsole(pid, info, trial); !proven {
 		if kind != 0 {
-			return false, unproven(pid)
+			return false, Errorf("%s names process %d, which could not be proven to be this trial's console: "+
+				"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
+				"See what is running with: ajx console list", serverPath(trial), pid)
 		}
 		os.Remove(serverPath(trial))
 		stale = Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+

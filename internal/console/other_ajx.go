@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	ajx "github.com/royosherove/ajx"
@@ -47,25 +49,65 @@ func recordOf(folder string, pid int) M {
 
 // otherAjx are the records of the live consoles of trial that another version of ajx started. One
 // up to 1.2.3 gave no version.
-func otherAjx(trial string) (found []M) {
+func otherAjx(trial string) []M {
 	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil
 	}
+	return otherAjxOf(trial, sameTrial)
+}
+
+// otherAjxOf is otherAjx for the consoles whose trial is ours: this file's, or any in its folder.
+func otherAjxOf(trial string, ours func(served, trial string) bool) (found []M) {
 	for _, info := range records(filepath.Dir(trial)) {
 		pid := livePid(info)
 		if pid == 0 || info["ajx"] == ajx.Version {
 			continue
 		}
+		served, kind := servedBy(pid)
+		if kind != 1 {
+			continue
+		}
 		if answer := pingIdentity(info, time.Second/2); answer != nil {
-			if p, _ := intOf(answer["pid"]); p == pid && sameTrial(util.S(answer["trial"]), trial) {
+			if p, _ := intOf(answer["pid"]); p == pid && ours(util.S(answer["trial"]), trial) {
 				found = append(found, info)
 			}
-		} else if served, kind := servedBy(pid); kind == 1 && (sameTrial(served, trial) || !filepath.IsAbs(served) && sameTrial(util.S(info["trial"]), trial)) {
+		} else if ours(served, trial) || !filepath.IsAbs(served) && ours(util.S(info["trial"]), trial) && wroteRecord(pid, info) {
 			found = append(found, info) // busy or stopped with Ctrl-Z
 		}
 	}
 	return found
+}
+
+// wroteRecord reports whether pid began shortly before the record of its console was written: a process that took over the
+// pid of a dead console began later.
+func wroteRecord(pid int, info M) bool {
+	at, err := time.Parse(time.RFC3339, util.S(info["started_at"]))
+	table, tableErr := listPS()
+	if err != nil || tableErr != nil {
+		return false
+	}
+	now := time.Now()
+	for _, line := range strings.Split(table, "\n") {
+		row := strings.Fields(line)
+		if len(row) < 5 || row[0] != strconv.Itoa(pid) {
+			continue
+		}
+		age := 0 // [[days-]hours:]minutes:seconds
+		for i, part := range strings.FieldsFunc(row[3], func(r rune) bool { return r == '-' || r == ':' }) {
+			n, err := strconv.Atoi(part)
+			if err != nil {
+				return false
+			}
+			if age *= 60; i == 1 && strings.Contains(row[3], "-") {
+				age = age / 60 * 24
+			}
+			age += n
+		}
+		before := at.Sub(now.Add(-time.Duration(age) * time.Second))
+		return before > -2*time.Second && before < time.Minute
+	}
+	return false
 }
 
 var versionText = regexp.MustCompile(`^[0-9A-Za-z.+-]{1,40}$`)
