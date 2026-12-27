@@ -239,7 +239,7 @@ func (r *Run) otherValues() string {
 
 func cleanupStages(state M) string {
 	first := ""
-	if state["checks_wait"] == true { // they are asked before the cleanup takes their world away
+	if util.Truthy(state["checks_wait"]) { // they are asked before the cleanup takes their world away
 		first = "verify,"
 	}
 	if util.Truthy(state["environment"]) {

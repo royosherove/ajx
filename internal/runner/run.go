@@ -2159,7 +2159,7 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 		r.heldBack = M{"why": since + ", so the workspace can lead to your own databases or servers now", "step": step,
 			"or": "If the change is right and the cleanup may use the workspace as it is, type " + touch + " in place of the first step"}
 		if waits {
-			r.heldBack["why"] = util.S(r.heldBack["why"]) + ", and a check waits for that too"
+			r.heldBack = M{"why": util.S(r.heldBack["why"]) + ", and a check waits for that too", "step": r.lookFirst(step, ctx)}
 		}
 	case len(setups) > 0 && of == 0 && r.Status("execute") == "": // it ended before the worker
 		return ""
@@ -2171,7 +2171,7 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 
 // checkWaits: a check of this attempt waits for the person. Who then asks for the cleanup alone gave its verdict up.
 func (r *Run) checkWaits() bool {
-	return r.State["checks_wait"] == true && util.Contains(r.wanted, "verify")
+	return util.Truthy(r.State["checks_wait"]) && util.Contains(r.wanted, "verify")
 }
 
 func (r *Run) notesLeft() M {
@@ -2211,14 +2211,21 @@ func (r *Run) checksWait(ctx *plugin.Ctx) string {
 	if err != nil || len(told) == 0 {
 		return ""
 	}
-	r.State["checks_wait"] = true
 	stages := "verify,render"
 	if len(util.Maps(r.Spec["teardown"])) > 0 {
-		stages = cleanupStages(r.State)
+		stages = cleanupStages(M{"checks_wait": true, "environment": r.State["environment"]})
 	}
 	since, step := r.sinceSetup(told, ctx)
-	return fmt.Sprintf("%s, so this check could reach your own databases or servers. %s, then `ajx run <trial> --runs %s --stages %s`. If the change is right and the check may use the workspace as it is, type `%s %s` in place of the first step",
-		since, step, r.RunID, stages, spec.Stays, util.ShellQuote(ctx.Workspace))
+	said := fmt.Sprintf("%s, so this check could reach your own databases or servers. %s, then `ajx run <trial> --runs %s --stages %s`",
+		since, r.lookFirst(step, ctx), r.RunID, stages)
+	r.State["checks_wait"] = said
+	return said
+}
+
+// lookFirst: while a check waits, who puts the setup's text back in right work makes it wrong.
+func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
+	return fmt.Sprintf("Look at that change. When it is the worker's right work and leads to nothing of yours, type `%s %s`. Else %s%s",
+		spec.Stays, util.ShellQuote(ctx.Workspace), strings.ToLower(step[:1]), step[1:])
 }
 
 // othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
@@ -2412,6 +2419,7 @@ func (r *Run) stageTeardown() error {
 			return cut(err)
 		}
 		if stays == "" {
+			delete(r.State, "checks_wait") // the cleanup begins: no check is asked after it
 			defer r.guardDocker(ctx, "teardown")()
 		}
 		for _, cmd := range teardown {

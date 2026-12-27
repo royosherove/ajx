@@ -944,7 +944,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			return false, err
 		}
 		if r.checkWaits() {
-			return false, runtimeErr("the workspace stays at %s until the waiting check is made", workspace)
+			return false, runtimeErr("the workspace stays at %s until the waiting check is made: %s", workspace, util.S(r.State["checks_wait"]))
 		}
 		if len(names) == 0 {
 			return false, runtimeErr("the workspace stays at %s until its teardown ended well", workspace)

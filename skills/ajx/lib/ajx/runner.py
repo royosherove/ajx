@@ -76,6 +76,11 @@ CREDENTIAL_FILES = ("auth.json", ".credentials.json", "credentials.json", "crede
 TASK_INPUT_KEYS = ("materials", "fixture_dir", "human", "identity_cmd")
 
 
+def _not_started(cmd):
+    """This [[teardown]] command waits for the person."""
+    return cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command")
+
+
 def _no_verdict(check):
     """A recorded check that could not sign in, or could not be made. It says nothing about the worker's result."""
     return bool(check.get("auth_errors") or check.get("not_made"))
@@ -3330,8 +3335,8 @@ class Run(held_sign_in.Holder):
         asked now would look for, and whether a [[teardown]] command was started."""
         left, began = self.state.get("worker_left_running"), self._cleanup_began()
         try:
-            cleaned = began and bool(read_json(self.run_dir / "teardown.json", []))
-        except (OSError, ValueError):
+            cleaned = began and not all(map(_not_started, read_json(self.run_dir / "teardown.json", []) or []))
+        except (OSError, ValueError, AttributeError):
             cleaned = False
         return bool(cleaned or left or began and (self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
                     or left is None and self.done("execute")
@@ -3368,7 +3373,7 @@ class Run(held_sign_in.Holder):
                 or (teardown or {}).get("status") == "unfinished":
             return refuse("its [[teardown]] began")
         for cmd in ran:
-            if cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command"):
+            if _not_started(cmd):
                 continue   # the cleanup waits for the person
             errors = "\n".join([*(cmd.get("auth_errors") or []), *(cmd.get("allowed_auth_errors") or [])])
             if not any(re.search(pattern, errors) for pattern in envcheck.CREDENTIAL_PATTERNS):
@@ -3660,8 +3665,11 @@ class Run(held_sign_in.Holder):
             if not told and (not self.state.get("interruption_cleanup") or (self.state.get("execute") or {}).get("started_at") or not fixture or not unrun_setup.still_own(left["files"], workspace, fixture)):
                 return ""
             since, step = self._since_setup(told, workspace)
+            if waits:
+                self.held_back = {"why": f"{since}, so the workspace can lead to your own databases or servers now, and a check waits for that too", "step": self._look_first(step, workspace)}
+                return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
             self.held_back = {"why": "the worker never started, and ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to", "step": look} if not told else {
-                "why": f"{since}, so the workspace can lead to your own databases or servers now{', and a check waits for that too' if waits else ''}", "step": step, "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
+                "why": f"{since}, so the workspace can lead to your own databases or servers now", "step": step, "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
         else:
@@ -3695,14 +3703,19 @@ class Run(held_sign_in.Holder):
         workspace = str(ctx["workspace"])
         if unrun_setup.stays(workspace):
             self.state["teardown_may_run"] = True
-        told = [] if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx["run_token"] or "")[0]
+        told = [] if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx.get("run_token") or "")[0]
         if not told:
             return ""
-        self.state["checks_wait"] = True
         since, step = self._since_setup(told, workspace)
-        stages = first_place.cleanup_stages(self.state) if self.spec["teardown"] else "verify,render"
-        return (f"{since}, so this check could reach your own databases or servers. {step}, then `ajx run <trial> --runs {self.run_id} --stages {stages}`. If the change is right and "
-                f"the check may use the workspace as it is, type `{unrun_setup.STAYS} {shlex.quote(workspace)}` in place of the first step")
+        stages = first_place.cleanup_stages({**self.state, "checks_wait": True}) if self.spec["teardown"] else "verify,render"
+        self.state["checks_wait"] = (f"{since}, so this check could reach your own databases or servers. {self._look_first(step, workspace)}, "
+                                     f"then `ajx run <trial> --runs {self.run_id} --stages {stages}`")
+        return self.state["checks_wait"]
+
+    def _look_first(self, step, workspace):
+        """While a check waits: who puts the setup's text back in right work makes it wrong."""
+        return (f"Look at that change. When it is the worker's right work and leads to nothing of yours, type `{unrun_setup.STAYS} {shlex.quote(workspace)}`. "
+                f"Else {step[0].lower()}{step[1:]}")
 
     def _held_docker(self, names):
         """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
@@ -3739,6 +3752,7 @@ class Run(held_sign_in.Holder):
             self._tell_other_shell(ctx)
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
+                self.state.pop("checks_wait", None)   # the cleanup begins: no check is asked after it
                 docker_guard.stands(self, ctx, "teardown")
             for cmd in self.spec["teardown"]:
                 try:
@@ -4555,7 +4569,7 @@ class Run(held_sign_in.Holder):
                 self.state["workspace_waits"] = waits
                 self.save()
                 if self._check_waits():
-                    raise RuntimeError(f"the workspace stays at {workspace} until the waiting check is made")
+                    raise RuntimeError(f"the workspace stays at {workspace} until the waiting check is made: {self.state['checks_wait']}")
                 if not names:
                     raise RuntimeError(f"the workspace stays at {workspace} until its teardown ended well")
                 if render.teardown_gone(self.state):

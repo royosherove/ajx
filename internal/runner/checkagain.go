@@ -239,6 +239,11 @@ func (r *Run) dropWorkspaceLink() {
 	}
 }
 
+// notStarted: this [[teardown]] command waits for the person.
+func notStarted(cmd M) bool {
+	return cmd["exit_code"] == nil && strings.HasPrefix(util.S(cmd["stderr"]), "ajx did not run this command")
+}
+
 // worldChanged reports whether ajx may have ended or removed something since
 // the worker stopped, that a check asked now would look for;
 // cleaned: a [[teardown]] command was started too.
@@ -246,7 +251,7 @@ func (r *Run) worldChanged() (changed, cleaned bool) {
 	left, known := r.State["worker_left_running"]
 	if r.cleanupBegan() {
 		ran, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-		cleaned = len(util.List(ran)) > 0
+		cleaned = slices.ContainsFunc(util.Maps(ran), func(cmd M) bool { return !notStarted(cmd) })
 	}
 	return cleaned || left == true || r.cleanupBegan() && (util.Truthy(r.State["environment_cleanup"]) && util.S(r.EnvironmentProfile["backend"]) != "local" ||
 		!known && r.done("execute") && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started"), cleaned
@@ -291,7 +296,7 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 		return refuse("its [[teardown]] began")
 	}
 	for _, cmd := range ran {
-		if cmd["exit_code"] == nil && strings.HasPrefix(util.S(cmd["stderr"]), "ajx did not run this command") {
+		if notStarted(cmd) {
 			continue // the cleanup waits for the person
 		}
 		if !signInFailed.MatchString(strings.Join(append(util.Strings(cmd["auth_errors"]), util.Strings(cmd["allowed_auth_errors"])...), "\n")) {
