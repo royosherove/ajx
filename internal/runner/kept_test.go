@@ -249,11 +249,137 @@ func TestEitherCLIPutsAsideWhatTheOtherKept(t *testing.T) {
 	}
 }
 
+func earlierPart(sp M, states ...M) M {
+	for _, part := range NotBack(sp, make([]string, len(states)), states, false) {
+		if part["earlier"] == true {
+			return part
+		}
+	}
+	return nil
+}
+
+// A fresh output folder has no report of what an attempt took from the project before, and says it all the same.
+func TestAFreshOutputFolderSaysWhatIsStillGone(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a; echo b > p/b; mkdir q; echo q > q/a")
+	path := k.trial("rm p/a; echo bad > p/b", 1)
+	record := k.run(path, false, allStages...)
+	k.trial("true", 1)
+	sp := loadSpec(t, path)
+	if part := earlierPart(sp, M{"project_folder": record}); part != nil {
+		t.Error("an attempt at hand says it", part)
+	}
+	part := earlierPart(sp)
+	if part == nil || !strings.HasPrefix(util.S(part["who"]), "An earlier attempt on this project, a-r1 in ") || !strings.Contains(ProjectLine(part), "is gone now: a. ") ||
+		!strings.Contains(ProjectLine(part), "for you to decide: b. ") {
+		t.Fatal(part)
+	}
+	k.putBack(ProjectLine(part))
+	if said := ProjectLine(earlierPart(sp)); strings.Contains(said, "put-back") || !strings.Contains(said, "for you to decide: b. ") {
+		t.Error(said)
+	}
+	k.sh("echo b > p/b")
+	if part := earlierPart(sp); part != nil {
+		t.Error("all is back", part)
+	}
+	again := k.trial("rm -f p/b", 1)
+	k.sh("sed -i.old 's/^repetitions/output_dir = \"other\"\\n&/' trial/trial.toml")
+	k.run(again, false, allStages...)
+	util.MapOr(sp["task"])["fixture_dir"] = k.root + "/q"
+	if part := earlierPart(sp); part != nil {
+		t.Error("another project", part)
+	}
+	util.MapOr(sp["task"])["fixture_dir"] = k.root + "/p"
+	if part = earlierPart(sp); part == nil {
+		t.Fatal("silent")
+	}
+	k.sh(strings.NewReplacer("When your folder is as you want it, or it was you, delete `", "rm -r '", "` and `", "' '", "`, and ajx says no more of this.", "'").Replace(util.S(part["end"])))
+	if part := earlierPart(sp); part != nil {
+		t.Error("the person said that it is well", part)
+	}
+}
+
+// Two attempts each write other content to one file, and the person puts back what stood there first.
+func TestTheOriginalThatIsBackIsNamedSo(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo good > p/a; echo 0 > n")
+	path := k.trial("echo x >> n; cat n > p/a", 2)
+	k.run(path, false, allStages...)
+	if said := strings.Join(k.lines(), "\n"); strings.Count(said, "for you to decide: a. ") != 2 {
+		t.Fatal(said)
+	}
+	k.sh("echo good > p/a")
+	sp := loadSpec(t, path)
+	util.Map(sp["trial"])["output_dir"] = k.root + "/fresh"
+	if said := ProjectLine(earlierPart(sp)); !strings.Contains(said, "for you to decide: a (now as it was before an earlier attempt). ") {
+		t.Error(said)
+	}
+	// but an attempt that itself brings an older version of the file took the person's work
+	k = newKeptTrial(t)
+	k.sh("echo good > p/a")
+	k.run(k.trial("echo bad > p/a", 1), false, allStages...)
+	k.sh("echo work > p/a")
+	again := k.trial("echo good > p/a", 1)
+	k.sh("sed -i.old 's/^repetitions/output_dir = \"other\"\\n&/' trial/trial.toml")
+	k.run(again, false, allStages...)
+	if said := k.lines(); !strings.Contains(said[len(said)-1]+said[0], "for you to decide: a. ") {
+		t.Error(said)
+	}
+}
+
+// An ajx was killed after its last command and before it looked: the next run looks, also when it then refuses to go on.
+func TestTheNextRunLooksForAKilledOne(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a")
+	path := k.trial("true", 1)
+	sp := loadSpec(t, path)
+	k.run(path, false, allStages...)
+	r := newRun(t, sp, nil)
+	look, err := spec.LookAtProject(sp, true)
+	if err == nil {
+		err = spec.KeptFor(r.OutDir).Keep(look, "", r.Log, r.interrupted)
+	}
+	if err == nil {
+		err = look.Save(filepath.Join(r.RunDir, projectFile))
+	}
+	util.Map(r.State["project_folder"])["not_looked"] = stoppedBefore
+	if err == nil {
+		err = r.save()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.KeptFor(r.OutDir).Closes("")
+	k.sh("rm p/a")
+	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "The next `ajx run` of this trial looks") {
+		t.Error(said)
+	}
+	fresh := loadSpec(t, path) // a fresh output folder: nobody goes back to that run
+	util.Map(fresh["trial"])["output_dir"] = k.root + "/fresh"
+	if part := earlierPart(fresh); part == nil || part["unseen"] != true || !strings.Contains(ProjectLine(part), "The next `ajx run` of this trial looks") {
+		t.Fatal(part)
+	}
+	if owed := spec.LooksOwed(k.root + "/p"); len(owed) != 1 {
+		t.Fatal(owed)
+	}
+	looksAgain(fresh, k.root+"/fresh", func(string) {})
+	if part := earlierPart(fresh); part == nil || !strings.Contains(ProjectLine(part), "is gone now: a. ") {
+		t.Fatal(part)
+	}
+	_, err = RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Log: func(string) {}})
+	if err == nil || !strings.Contains(err.Error(), "says how to bring them back") {
+		t.Error("it refuses, and says where the way back is:", err)
+	}
+	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "is gone now: a. ") || strings.Contains(said, "could not see") {
+		t.Error(said)
+	}
+}
+
 // lines are what `ajx status` says of each attempt.
 func (k *keptTrial) lines() []string {
 	var lines []string
 	for _, file := range strings.Fields(k.sh("find trial -name state.json | sort")) {
-		lines = append(lines, ProjectLines([]string{"a"}, []M{util.ReadMap(k.root + "/" + file)}, []bool{false})...)
+		lines = append(lines, ProjectLines(nil, []string{"a"}, []M{util.ReadMap(k.root + "/" + file)}, false)...)
 	}
 	return lines
 }
@@ -288,11 +414,11 @@ func TestTheCommandTakesNoWorkAwayWhenItIsTypedAgain(t *testing.T) {
 			t.Error(answer)
 		}
 	}
-	if said := strings.Join(k.lines(), "\n"); strings.Contains(said, "put-back") || strings.Count(said, "What stood there before lies") != 2 {
+	if said := strings.Join(k.lines(), "\n"); strings.Contains(said, "put-back") || strings.Count(said, "What stood there before lies") != 1 { // of the second attempt all came back: later work is no loss
 		t.Error(said)
 	}
 	other("third", "true")
-	if runs, _ := filepath.Glob(k.root + "/state/ajx/kept/*/runs/*"); len(runs) != 2 {
+	if runs, _ := filepath.Glob(k.root + "/state/ajx/kept/*/runs/*"); len(runs) != 1 {
 		t.Error("a copy that is not in the project went", runs)
 	}
 }

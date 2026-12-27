@@ -186,7 +186,7 @@
   "a command of the trial worked in your folder and not in the workspace": "a result",
   "so this counts what changed in the pause too": "a result",
   "ajx could not see whether your project's folder changed": "a result",
-  "When it is finished or cleaned up, ajx names what changed, and how to put it back": "a result",
+  "The next `ajx run` of this trial looks, and names what changed and how to put it back": "a result",
   "so ajx removed none of its copies: your files as they were before lie in": "a result",
   "was switched off for this check on your machine": "a result",
   "can reach your network and the internet": "the page",

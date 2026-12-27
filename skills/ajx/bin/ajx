@@ -1454,8 +1454,13 @@ def _run(args):
         if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
                                     "`ajx ci --output` was given")
-    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages), output=args.output,
-                        starts=not stages or bool({"prepare", "execute"} & set(stages)))
+    try:
+        spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages), output=args.output,
+                            starts=not stages or bool({"prepare", "execute"} & set(stages)))
+    except specmod.SpecError as exc:
+        if kept := project_files.project_gone(args.trial):
+            raise specmod.SpecError(f"{exc}. {kept.removesuffix('.')}") from None
+        raise
     expected = getattr(args, "expect_plan", None)
     if expected == "":   # a script's unset variable: refused, never a run without the check
         raise specmod.SpecError("--expect-plan names no plan; give the approved plan id, or leave the option out")
@@ -1735,7 +1740,7 @@ def cmd_status(args):
             bad += bad == bad_before
             if not left:
                 print(f"  {copied}")
-    for line in project_files.lines((d.name, st, runner.at_work(out)) for d, st in states):
+    for line in project_files.lines(trial, ((d.name, st, runner.at_work(out)) for d, st in states)):
         print(line)
     for line in cleanup:
         print(named(f"CLEANUP NOT CONFIRMED {line}"))

@@ -558,15 +558,15 @@ func nobodys(dir string, state util.M, liveness string) bool {
 	return err == nil && util.PyJSON(again["stages"]) == util.PyJSON(state["stages"])
 }
 
-// projectLines say what changed in the project's folder while the attempts ran.
-func projectLines(rows []runRow) []string {
+// projectLines say what changed in the project's folder while the attempts ran, and what of it is not back.
+func projectLines(rows []runRow, sp util.M) []string {
 	var ids []string
 	var states []util.M
-	var live []bool
+	live := false
 	for _, row := range rows {
-		ids, states, live = append(ids, filepath.Base(row.dir)), append(states, row.state), append(live, row.liveness == "running")
+		ids, states, live = append(ids, filepath.Base(row.dir)), append(states, row.state), live || row.liveness == "running"
 	}
-	return runner.ProjectLines(ids, states, live)
+	return runner.ProjectLines(sp, ids, states, live)
 }
 
 func countBad(rows []runRow) int {
@@ -781,7 +781,7 @@ func status(path string, tail int, skills bool) (int, error) {
 			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, trial, refused)))
 		}
 	}
-	for _, line := range projectLines(rows) {
+	for _, line := range projectLines(rows, trial) {
 		outln(line)
 	}
 	for _, line := range cleanup {
@@ -905,7 +905,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 			doc["images"] = strs(images)
 		}
 	}
-	doc["project_changed"] = strs(projectLines(rows))
+	doc["project_changed"] = strs(projectLines(rows, trial))
 	doc["runs"] = runs
 	doc["cleanup_not_confirmed"] = cleanup
 	doc["ok"] = code == 0

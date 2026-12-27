@@ -387,3 +387,16 @@ func TestExportKeepsTheWordsAndDropsOnlyTheLink(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A ~ in quotes is a folder of that name: the command of ajx in a copied page has to work when it is typed.
+func TestTheHomeInAQuotedCommandStaysOneThatAShellOpens(t *testing.T) {
+	for text, want := range map[string]string{
+		"<code>ajx put-back &#x27;~/a b/c&#x27;</code>": "<code>ajx put-back ~/&#x27;a b/c&#x27;</code>",
+		"ajx put-back '~/a b' && ajx put-back '~/c d'":  "ajx put-back ~/'a b' && ajx put-back ~/'c d'",
+		"the worker typed ls '~/x'":                     "the worker typed ls '~/x'",
+	} {
+		if got := homeInQuotes.ReplaceAllString(text, "$1~/$2"); got != want {
+			t.Errorf("%q, not %q", got, want)
+		}
+	}
+}

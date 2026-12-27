@@ -73,15 +73,15 @@ func mdCode(v any) string {
 	return "`" + strings.NewReplacer("`", "'", "|", "¦").Replace(mdSpace.ReplaceAllString(util.Str(v), " ")) + "`"
 }
 
-// ourCommand is a command of ajx's own in a message. As text it could not be
+// ourCommand is a command of ajx's own in a message, or a place in its store. As text it could not be
 // copied: mdText puts spaces of no width into it.
-var ourCommand = regexp.MustCompile("`ajx (?:run|ci|status) [^`\n]*`")
+var ourCommand = regexp.MustCompile("`(?:ajx (?:run|ci|status|put-back) [^`\n]*|/[^`\n]*/ajx/kept/[^`\n]*)`")
 
 // mdMessage is mdText that keeps ajx's own commands whole, as code.
 func mdMessage(s string) string {
 	var b strings.Builder
 	left := 2 * summaryText
-	if strings.Contains(s, "--cleaned-by-hand`") { // the words between the commands are their order
+	if strings.Contains(s, "--cleaned-by-hand`") || strings.Contains(s, "/ajx/kept/") { // the words between the commands are their order
 		left = len(s)
 	}
 	for s != "" {

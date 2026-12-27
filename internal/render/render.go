@@ -166,11 +166,8 @@ func CleanupWay(state M, command string) string {
 	case TeardownGone(state):
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
 	case why != "":
-		or := util.S(rec(rec(state["teardown"])["held_back"])["or"])
-		if or != "" {
-			or = " " + or + "."
-		}
-		return step + ", then `" + command + "`." + or + " Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then" + OtherConsole()
+		first, others := HeldSteps(state, command)
+		return step + ", then `" + command + "`. " + strings.Join(append(others, first[1:]...), ". ")
 	case ByHand(state) != "":
 		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
 			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand
@@ -181,6 +178,22 @@ func CleanupWay(state M, command string) string {
 			"yourself and type " + hand + ": no teardown runs then, and what you did not remove stays"
 	}
 	return "`" + command + "`"
+}
+
+// HeldSteps are what a person does before a held cleanup is repeated, in this order, and the other ways out of it.
+func HeldSteps(state M, command string) (first, others []string) {
+	why, step := Held(state)
+	if why == "" || TeardownGone(state) {
+		return nil, nil
+	}
+	first = append(first, step)
+	if says := strings.TrimPrefix(OtherConsole(), ". "); says != "" {
+		first = append(first, says)
+	}
+	if or := util.S(rec(rec(state["teardown"])["held_back"])["or"]); or != "" {
+		others = append(others, or)
+	}
+	return first, append(others, "Or remove yourself what the attempt made, and type `"+command+" --cleaned-by-hand`: no teardown runs then")
 }
 
 // Follows puts a CleanupWay behind a sentence: the bare command after words, else a sentence of its own.

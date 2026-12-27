@@ -4,8 +4,8 @@
   "databases": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`.",
   "gone": "ajx kept what is gone now: %. This brings it back and writes over nothing: `ajx put-back K`.",
   "left": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`. End each program that writes to one of them before you copy it back.",
-  "database": "Before you open % again: it can be a database, which is whole only with all its files. End the programs that use it, then copy back from `K/0`: %.",
-  "beside": "Before you open % again: it can be a database, which is whole only with all its files. End the programs that use it, move % away, then copy back from `K/0`: %."
+  "database": "Before you open % again (a database is whole only with all its files): end the programs that use it, then copy back from `K/0`: %.",
+  "beside": "Before you open % again (a database is whole only with all its files): end the programs that use it, move % away, then copy back from `K/0`: %."
  },
  "cases": [
   {"name": "nothing lost", "before": "echo a > p/a", "run": "echo n > p/new",

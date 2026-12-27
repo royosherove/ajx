@@ -441,12 +441,19 @@ def review_notice(run, data):
 
 def project_notice(record):
     """What changed in the person's own folder during the attempt, or that ajx could not look."""
-    shown = "<br><br>".join(_command_shown(line) for line in [project_files.note(record), *kept.lines([record])] if line)
-    return f'<div class="notice">{shown}</div>' if shown else ""
+    note, now = _command_shown(project_files.note(record)), kept.now_of([record])
+    if not now.lines:
+        return f'<div class="notice">{note}</div>' if note else ""
+    steps = ""
+    for line in now.lines:
+        own = now.command and line.endswith(f" `{now.command}`.")
+        steps += f"<li>{_command_shown(line[:-len(now.command) - 4])}" \
+                 f'<div class="command"><code>{esc(now.command)}</code><button type="button" class="copy">Copy</button></div></li>' if own else f"<li>{_command_shown(line)}</li>"
+    return f'<div class="notice bad"><strong>Your own files changed during this attempt</strong><ol>{steps}</ol><p class="small">{note}</p></div>'
 
 
 def _command_shown(note):
-    code = r"`([^`]*)`(?=[ .,]|\Z)"
+    code = r"`([^`]*)`(?=[ .,:]|\Z)"
     if note.count("`") != 2 * len(re.findall(code, note)):  # a path can hold one itself: then the words stay as they are
         return esc(note)
     return re.sub(code, r"<code>\1</code>", esc(note))

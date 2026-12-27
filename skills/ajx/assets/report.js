@@ -80,4 +80,11 @@
     });
     update();
   }
+  for (const button of document.querySelectorAll(".notice .copy")) {
+    button.addEventListener("click", async () => {
+      const code = button.previousElementSibling;
+      try { await navigator.clipboard.writeText(code.textContent); button.textContent = "Copied"; }
+      catch { getSelection().selectAllChildren(code); }  // selected, to be copied by hand
+    });
+  }
 })();

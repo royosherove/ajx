@@ -216,6 +216,14 @@ func CleanupAgain(state M, runDir string) string {
 	return render.CleanupWay(state, "ajx run <trial> --runs "+runID+" --stages "+cleanupStages(state))
 }
 
+// HeldSteps are the steps before a held cleanup is repeated and the other ways, nil when CleanupAgain names no such way.
+func HeldSteps(state M, runDir string) (first, others []string) {
+	if CleanupAgain(state, runDir) == "" {
+		return nil, nil
+	}
+	return render.HeldSteps(state, "ajx run <trial> --runs "+filepath.Base(runDir)+" --stages "+cleanupStages(state))
+}
+
 const teardownFirst = ". Its own teardown commands did not end well: repeat them first"
 
 // LeftCleanup says why the cleanup of an attempt that nobody works on is not confirmed, and
