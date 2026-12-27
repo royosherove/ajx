@@ -35,6 +35,7 @@ import (
 	"github.com/BurntSushi/toml"
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/testenv"
+	"github.com/royosherove/ajx/internal/util"
 )
 
 var (
@@ -1442,6 +1443,114 @@ func TestParityOneConsolePerTrial(t *testing.T) {
 		}
 		if left := serving(); left != nil {
 			t.Errorf("round %d: %v serve after the stop", round, left)
+		}
+	}
+}
+
+// TestParityConsoleOfAnotherAjx: a console whose server.json has no version (an ajx up to 1.2.3 started it) or another one is
+// not handed on. It is named with the command that ends only it, and today's own console starts beside it, until it is gone.
+func TestParityConsoleOfAnotherAjx(t *testing.T) {
+	base := realpath(t.TempDir())
+	for _, c := range []struct{ old, which, version, by string }{
+		{"go", "go", "", "an older ajx"}, {"go", "py", "", "an older ajx"}, {"py", "go", "0.9.0", "ajx 0.9.0"}, {"py", "py", "0.9.0", "ajx 0.9.0"},
+	} {
+		name := c.old + "-" + c.which
+		dir := filepath.Join(base, name)
+		copyTree(t, example("console-demo"), dir)
+		t.Cleanup(func() { runCLI(t, "go", base, "console", "stop", dir) })
+		file := filepath.Join(dir, ".ajx-console", "server.json")
+		record := func() (int, map[string]any) {
+			info := readJSON(file)
+			pid, _ := info["pid"].(float64)
+			return int(pid), info
+		}
+		open := func() (int, result) {
+			r := runCLI(t, c.which, base, "console", "open", dir, "--no-open")
+			pid, _ := record()
+			return pid, r
+		}
+		runCLI(t, c.old, base, "console", "open", dir, "--no-open")
+		old, info := record()
+		delete(info, "ajx")
+		if c.version != "" {
+			info["ajx"] = c.version
+		}
+		data, _ := json.Marshal(info)
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldLink := fmt.Sprint(info["url"])
+		note := fmt.Sprintf("Note: a console that %s started still runs for %s (process %d). Its page follows the rules of that ajx: it can run a cleanup that this one holds back. End it with `kill %d`; runs keep going\n", c.by, dir, old, old)
+
+		for _, command := range [][]string{{"validate", dir}, {"status", dir}, {"console", "since", dir}, {"console", "state", dir}} {
+			r := runCLI(t, c.which, base, command...)
+			if strings.Count(r.stderr, note) != 1 || strings.Contains(r.stdout, oldLink) {
+				t.Errorf("%s: %v: %s\n%s", name, command, r.stderr, r.stdout)
+			}
+		}
+		if now, _ := record(); now != old {
+			t.Errorf("%s: a look changed the record: %d", name, now)
+		}
+		own, r := open()
+		if own == old || strings.Count(r.stderr, note) != 1 || !strings.Contains(r.stdout, "Started in the background") || strings.Contains(r.stdout, oldLink) || !util.PidAlive(old) {
+			t.Errorf("%s: open gave %d beside %d (alive: %v)\n%s%s", name, own, old, util.PidAlive(old), r.stdout, r.stderr)
+		}
+		if again, r := open(); again != own || strings.Count(r.stderr, note) != 1 {
+			t.Errorf("%s: a second open gave %d, not %d\n%s", name, again, own, r.stderr)
+		}
+		list := runCLI(t, c.which, base, "console", "list").stdout
+		if strings.Count(list, fmt.Sprintf("started by %s: its page follows the rules of that one. End it with: kill %d ", c.by, old)) != 1 || strings.Contains(list, fmt.Sprintf("End it with: kill %d ", own)) {
+			t.Errorf("%s: list\n%s", name, list)
+		}
+		if r := runCLI(t, "go", base, "version"); strings.Count(r.stderr, note) != 1 { // what every installer runs at its end
+			t.Errorf("%s: version: %s", name, r.stderr)
+		}
+		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} { // the old one is still known when today's has ended
+			if err := syscall.Kill(own, sig); err != nil {
+				t.Fatal(err)
+			}
+			for wait := 0; util.PidAlive(own) && wait < 100; wait++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			next, r := open()
+			if next == own || next == old || strings.Count(r.stderr, note) != 1 || !util.PidAlive(old) {
+				t.Errorf("%s: after %v open gave %d (alive: %v)\n%s%s", name, sig, next, util.PidAlive(old), r.stdout, r.stderr)
+			}
+			own = next
+		}
+		if err := syscall.Kill(old, syscall.SIGTERM); err != nil { // the command of the note
+			t.Fatal(err)
+		}
+		for wait := 0; util.PidAlive(old) && wait < 100; wait++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if again, r := open(); again != own || r.stderr != "" {
+			t.Errorf("%s: after the kill, open gave %d, not %d\n%s", name, again, own, r.stderr)
+		}
+	}
+}
+
+// TestParityAHeldCleanupNamesAPageThatWouldRunIt: today's ajx holds a cleanup, and the page of an older one would not.
+func TestParityAHeldCleanupNamesAPageThatWouldRunIt(t *testing.T) {
+	dir := printedTrial(t, "true", "true", "cat .env >> HERE/saw", "[[setup]]\nrun = \"false\"\n[[setup]]\nrun = \"cp .env.test .env\"\n")
+	put(t, dir+"fixture/.env", "DATABASE_URL=postgres://localhost:5432/shop\n")
+	t.Cleanup(func() { runCLI(t, "go", dir, "console", "stop", dir+"trial.toml") })
+	runCLI(t, "go", dir, "console", "open", dir+"trial.toml", "--no-open")
+	file := dir + ".ajx-console/server.json"
+	info := readJSON(file)
+	for _, version := range []any{"0.9.0", ajx.Version} {
+		info["ajx"] = version
+		data, _ := json.Marshal(info)
+		put(t, file, string(data))
+		said := fmt.Sprintf("no teardown runs then. The page of process %.0f, a console that ajx 0.9.0 started, would run it: end that console first with `kill %.0f`", info["pid"], info["pid"])
+		for _, which := range []string{"py", "go"} {
+			_ = os.RemoveAll(dir + "own")
+			for _, command := range []string{"run", "status"} {
+				out := runCLI(t, which, dir, command, dir+"trial.toml").stdout
+				if !strings.Contains(out, "[[teardown]] command") || strings.Contains(out, said) != (version != ajx.Version) {
+					t.Errorf("%s %s beside a console of %v: %s", which, command, version, out)
+				}
+			}
 		}
 	}
 }
