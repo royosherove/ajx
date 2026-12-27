@@ -190,7 +190,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
-// Debug information and the name of a source file in a trace say nothing, that of a script does, and so does the place of a source that asks for it. A pickle of Python 3.12 has a path in parts.
+// Debug information and the name of a source file in a trace say nothing, that of a script does. A pickle of Python 3.12 has a path in parts.
 func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler")
@@ -204,19 +204,10 @@ func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 	}
 	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 	write("proj/pathlib.pkl", "\x80\x04\x8c\x07pathlib\x8c\x09PosixPath("+strings.ReplaceAll(root[1:]+"/proj", "/", "\x94\x8c\x04")+"\x94")
-	const trace = "static int at(const char *f, int l) { return f && l; } int main(void) { return at(__FILE__,\\\n __LINE__); }\n"
-	const golden = "extern const char *at; const char *at = __FILE__; int main(void) { return !at; }\n"
-	write("proj/Makefile", "test: t.o\n")
+	write("proj/t.c", "extern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
 	for _, c := range []struct{ flags, setup, says string }{
-		{"-DTRACE", "", ""}, {"", "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/run.py"'`, "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o test", ""}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o", "test names"},
+		{"-DDATA=__FILE__", "", ""}, {`-DDATA='"'$PWD'/run.py"'`, "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o test", ""}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o", "test names"},
 	} {
-		if c.flags == "-DTRACE" {
-			write("proj/t.c", trace)
-		} else if c.flags == "" {
-			write("proj/t.c", golden)
-		} else {
-			write("proj/t.c", "extern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
-		}
 		cmd := exec.Command("sh", "-c", `cc -g `+c.flags+` -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM`)
 		cmd.Dir = root + "/proj"
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -233,7 +224,7 @@ func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 	}
 }
 
-// A library or a program that no build file makes is not in the command that removes. Rust puts two texts together.
+// A library that no build file makes is not in the command that removes. Rust puts two texts together: the folder and data/x.txt, data.txt and src/main.rs.
 func TestALibraryThatNothingMakesIsNotRemoved(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler")
@@ -241,8 +232,10 @@ func TestALibraryThatNothingMakesIsNotRemoved(t *testing.T) {
 	root := Resolve(t.TempDir())
 	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 	for _, c := range []struct{ command, says string }{
-		{`mkdir -p proj/lib && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile`, "in full, and so does each copy: what uses that path works in your folder, not in the workspace, and may change or delete files there. Right work can then fail, and broken work can pass. Let a first [[setup]]"},
-		{"echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", `run = "rm -f lib/libfoo.so"`}, {"mkdir projdata", ""},
+		{`mkdir -p proj/lib proj/data && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile`, "in full, and so does each copy: what uses that path works in your folder, not in the workspace, and may change or delete files there. Right work can then fail, and broken work can pass. Let a first [[setup]]"},
+		{"echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", `run = "rm -f lib/libfoo.so"`}, {"mkdir projdata", ""}, {"rm -r projdata proj/data", ""},
+		{`mkdir proj/src && echo > proj/src/main.rs && echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txtsrc/main.rs"' a.c -o proj/lib/libfoo.so`, `run = "rm -f lib/libfoo.so"`},
+		{"rm proj/data.txt", ""},
 	} {
 		cmd := exec.Command("sh", "-c", c.command)
 		cmd.Dir = root
@@ -295,17 +288,23 @@ func TestAGoProgramThatLooksBesideItsSourceIsNamed(t *testing.T) {
 	if err := errors.Join(os.MkdirAll(root+"/proj/bin", 0o755), os.WriteFile(root+"/proj/go.mod", []byte("module e.com/tool\n\ngo 1.21\n"), 0o644)); err != nil {
 		t.Fatal(err)
 	}
-	for skip, says := range []int{1, 0} {
+	for i, asks := range []string{"runtime.Caller(1)", "filepath.Base(at)", ""} {
+		says := i / 2
 		cmd := exec.Command("go", "build", "-o", "bin/tool")
-		if cmd.Dir = root + "/proj"; os.WriteFile(root+"/proj/main.go", []byte(fmt.Sprintf("package main\n\nimport \"runtime\"\n\nfunc main() { _, at, _, _ := runtime.Caller(%d); println(at) }\n", skip)), 0o644) != nil {
-			t.Fatal("not written")
+		text := "package main\n\nimport (\n\"path/filepath\"\n\"runtime\"\n)\n\nfunc main() { _, at, _, _ := runtime.Caller(0); println(filepath.Dir(at)) }\n"
+		if asks != "" {
+			text = strings.Replace(strings.Replace(text, "runtime.Caller(0)", strings.Replace(asks, "filepath.Base(at)", "runtime.Caller(0)", 1), 1), "filepath.Dir(at)", "filepath.Base(at)", 1)
+		}
+		cmd.Dir = root + "/proj"
+		if err := os.WriteFile(root+"/proj/main.go", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
 		}
 		cmd.Env = append(os.Environ(), "GOFLAGS=")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
 		if found := StartingFileWarnings(sp); len(found) != says || says == 1 && !strings.Contains(found[0], `run = "rm -f bin/tool"`) {
-			t.Errorf("%d: %q", skip, found)
+			t.Errorf("%q: %q", asks, found)
 		}
 	}
 }

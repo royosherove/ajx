@@ -106,15 +106,14 @@ class WaysBackTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cc"), "no C compiler")
     def test_a_compiled_program_that_names_the_folder_is_named(self):
-        """Debug information and the name of a source file in a trace say nothing, that of a script does, and so does the place of a source that asks for it. A pickle of Python 3.12 has a path in parts."""
+        """Debug information and the name of a source file in a trace say nothing, that of a script does. A pickle of Python 3.12 has a path in parts."""
         (self.root / "proj").mkdir(exist_ok=True)
         (self.root / "proj/pathlib.pkl").write_bytes(b"\x80\x04\x8c\x07pathlib\x8c\x09PosixPath(" + os.fsencode(self.root / "proj")[1:].replace(b"/", b"\x94\x8c\x04") + b"\x94")
         script, data = """-DDATA='"'$PWD'/run.py"'""", """-DDATA='"'$PWD'/golden/a.txt"'"""
-        trace = "static int at(const char *f, int l) { return f && l; } int main(void) { return at(__FILE__,\\\n __LINE__); }\n"
         self.write("proj/Makefile", "test: t.o\n")
-        for flags, setup, says in (("-DTRACE", "", "pathlib.pkl names"), ("", "", 'run = "rm -f t.o test": the tool then makes that anew'), (script, "", 'run = "rm -f t.o test": the tool then makes that anew'), (data, "rm -f t.o test", "pathlib.pkl names"), (data, "rm -f t.o", "pathlib.pkl and test name")):
+        for flags, setup, says in (("-DDATA=__FILE__", "", "pathlib.pkl names"), (script, "", 'run = "rm -f t.o test": the tool then makes that anew'), (data, "rm -f t.o test", "pathlib.pkl names"), (data, "rm -f t.o", "pathlib.pkl and test name")):
             with self.subTest(setup=setup, flags=flags):
-                self.write("proj/t.c", trace if "TRACE" in flags else f"extern const char *at; const char *at = {'DATA' if flags else '__FILE__'}; int main(void) {{ return !at; }}\n")
+                self.write("proj/t.c", "extern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
                 subprocess.run(["sh", "-c", f'cc -g {flags} -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM'], cwd=self.root / "proj", check=True)
                 found = self.lines(setup)
                 self.assertEqual(len(found), 1, found)
@@ -126,9 +125,11 @@ class WaysBackTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cc"), "no C compiler")
     def test_a_library_that_nothing_makes_is_not_removed(self):
-        """A library or a program that no build file makes is not in the command that removes. Rust puts two texts together."""
-        for command, says in (("""mkdir -p proj/lib && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile""", "broken work can pass. Let a first [[setup]]"),
-                              ("echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", 'run = "rm -f lib/libfoo.so"'), ("mkdir projdata", "")):
+        """A library that no build file makes is not in the command that removes. Rust puts two texts together: the folder and data/x.txt, data.txt and src/main.rs."""
+        for command, says in (("""mkdir -p proj/lib proj/data && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile""", "broken work can pass. Let a first [[setup]]"),
+                              ("echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", 'run = "rm -f lib/libfoo.so"'), ("mkdir projdata", ""), ("rm -r projdata proj/data", ""),
+                              ("""mkdir proj/src && echo > proj/src/main.rs && echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txtsrc/main.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
+                              ("rm proj/data.txt", "")):
             with self.subTest(command):
                 subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
                 found = self.lines()
@@ -160,13 +161,13 @@ class WaysBackTests(unittest.TestCase):
     def test_a_go_program_that_looks_beside_its_source_is_named(self):
         """Each Go program has the names of its sources; it matters when one of them asks for its place."""
         self.write("proj/go.mod", "module e.com/tool\n\ngo 1.21\n")
-        for skip in (1, 0):
-            with self.subTest(skip):
-                self.write("proj/main.go", f'package main\n\nimport "runtime"\n\nfunc main() {{ _, at, _, _ := runtime.Caller({skip}); println(at) }}\n')
+        for asks, takes, says in (("1", "Base", 0), ("0", "Base", 0), ("0", "Dir", 1)):
+            with self.subTest(asks=asks, takes=takes):
+                self.write("proj/main.go", f'package main\n\nimport (\n"path/filepath"\n"runtime"\n)\n\nfunc main() {{ _, at, _, _ := runtime.Caller({asks}); println(filepath.{takes}(at)) }}\n')
                 subprocess.run(["go", "build", "-o", "bin/tool"], cwd=self.root / "proj", check=True, env={**os.environ, "GOFLAGS": "", "GOCACHE": str(self.root / "gocache"), "GOTOOLCHAIN": "local"})
                 found = self.lines()
-                self.assertEqual(len(found), 1 - skip, found)
-                self.assertIn('run = "rm -f bin/tool"' * (1 - skip), "".join(found))
+                self.assertEqual(len(found), says, found)
+                self.assertIn('run = "rm -f bin/tool"' * says, "".join(found))
 
     def test_a_gradle_cache_that_git_tracks_is_named(self):
         """It stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out."""

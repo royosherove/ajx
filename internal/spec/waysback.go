@@ -100,16 +100,14 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
-	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|` +
+	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|` +
 		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|terminalOutput|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
 	// nextServer is what a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it.
 	nextServer = regexp.MustCompile(`^((?:.*/)?\.next)/(?:.*/)?server/.*\.js$`)
-	// packedAgain: Turborepo keeps what a build made, packed, and puts it back in these folders.
-	packedAgain  = regexp.MustCompile(`(?:^|/)(?:\.next|dist|build|out|lib|\.output|\.svelte-kit|storybook-static)/`)
-	compiledStem = regexp.MustCompile(`^(lib)?([^.]+)`)
-	object       = regexp.MustCompile(`\.l?o$`)
-	makes        = regexp.MustCompile(`(?i)\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)$`) // not .rs: Cargo builds in target, and what lies elsewhere was put there by hand
-	buildFiles   = regexp.MustCompile(`(?i)^(?:(?:gnu)?makefile.*|.*\.(?:mk|gyp|gemspec|cabal|pro|sh|zig|nimble)|justfile|go\.mod|taskfile.*|rakefile|extconf\.rb|setup\.(?:py|cfg)|pyproject\.toml|(?:package|dune)[^/]*|build(?:\..*)?|meson\.build|cmakelists\.txt|sconstruct|\.?tup.*|wscript|.*_build\.py)$`)
+	cacheDir   = regexp.MustCompile(`"cacheDir"\s*:\s*"(?:\./)?([^"]+?)/?"`)
+	library    = regexp.MustCompile(`^(lib)?([^.]+).*\.(?:so|a|dylib)(?:\.[\d.]+)?$`)
+	makes      = regexp.MustCompile(`(?i)\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)$`)
+	buildFiles = regexp.MustCompile(`(?i)^(?:(?:gnu)?makefile.*|.*\.(?:mk|gyp|gemspec|cabal|pro|sh|zig|nimble)|justfile|go\.mod|taskfile.*|rakefile|extconf\.rb|setup\.(?:py|cfg)|pyproject\.toml|(?:cargo|package|dune)[^/]*|build(?:\..*)?|meson\.build|cmakelists\.txt|sconstruct|\.?tup.*|wscript|.*_build\.py)$`)
 	// knownCache is a folder that a tool makes anew, and so is target beside a madeBy. A folder that is only called cache can hold source.
 	knownCache = regexp.MustCompile(`(?:^|/)(?:\.(?:cp|parcel-|sass-|babel-|webpack-|rpt2_|phpunit\.|php-cs-fixer\.)cache|(?:var|bootstrap|framework)/cache|target)$`)
 	madeBy     = []string{"dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml"}
@@ -131,8 +129,7 @@ var (
 	compiledName  = regexp.MustCompile(pathTo + compiledFrom + `))(?:[^\w./-]|$)`) // a program can start the script that it names
 	journal       = regexp.MustCompile(`(?:^|/)\d{6}\.log$`)                       // of a database of the kind of LevelDB, not a log for people
 	nextflow      = regexp.MustCompile(`^((?:.*/)?\.nextflow)/|^((?:.*/)?[^/]+)/[0-9a-f]{2}/[0-9a-f]{30}/\.command\.`)
-	cSource       = regexp.MustCompile(`\.(?:[ch]|cc|cpp|cxx|hh|hpp|mm?)$`)
-	withLine      = regexp.MustCompile(`(?m)__FILE__[\s\\]*,[\s\\]*__LINE__|^[ \t]*(?://|\*).*$`)
+	callsItself   = regexp.MustCompile(`(?m)^(?:[^/\n]|/[^/\n])*\bruntime\.Caller\(0\)`) // not in a comment
 	wordPart      = regexp.MustCompile(`[A-Za-z0-9]+`)
 	member        = regexp.MustCompile(`^[0-9]+ *\x60\n$`)
 	control       = regexp.MustCompile(`[\x00-\x08\x0e-\x1a]`) // of a small binary file with no zero in it
@@ -164,7 +161,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -317,7 +314,7 @@ type waysBack struct {
 	spelled        [][2]string       // the person's folder as a tool can write it (a\/b in JSON, a%20b in an address), and as it is
 	caches         map[string]string // see cacheOf
 	stems          map[string]bool   // the names of the sources and objects that are there
-	asking         []string          // the source files that ask where they lie: runtime.Caller(0), __FILE__
+	asking         map[string]bool   // the Go sources that ask where they lie
 	unnamed        [][2]string       // compiled files that name no folder so far: see askedWhere
 	keys           []string          // each way to write the folder has one of these
 	binary         map[string]string // of the files that name the person's folder, the binary ones, and what to remove in the workspace: see wayOut
@@ -773,7 +770,7 @@ func (b *waysBack) names(path, rel, own string) {
 	}
 	if b.texts && makes.MatchString(rel) {
 		stem, _, _ := strings.Cut(filepath.Base(rel), ".")
-		b.stems[stem] = true
+		b.stems[underscored(stem)] = true
 	}
 	if b.texts && coverageData.MatchString(rel) && !pastFiles.MatchString(rel) {
 		b.counted = append(b.counted, rel)
@@ -813,8 +810,8 @@ func (b *waysBack) names(path, rel, own string) {
 		}
 		return
 	}
-	if b.texts && asksWhere(rel, text) {
-		b.asking = append(b.asking, rel)
+	if b.texts && strings.HasSuffix(rel, ".go") && !strings.Contains("/"+rel, "/vendor/") && callsItself.MatchString(text) && strings.Contains(text, "path.Dir(") { // of path or filepath: a log takes the name alone
+		b.asking[rel] = true
 	}
 	for i := 0; i < len(b.spelled) && !source; i++ {
 		text = strings.ReplaceAll(text, b.spelled[i][0], b.spelled[i][1])
@@ -933,10 +930,11 @@ func (b *waysBack) stored(path, rel, text string) {
 	if !b.texts || quietStores.MatchString(rel) {
 		return
 	}
-	wal := smallText(path + "-wal")
-	parts, done := opened(path, wal)
+	parts, done := opened(path)
 	defer done()
-	text += wal
+	wal, close := opened(path + "-wal")
+	defer close()
+	text += smallText(path + "-wal")
 	if strings.Contains(text, "artifact_location") && strings.Contains(text, "artifact_uri") {
 		if place := b.artifacts(text); place != "" && !b.gone("-f", rel) {
 			b.found = append(b.found, StartingFile{File: rel, Text: util.AsksFirst(fmt.Sprintf("starting files: %s, a store of MLflow, keeps the files of its runs in %s by the full path, and so does each copy: "+
@@ -945,12 +943,12 @@ func (b *waysBack) stored(path, rel, text string) {
 		}
 		return
 	}
-	b.holds(rel, parts, false, nil, false)
+	b.holds(rel, append(parts, wal...), false, nil, false)
 }
 
-// opened is a file, and more text that belongs to it.
-func opened(path, more string) (parts []*io.SectionReader, done func()) {
-	parts, done = []*io.SectionReader{io.NewSectionReader(strings.NewReader(more), 0, int64(len(more)))}, func() {}
+// opened is all of a file, nothing when it cannot be read.
+func opened(path string) (parts []*io.SectionReader, done func()) {
+	done = func() {}
 	if f, err := os.Open(path); err == nil {
 		if st, err := f.Stat(); err == nil && st.Mode().IsRegular() {
 			parts = append(parts, io.NewSectionReader(f, 0, st.Size()))
@@ -987,9 +985,19 @@ func has(parts []*io.SectionReader, word string) bool {
 }
 
 // holds: a file with these parts names the person's folder. strict: a longer path that ends so is another one; SQLite puts two texts together with nothing between.
-// sources: such a name of a source file says nothing. compiled: Rust and Go put two texts together too.
+// sources: such a name of a source file says nothing. compiled: Rust puts two texts together too, as the folder and data/x.
 func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sources *regexp.Regexp, compiled bool) {
 	inParts := map[string]*regexp.Regexp{}
+	aPathIn := func(data, person string) bool { // looks only around the last part, for that is far faster
+		last := filepath.Base(person)
+		for at, room := 0, len(person)+9*strings.Count(person, "/"); ; at += len(last) {
+			if next := strings.Index(data[at:], last); next < 0 {
+				return false
+			} else if at += next; inParts[person].MatchString(data[max(0, at-room):min(len(data), at+len(last)+1)]) {
+				return true
+			}
+		}
+	}
 	pickled := false
 	pieces(parts, func(piece []byte, from, to int) bool {
 		pickled = pickled || bytes.Contains(piece, []byte("pathlib"))
@@ -1007,7 +1015,9 @@ func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sou
 				at += next + len(name[0])
 				after := data[at:min(at+1000, len(data))]
 				if longer := longerName.FindStringSubmatch(after); longer != nil { // app2/x is another folder; in app and a letter that can be the next thing in the file
-					if _, err := os.Lstat(name[1] + longer[0]); err == nil || longer[1] != "" && !compiled {
+					if _, err := os.Lstat(name[1] + longer[0]); err == nil {
+						continue
+					} else if _, err := os.Lstat(filepath.Join(name[1], longer[0])); longer[1] != "" && (!compiled || err != nil) {
 						continue
 					}
 				}
@@ -1015,7 +1025,7 @@ func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sou
 				if sources != nil {
 					source = sources.FindStringSubmatch(after)
 				}
-				if source != nil && !isDir(name[1]+source[1]) || sources != nil && (before == "-I" || before == "-L") || strict && strings.Count(name[1], "/") < 3 && longerPath.MatchString(before) {
+				if source != nil && !isDir(name[1]+source[1]) && !(compiled && glued(name[1], source[1])) || sources != nil && (before == "-I" || before == "-L") || strict && strings.Count(name[1], "/") < 3 && longerPath.MatchString(before) {
 					continue
 				}
 				b.naming = append(b.naming, [2]string{rel, name[1]})
@@ -1027,7 +1037,7 @@ func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sou
 			if inParts[person] == nil {
 				inParts[person] = regexp.MustCompile(strings.ReplaceAll(literal(person[1:]), "/", `[\s\S]{1,9}`) + `(?:[^\w.-]|q|$)`)
 			}
-			if strings.Count(person, "/") > 2 && inParts[person].MatchString(data) {
+			if strings.Count(person, "/") > 2 && aPathIn(data, person) {
 				b.naming = append(b.naming, [2]string{rel, person})
 				return true
 			}
@@ -1036,21 +1046,48 @@ func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sou
 	})
 }
 
-// asksWhere: a program that is made of this source file can look for its data beside the file. A trace or a log has the line too, or only names the file.
-func asksWhere(rel, text string) bool {
-	return strings.HasSuffix(rel, ".go") && strings.Contains(text, "runtime.Caller(0)") ||
-		cSource.MatchString(rel) && strings.Contains(text, "__FILE__") && strings.Contains(withLine.ReplaceAllString(text, ""), "__FILE__")
+// glued: name, which stands behind the folder person, is a file or folder of it and the next text right behind that, as Rust puts them: data.txt and src/main.rs.
+func glued(person, name string) bool {
+	at, rest := person, name[1:]
+	for {
+		part, after, more := strings.Cut(rest, "/")
+		st, err := os.Stat(filepath.Join(at, part))
+		if err == nil && more && st.IsDir() {
+			at, rest = filepath.Join(at, part), after
+			continue
+		} else if err == nil {
+			return more
+		}
+		entries, _ := os.ReadDir(at)
+		return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+			next, is := strings.CutPrefix(rest, e.Name())
+			return is && (strings.HasPrefix(next, "library/") || isFile(filepath.Join(person, next)))
+		})
+	}
 }
 
-// askedWhere names the compiled files that have the full path of such a source file in them. In Go each program names all its sources.
+// askedWhere names the Go programs that look for something beside one of their sources. Each has the full names of all its sources, so that alone says nothing.
 func (b *waysBack) askedWhere() {
-	for _, program := range b.unnamed {
-		parts, _, done := compiled(program[0], true)
-		if slices.ContainsFunc(b.asking, func(source string) bool {
-			return has(parts, b.fixture+"/"+source+"\x00") || has(parts, filepath.Clean(b.typed)+"/"+source+"\x00")
-		}) && !b.toolMade(program[0], program[1], "") {
-			b.naming = append(b.naming, [2]string{program[1], b.fixture})
-			b.binary[program[1]] = b.wayOut(program[1], parts, true)
+	for i := 0; i < len(b.unnamed) && len(b.asking) > 0; i++ {
+		path, rel := b.unnamed[i][0], b.unnamed[i][1]
+		parts, _, done := compiled(path, true)
+		if pieces(parts, func(piece []byte, from, to int) bool {
+			for _, person := range util.Uniq([]string{b.fixture, filepath.Clean(b.typed)}) {
+				for at := bytes.Index(piece, []byte(person+"/")); at >= 0 && at < to; {
+					rest := piece[at+len(person)+1:]
+					if end := bytes.IndexByte(rest, 0); end > 0 && b.asking[string(rest[:end])] {
+						return true
+					}
+					next := bytes.Index(rest, []byte(person+"/"))
+					if next < 0 {
+						break
+					}
+					at += len(person) + 1 + next
+				}
+			}
+			return false
+		}) {
+			b.naming, b.binary[rel] = append(b.naming, [2]string{rel, b.fixture}), b.wayOut(rel, parts, true)
 		}
 		done()
 	}
@@ -1067,7 +1104,7 @@ func (b *waysBack) binaries(path, rel, text string) {
 		return
 	}
 	sources, isCompiled, had := sourceName, false, len(b.naming)
-	parts, done := opened(path, "")
+	parts, done := opened(path)
 	defer func() { done() }()
 	if remove != "" || text != "" && !strings.Contains(text, "\x00") { // a text with an odd character: what it names, it can start
 		sources = nil
@@ -1192,16 +1229,16 @@ func (b *waysBack) way(rel string) (way, thing string) {
 	return b.binary[rel], rel
 }
 
-// made: a build of the project makes this compiled file: a source or an object of that name is there, or a build file on the way to it has the name.
+// made: a build of the project makes this library: a source or an object of that name is there, or a build file on the way to it has the name.
 func (b *waysBack) made(rel string) bool {
-	m := compiledStem.FindStringSubmatch(filepath.Base(rel))
-	if m == nil || object.MatchString(rel) || b.stems[m[2]] || b.stems[m[1]+m[2]] {
+	m := library.FindStringSubmatch(underscored(filepath.Base(rel)))
+	if m == nil || b.stems[m[2]] || b.stems[m[1]+m[2]] {
 		return true
 	}
 	for at := filepath.Dir(rel); ; at = filepath.Dir(at) {
 		entries, _ := os.ReadDir(filepath.Join(b.fixture, at))
 		for _, e := range entries {
-			if buildFiles.MatchString(e.Name()) && strings.Contains(smallText(filepath.Join(b.fixture, at, e.Name())), m[1]+m[2]) {
+			if buildFiles.MatchString(e.Name()) && strings.Contains(underscored(smallText(filepath.Join(b.fixture, at, e.Name()))), m[1]+m[2]) {
 				return true
 			}
 		}
@@ -1211,12 +1248,14 @@ func (b *waysBack) made(rel string) bool {
 	}
 }
 
+func underscored(name string) string { return strings.ReplaceAll(name, "-", "_") } // the package fast-math makes fast_math.so
+
 // derby: this database of Derby is the metastore of Spark or Hive, not one of a program. It has the full path of each table, in binary files.
 func (b *waysBack) derby(dir, rel string) (hive bool) {
 	home, all, other := "", []string{}, ""
 	_ = filepath.WalkDir(dir, func(path string, _ os.DirEntry, _ error) error {
 		if part := filepath.Base(filepath.Dir(path)); part == "log" || part == "seg0" {
-			parts, done := opened(path, "")
+			parts, done := opened(path)
 			pieces(parts, func(piece []byte, _, to int) bool {
 				hive = hive || bytes.Contains(piece, []byte("Default Hive database"))
 				for _, m := range hivePlace.FindAllSubmatchIndex(piece[:min(len(piece), to+1100)], -1) {
@@ -1454,10 +1493,24 @@ func (b *waysBack) sayNames() {
 		}
 	}
 	gone, packed := map[string]bool{}, ""
-	for _, dir := range []string{".turbo/cache", "node_modules/.cache/turbo"} {
+	turbo := smallText(filepath.Join(b.fixture, "turbo.json")) + smallText(filepath.Join(b.fixture, "turbo.jsonc"))
+	dirs := []string{".turbo/cache", "node_modules/.cache/turbo"}
+	if m := cacheDir.FindStringSubmatch(turbo); m != nil {
+		dirs = append(dirs, m[1])
+	}
+	for _, dir := range dirs {
 		if isDir(filepath.Join(b.fixture, dir)) && !b.cured(dir) {
-			packed += " " + strings.TrimSuffix(dir, "/cache")
+			packed += " " + shellPath(strings.TrimSuffix(dir, "/cache"))
 		}
+	}
+	packedAgain := func(rel string) bool { // Turborepo keeps what a build made in the folders that turbo.json names, and puts it back
+		texts := turbo
+		for at := filepath.Dir(rel); at != "."; at = filepath.Dir(at) {
+			texts += smallText(filepath.Join(b.fixture, at, "turbo.json"))
+		}
+		return slices.ContainsFunc(strings.Split(filepath.Dir(rel), "/"), func(dir string) bool {
+			return strings.Contains(texts, dir+"/") || strings.Contains(texts, dir+`"`)
+		})
 	}
 	b.naming = slices.DeleteFunc(b.naming, func(n [2]string) bool {
 		_, thing := b.way(n[0])
@@ -1466,7 +1519,7 @@ func (b *waysBack) sayNames() {
 				gone[part] = b.gone("-rf", part)
 			}
 		}
-		return (gone[thing] || gone[n[0]]) && (packed == "" || !packedAgain.MatchString(n[0]))
+		return (gone[thing] || gone[n[0]]) && (packed == "" || !packedAgain(n[0]))
 	})
 	if len(b.naming) == 0 {
 		return
@@ -1504,7 +1557,7 @@ func (b *waysBack) sayNames() {
 	if len(single) > 40 { // nobody would type so many
 		single, others = nil, append(others, single...)
 	}
-	if packed != "" && slices.ContainsFunc(files, packedAgain.MatchString) { // else the build puts the same files back
+	if packed != "" && slices.ContainsFunc(files, packedAgain) { // else the build puts the same files back
 		ways = append(ways, "rm -rf"+packed)
 	}
 	slices.Sort(ways)
