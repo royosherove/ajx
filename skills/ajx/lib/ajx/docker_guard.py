@@ -2,6 +2,7 @@
 remove or stop a container or volume that is not of the attempt. Whose it is comes from lists of what docker has, taken before the first command and
 before the checks and the cleanup. Not covered, and told in the docs: a full path to docker, a command that sets PATH anew, a docker library, a
 container that has docker's socket, another machine's docker, podman. (Go: internal/runner/dockerguard.go.)"""
+import contextlib
 import functools
 import hashlib
 import os
@@ -79,12 +80,12 @@ def held(run):
     """What a command since the last call would have removed and was not run: names, "silent" when docker had not answered; ""."""
     note = run.guard_folder and run.guard_folder / "held"
     end = time.monotonic() + 2
-    while note and time.monotonic() < end and any(each.is_dir() for each in run.guard_folder.iterdir()):   # one in the background still asks docker
+    while note and time.monotonic() < end and next(run.guard_folder.glob("[0-9]*"), None):   # one in the background still asks docker
         time.sleep(0.02)
     if not note or not note.exists():
         return ""
     lines = note.read_text(encoding="utf-8").splitlines()
-    note.unlink()
+    note.unlink(missing_ok=True)
     return "silent" if "silent" in lines else ", ".join(dict.fromkeys(lines))
 
 
@@ -167,12 +168,13 @@ def _look(run, first=False):
         is_theirs = whose.get(project, True) or not project or key in not_its if first else whose.get(project, not by_worker) if project else old(made)
         tell("volume", name, key, key in theirs or is_theirs and key not in ours and key not in earlier)
     if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not note.with_name("later").exists()):   # an `up` in the background can have made no container yet
-        note.unlink()
+        note.unlink(missing_ok=True)
         note.with_name("later").unlink(missing_ok=True)
     run.docker_known = new
     if seen != (now := {**seen, "theirs": sorted(theirs), "ours": sorted(ours)}):
         run.state["docker_seen"] = now
-        run.save()
+        with contextlib.suppress(OSError):   # the reports can have been removed meanwhile: the next record of the stage tells it
+            run.save()
     return found
 
 
