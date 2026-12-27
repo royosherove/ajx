@@ -837,7 +837,7 @@ func TestIssueTextMasksAListOfArgumentsAPipedValueAndAVendorHeader(t *testing.T)
 	if got := compactJSON(summary["masked"]); got != `{"secret":4}` {
 		t.Errorf("masked = %s", got)
 	}
-	for _, want := range []string{`["docker", "login", "-u", "bob", "-p", <secret removed>]`,
+	for _, want := range []string{`["docker", "login", "-u", "bob", "-p", "<secret removed>"]`,
 		"echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>\nmongosh -u bob -p <secret removed> shop"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in the text:\n%s", want, text)
@@ -873,11 +873,12 @@ func TestWhatIsFoundOnceIsKnownInOtherFormsAndCountedOnce(t *testing.T) {
 	if known := knownValues([]string{base64.StdEncoding.EncodeToString([]byte("bob:" + value))}); !slices.Contains(known, value) {
 		t.Errorf("what is base64 of a value: %q", known)
 	}
-	if known := knownValues([]string{"see build api2server9 createOAuth2Client(x)"}); len(known) != 0 {
-		t.Errorf("ordinary words: %q", known)
+	ordinary := "see build api2server9 createOAuth2Client(x)"
+	if found := wholeValues(ordinary, 0, len(ordinary)); len(found) != 0 {
+		t.Errorf("ordinary words: %q", found)
 	}
-	if known := knownValues([]string{"hunter22!"}); known[len(known)-1] != "hunter22" {
-		t.Errorf("the sign at the end is no part of it: %q", known)
+	if found := wholeValues("hunter22!", 0, 9); !slices.Equal(found, []string{"hunter22!", "hunter22"}) {
+		t.Errorf("with and without the sign at the end: %q", found)
 	}
 	counts := map[string]int{}
 	if got := Mask("was <secret removed>\ue001\napi_token "+value, counts); got != "was <secret removed>\ufffd\napi_token <secret removed>" || counts["secret"] != 1 {
@@ -885,6 +886,36 @@ func TestWhatIsFoundOnceIsKnownInOtherFormsAndCountedOnce(t *testing.T) {
 	}
 	if got := (&masker{}).mask("done\n "+value+" x\n", true); got != "done\n <secret removed> x\n" {
 		t.Errorf("the output of a command that names a secret: %q", got)
+	}
+}
+
+// TestHiddenOnceIsHiddenEverywhere: issues of three texts, a command with a
+// made-up password and two sentences that repeat it. The list is shared with
+// the Python CLI's tests; {C} stands for curl, as the file must pass the secret
+// scan.
+func TestHiddenOnceIsHiddenEverywhere(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(paritytest.Root(), "skills", "ajx", "tests", "fixtures", "issue-hidden-everywhere.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issues []struct {
+		Value       string
+		Texts, Want []string
+	}
+	if err := json.Unmarshal(bytes.ReplaceAll(data, []byte("{C}"), []byte("curl")), &issues); err != nil || len(issues) < 60 {
+		t.Fatal(err, len(issues))
+	}
+	for _, issue := range issues {
+		first := newWriter(nil, nil)
+		for _, text := range issue.Texts {
+			first.quotedOutput(text, false)
+		}
+		second := newWriter(nil, knownValues(first.found))
+		for i, text := range issue.Texts {
+			if got := second.quotedOutput(text, false); got != issue.Want[i] || strings.Contains(got, issue.Value) {
+				t.Errorf("%q: got %q, want %q", text, got, issue.Want[i])
+			}
+		}
 	}
 }
 
