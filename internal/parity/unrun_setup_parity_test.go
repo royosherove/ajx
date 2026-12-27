@@ -12,13 +12,14 @@ import (
 const renamesStack = "[[setup]]\nrun = 'sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml'\n"
 
 // TestParityACleanupAfterASetupThatNeverRan: an attempt ends before the [[setup]] that takes the way to the person's servers and
-// data out of its workspace. No [[teardown]] command starts then, and the line's own way on works.
+// data out of its workspace, or the way comes back later. No [[teardown]] command starts then, and the line's own way on works.
 func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 	const early, note = "[[setup]]\nrun = \"false\"\n", "[[setup]]\nrun = \"rm -f .pids\"\n"
 	for _, c := range []struct{ name, setup, leads string }{
 		{"an earlier [[setup]] fails", early + note, ".pids"},
 		{"a [[preflight]] fails", "[[preflight]]\nrun = 'false \"$AJX_RUN_TOKEN\"'\n" + note, ".pids"},
 		{"the Supabase stack", note + early + renamesStack, "supabase/config.toml"},
+		{"it had run, and the file is back", note + "[[setup]]\nrun = \"cp HERE/fixture/.pids .pids\"\n", ".pids"},
 		{"they had run", note + renamesStack + early, ""},
 	} {
 		dir := printedTrial(t, "true", "true", `cat .pids supabase/config.toml >> HERE/saw 2>&1; true`, c.setup)
@@ -48,9 +49,9 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 			if way == nil {
 				t.Fatalf("%s: no way on: %s", which, out)
 			}
-			typed(t, which, dir, way[1]+" && ajx run trial.toml"+way[2])
+			after := typed(t, which, dir, way[1]+" && ajx run trial.toml"+way[2])
 			if saw, _ := os.ReadFile(dir + "saw"); len(saw) == 0 || strings.Contains(string(saw), strconv.Itoa(server.Process.Pid)) {
-				t.Errorf("%s: after the way on: %s", which, saw)
+				t.Errorf("%s %s: after the way on: %s\n%s", which, c.name, saw, after)
 			}
 		}
 		_ = server.Process.Kill()
