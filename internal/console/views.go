@@ -1709,13 +1709,6 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		}
 		r["cleanup_left"] = nil
 	}
-	for _, left := range util.Maps(cleanupsLeft(trial, out)) { // as `ajx status` says it, of a cleanup that has no recorded end
-		for _, r := range runs {
-			if r["id"] == left["id"] && r["teardown"] == nil && r["abandoned"] == nil && r["worker_may_run"] == nil {
-				r["cleanup_left"] = left
-			}
-		}
-	}
 	output := outputView(sp, out, runs)
 	if output["blocker_kind"] == "changed" && len(own) > 0 {
 		says := lookFirst
@@ -1728,6 +1721,15 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)
 	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh}
 	process := processView(trial, entries, job, out, ready, restarts)
+	if process["state"] == "idle" { // else a run is at work, which can still do it
+		for _, left := range util.Maps(cleanupsLeft(trial, out)) { // as `ajx status` says it, of a cleanup that has no recorded end
+			for _, r := range runs {
+				if r["id"] == left["id"] && r["teardown"] == nil && r["abandoned"] == nil && r["worker_may_run"] == nil {
+					r["cleanup_left"] = left
+				}
+			}
+		}
+	}
 	started := false
 	for _, r := range runs {
 		if util.Truthy(r["has_state"]) {

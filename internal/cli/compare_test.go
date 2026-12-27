@@ -862,6 +862,8 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		"a command may have changed it": {read(t, side(after, "fixture", base, nil, nil), now("expected.csv", "ddd 3", "unsure"), now("expected.csv", "ddd 3", "unsure")), "", check},
 		"its setup read another file":   {read(t, side(after, "fixture", base, nil, nil), util.M{}, util.M{}, now("expected.csv", "ddd 3", "changed")), "", check},
 		"a starting file changed later": {read(t, side(after, "fixture", base, nil, nil), now("fixture/in.txt", "ddd 3", "changed"), now("fixture/in.txt", "ddd 3", "changed")), "", check},
+		"a command made a file":         {read(t, side(after, "fixture", base, nil, nil), util.M{}, now("junit.xml", "ddd 3", "changed")), "", "came: junit.xml"},
+		"a command's file was there":    {read(t, side(after, "fixture", base, nil, nil), now("a.snap", "ddd 3", "unsure"), now("a.snap", "ddd 3", "unsure")), "", "came: a.snap"},
 		"it noted nothing":              {read(t, began(t, side(after, "fixture", base, nil, nil), nil), nil, util.M{}), "", check + "+" + start},
 		"a file of one name in both":    {began(t, side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3", "trial/b": "x 1"}, nil), util.M{"fixture/trial/b": nil}), "", ""},
 		"it began after a change":       {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": "ccc 3"}), start, ""},
@@ -885,6 +887,13 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		_, text, _ := run(t, "compare", b, c.after)
 		_, same, _ := strings.Cut(text, "Same on both sides: ")
 		same, _, _ = strings.Cut(same, ".")
+		if name, came := strings.CutPrefix(c.notChecked, "came: "); came { // named, and it holds nothing up
+			if c.notChecked = ""; !strings.HasPrefix(text, "Fair only as far as") && doc["fair"] == true || !strings.Contains(text, "while the attempts ran ("+name+").") || !strings.Contains(same, "the other "+check) {
+				t.Errorf("%s:\n%s", name, text)
+			}
+		} else if strings.Contains(text, "the other "+check) {
+			t.Errorf("%s:\n%s", name, text)
+		}
 		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) ||
 			strings.Contains(same, check) != !strings.Contains(c.differ+c.notChecked, check) ||
 			strings.Contains(same, start) != !strings.Contains(c.differ+c.notChecked, start) ||

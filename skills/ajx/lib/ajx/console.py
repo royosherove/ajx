@@ -2108,15 +2108,16 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     for run in runs:
         run["own_files"] = each.get(run["id"])
         run["cleanup_left"] = None
-    for left in left_cleanups.in_folder(trial, out, _run_state):   # as `ajx status` says it, of a cleanup that has no recorded end
-        for run in runs:
-            if run["id"] == left["id"] and run["teardown"] is None and not run["abandoned"] and not run["worker_may_run"]:
-                run["cleanup_left"] = left
     output = _output(spec, out, runs)
     if output["blocker_kind"] == "changed" and own:
         output["blocker"] = output["blocker"].replace(FRESH_OR_UNDO, BRING_BACK_OR_FRESH if any(part["kept"] for part in own) else LOOK_FIRST, 1)
     output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
     process = _process(trial, entries, job, out, ready, restarting)
+    # As `ajx status` says it, of a cleanup that has no recorded end. A run that is at work can still do it.
+    for left in left_cleanups.in_folder(trial, out, _run_state) if process["state"] == "idle" else ():
+        for run in runs:
+            if run["id"] == left["id"] and run["teardown"] is None and not run["abandoned"] and not run["worker_may_run"]:
+                run["cleanup_left"] = left
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
                    "This output folder already holds attempts of this task. Use a fresh output folder to change "

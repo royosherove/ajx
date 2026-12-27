@@ -195,12 +195,12 @@
 
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
-                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete, r.own_files]), s.own_files, s.plan_model, s.plan_options]),
+                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete, r.own_files, r.cleanup_left]), s.own_files, s.plan_model, s.plan_options]),
     live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.start_dropped]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
-                                                       r.current, r.abandoned, r.container_left, r.own_files, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
+                                                       r.current, r.abandoned, r.container_left, r.cleanup_left, r.own_files, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
                                     s.output.index, s.output.kept_pages, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, ui.exportAsks, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
@@ -3472,7 +3472,7 @@
                 : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
                   : isCopy(r) ? step("none", "Task cleanup", "belongs to the folder this one was copied from")
-                  : r.cleanup_left && !ACTIVE.includes(s.process.state) ? step("bad", "Task cleanup", "not confirmed. Why, and what to do, is at the top of this tab.")
+                  : r.cleanup_left ? step("bad", "Task cleanup", "not confirmed. Why, and what to do, is at the top of this tab.")
                   : crashed ? step("warn", "Task cleanup", `did not run: ${crashed}. Not confirmed; Resume on the Plan tab runs it.`)
                     : tds === "error" || tds === "interrupted" ? step(tds === "error" ? "bad" : "warn", "Task cleanup", `${tds}: not confirmed`)
                       : step("none", "Task cleanup", "runs after verification");
@@ -3578,7 +3578,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left, r.cleanup_left])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3676,7 +3676,7 @@
         "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."
           : "No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.")) : null,
       tried ? h("div", { class: "errbox", "data-key": "left-not-stopped", style: "margin:8px 0" }, `The last try did not end it. ${tried}`) : null,
-      active ? null : s.runs.filter((r) => r.cleanup_left).map((r) => h("div", { class: "errbox left-cleanup", "data-key": `cleanup-left-${r.id}`, style: "margin:8px 0" },
+      s.runs.filter((r) => r.cleanup_left).map((r) => h("div", { class: "errbox left-cleanup", "data-key": `cleanup-left-${r.id}`, style: "margin:8px 0" },
         h("b", { text: `The cleanup of ${r.id} is not confirmed` }), h("p", { text: "What the attempt made may still exist or run." }), cleanupLeft(r.cleanup_left))),
       dead.filter((r) => !r.abandoned.may_run).map((r) => h("div", { class: "warnbox", "data-key": `dead-${r.id}`, style: "margin:8px 0" }, `${r.abandoned.text}.`)),
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
@@ -4046,7 +4046,7 @@
       if (["running", "stopping"].includes(s.process.state)) return "The journey is written after the transcript is read.";
       const err = r.stages.find((x) => x.status === "error");
       return err ? `Not written: the run ended after an error in ${err.name}. The Live tab shows the error.`
-        : `Not written yet${r.container_left ? "" : ", and nothing is running"}. Resume on the Plan tab to write it.`;
+        : `Not written yet${r.container_left || r.cleanup_left ? "" : ", and nothing is running"}. Resume on the Plan tab to write it.`;
     }
 
     // ---------------------------------------------------------------- evidence links

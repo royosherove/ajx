@@ -63,13 +63,15 @@ class InputCheck:
 
     def trial_files(self):
         """How the files of the trial folder differ now from the record of the output folder, for an attempt whose commands read
-        them now: a file and [what it is today (None: gone), "changed", or "unsure" when a command may have written it]. Empty:
-        they are as recorded. None: that cannot be known. shortcut: a new file that a command made is left out, but where files
-        were before; note who made it when a trial needs that."""
+        them now: a file and [what it is today (None: gone), "changed", or "unsure" when a command may have written it, for a new
+        file beside the trial and for a log that grew]. Empty: they are as recorded. None: that cannot be known. shortcut: of new
+        files that commands wrote the first 200 are noted; note a digest of the rest when a trial compares with more."""
         if self.record is None or self.record.get("adopted_at") is not None or self.now["files"].get("trial") is None \
                 or not isinstance(_dict(self.record.get("files")).get("trial"), dict):
             return None
-        return {key: now for key, now in self.differ.items() if key.startswith("trial/")}
+        was, here = self.record["files"]["trial"], {key: now for key, now in sorted(self.differ.items()) if key.startswith("trial/")}
+        made = [key for key, now in here.items() if now[1] == "unsure" and key.removeprefix("trial/") not in was]
+        return {key: now for key, now in here.items() if key not in made[200:]}
 
     def started_from(self, spec):
         """How today's starting files differ from the record of the output folder, for an attempt that copies them now: a file and
@@ -968,9 +970,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         as_it_ended = bool(ended) and ended[1] == "unsure" and (
             ended[0] == end[0] or there and str(ended[0]).startswith("keyed") and (not secret or ended[0] == "keyed"))
         placed, by_hand = then or only or not log and _in_held_folder(key, held), not by_command and not as_it_ended
-        if not (not there and (key in opened or key in saved) or then and there and log and _grown(old, real) or new and there and not only and _just_made(info)) \
-                and (placed or by_hand and not log):
-            c.differ[f"{label}/{key}"] = [*end, "changed" if placed and by_hand else "unsure"]
+        if not (not there and (key in opened or key in saved) or new and there and not only and _just_made(info)):
+            c.differ[f"{label}/{key}"] = [*end, "changed" if placed and by_hand and not (then and there and log and _grown(old, real)) else "unsure"]
         if not there and (key in opened or key in saved):
             c.unsure.append(f"{name} ({what})")
         elif then and there and log and _grown(old, real):

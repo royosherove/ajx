@@ -1011,17 +1011,23 @@ func (c *InputCheck) StartedFrom(sp M) M {
 }
 
 // TrialFiles is how the files of the trial folder differ now from the record of the output folder, for an attempt whose commands
-// read them now: a file and [what it is today (nil: gone), "changed", or "unsure" when a command may have written it]. Empty: they
-// are as recorded. nil: that cannot be known. shortcut: a new file that a command made is left out, but where files were
-// before; note who made it when a trial needs that.
+// read them now: a file and [what it is today (nil: gone), "changed", or "unsure" when a command may have written it, for a new file
+// beside the trial and for a log that grew]. Empty: they are as recorded. nil: that cannot be known. shortcut: of new files that
+// commands wrote the first 200 are noted; note a digest of the rest when a trial compares with more.
 func (c *InputCheck) TrialFiles() M {
 	_, had := util.MapOr(util.MapOr(c.Record)["files"])["trial"].(M)
 	if _, now := util.MapOr(c.now["files"])["trial"].(M); !had || !now || c.Record["adopted_at"] != nil {
 		return nil
 	}
-	differ := M{}
-	for key, now := range c.differ {
-		if strings.HasPrefix(key, "trial/") {
+	differ, made, was := M{}, 0, util.MapOr(util.MapOr(c.Record["files"])["trial"])
+	for _, key := range util.SortedKeys(c.differ) {
+		name, here := strings.CutPrefix(key, "trial/")
+		now := c.differ[key].([]any)
+		if _, then := was[name]; here && !then && now[1] == "unsure" {
+			made++
+			here = made <= 200
+		}
+		if here {
 			differ[key] = now
 		}
 	}
@@ -1261,10 +1267,10 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			strings.HasPrefix(util.S(ended[0]), "keyed") && (key256 == "" || ended[0] == "keyed"))) // cannot be compared
 		placed := then || only || !log && inHeldFolder(key, held)
 		switch byHand := !byCommand && !asItEnded; {
-		case !there && (opened[key] || saved[key]), then && there && log && grown(old, f.path), isNew && there && !only && justMade(f.info):
-		case placed && byHand:
+		case !there && (opened[key] || saved[key]), isNew && there && !only && justMade(f.info):
+		case placed && byHand && !(then && there && log && grown(old, f.path)):
 			c.differ[r.label+"/"+key] = []any{today, "changed"}
-		case placed || byHand && !log:
+		default:
 			c.differ[r.label+"/"+key] = []any{today, "unsure"}
 		}
 		switch {

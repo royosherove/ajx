@@ -95,16 +95,19 @@ func TestParityEachAttemptNotesWhatItsChecksRead(t *testing.T) {
 				argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 			}
 			out := ajx(append(argv, "run", at("trial.toml"))...)
-			for id, want := range map[string]string{"c-r1": `{"after_checks":{},"before_checks":{}}`, "c-r2": "expected.csv", "c-r3": "expected.csv"} {
-				if got := util.Compact(util.ReadMap(at("out/runs/" + id + "/state.json"))["trial_files"]); !strings.Contains(got, want) || strings.Contains(got, "same.csv") || strings.Contains(got, "made-by") {
+			for id, corrected := range map[string]bool{"c-r1": false, "c-r2": true, "c-r3": true} {
+				got := util.Compact(util.ReadMap(at("out/runs/" + id + "/state.json"))["trial_files"])
+				if !strings.Contains(got, `"before_checks":{`) || !strings.Contains(got, `"after_checks":{`) || strings.Contains(got, "expected.csv") != corrected || strings.Contains(got, "same.csv") {
 					t.Fatalf("%s noted %s\n%s", id, got, out)
 				}
 			}
 			if text := ajx(goBin, "compare", at("out/runs/c-r1"), at("out/runs/c-r2")); !strings.Contains(text, "the sides differ in files in the trial folder.") || !strings.Contains(text, "expected.csv: ") {
 				t.Errorf("compare:\n%s", text)
 			}
-			if text := ajx(goBin, "compare", at("out/runs/c-r2"), at("out/runs/c-r3")); strings.Contains(text, "Not a fair compare") || !strings.Contains(strings.Split(text, "Not recorded")[0], "files in the trial folder") {
-				t.Errorf("both had the corrected file:\n%s", text)
+			// Both had the corrected file; what a check itself wrote there is named and holds nothing up.
+			if text := ajx(goBin, "compare", at("out/runs/c-r2"), at("out/runs/c-r3")); strings.Contains(text, "Not a fair compare") || !strings.Contains(text, "the other files in the trial folder") ||
+				!strings.Contains(text, "files that came into the trial folder, or logs that grew there, while the attempts ran (") || !strings.Contains(text, "made-by-a-check.txt") {
+				t.Errorf("compare:\n%s", text)
 			}
 		})
 	}
