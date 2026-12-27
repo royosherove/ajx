@@ -592,6 +592,16 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.root / "elsewhere"), [])
         self.assertIn("ajx has no earlier copy of a.", self.lines()[0])
 
+    def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
+        self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "
+                "mkdir -p .git/lfs/objects; head -c 2000 /dev/zero > .git/lfs/objects/x")
+        self.trial("rm -rf p/a p/.git/lfs p/.git/modules")
+        with mock.patch.object(kept, "LIMIT", 1000), mock.patch.object(kept, "_clone", lambda *a: 95):
+            self.run_all()
+        said, problem = kept.put_back(re.search("ajx put-back ([^`]*)", self.lines()[0])[1])
+        self.assertIn("Gone, and ajx has no copy: .git/lfs, .git/modules. What an install or a build made, it makes again.\nAll that ajx kept is back.", said)
+        self.assertEqual(problem, "")
+
     def test_a_file_that_is_written_all_the_time_is_said(self):
         self.sh("echo a > p/a; echo b > p/b")
         self.trial("true")

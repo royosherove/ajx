@@ -350,8 +350,11 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is a database (SQLite, DuckDB, LevelDB), or a new file whose name begins like the database's own, such as `app.db-wal`, came beside it | which files to move away and which to copy back, before anything opens it. They belong together |
 | two attempts wrote to the same file or database | one set of steps for both: all copies, the newest first. The last one is from before the first loss. Take a file from one place only |
 | the copy is not in the store any more | the name, and `ajx put-back` ends with exit code 1. ajx keeps a list beside the copies; for a folder without one, from an older ajx, it says that it cannot tell |
+| it is gone and ajx never had a copy: an installed `node_modules`, a tool's cache, a file that is written all the time, what is too large | the name, and how many files. `ajx put-back` does not say "All is back" until something stands there again |
 
 A repository (`.git`, `.hg`, `.svn`, `.jj`) is one thing: it comes back whole when it is gone, else you decide.
+So is a repository inside `.git`: the clone of a submodule, or what git knows of a worktree. Other files that only `.git` has,
+such as those of Git LFS, come back too. When a file `.git` names a repository that is not there, ajx says so.
 ajx does nothing of this by itself: you may have changed the file yourself.
 
 The console shows it first in the attempt's card on Live and Results and at the top of Plan. A run in a fresh output
