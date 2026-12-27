@@ -43,6 +43,9 @@ func (r *Run) variableGone(stages []string) error {
 		return nil
 	}
 	what, hand := "its cleanup was not run", ""
+	if checks && cleans {
+		what = "its checks and its cleanup were not run"
+	}
 	if cleans {
 		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`"
 	} else {

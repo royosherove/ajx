@@ -2027,10 +2027,11 @@ class Run(held_sign_in.Holder):
         checks = (self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
                   and first_place.asks_command(self, self._check_again()[0]))
         if cleans or checks:
+            what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were"
             again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
             hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`" if cleans else ""
             raise WaitsForVariable(specmod.name_output(
-                self.spec, f"{self.run_id}: its {'cleanup was' if cleans else 'checks were'} not run: auth {self.auth.profile} has no value for {missing}, so the "
+                self.spec, f"{self.run_id}: its {what} not run: auth {self.auth.profile} has no value for {missing}, so the "
                 f"commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command{hand}"))
 
     def refuse_values(self, stages):

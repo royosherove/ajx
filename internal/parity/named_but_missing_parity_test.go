@@ -107,18 +107,18 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				}
 				_ = os.Remove(at("hold"))
 				_ = os.Remove(at("down"))
-				waits := func(more ...string) {
+				waits := func(what, is, does string, more ...string) {
 					t.Helper()
 					code, out, calls := ajx("run", more...)
-					if _, err := os.Stat(at("down")); code != 2 || calls != 0 || err == nil || !strings.Contains(out, "c-r1: its cleanup was not run: auth a has no value for WORK_CODEX, ") {
+					if _, err := os.Stat(at("down")); code != 2 || calls != 0 || err == nil || !strings.Contains(out, "c-r1: its "+what+is+" not run: auth a has no value for WORK_CODEX, ") {
 						t.Errorf("the cleanup did not wait: exit %d, %d calls, %v\n%s", code, calls, err, out)
 					}
-					if _, out, _ := ajx("status"); !strings.Contains(out, "  WAITS c-r1: its cleanup waits: auth a has no value for WORK_CODEX, ") {
+					if _, out, _ := ajx("status"); !strings.Contains(out, "  WAITS c-r1: its "+what+does+": auth a has no value for WORK_CODEX, ") {
 						t.Errorf("status does not say it\n%s", out)
 					}
 				}
 				if held := name == "CODEX_HOME"; held {
-					waits()
+					waits("cleanup", " was", " waits")
 					_, _, _ = ajx("run", set)
 				}
 				code, out, calls := ajx("run")
@@ -133,7 +133,7 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				}
 				if name == "CODEX_HOME" {
 					_ = os.Remove(at("down"))
-					waits("STAGES=teardown,render")
+					waits("checks and its cleanup", " were", " wait", "STAGES=teardown,render")
 				} else if _, out, calls = ajx("run", "STAGES=teardown,render"); calls != 0 || strings.Contains(out, "without its checks") {
 					t.Errorf("%d calls, and the checks were lost\n%s", calls, out)
 				}
