@@ -1,6 +1,7 @@
 """Claude Code (`claude -p`). Verified live: stream-json + on-disk transcript reconciliation."""
 
 import json
+import re
 import shutil
 import sys
 import uuid
@@ -19,11 +20,12 @@ MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settin
 
 
 def _settings_file_env(path):
-    try:
-        env = json.loads(Path(path).read_text(encoding="utf-8")).get("env")
-    except (OSError, ValueError, AttributeError):
+    try:   # a pipe would never end
+        env = json.loads(Path(path).read_text(encoding="utf-8-sig", errors="replace")).get("env") if Path(path).is_file() else None
+    except (OSError, ValueError, AttributeError, RecursionError):
         return {}
-    return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    # half an emoji (\ud83d) and a NUL are no text, and no command takes them
+    return {re.sub("[\0\ud800-\udfff]", "\ufffd", str(k)): re.sub("[\0\ud800-\udfff]", "\ufffd", str(v)) for k, v in env.items()} if isinstance(env, dict) else {}
 
 
 def _inventory_entry(item):
