@@ -357,7 +357,7 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.CheckFixture(sp, runner.MatrixOpts{}); err != nil {
 		return s.refuseOutput(err)
 	}
-	if err := runner.CheckStart(sp, runner.MatrixOpts{OnlyCells: o.Cells}); err != nil {
+	if err := runner.CheckStart(sp, runner.MatrixOpts{OnlyCells: o.Cells, DryRun: true}); err != nil {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	if s.lock == nil {

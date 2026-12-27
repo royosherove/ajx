@@ -387,7 +387,7 @@ class Call:
                 and (why := self.auth.no_account(self))):
             return why, ""
         why, note = self._key_elsewhere()
-        return why, "" if why else self.payer_changes() or note or self._only_login()
+        return why, "" if why else self.payer_changes() or note or self._only_login() or self._token_first()
 
     def _only_login(self):
         """The trial names the login that the agent saved. ajx cannot tell whether there is one, and until now a key of the shell
@@ -397,6 +397,14 @@ class Call:
             return ""
         return (f"auth {self.auth.profile}{payers.LOGIN_ALONE}{payers.not_used(kept)}. To use it, "
                 f"{payers.pay_with(self.auth, kept[0])}")
+
+    def _token_first(self):
+        """The type is for the key and for the token, the shell has both, and the trial names neither: Claude Code takes the token."""
+        names = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+        if (self.auth.plugin_name != "anthropic-api" or self.boxed or not self.claude and not self._starts("claude") or any((self.env.get(name) or "").strip() or name in (self.auth.conf.get("required_env") or ()) for name in names)
+                or not all(os.environ.get(name, "").strip() and not env_name_matches(name, self.drop) for name in names)):
+            return ""
+        return f"auth {self.auth.profile}: {payers.TOKEN_FIRST}, because Claude Code takes the token first. To pay with the key, {payers.pay_with(self.auth, names[1])}"
 
     def payer_changes(self):
         """An older ajx handed a credential of the caller's, which this call does not get, to calls like it in the trial's output
