@@ -154,7 +154,8 @@ var yamlEnd = regexp.MustCompile(`\.ya?ml$`)
 // volumes: the name of a volume that is the same for every project, more for an external one, then the compose files with such a one.
 // texts: path and text of the files that localThings looks into.
 // users: what can use the name in an attempt, none when nothing does.
-// shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker.
+// shortcut: three folders down; of the files of other kinds, and down to six, only the first that names docker. A config of Supabase
+// at any depth, but not behind a link that lies deeper than three.
 func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []string, there string) {
 	var literals [][2]string       // name and file
 	var asDocker, sources []string // the files that work with docker, and source code
@@ -176,10 +177,10 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 			if st, err := os.Stat(path); err != nil {
 				continue
 			} else if st.IsDir() { // also through a link, as the copy
-				if (depth < 3 || depth < 6 && e.IsDir()) && e.Name() != ".git" && e.Name() != "node_modules" && !leaveOut(path) {
+				if (depth < 3 || e.IsDir()) && e.Name() != ".git" && e.Name() != "node_modules" && !leaveOut(path) {
 					look(path, rel+e.Name()+"/", depth+1)
 				}
-			} else if depth <= 3 && st.Size() <= 1<<18 && settingFile.MatchString(e.Name()) {
+			} else if (depth <= 3 || stackFile.MatchString(rel+e.Name())) && st.Size() <= 1<<18 && settingFile.MatchString(e.Name()) {
 				text := hashLine.ReplaceAllString(smallText(path), "")
 				if canHoldLocal(rel + e.Name()) {
 					texts = append(texts, [2]string{rel + e.Name(), text})
@@ -218,7 +219,7 @@ func fixedNames(sp M) (found, volumes []string, texts [][2]string, users []strin
 						volumes = append(volumes, rel+e.Name())
 					}
 				}
-			} else if st.Mode().IsRegular() && st.Size() <= 1<<18 && !noCode.MatchString(e.Name()) && !runsNothing.MatchString(rel+e.Name()) && !ofCI.MatchString(rel+e.Name()) {
+			} else if depth <= 6 && st.Mode().IsRegular() && st.Size() <= 1<<18 && !noCode.MatchString(e.Name()) && !runsNothing.MatchString(rel+e.Name()) && !ofCI.MatchString(rel+e.Name()) {
 				sources = append(sources, rel+e.Name())
 			}
 		}

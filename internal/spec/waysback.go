@@ -934,16 +934,17 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 			data := b.head(path)
 			hive = hive || strings.Contains(data, "Default Hive database")
 			for _, m := range hivePlace.FindAllStringSubmatch(data, -1) {
-				if all = append(all, m[2]); m[1] != "" { // of the default database, where each table without a place of its own lies
-					home = m[2]
+				place := filepath.Clean(m[2])
+				if all = append(all, place); m[1] != "" { // of the default database, where each table without a place of its own lies
+					home = place
 				}
 			}
 		}
 		return nil
 	})
 	for _, place := range util.Uniq(all) {
-		if !inside(place, home) && other == "" && isDir(place) && inside(Resolve(place), b.fixture) {
-			other = Resolve(place)[len(b.fixture)+1:]
+		if (home == "" || !inside(place, home)) && other == "" && isDir(place) && inside(Resolve(place), b.fixture) {
+			other = strings.TrimPrefix(Resolve(place)[len(b.fixture):], "/") // "" for the project folder itself: nobody may remove that
 		}
 	}
 	paths, own, there := []string{rel}, false, isDir(home)
