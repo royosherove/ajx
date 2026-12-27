@@ -699,8 +699,12 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if abandoned == nil && prepared == "running" {
 		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
 	}
+	waitsFor := ""
+	if planned && abandoned == nil && current == nil {
+		waitsFor = runner.WaitsForVariable(sp, rid)
+	}
 	return M{
-		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
+		"id": rid, "waits_for": waitsFor, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "to_start": toStart, "after_stop": afterStop, "current": current,
 		"report_calls": reportCalls,
 		"stages":       stageViews,

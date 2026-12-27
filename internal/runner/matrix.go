@@ -610,7 +610,8 @@ func OutputError(sp M) error {
 // a person to look for the worker of an older ajx.
 func TrialRefused(err error) bool {
 	var worker *ProcessRecoveryError
-	return err != nil && !errors.As(err, &worker)
+	var variable *waits
+	return err != nil && !errors.As(err, &worker) && !errors.As(err, &variable)
 }
 
 // MadeOtherwise: a run would refuse this attempt because its cell, profile or prompt is

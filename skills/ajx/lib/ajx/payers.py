@@ -154,6 +154,28 @@ def named_but_missing(auth, env):
     return "; ".join(out)
 
 
+# Keys that nothing but the agent signs in with: without one, a check or a cleanup acts in no other account.
+_PAYS_ONLY = {"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_AUTH_TOKEN": "claude-code", "CLAUDE_CODE_OAUTH_TOKEN": "claude-code",
+              "CODEX_API_KEY": "codex", "CODEX_ACCESS_TOKEN": "codex", "OPENAI_API_KEY": "codex", "COPILOT_GITHUB_TOKEN": "copilot-cli",
+              "CURSOR_API_KEY": "cursor-agent", "GEMINI_API_KEY": "gemini-cli", "KIRO_API_KEY": "kiro-cli"}
+
+
+def commands_miss(auth, env):
+    """The variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home reach the agent
+    alone, and _PAYS_ONLY pays it alone."""
+    conf = getattr(auth, "conf", None)
+    if not isinstance(conf, dict):
+        return []
+    own, missing = conf.get("env") if isinstance(conf.get("env"), dict) else {}, []
+    for name in (*sorted(own), *(conf.get("required_env") or ())):
+        refs = _ENV_REF.findall(own[name]) if isinstance(own.get(name), str) else []
+        if name not in own and not _elsewhere(auth, name) and not str(env.get(name) or "").strip():
+            refs = [name]
+        if _PAYS_ONLY.get(name, "") != agent_of(auth) and not _may_be_missing(auth, env, name):
+            missing += [ref for ref in refs if not os.environ.get(ref, "").strip()]
+    return list(dict.fromkeys(missing))
+
+
 def _may_be_missing(auth, env, name):
     """The only names that a sign-in can go without: a lasting AWS key has no session token, codex_home counts before CODEX_HOME,
     and of two credentials of one agent the one that it takes first, when the trial gives the next one too. The other way round the
