@@ -537,9 +537,9 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 // How a text of the trial or of a config.toml names a variable; in JSON a quote
 // has a backslash.
 var (
-	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)[\\"']*[\s\v]*=[\s\v]*[\\"']*([A-Za-z_]\w*)`)
+	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)[\\"']*[\s\v]*=[\\"'\s\v]*([A-Za-z_]\w*)`)
 	headersFrom = regexp.MustCompile(`\benv_http_headers([\\"']*[\s\v]*=[\s\v]*\{[^}]*|[\\"']*[\s\v]*\][^\[]*|\.[^=\n]*=[\\"'\s\v]*\w+)`)
-	headerFrom  = regexp.MustCompile(`([\w-]+)[\\"']*[\s\v]*=[\s\v]*[\\"']*([A-Za-z_]\w*)`)
+	headerFrom  = regexp.MustCompile(`([\w-]+)[\\"']*[\s\v]*=[\\"'\s\v]*([A-Za-z_]\w*)`)
 	handsOver   = regexp.MustCompile(`[\s\v"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\v"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)`)
 )
 
@@ -579,7 +579,7 @@ func NamedIn(sp M) (keys, others []string) {
 	}
 	for _, found := range headersFrom.FindAllStringSubmatch(text, -1) {
 		for _, m := range headerFrom.FindAllStringSubmatch(found[1], -1) {
-			if util.NamesASecret(m[1] + " " + m[2]) {
+			if util.TypedSecret(strings.ReplaceAll(m[1], "-", "_")) || util.TypedSecret(m[2]) {
 				keys = append(keys, m[2])
 			} else {
 				others = append(others, m[2])

@@ -130,7 +130,7 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 				last = runCLI(t, order[1], dir, append([]string{"run", "trial.toml", "--no-synthesis"}, step...)...)
 			}
 			got := filesBelow(home + "-changed")
-			if made := strings.Replace(got+" ", ".gitignore ", "", 1); c.aside != "" && c.act != "theirs" && (made == got+" " || !util.IgnoreMarked(home+"-changed")) {
+			if made := strings.Replace(got+" ", ".gitignore ", "", 1); c.aside != "" && c.act != "theirs" && (made == got+" " || readFile(home+"-changed/.gitignore") != util.IgnoreAll) {
 				t.Errorf("%s %v: git takes the files in %q", name, order, got)
 			} else if c.act != "theirs" {
 				got = strings.TrimSpace(made)

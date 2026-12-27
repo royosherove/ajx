@@ -21,7 +21,7 @@ import (
 // that git leaves it out. The same texts and rules as skills/ajx/lib/ajx/util.py.
 const (
 	ignoreMark = "# ajx made this file"
-	ignoreAll  = ignoreMark + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n" +
+	IgnoreAll  = ignoreMark + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n" +
 		"# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n"
 	ignoreAgent = ignoreMark + ": git leaves out the agent's own folders here, which can hold a sign-in.\n"
 )
@@ -53,7 +53,7 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		}
 	}
 	file := filepath.Join(folder, ".gitignore")
-	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && IgnoreMarked(o.Top) {
+	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && ignoreMarked(o.Top) {
 		return "", nil
 	}
 	tracked, asked := trackedByGit(OrStr(o.Top, folder), o.Siblings)
@@ -71,7 +71,7 @@ func (o OwnFolder) Make(folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString(ignoreAll)
+	_, err = f.WriteString(IgnoreAll)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -98,7 +98,7 @@ func AgentFolders(root string, folders []string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	if (!made || !InRepository(root)) && !IgnoreMarked(root) {
+	if (!made || !InRepository(root)) && !ignoreMarked(root) {
 		return nil
 	}
 	f, err := os.OpenFile(filepath.Join(root, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
@@ -122,8 +122,7 @@ func AgentFolders(root string, folders []string) error {
 // hookVariable is what a git hook sets for its own repository.
 var hookVariable = regexp.MustCompile(`^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)=`)
 
-// IgnoreMarked: the .gitignore in folder is one that ajx made.
-func IgnoreMarked(folder string) bool {
+func ignoreMarked(folder string) bool {
 	f, err := os.Open(filepath.Join(folder, ".gitignore"))
 	if err != nil {
 		return false

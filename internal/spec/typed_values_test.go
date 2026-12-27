@@ -50,7 +50,7 @@ func TestTypedValuesAreHiddenWhateverTheirName(t *testing.T) {
 func TestEverySignInThatAjxNamesIsHiddenWhenTheShellHasIt(t *testing.T) {
 	names := strings.Fields(`ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY AZURE_CLIENT_SECRET CODEX_API_KEY
 		CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY CURSOR_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN KIRO_API_KEY
-		AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK`)
+		AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK CLAUDE_CODE_MESSAGING_TOKEN`)
 	for i, name := range names {
 		value := fmt.Sprintf("CANARY-shell-%03d", i)
 		t.Setenv(name, value)
@@ -66,7 +66,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	t.Setenv("CODEX_HOME", t.TempDir())
 	other := t.TempDir()
 	provider := func(home, key, name string) {
-		text := "[model_providers.p]\nbase_url = \"https://p.example.test/v1\"\nenv_key = \"" + key + "\"\nenv_http_headers = { X-Team = \"" + key + "_HEADER\", X-User = \"WHO\", }\nand a line that is no TOML\n"
+		text := "[model_providers.p]\nbase_url = \"https://p.example.test/v1\"\nenv_key = \"" + key + "\"\nenv_http_headers = { X-Team = \"" + key + "_KEY\", X-Auth-User = \"WHO\", }\n# caf\xe9\nand a line that is no TOML\n"
 		if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	provider(os.Getenv("CODEX_HOME"), "OWN", "config.toml")
 	provider(os.Getenv("CODEX_HOME"), "OWN_WORK", "work.config.toml")
 	provider(other, "OTHER", "config.toml")
-	hidden := strings.Fields("OWN OWN_HEADER OWN_WORK OTHER OTHER_HEADER BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN")
+	hidden := strings.Fields("OWN OWN_KEY OWN_WORK OTHER OTHER_KEY BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN")
 	for _, name := range append(hidden, "NOBODY_TOKEN") {
 		t.Setenv(name, "Made7Up"+name)
 	}

@@ -45,9 +45,9 @@ whatever its name, it is an address with a password (`DATABASE_URL`) or with a t
 key beside a name or behind `Bearer`, or has letters and digits that look random. Not taken without such a name: a password alone, `user:password`
 without an address, and small letters and digits that look like a commit or an identifier (but for the address of a webhook). So is what
 your shell has for a sign-in that AJX knows (`ANTHROPIC_API_KEY`, `CODEX_ACCESS_TOKEN`, `AWS_SESSION_TOKEN` and the like) or for an address that it
-knows, when a secret is in it (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`), and for a variable that is only named: by the `env_key` or an `env_http_headers`
+knows, when a secret is in it (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`), and, from 8 characters on, for a variable that is only named: by the `env_key` or an `env_http_headers`
 of a Codex provider, in the trial or in the `config.toml` of your Codex, and by `-e NAME`, `--env NAME` or `--preserve-env=NAME` of a runner or an
-`[adapters.*]` command. The last three, and a header when neither its name nor the variable says that it is a secret, count by the rule for `[env]` above.
+`[adapters.*]` command. The last three, and a header when neither its name nor the variable says that it is a secret, count by the rule for `[env]` above (6 characters).
 
 The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
 or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,

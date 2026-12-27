@@ -1540,8 +1540,8 @@ def renewal_notes():
 # What a run writes can hold a copy of a file that git ignores by its path, a sign-in, or what the agent printed. So
 # a folder that ajx makes says itself that git leaves it out. The same texts and rules as internal/util/gitignore.go.
 _IGNORE_MARK = "# ajx made this file"
-_IGNORE_ALL = (_IGNORE_MARK + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n"
-               "# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n")
+IGNORE_ALL = (_IGNORE_MARK + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n"
+              "# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n")
 _IGNORE_AGENT = _IGNORE_MARK + ": git leaves out the agent's own folders here, which can hold a sign-in.\n"
 _IGNORE_LOCK = threading.Lock()
 
@@ -1559,7 +1559,7 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
     except FileExistsError:
         if not folder.is_dir():
             raise
-    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and ignore_marked(top):
+    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _ignore_marked(top):
         return ""
     tracked = _tracked_by_git(top or folder, siblings)
     if tracked:
@@ -1571,7 +1571,7 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
         return ""
     try:
         with fh:
-            fh.write(_IGNORE_ALL)
+            fh.write(IGNORE_ALL)
     except BaseException:   # an empty one, as on a full disk, would stand for a person's choice
         (folder / ".gitignore").unlink()
         raise
@@ -1592,12 +1592,12 @@ def agent_folders(root, folders):
     with _IGNORE_LOCK:   # attempts prepare in parallel
         made = not root.exists()
         root.mkdir(parents=True, exist_ok=True)
-        if made and in_repository(root) or ignore_marked(root):
+        if made and in_repository(root) or _ignore_marked(root):
             with open(root / ".gitignore", "a", encoding="utf-8") as fh:
                 fh.write(("" if fh.tell() else _IGNORE_AGENT) + "".join(f"/{Path(f).name}/\n" for f in folders))
 
 
-def ignore_marked(folder):
+def _ignore_marked(folder):
     try:
         with open(Path(folder) / ".gitignore", "rb") as fh:
             return fh.read(len(_IGNORE_MARK)) == _IGNORE_MARK.encode()

@@ -27,7 +27,7 @@ AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 VALUE = "CANARY.pa's/w#rd &7+\"z"
 SIGN_INS = ("ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY AZURE_CLIENT_SECRET CODEX_API_KEY "
             "CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY CURSOR_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN KIRO_API_KEY "
-            "AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK").split()   # internal/spec/typed_values_test.go has the same
+            "AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK CLAUDE_CODE_MESSAGING_TOKEN").split()   # internal/spec/typed_values_test.go has the same
 TRIAL = '''[trial]
 id = "t"
 product = "p"
@@ -189,8 +189,8 @@ class KnownValuesTest(unittest.TestCase):
     def test_each_variable_that_the_trial_or_codex_names_is_hidden_when_the_shell_has_it(self):
         own, other = (Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(2))
         for home, key, name in ((own, "OWN", "config.toml"), (own, "OWN_WORK", "work.config.toml"), (other, "OTHER", "config.toml")):
-            (home / name).write_text(f'[model_providers.p]\nbase_url = "https://p.example.test/v1"\nenv_key = "{key}"\nenv_http_headers = {{ X-Team = "{key}_HEADER", X-User = "WHO", }}\nand a line that is no TOML\n')
-        hidden = "OWN OWN_HEADER OWN_WORK OTHER OTHER_HEADER BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN".split()
+            (home / name).write_text(f'[model_providers.p]\nbase_url = "https://p.example.test/v1"\nenv_key = "{key}"\nenv_http_headers = {{ X-Team = "{key}_KEY", X-Auth-User = "WHO", }}\n# caf\u00e9\nand a line that is no TOML\n', encoding="latin-1")
+        hidden = "OWN OWN_KEY OWN_WORK OTHER OTHER_KEY BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN".split()
         gates = {name: f"https://bob:{name}-Gate7way@127.0.0.1:9/a" for name in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "GATEWAY")}
         env = {"CODEX_HOME": str(own), "ANTHROPIC_BEDROCK_BASE_URL": "https://plain.example.test/bedrock", **gates, "E_FLAGS": "-mod=vendor", "WHO": "ec2-user", "BY_PLACEHOLDER": "ollama", **{n: "Made7Up" + n for n in (*hidden, "NOBODY_TOKEN")}}
         with mock.patch.dict(os.environ, env):

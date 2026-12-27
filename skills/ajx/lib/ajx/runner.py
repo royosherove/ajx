@@ -4307,7 +4307,7 @@ class Run(held_sign_in.Holder):
             self.save()   # before anything is in it: a stop can come at any time
         for name in moved:
             at = os.path.join(to, name)
-            if os.path.lexists(at) and not (name == ".gitignore" and util.ignore_marked(to)):
+            if os.path.lexists(at) and not (name == ".gitignore" and owncopy.small_text(at) == util.IGNORE_ALL):
                 raise OSError(errno.EEXIST, "is there already", at)
             os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
             try:

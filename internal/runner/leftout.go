@@ -878,7 +878,7 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 			}
 		}
 		at := filepath.Join(to, name)
-		if lexists(at) && (name != ".gitignore" || !util.IgnoreMarked(to)) {
+		if there, _ := os.ReadFile(at); lexists(at) && (name != ".gitignore" || string(there) != util.IgnoreAll) {
 			return nil, &fs.PathError{Path: at, Err: errors.New("is there already")}
 		}
 		if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
