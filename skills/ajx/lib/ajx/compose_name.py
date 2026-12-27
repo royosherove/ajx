@@ -47,7 +47,11 @@ def warnings(spec, cell, fixed):
                    f"and set no name in the script. {look}{needs}Else all is well")
         if users:
             asks.first(out[-1])
-    if fixed()[4]:
+    if fixed()[4].startswith(_SILENT):
+        out.append(asks.first("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "
+                   f"{fixed()[4][len(_SILENT):]}. If it is, an attempt that runs such a command works on it, and `down -v` deletes its data. Check again when docker "
+                   "answers, or take the name out of the code: each attempt has one of its own"))
+    elif fixed()[4]:
         out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. If an attempt runs such a command, it "
                    "works on them, not on its own, and `down -v` deletes their data. ajx cannot tell whether one does. Take the name out of the code: each attempt has one of "
                    "its own. If nothing of yours is in that project, all is well"))
@@ -188,18 +192,23 @@ def fixed_names(spec):
     return found, volumes, texts, users, _stacks_there(literals, spec["trial"].get("output_dir"))
 
 
+_SILENT = "?"   # stands before the names when docker gave no answer about them in time
+
+
 def _stacks_there(literals, out):
     """The names of which docker has a container or a volume now that no attempt made, each with its file. Docker is only asked,
-    and only when there is a name; no answer in two seconds is none.
+    and only when there is a name. No answer in two seconds is no "none": then all names come, after _SILENT.
     shortcut: a volume has no folder, so one that was made while an attempt of this trial ran counts as the attempt's."""
     from . import compose_left  # it imports this module
     docker = literals and shutil.which("docker")
     if not docker:
         return ""
-    end, there = time.monotonic() + 2, set()
+    end, there, silent = time.monotonic() + 2, set(), []
 
     def ask(*args):
         lines, whole = compose_left.ask(docker, None, *args, most=max(0.01, end - time.monotonic()))
+        if not whole and time.monotonic() >= end:
+            silent.append(args)
         return [line.partition(" ")[::2] for line in lines] if whole else []
     there.update(name for name, folder in ask(*compose_left.CONTAINERS) if not _IN_ATTEMPT.search(folder))
     volumes = [volume for name, volume in ask("volume", "ls", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Name}}}}')
@@ -207,7 +216,8 @@ def _stacks_there(literals, out):
     if volumes:
         there.update(name for name, at in ask("volume", "inspect", "--format", f'{{{{index .Labels "{_PROJECT}"}}}} {{{{.CreatedAt}}}}', *volumes)
                      if not _while_attempt(out, at))
-    return ", ".join(list(dict.fromkeys(f"{name} ({file})" for name, file in literals if name in there))[:3])
+    silent = silent and not there.intersection(dict(literals))   # one that docker did name is told as such
+    return (_SILENT if silent else "") + ", ".join(list(dict.fromkeys(f"{name} ({file})" for name, file in literals if silent or name in there))[:3])
 
 
 def _while_attempt(out, at):

@@ -507,5 +507,5 @@ func checkAgain(ctx context.Context, trial, actor, plan string, edit againEdit) 
 	if err := os.WriteFile(candidate, []byte(edit.text), 0o600); err != nil {
 		return nil, err
 	}
-	return checkPlan(ctx, trial, actor, plan, spec.CandidateEnv+"="+candidate)
+	return checkPlan(ctx, trial, actor, plan, nil, spec.CandidateEnv+"="+candidate)
 }

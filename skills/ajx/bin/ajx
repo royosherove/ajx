@@ -2192,7 +2192,7 @@ def cmd_console(args):
     if act == "start":
         consolemod.check_quote(args.quote)
         consolemod.preflight_chat_start(args.trial, args.plan)
-        print(f"{consolemod.start_says(args.trial)}; checking readiness first (ajx validate, then ajx doctor) for this plan...", flush=True)
+        print(f"{consolemod.start_says(args.trial)}; checking readiness first for this plan: ajx validate, then ajx doctor when its last check does not count any more...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); the console shows it live, and "
