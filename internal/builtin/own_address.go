@@ -240,7 +240,7 @@ func (c Call) KeyElsewhere() (why, note string) {
 		}
 	}
 	why, note = c.keyElsewhere()
-	return why, util.OrStr(util.OrStr(c.payerChanges(), note), c.onlyLogin())
+	return why, util.OrStr(util.OrStr(c.payerChanges(), note), util.OrStr(c.onlyLogin(), c.tokenFirst()))
 }
 
 // LoginAlone stands in what onlyLogin says.
@@ -254,6 +254,22 @@ func (c Call) onlyLogin() string {
 		return ""
 	}
 	return "auth " + c.Auth.Base().Profile + LoginAlone + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
+}
+
+// TokenFirst stands in what tokenFirst says.
+const TokenFirst = "ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY"
+
+// tokenFirst: the type is for both, the shell has both, and the trial names neither.
+func (c Call) tokenFirst() string {
+	if c.Auth == nil || c.Auth.Name() != "anthropic-api" || c.Boxed {
+		return ""
+	}
+	for _, name := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		if strings.TrimSpace(c.Env[name]) != "" || strings.TrimSpace(os.Getenv(name)) == "" || util.Dropped(name, c.Drop) {
+			return ""
+		}
+	}
+	return "auth " + c.Auth.Base().Profile + ": " + TokenFirst + ", because Claude Code takes the token first. To pay with the key, " + plugin.PayWith(c.Auth, "ANTHROPIC_API_KEY")
 }
 
 func (c Call) keyElsewhere() (why, note string) {

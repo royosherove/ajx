@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,56 @@ func outranked(auth Auth, env map[string]string) (out []string) {
 		}
 	}
 	return out
+}
+
+// signsInWith: without this switch the order that begins with this name is not the agent's, and its variables can be for the task.
+var signsInWith = map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_VERTEX_AUTH": "CLAUDE_CODE_USE_VERTEX",
+	"ANTHROPIC_FOUNDRY_AUTH_TOKEN": "CLAUDE_CODE_USE_FOUNDRY", "GOOGLE_API_KEY": "GOOGLE_GENAI_USE_VERTEXAI"}
+
+var otherHalf = map[string]string{"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"} // no credential without it
+
+// EmptyCredential is why no call with this sign-in may start: its env or required_env names a credential that is empty here. "" for
+// none, when env (what the trial gives) has another one of the same order, and for a type that means a saved login.
+func EmptyCredential(auth Auth, env map[string]string) string {
+	if auth == nil {
+		return ""
+	}
+	b, kind, agent := auth.Base(), auth.Name(), AgentOf(auth)
+	if strings.HasSuffix(kind, "-login") || agent == "codex" && kind != "env" && kind != "inherit" { // openai-api: MissingKey
+		return ""
+	}
+	required, own, taken := util.Strings(b.Conf["required_env"]), util.Map(b.Conf["env"]), append(outranked(auth, env), auth.Unset()...)
+	value := func(name string, shell bool) string {
+		if v := strings.TrimSpace(env[name]); v != "" || !shell {
+			return v
+		}
+		return strings.TrimSpace(os.Getenv(name))
+	}
+	for _, order := range Payers[agent] {
+		if by := signsInWith[order[0]]; by != "" && !isOn(value(by, !util.Dropped(by, taken))) {
+			continue
+		}
+		var empty, set []string
+		given := false
+		for _, name := range strings.Split(strings.Join(order, "|"), "|") {
+			before := len(empty)
+			for _, name := range []string{name, otherHalf[name]} {
+				refs, asked := EnvRefs(util.S(own[name])), util.Contains(required, name)
+				if len(refs) == 0 && asked {
+					refs = []string{name}
+				}
+				if len(refs) > 0 && value(name, asked) == "" && !strings.Contains(name, "_USE_") && !strings.Contains(name, "_SKIP_") {
+					empty, set = append(empty, name), append(set, refs...)
+				}
+			}
+			given = given || len(empty) == before && isOn(value(name, util.Contains(required, name)))
+		}
+		if len(empty) > 0 && !given && (kind != "claude-subscription" || util.Contains(empty, PayerOf[kind])) {
+			return fmt.Sprintf("auth %s has no value for %s, so another sign-in could pay: set %s, or take %[2]s out of [auth.%[1]s] to go on with what the agent finds by itself",
+				b.Profile, strings.Join(empty, ", "), strings.Join(util.Uniq(set), ", "))
+		}
+	}
+	return ""
 }
 
 // Kept are those of names that the shell has and the sign-in keeps from the agent.

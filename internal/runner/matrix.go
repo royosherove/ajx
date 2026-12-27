@@ -73,7 +73,7 @@ func CheckFixture(sp M, o MatrixOpts) error {
 }
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
-// would drop, lacks its OpenAI key, or mounts a folder that is not there, or whose
+// would drop, lacks the key that it names, or mounts a folder that is not there, or whose
 // starting files lead back to the person's folder, or a new one whose folder
 // would lie in the person's project. An attempt whose worker,
 // setup or environment profile began is not asked: a rerun only cleans it up. One

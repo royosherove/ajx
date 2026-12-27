@@ -5390,8 +5390,8 @@ def root_problem(spec, plan):
 
 
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
-    """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
-    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
+    """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks the key
+    that it names, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
     whose folder would lie in the person's project. An attempt whose worker, setup or environment profile
     began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
