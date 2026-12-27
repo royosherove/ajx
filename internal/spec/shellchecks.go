@@ -537,11 +537,7 @@ func LostFailureWarnings(sp util.M, brief bool, keys ...string) []string {
 					cure = "Give each command a [[teardown]] of its own"
 				}
 			}
-			part := Repr(command)
-			if brief { // what stands first can be the end of a value
-				part = "a part of it"
-			}
-			out = append(out, fmt.Sprintf("[[%s]] %d counts as done when %s fails, %s: %s. %s", key, i+1, part, what, lostWhy[why], cure))
+			out = append(out, fmt.Sprintf("[[%s]] %d counts as done when %s fails, %s: %s. %s", key, i+1, Repr(command), what, lostWhy[why], cure))
 		}
 	}
 	return out

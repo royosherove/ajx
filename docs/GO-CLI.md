@@ -760,7 +760,7 @@ The log also holds each other warning of `validate` and `doctor` that can make t
 verdict wrong or the run dangerous, as `ci: WARNING ...` before the decision, when the workers ran: a
 cell key that ajx does not know, cells that start the same command, checks that
 attempts with `parallel` can answer for each other, a check that always passes, a spend cap that the
-agent does not enforce, and the like. A command without a name is named by its place (`verify 2`), because others read a log. They change no decision and are no reason.
+agent does not enforce, and the like. The log names only the kind, for others read it and any text of a trial can hold a secret; `ajx validate` shows the line itself. They change no decision and are no reason.
 
 A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
 the reason `no_checks`, before `doctor` and before any worker starts. The

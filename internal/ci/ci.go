@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -423,9 +422,8 @@ func (s *Session) run(ctx context.Context) int {
 		}
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, text, nil))
 	}
-	sp["_version_asked"] = true // the run does not ask again
-	texts := spec.TextWarnings(sp, plan)
-	for _, line := range texts { // before doctor: a preflight that needs the value stops there. The caller says it beside the decision
+	sp["_version_asked"] = true                        // the run does not ask again
+	for _, line := range spec.TextWarnings(sp, plan) { // before doctor: a preflight that needs the value stops there. The caller says it beside the decision
 		unsure = append(unsure, reason("env_taken_as_text", SevWarning, line, nil))
 	}
 	s.mu.Lock()
@@ -500,13 +498,11 @@ func (s *Session) run(ctx context.Context) int {
 	}
 
 	said := s.notSaidByRun(sp, plan, slices.Concat(lines, dlines))
-	said = slices.DeleteFunc(said, func(line string) bool {
-		payer := strings.HasPrefix(line, builtin.PayerChanges)
-		if payer { // before it pays. doctor does not know --output
+	for _, line := range spec.CellWarnings(sp, plan) { // doctor does not know --output
+		if strings.HasPrefix(line, builtin.PayerChanges) {
 			s.o.Say("ci: WARNING " + line)
 		}
-		return payer || util.Contains(texts, line)
-	})
+	}
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1
@@ -535,7 +531,14 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range said {
 		s.o.Say("ci: WARNING " + line)
 	}
-	hidden, passedOver := spec.HiddenErrorChecks(sp), spec.LostFailureWarnings(sp, true, "verify")
+	hidden := spec.HiddenErrorChecks(sp)
+	for _, line := range hidden {
+		s.o.Say("ci: WARNING " + line)
+	}
+	passedOver := spec.LostFailureWarnings(sp, true, "verify")
+	for _, line := range passedOver {
+		s.o.Say("ci: WARNING " + line)
+	}
 	decision, code, reasons := s.evaluate()
 	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
 		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `" + s.StatusCommand() + "` says what may be left"
@@ -574,50 +577,52 @@ func (s *Session) run(ctx context.Context) int {
 	return s.finish(decision, code, reasons...)
 }
 
+// kinds: how a warning is known, and the sentence for it in ci's log.
+var kinds = [][2]string{
+	{"task prompt still holds the placeholder", "the task prompt still holds the placeholder text from ajx init"},
+	{"is not a cell key that ajx knows", "a cell has a key that ajx does not know, so it has no effect"},
+	{"has no effect in ", "a cell has a setting that its agent does not take"},
+	{"start the same command", "cells start the same command, so a difference between their results is chance"},
+	{"give it the text another way", "an agent can read the task text as an option"},
+	{builtin.LoginAlone, "the trial names the login that an agent saved, so a key in the shell is not used"},
+	{"args go to the worker only", "args of a cell do not reach the call in which the agent tells how the work went: another model or account can answer that one"},
+	{"max_budget_usd", "max_budget_usd may not hold for an agent, so its spend may have no cap"},
+	{"(lifetime_seconds)", "a container can end before its attempt does"},
+	{"a server inside it is never reached", "an http check asks this machine, but the worker is in a container: right work can count as wrong"},
+	{"the same address in every attempt", "attempts run in parallel, and the server of another attempt can answer a check"},
+	{"which /bin/sh may not support", "a command of the trial uses syntax that /bin/sh may not know"},
+	{" always passes", "a check always passes, so it says nothing about the work"},
+	{" counts as done when ", "a setup, preflight or teardown counts as done though a part of it failed"},
+	{"", "a setting of the trial can make the verdict wrong or move the bill"},
+}
+
 // notSaidByRun are the warnings of validate and doctor that can make the verdict
 // wrong or the run dangerous and that the run's own log does not hold. That log
 // has what the matrix says before the first worker (runner.RunMatrixLocked) and
 // what each attempt finds. A program that a check did not find is told by the
-// attempt. printed is what validate and doctor wrote.
+// attempt. printed is what validate and doctor wrote. Others read this log, and
+// any text of a trial can hold a secret: only the kind of each stands in it.
 func (s *Session) notSaidByRun(sp util.M, plan []spec.PlanItem, printed []string) (out []string) {
-	for _, line := range printed { // only the commands themselves can tell these
-		text, warning := strings.CutPrefix(strings.TrimSpace(line), "WARNING ")
-		if warning && (strings.HasPrefix(text, "task prompt still holds the placeholder") || strings.HasPrefix(text, "this differs from the worker's tool shell identity")) {
-			out = append(out, text)
-		}
-	}
-	sp = forALog(sp)
-	return uniq(slices.Concat(out, spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan), spec.BudgetWarnings(sp, plan), spec.LifetimeWarnings(sp, plan),
+	found := slices.Concat(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan), spec.BudgetWarnings(sp, plan), spec.LifetimeWarnings(sp, plan),
 		spec.HTTPCheckWarnings(sp, plan), spec.PortWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp), spec.CheckWarnings(sp),
-		spec.LostFailureWarnings(sp, true, "setup", "preflight", "verify", "teardown")))
-}
-
-var address = regexp.MustCompile(`^([^:/]+://)(?:[^/?#]*@)?([^/?#]*)(?s:.+)?$`)
-
-// forALog is the trial without what its warnings would print of a command or an
-// address: others read a log, and an argument, a sign-in or a path can be secret.
-// A command without a name has its own text as name; its place stands there then.
-func forALog(sp util.M) util.M {
-	sp = util.Copy(sp)
-	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
-		var list []any
-		for i, c := range util.Maps(sp[key]) {
-			c = util.Copy(c)
-			run, at := util.S(c["run"]), util.S(c["url"])
-			if run != "" && c["name"] == util.Clip(run, 60) {
-				c["name"] = fmt.Sprintf("%s %d", key, i+1)
-			}
-			if words := strings.Fields(run); key == "verify" && len(words) > 1 && words[0] != "exit" && spec.NeverFails(run) {
-				c["run"] = words[0] + " ..."
-			}
-			if m := address.FindStringSubmatch(at); m != nil && m[1]+m[2] != at {
-				c["url"] = m[1] + m[2] + "/..."
-			}
-			list = append(list, c)
+		spec.LostFailureWarnings(sp, true, "setup", "preflight", "teardown"))
+	for _, line := range printed { // only the commands themselves can tell these
+		text, _ := strings.CutPrefix(strings.TrimSpace(line), "WARNING ")
+		if strings.HasPrefix(text, kinds[0][0]) {
+			found = append(found, text)
+		} else if strings.HasPrefix(text, "this differs from the worker's tool shell identity") {
+			out = append(out, "the checks and the cleanup act as another identity than the agent: see ci-doctor.txt")
 		}
-		sp[key] = list
 	}
-	return sp
+	said := slices.Concat(spec.TextWarnings(sp, plan), spec.HiddenErrorChecks(sp)) // they have lines of their own
+	for _, line := range found {
+		if strings.HasPrefix(line, builtin.PayerChanges) || util.Contains(said, line) {
+			continue
+		}
+		at := slices.IndexFunc(kinds, func(kind [2]string) bool { return strings.Contains(line, kind[0]) })
+		out = append(out, kinds[at][1]+". Run `ajx validate` here to see it")
+	}
+	return uniq(out)
 }
 
 func cellsInOrder(plan []spec.PlanItem) []any {

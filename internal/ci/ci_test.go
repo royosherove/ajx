@@ -640,14 +640,14 @@ run = "true"
 		return 0, []string{"    WARNING this differs from the worker's tool shell identity: x"}, nil
 	}
 	code, result, junit := evaluate(t, Options{Trial: trial, Say: say}, h)
-	for _, want := range []string{"'modle' in cell b is not a cell key", "start the same command", "enforces max_budget_usd", "parallel = 2, and the checks 'page', 'web'", "(bash) uses [[ ... ]] tests",
-		"the check 'echo ...' always passes", "[[setup]] 2 (setup 2) uses", "[[teardown]] 1 (teardown 1) uses", "the http check 'web' asks http://localhost:8124/... on this machine", "[[setup]] 1 counts as done when a part of it fails", "task prompt still holds the placeholder", "this differs from the worker's"} {
+	for _, want := range []string{"does not know, so it has no effect. Run `ajx validate` here", "start the same command", "max_budget_usd may not hold", "run in parallel", "/bin/sh may not know",
+		"a check always passes", "counts as done though", "an http check asks this machine", "the task prompt still holds the placeholder", "another identity than the agent"} {
 		if strings.Count(said, want) != 1 || strings.Index(said, want) < strings.Index(said, "ci: doctor ready") {
 			t.Errorf("%q stands %d times in the log", want, strings.Count(said, want))
 		}
 	}
 	if strings.Contains(said, "never-shown") || strings.Contains(said, "of another kind") {
-		t.Error("the log holds what it should not")
+		t.Errorf("the log holds what it should not:\n%s", said)
 	}
 	const line = "cells a, b: SHOP_TOKEN in [env] is taken as written"
 	if code != ExitPassed || strings.Count(codes(result), "env_taken_as_text/warning") != 2 || strings.Contains(said, line) { // cmd_ci says it beside the decision
@@ -663,6 +663,46 @@ run = "true"
 	code, result, _ = evaluate(t, Options{Trial: trial, Say: say}, hooks(1, nil)) // a preflight can have needed the value
 	if code != ExitInconclusive || !strings.Contains(codes(result), "env_taken_as_text/warning") {
 		t.Errorf("not ready: exit %d, reasons %s", code, codes(result))
+	}
+}
+
+// TestNoTextOfTheTrialStandsInTheNewLines: one trial for each kind of line, with
+// a made-up secret in every field that takes a text.
+func TestNoTextOfTheTrialStandsInTheNewLines(t *testing.T) {
+	const x = "never-shown"
+	t.Setenv("CURSOR_API_KEY", x)
+	box := "environment = \"box\"\nauth = \"box\"\n[auth.box]\ntype = \"env\"\nenv = { BOX_KEY = \"" + x + "\" }\n[environments.box]\nbackend = \"container\"\nimage = \"sha256:" + strings.Repeat("c", 64) + "\"\n"
+	for i, c := range []struct{ trial, tables, cell, printed string }{
+		{printed: "WARNING task prompt still holds the placeholder text from ajx init: replace the <...> lines in " + x},
+		{cell: "\"" + x + "\" = \"" + x + "\"\n"},
+		{cell: "effort = \"" + x + "\"\n"},
+		{cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"fake\"\n"},
+		{tables: "[adapters.asks]\nexecute = [\"" + x + "\", \"{prompt}\"]\n", cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"asks\"\n"},
+		{cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"cursor-agent\"\nauth = \"cursor-login\"\n"},
+		{cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"claude-code\"\nargs = [\"--model\", \"" + x + "\"]\n"},
+		{trial: "max_budget_usd = 1\n"},
+		{cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"fake\"\n" + box + "limits = { lifetime_seconds = 60 }\n"},
+		{tables: "[[verify]]\nname = \"" + x + "\"\ntype = \"http\"\nurl = \"http://" + x + "@localhost:" + "8124/" + x + "?" + x + "\"\n", cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"fake\"\n" + box},
+		{trial: "parallel = 2\nrepetitions = 2\n", tables: "[[verify]]\nname = \"" + x + "\"\nrun = \"curl localhost:8124/" + x + "\"\n"},
+		{tables: "[[verify]]\nrun = \"[[ " + x + " ]]\"\n"},
+		{tables: "[[verify]]\nrun = \"echo " + x + "\"\n"},
+		{tables: "[[setup]]\nrun = \"TOKEN=a\\\\\\\\ " + x + " make " + x + "; true\"\n"},
+	} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("- "+x+"\n"), 0o644)
+		text := "[trial]\nid = \"t\"\nproduct = \"" + x + "\"\nworkspace_root = \"" + dir + "/ws\"\n" + c.trial + "[task]\nprompt_file = \"task-prompt.md\"\n[env]\nA = \"" + x + "\"\n" +
+			"[adapters.fake]\nexecute = [\"sh\", \"-c\", \"" + x + "\"]\n[[verify]]\nname = \"" + x + " one\"\nrun = \"test -s " + x + "\"\n" + c.tables +
+			"[reporter]\nharness = \"claude-code\"\n[[cells]]\nid = \"" + x + "\"\nharness = \"fake\"\n" + c.cell
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(text), 0o644)
+		sp, err := spec.Load(filepath.Join(dir, "trial.toml"), spec.LoadOpts{})
+		if err != nil {
+			t.Fatalf("%q: %v", kinds[i][0], err)
+		}
+		plan, _ := spec.RunPlan(sp, nil)
+		said := strings.Join((&Session{}).notSaidByRun(sp, plan, []string{c.printed, "WARNING " + x}), "\n")
+		if !strings.Contains(said, kinds[i][1]) || strings.Contains(said, x) || strings.Contains(said, kinds[len(kinds)-1][1]) {
+			t.Errorf("%q: %s", kinds[i][0], said)
+		}
 	}
 }
 
