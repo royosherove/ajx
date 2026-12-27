@@ -1853,6 +1853,72 @@
    "more": "[env]\nCODEX_HOME=\"~/work\"\n",
    "shell": [],
    "missing": []
+  },
+  {
+   "name": "required-name-that-the-image-can-have",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "runner={type=\"docker\",image=\"i\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "reporter: auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "required-name-behind-ssh",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "runner={type=\"wrapper\",prefix=[\"ssh\",\"host\"]}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "reporter: auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "required-name-behind-nice",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "runner={type=\"wrapper\",prefix=[\"nice\"]}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "required-key-that-the-image-can-have",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "runner={type=\"docker\",image=\"i\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "required-key-behind-ssh",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "runner={type=\"wrapper\",prefix=[\"ssh\",\"host\"]}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "empty-value-for-the-image",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={SHOP_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "runner={type=\"docker\",image=\"i\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take SHOP_TOKEN out of [auth.a]"
+   ]
   }
  ]
 }

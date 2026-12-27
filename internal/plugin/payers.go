@@ -208,7 +208,7 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 		if name == "CODEX_HOME" && auth.Name() == "codex-chatgpt" { // not env: a call has its own there
 			value = b.Account
 		}
-		if _, given := own[name]; !given && !judged[name] && strings.TrimSpace(value) == "" {
+		if _, given := own[name]; !given && !judged[name] && !b.elsewhere(name) && strings.TrimSpace(value) == "" {
 			ask(name, []string{name})
 		}
 	}
@@ -219,6 +219,8 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 	}
 	return strings.Join(out, "; ")
 }
+
+func (a *AuthBase) elsewhere(name string) bool { return a.Elsewhere != nil && a.Elsewhere(name) }
 
 // Problems are what auth says itself, else what NamedButMissing says: a type can have questions of its own alone.
 func Problems(auth Auth, env map[string]string) []string {
@@ -255,7 +257,7 @@ func emptyCredential(auth Auth, env map[string]string) string {
 			before := len(empty)
 			for _, name := range []string{name, otherHalf[name]} {
 				refs, asked := EnvRefs(util.S(own[name])), util.Contains(required, name)
-				if len(refs) == 0 && asked {
+				if len(refs) == 0 && asked && !b.elsewhere(name) {
 					refs = []string{name}
 				}
 				if len(refs) > 0 && value(name, asked) == "" && !strings.Contains(name, "_USE_") && !strings.Contains(name, "_SKIP_") {

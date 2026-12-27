@@ -597,6 +597,7 @@ type AuthBase struct {
 	IdentityDry      bool // AsksIdentity: record the question, run nothing
 	// The folder of the Codex account as the trial writes it (spec.AuthFor), and where, when that is not this profile.
 	Account, AccountIn string
+	Elsewhere          func(name string) bool // the worker's docker runner or prefix can have this variable on its own side; nil: no
 }
 
 // NewAuthBase builds the defaults for conf (Python Auth.__init__).

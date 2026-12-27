@@ -1338,12 +1338,23 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	}
 	b.Profile = ref
 	b.Account, b.AccountIn = account, accountIn
+	worker := slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) // the reporter is on this machine
+	if worker && typ != "codex-chatgpt" && EnvironmentFor(spec, cell) == nil {
+		b.Elsewhere = func(name string) bool {
+			rn, err := RunnerFor(spec, cell)
+			if err != nil || rn.Name() == "local" {
+				return false
+			}
+			prefix, err := wrapperPrefix(spec, cell)
+			return rn.Name() != "wrapper" || err == nil && prefix != nil && prefix.KeepsBack(name) != ""
+		}
+	}
 	b.Harness = harnessName
 	b.Execute = util.Strings(util.Get(spec, "adapters", harnessName, "execute"))
 	b.Named = override != "" || util.Str(cell["auth"]) != ""
 	if a, ok := auth.(*builtin.OpenAIAPI); ok {
 		_, a.Codex = h.(*builtin.Codex)
-		if slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) { // the reporter has no prefix
+		if worker { // the reporter has no prefix
 			a.CellArgs = append(util.Strings(cell["args"]), util.Strings(cell["permission_args"])...)
 			if prefix, err := wrapperPrefix(spec, cell); err == nil && prefix != nil {
 				a.KeepsBack = prefix.KeepsBack("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")

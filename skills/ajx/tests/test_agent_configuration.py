@@ -1064,7 +1064,7 @@ class RealDockerProfileIntegrationTest(unittest.TestCase):
             }}, base)["integration"]
             for harness in (Codex(), ClaudeCode(), KiroCli()):
                 for mode in ("none", "selected"):
-                    with self.subTest(harness=harness.name, mode=mode):
+                    with self.subTest(harness=harness.name, mode=mode), mock.patch.dict(os.environ, {"KIRO_API_KEY": "made-up"}):
                         attempt = root / (harness.name + "-" + mode)
                         paths = {key: attempt / key for key in
                                  ("workspace", "home_dir", "config_dir", "cache_dir", "run_dir")}
@@ -1078,7 +1078,7 @@ class RealDockerProfileIntegrationTest(unittest.TestCase):
                         runner = _WorkspaceCLIRunner(environment)
                         sid = "00000000-0000-4000-8000-000000000001"
                         # Declaration satisfies the Kiro adapter's compatibility check.
-                        # No value is supplied: the synthetic CLI verifies there is no key.
+                        # Its value stays in this shell: the synthetic CLI verifies that none gets in.
                         auth = EnvAuth({"required_env": ["KIRO_API_KEY"]}) if harness.name == "kiro-cli" else EnvAuth()
                         ctx = {**paths, "runner": runner, "environment_profile": environment, "auth": auth,
                                "state": {"execute": {"session_id": sid}}, "env": {}, "unset_env": [],

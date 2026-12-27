@@ -163,13 +163,18 @@ def named_but_missing(auth, env):
     found = [one for name in own if name not in judged or filled(own[name]) for one in ask(name, own[name])]
     found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", account) if not place else [])
     given = {**env, "CODEX_HOME": account} if auth.plugin_name == "codex-chatgpt" else env   # not env: a call has its own there
-    found += [(name, name) for name in conf.get("required_env") or () if name not in own and name not in judged
+    found += [(name, name) for name in conf.get("required_env") or () if name not in own and name not in judged and not _elsewhere(auth, name)
               and not str(given.get(name) or "").strip() and not os.environ.get(name, "").strip()]
     if found:
         say(found, f"[auth.{auth.profile}]")
     if place and ask("CODEX_HOME", account):
         say(ask("CODEX_HOME", account), place)
     return "; ".join(out)
+
+
+def _elsewhere(auth, name):
+    """The worker's docker runner or prefix can have this variable on its own side."""
+    return bool(asks := getattr(auth, "elsewhere", None)) and asks(name)
 
 
 def problems(auth, env):
@@ -198,7 +203,7 @@ def _empty_credential(auth, env):
         names, empty = list(dict.fromkeys("|".join(order).split("|"))), {}
         for name in (one for name in names for one in (name, _OTHER_HALF.get(name))):
             refs = _ENV_REF.findall(own[name]) if isinstance(own.get(name), str) else []
-            refs = refs or [name] * (name in required)
+            refs = refs or [name] * (name in required and not _elsewhere(auth, name))
             if refs and not value(name, name in required) and "_USE_" not in name and "_SKIP_" not in name:
                 empty[name] = refs
         given = any(_is_on(value(name, name in required)) and _OTHER_HALF.get(name) not in empty for name in names)

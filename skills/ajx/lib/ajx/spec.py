@@ -736,6 +736,9 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.account = account
+    worker = any(one["id"] == cell["id"] for one in spec["cells"])   # the reporter is on this machine
+    if worker and cls.plugin_name != "codex-chatgpt" and not environment_for(spec, cell):
+        auth.elsewhere = lambda name: runner_type(spec, cell) not in ("local", "wrapper") or bool(_keeps_back(spec, cell, (name,)))
     auth.harness = cell["harness"]
     execute = ((spec.get("adapters") or {}).get(cell["harness"]) or {}).get("execute")
     auth.execute = [word for word in execute if isinstance(word, str)] if isinstance(execute, list) else []
@@ -745,7 +748,7 @@ def auth_for(spec, cell, override=None):
         auth.codex = isinstance(harness, Codex)
         auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
-        if any(one["id"] == cell["id"] for one in spec["cells"]):   # not the reporter
+        if worker:
             auth.cell_args = (*(cell.get("args") or ()), *(cell.get("permission_args") or ()))
         auth.keeps_back = lambda: _keeps_back(spec, cell)
         auth.unsure = lambda: _lost_address(spec, cell, auth)
@@ -774,12 +777,12 @@ def _names_address(part):
         for name in _ADDRESS_NAME.findall(part)))
 
 
-def _keeps_back(spec, cell):
+def _keeps_back(spec, cell, names=("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")):
     """The program in the worker's runner.prefix that takes away what Codex needs beside an address, or may do so; "" for none.
     The reporter has no prefix."""
     from .builtin.generic import WrapperRunner
     runner = runner_for(spec, cell) if any(one["id"] == cell["id"] for one in spec["cells"]) else None
-    return runner.prefix().keeps_back(("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")) if isinstance(runner, WrapperRunner) else ""
+    return runner.prefix().keeps_back(names) if isinstance(runner, WrapperRunner) else ""
 
 
 def _lost_address(spec, cell, auth):
