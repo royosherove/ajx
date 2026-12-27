@@ -1,5 +1,5 @@
 {
- "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project; older: the one before. ended: all setups had, and what is not old was written since.",
+ "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project; older: the one before. The setups under done are run; back: the files that are then as they were.",
  "cases": [
   {
    "name": "notes of servers",
@@ -164,14 +164,14 @@
   {
    "name": "a Terraform state of the attempt's own",
    "files": {
-    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n"
+    "terraform.tfstate": "{\"version\": 4, \"lineage\": \"yours\", \"resources\": [{\"mode\": \"managed\"}]}\n"
    },
    "setup": [
     "rm -f terraform.tfstate && terraform init && terraform apply"
    ],
    "live": [],
    "workspace": {
-    "terraform.tfstate": "{\"version\": 4, \"resources\": [{\"mode\": \"managed\"}]}\n "
+    "terraform.tfstate": "{\"version\": 4, \"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
    }
   },
   {
@@ -186,7 +186,7 @@
    "live": [
     "main.tf"
    ],
-   "step": "In @W@ do only that part of `cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF` which changes it"
+   "step": "In @W@ do only that part of `cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF` which changes main.tf"
   },
   {
    "name": "a Terraform backend, changed already",
@@ -235,7 +235,7 @@
    "live": [
     "supabase/config.toml"
    ],
-   "step": "In @W@ do only that part of `sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml` which changes it"
+   "step": "In @W@ do only that part of `sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml` which changes supabase/config.toml"
   },
   {
    "name": "a Supabase stack with its new name",
@@ -338,7 +338,8 @@
    ],
    "live": [],
    "workspace": {
-    ".env": "DATABASE_URL=postgres://db.shop-staging.io:5432/shop\n"
+    ".env": "DATABASE_URL=postgres://db.shop-staging.io:5432/shop\n",
+    ".env.staging": null
    },
    "old": [
     ".env"
@@ -357,7 +358,7 @@
    "live": [
     "main.tf"
    ],
-   "step": "In @W@ do only that part of `printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply` which changes it"
+   "step": "In @W@ do only that part of `printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply` which changes main.tf"
   },
   {
    "name": "a Terraform backend in a file that an earlier setup changed",
@@ -455,16 +456,13 @@
    },
    "setup": [
     "rm -rf .terraform",
-    "terraform init"
+    "mkdir .terraform && printf '%s' '{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}' > .terraform/terraform.tfstate"
    ],
    "done": [
     "rm -rf .terraform",
-    "terraform init"
+    "mkdir .terraform && printf '%s' '{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}' > .terraform/terraform.tfstate"
    ],
-   "live": [],
-   "workspace": {
-    ".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}\n"
-   }
+   "live": []
   },
   {
    "name": "what terraform init wrote with another key",
@@ -559,7 +557,8 @@
   {
    "name": "a line after a cd that ended well elsewhere",
    "files": {
-    ".pids": "@PID@\n@PID@\n"
+    ".pids": "@PID@\n@PID@\n",
+    "web/a": ""
    },
    "setup": [
     "cd web\nrm -f .pids"
@@ -615,7 +614,13 @@
    ],
    "live": [
     ".env"
-   ]
+   ],
+   "back": [
+    ".env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/shop\n"
+   }
   },
   {
    "name": "a file behind two links",
@@ -774,10 +779,12 @@
     ".env"
    ],
    "step": "Type `(cd @W@ && rm -f ./.env)`",
-   "ended": true,
    "head": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
-   }
+   },
+   "back": [
+    ".env"
+   ]
   },
   {
    "name": "git brought back the last commit, and the person's has a change",
@@ -798,11 +805,10 @@
    },
    "workspace": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
-   },
-   "ended": true
+   }
   },
   {
-   "name": "the worker's own .env, after a setup that ended well",
+   "name": "the worker's own .env with the person's address: as it wants it",
    "files": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
    },
@@ -818,8 +824,7 @@
    },
    "workspace": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nPORT=1\n"
-   },
-   "ended": true
+   }
   },
   {
    "name": "the worker's own .env, after a setup with a way to another folder and back",
@@ -835,8 +840,7 @@
    "live": [],
    "workspace": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nPORT=1\n"
-   },
-   "ended": true
+   }
   },
   {
    "name": "the worker's own Terraform state, after a setup that ended well",
@@ -852,8 +856,7 @@
    "live": [],
    "workspace": {
     "terraform.tfstate": "{\"version\": 4, \"lineage\": \"own\", \"resources\": [{\"mode\": \"managed\"}]}\n"
-   },
-   "ended": true
+   }
   },
   {
    "name": "git brought the stack's name back",
@@ -869,10 +872,12 @@
    "live": [
     "supabase/config.toml"
    ],
-   "ended": true,
    "head": {
     "supabase/config.toml": "project_id = \"shop\"\n"
-   }
+   },
+   "back": [
+    "supabase/config.toml"
+   ]
   },
   {
    "name": "the stack has its new name",
@@ -888,13 +893,13 @@
    "live": [],
    "workspace": {
     "supabase/config.toml": "project_id = \"ajx-1\"\n"
-   },
-   "ended": true
+   }
   },
   {
    "name": "a note that a setup looked for in another folder",
    "files": {
-    ".pids": "@PID@\n@PID@\n"
+    ".pids": "@PID@\n@PID@\n",
+    "web/a": ""
    },
    "setup": [
     "cd web\nnpm ci\nrm -f .pids"
@@ -904,8 +909,7 @@
    ],
    "live": [
     ".pids"
-   ],
-   "ended": true
+   ]
   },
   {
    "name": "a note that came back, with a server of the attempt's own",
@@ -923,8 +927,7 @@
    ],
    "workspace": {
     ".pids": "@PID@\n@PID@\n999999999\n"
-   },
-   "ended": true
+   }
   },
   {
    "name": "a note of the attempt's own, after a setup that ended well",
@@ -940,8 +943,7 @@
    "live": [],
    "workspace": {
     ".pids": "999999999\n999999999\n"
-   },
-   "ended": true
+   }
   },
   {
    "name": "a setup that ended well, and a file that none was to remove",
@@ -955,8 +957,7 @@
    "done": [
     "rm -f a.log"
    ],
-   "live": [],
-   "ended": true
+   "live": []
   },
   {
    "name": "a note in another folder: \\cd",
@@ -990,7 +991,6 @@
    "done": [
     "rm -rf .next"
    ],
-   "ended": true,
    "live": [],
    "head": {
     "a": ""
@@ -1007,7 +1007,6 @@
    "done": [
     "rm -f .env && cp .env.test .env"
    ],
-   "ended": true,
    "live": [],
    "head": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
@@ -1027,7 +1026,6 @@
    "done": [
     "rm -rf .terraform && terraform init"
    ],
-   "ended": true,
    "live": [],
    "head": {
     "a": ""
@@ -1044,7 +1042,6 @@
    "done": [
     "rm -f .env"
    ],
-   "ended": true,
    "live": [
     ".env"
    ],
@@ -1066,13 +1063,15 @@
    "done": [
     "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
    ],
-   "ended": true,
    "live": [],
    "head": {
     "supabase/config.toml": "project_id = \"shop\"\n"
    },
    "teardown": [
     "supabase stop --no-backup --project-id ajx-$AJX_RUN_TOKEN"
+   ],
+   "back": [
+    "supabase/config.toml"
    ]
   },
   {
@@ -1086,13 +1085,53 @@
    "done": [
     "printf 'terraform { backend \"local\" {} }' > override.tf"
    ],
-   "ended": true,
    "live": [
     "main.tf"
    ],
    "old": [
     "main.tf"
-   ]
+   ],
+   "workspace": {
+    "override.tf": null
+   }
+  },
+  {
+   "name": "a backend whose cloud override is gone",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { cloud { workspaces { name = \"ajx\" } } }' > backend_override.tf"
+   ],
+   "done": [
+    "printf 'terraform { cloud { workspaces { name = \"ajx\" } } }' > backend_override.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "old": [
+    "main.tf"
+   ],
+   "workspace": {
+    "backend_override.tf": null
+   }
+  },
+  {
+   "name": "a backend with a cloud override",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform { cloud { workspaces { name = \"ajx\" } } }' > backend_override.tf"
+   ],
+   "done": [
+    "printf 'terraform { cloud { workspaces { name = \"ajx\" } } }' > backend_override.tf"
+   ],
+   "live": [],
+   "old": [
+    "main.tf"
+   ],
+   "workspace": {}
   },
   {
    "name": "the worker's own .env, made from another file that git tracks",
@@ -1106,7 +1145,6 @@
    "done": [
     "rm -f .env"
    ],
-   "ended": true,
    "live": [],
    "head": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
@@ -1128,7 +1166,6 @@
    "done": [
     "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
    ],
-   "ended": true,
    "live": [],
    "old": [
     "main.tf",
@@ -1146,7 +1183,6 @@
    "done": [
     "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
    ],
-   "ended": true,
    "live": [
     "supabase/config.toml"
    ],
@@ -1155,6 +1191,9 @@
    },
    "teardown": [
     "supabase stop --no-backup # not --project-id ajx-$AJX_RUN_TOKEN"
+   ],
+   "back": [
+    "supabase/config.toml"
    ]
   },
   {
@@ -1168,7 +1207,6 @@
    "done": [
     "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
    ],
-   "ended": true,
    "live": [
     "supabase/config.toml"
    ],
@@ -1177,6 +1215,9 @@
    },
    "teardown": [
     "supabase stop --project-id ajx-$AJX_RUN_TOKEN --all"
+   ],
+   "back": [
+    "supabase/config.toml"
    ]
   },
   {
@@ -1190,7 +1231,6 @@
    "done": [
     "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
    ],
-   "ended": true,
    "live": [
     "supabase/config.toml"
    ],
@@ -1199,6 +1239,9 @@
    },
    "teardown": [
     "supabase stop --project-id ajx-$AJX_RUN_TOKEN --project-id shop"
+   ],
+   "back": [
+    "supabase/config.toml"
    ]
   },
   {
@@ -1218,7 +1261,6 @@
    "done": [
     "rm -f .env"
    ],
-   "ended": true,
    "workspace": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
    },
@@ -1237,7 +1279,6 @@
    "done": [
     "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
    ],
-   "ended": true,
    "live": [
     "supabase/config.toml"
    ],
@@ -1246,6 +1287,9 @@
    },
    "teardown": [
     "supabase stop --project-id shop$AJX_RUN_TOKEN_db"
+   ],
+   "back": [
+    "supabase/config.toml"
    ]
   },
   {
@@ -1260,7 +1304,6 @@
    "done": [
     "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
    ],
-   "ended": true,
    "live": [
     "main.tf",
     "override.tf"
@@ -1271,6 +1314,1205 @@
    },
    "old": [
     "main.tf"
+   ],
+   "back": [
+    "override.tf"
+   ]
+  },
+  {
+   "name": "a database on this machine: cp .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: mv .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "mv .env.test .env"
+   ],
+   "live": [
+    ".env",
+    ".env.test"
+   ]
+  },
+  {
+   "name": "a database on this machine: sed -i.bak 's/shop/shop_test/' .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak 's/shop/shop_test/' .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: echo DATABASE_URL=x > .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "echo DATABASE_URL=x > .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: cp .env.test .env.local",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env.local"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: rm -f .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: cd . && cp .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "cd . && cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: install -m 600 .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "install -m 600 .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: tee .env < .env.test",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "tee .env < .env.test"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database on this machine: cat .env.test >> \"$PWD/.env\"",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "cat .env.test >> \"$PWD/.env\""
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a setup that only reads: set -a; . ./.env; npm run migrate",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "set -a; . ./.env; npm run migrate"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that only reads: docker compose --env-file .env up -d",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "docker compose --env-file .env up -d"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that only reads: cp .env .env.bak",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env .env.bak"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that only reads: grep -q shop .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "grep -q shop .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that only reads: rm -rf .env.d",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "rm -rf .env.d"
+   ],
+   "live": []
+  },
+  {
+   "name": "no setup changes it",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci"
+   ],
+   "live": []
+  },
+  {
+   "name": "a script changes it",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    "setup.sh": "#!/bin/sh\nset -e\nnpm ci\ncp .env.test .env\n"
+   },
+   "setup": [
+    "sh setup.sh"
+   ],
+   "live": [
+    ".env"
+   ],
+   "step": "In @W@ do only that part of `sh setup.sh` which changes .env"
+  },
+  {
+   "name": "a target of make changes it",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    "Makefile": "setup:\n\tcp .env.test .env\nclean:\n\trm -f .env\n"
+   },
+   "setup": [
+    "make setup"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another target of make would",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    "Makefile": "build:\n\ttrue\nclean:\n\trm -f .env\n"
+   },
+   "setup": [
+    "make build"
+   ],
+   "live": []
+  },
+  {
+   "name": "a script of npm changes it",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    "package.json": "{\"scripts\": {\"setup:test\": \"cp .env.test .env\"}}"
+   },
+   "setup": [
+    "npm run setup:test"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "in a folder below",
+   "files": {
+    "api/.env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "cd api && cp .env.test .env"
+   ],
+   "live": [
+    "api/.env"
+   ]
+  },
+  {
+   "name": "a server in the trial's own network",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a store in the workspace",
+   "files": {
+    ".env": "DATABASE_URL=file:./dev.db\nX=sqlite:///dev.db\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a database of Rails",
+   "files": {
+    "config/database.yml": "development:\n  adapter: postgresql\n  database: shop_development\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp config/database.ci.yml config/database.yml"
+   ],
+   "live": [
+    "config/database.yml"
+   ]
+  },
+  {
+   "name": "the setup ran, and git brought the database back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "A=1\n"
+   },
+   "setup": [
+    "cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "cp .env.test .env"
+   ],
+   "back": [
+    ".env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "A=1\n"
+   }
+  },
+  {
+   "name": "the setup ran",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".env.test": "A=1\n"
+   },
+   "setup": [
+    "cp .env.test .env"
+   ],
+   "live": [],
+   "done": [
+    "cp .env.test .env"
+   ]
+  },
+  {
+   "name": "a build copies a file that stays",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
+    ".next/.env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "rm -rf .next && mkdir .next && cp .env .next/.env"
+   ],
+   "live": [],
+   "done": [
+    "rm -rf .next && mkdir .next && cp .env .next/.env"
+   ]
+  },
+  {
+   "name": "another machine, copied over",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a setup brings it back with git",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "git checkout -- . && true"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "rm -f .env"
+   ],
+   "back": [
+    ".env"
+   ],
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   }
+  },
+  {
+   "name": "an earlier edit of the same file: Supabase",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n[api]\nport = 54321\n"
+   },
+   "setup": [
+    "sed -i.bak s/54321/64321/ supabase/config.toml",
+    "npm ci",
+    "sed -i.bak '/project_id/s/shop/ajx/' supabase/config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak s/54321/64321/ supabase/config.toml"
+   ]
+  },
+  {
+   "name": "an earlier edit of the same file: .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "echo PORT=1 >> .env",
+    "npm ci",
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "echo PORT=1 >> .env"
+   ]
+  },
+  {
+   "name": "an earlier copy of the same file",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "cp .env.example .env",
+    "npm ci",
+    "sed -i.bak s/shop/shop_test/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "cp .env.example .env"
+   ]
+  },
+  {
+   "name": "a setup that leaves the address: [ -f .env ] || cp .env.example .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "[ -f .env ] || cp .env.example .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address: test -e .env || cp .env.example .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "test -e .env || cp .env.example .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address: cp -n .env.example .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp -n .env.example .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address: cp .env.example .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.example .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address: echo PORT=1 >> .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "echo PORT=1 >> .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address: sed -i.bak 's/NAME=.*/NAME=b/' .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak 's/NAME=.*/NAME=b/' .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address: if [ ! -f .env ]; then cp .env.example .env; fi",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "npm ci",
+    "if [ ! -f .env ]; then cp .env.example .env; fi"
+   ],
+   "live": []
+  },
+  {
+   "name": "a compose file with another port",
+   "files": {
+    "docker-compose.yml": "services:\n  web:\n    ports: ['3000:3000']\n    environment:\n      R: redis://localhost:6379\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak s/3000:3000/0:3000/ docker-compose.yml"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that uses git for another thing",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "git config --get user.name; echo PORT=1 >> .env"
+   ],
+   "live": [],
+   "done": [
+    "git config --get user.name; echo PORT=1 >> .env"
+   ]
+  },
+  {
+   "name": "the worker makes its own with the same address",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
+   },
+   "setup": [
+    "rm -f .env"
+   ],
+   "live": [],
+   "done": [
+    "rm -f .env"
+   ],
+   "back": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: (cd web && npm ci) && cp .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "(cd web && npm ci) && cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: cp ci/.env .",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp ci/.env ."
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: cp .env.test .env # the test database",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env # the test database"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: cp .env.test \\\n  .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test \\\n  .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: find . -name .env -delete",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "find . -name .env -delete"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: curl -so .env http://x/env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "curl -so .env http://x/env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: vercel env pull .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "vercel env pull .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: echo DATABASE_URL=postgres://x/y >> .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "echo DATABASE_URL=postgres://x/y >> .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "another way to change it: python3 -c \"open('.env','w').write('A=1')\"",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
+    ".env.test": "A=1\n",
+    "ci/.env": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "python3 -c \"open('.env','w').write('A=1')\""
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a setup that ended well has had its say: grep -v PORT .env > .env.tmp && cp .env.tmp .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n"
+   },
+   "setup": [
+    "grep -v PORT .env > .env.tmp && cp .env.tmp .env"
+   ],
+   "live": [],
+   "done": [
+    "grep -v PORT .env > .env.tmp && cp .env.tmp .env"
+   ]
+  },
+  {
+   "name": "a setup that ended well has had its say: sed s/PORT=1/PORT=2/ .env > .env.new; cat .env.new > .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n"
+   },
+   "setup": [
+    "sed s/PORT=1/PORT=2/ .env > .env.new; cat .env.new > .env"
+   ],
+   "live": [],
+   "done": [
+    "sed s/PORT=1/PORT=2/ .env > .env.new; cat .env.new > .env"
+   ]
+  },
+  {
+   "name": "a setup that leaves the address, too: echo REDIS_URL=redis://localhost:6379 >> .env.x",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
+   },
+   "setup": [
+    "npm ci",
+    "echo REDIS_URL=redis://localhost:6379 >> .env.x"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address, too: echo NEXT_PUBLIC_API=http://localhost:3000 >> .env.local",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
+   },
+   "setup": [
+    "npm ci",
+    "echo NEXT_PUBLIC_API=http://localhost:3000 >> .env.local"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address, too: php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
+   },
+   "setup": [
+    "npm ci",
+    "php -r \"file_exists('.env') || copy('.env.example', '.env');\""
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address, too: [ -f .env ] || { cp .env.example .env; echo made; }",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
+   },
+   "setup": [
+    "npm ci",
+    "[ -f .env ] || { cp .env.example .env; echo made; }"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address, too: cp --no-clobber .env.example .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp --no-clobber .env.example .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a setup that leaves the address, too: if [ ! -f .env ]; then\n  cp .env.example .env\nfi",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
+   },
+   "setup": [
+    "npm ci",
+    "if [ ! -f .env ]; then\n  cp .env.example .env\nfi"
+   ],
+   "live": []
+  },
+  {
+   "name": "two addresses, one is changed already",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n"
+   },
+   "setup": [
+    "sed -i.bak s,/shop,/shop_t, .env",
+    "npm ci",
+    "sed -i.bak s/6379/6380/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s,/shop,/shop_t, .env"
+   ],
+   "step": "In @W@ do only that part of `sed -i.bak s/6379/6380/ .env` which changes .env"
+  },
+  {
+   "name": "moved away and put back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "cp .env .env.bak && rm -f .env",
+    "mv .env.bak .env; npm ci",
+    "rm -f .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "cp .env .env.bak && rm -f .env"
+   ],
+   "back": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database by host and name: sed -i.bak s/DB_DATABASE=shop/DB_DATABASE=shop_test/ .env",
+   "files": {
+    ".env": "DB_HOST=127.0.0.1\nDB_DATABASE=shop\nPORT=1\n",
+    ".env.testing": "DB_HOST=127.0.0.1\nDB_DATABASE=shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak s/DB_DATABASE=shop/DB_DATABASE=shop_test/ .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a database by host and name: cp .env.testing .env",
+   "files": {
+    ".env": "DB_HOST=127.0.0.1\nDB_DATABASE=shop\nPORT=1\n",
+    ".env.testing": "DB_HOST=127.0.0.1\nDB_DATABASE=shop_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.testing .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "Supabase from its folder",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "npm ci",
+    "cd supabase && sed -i.bak 's/^project_id = .*/project_id = \"ajx\"/' config.toml"
+   ],
+   "live": [
+    "supabase/config.toml"
+   ]
+  },
+  {
+   "name": "a real change beside a test: [ -f .env ] && cp .env .env.bak; cp .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.test": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "[ -f .env ] && cp .env .env.bak; cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a real change beside a test: if [ -f .env ]; then cp .env.test .env; fi",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.test": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "if [ -f .env ]; then cp .env.test .env; fi"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a real change beside a test: cp -n a b; cp .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.test": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp -n a b; cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a real change beside a test: cd web && npm ci && cd .. && cp .env.test .env",
+   "files": {
+    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
+    ".env.test": "A=1\n"
+   },
+   "setup": [
+    "npm ci",
+    "cd web && npm ci && cd .. && cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a note that is emptied: : > .pids",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "npm ci",
+    ": > .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a note that is emptied: cp /dev/null .pids",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp /dev/null .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a note that is emptied: truncate -s 0 .pids",
+   "files": {
+    ".pids": "@PID@\n@PID@\n"
+   },
+   "setup": [
+    "npm ci",
+    "truncate -s 0 .pids"
+   ],
+   "live": [
+    ".pids"
+   ]
+  },
+  {
+   "name": "a compose file whose port alone changes",
+   "files": {
+    "docker-compose.yml": "services:\n  db:\n    ports: ['5432:5432']\n    environment:\n      U: postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak s/5432:5432/0:5432/ docker-compose.yml"
+   ],
+   "live": []
+  },
+  {
+   "name": "a later setup puts the file back by its name",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".env.sample": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n",
+    ".env.sample": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "cp .env.sample .env"
+   ],
+   "done": [
+    "rm -f .env",
+    "cp .env.sample .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a later setup takes all files back from git",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "git checkout -q -- ."
+   ],
+   "done": [
+    "rm -f .env",
+    "git checkout -q -- ."
+   ],
+   "back": [
+    ".env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a Supabase stack in a folder of samples",
+   "files": {
+    "fixtures/app/supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' fixtures/app/supabase/config.toml"
+   ],
+   "live": [
+    "fixtures/app/supabase/config.toml"
+   ]
+  },
+  {
+   "name": "the same server and another database",
+   "files": {
+    ".env": "PGHOST=db.shop-prod.io\nPGDATABASE=shop\n",
+    ".env.test": "PGHOST=db.shop-prod.io\nPGDATABASE=ci_test\n"
+   },
+   "setup": [
+    "npm ci",
+    "cp .env.test .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "git brought it back, and the new one had a line in common",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    ".env.ci": "REDIS_URL=redis://localhost:6379\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    ".env.ci": "REDIS_URL=redis://localhost:6379\n"
+   },
+   "setup": [
+    "cp .env.ci .env"
+   ],
+   "done": [
+    "cp .env.ci .env"
+   ],
+   "back": [
+    ".env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "git brought it back after two setups, with a line in common",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    ".env.ci": "REDIS_URL=redis://localhost:6379\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    ".env.ci": "REDIS_URL=redis://localhost:6379\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "cp .env.ci .env"
+   ],
+   "done": [
+    "rm -f .env",
+    "cp .env.ci .env"
+   ],
+   "back": [
+    ".env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "a line in common, and git brought nothing back",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    ".env.ci": "REDIS_URL=redis://localhost:6379\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    ".env.ci": "REDIS_URL=redis://localhost:6379\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "cp .env.ci .env"
+   ],
+   "done": [
+    "rm -f .env",
+    "cp .env.ci .env"
+   ],
+   "live": []
+  },
+  {
+   "name": "a script puts the file back by its name",
+   "files": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    "env.sample": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    "s.sh": "cp env.sample .env\n"
+   },
+   "head": {
+    ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n",
+    "env.sample": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nREDIS_URL=redis://localhost:6379\n"
+   },
+   "setup": [
+    "rm -f .env",
+    "sh ./s.sh"
+   ],
+   "done": [
+    "rm -f .env",
+    "sh ./s.sh"
+   ],
+   "live": []
+  },
+  {
+   "name": "another line of the same server was edited",
+   "files": {
+    ".env": "PGHOST=db.shop-prod.io\nPGDATABASE=shop\nPGAPPNAME=web\nDB_USERNAME=me\n"
+   },
+   "setup": [
+    "sed -i.bak -e s/PGAPPNAME=web/PGAPPNAME=ci/ -e s/USERNAME=me/USERNAME=ci/ .env",
+    "npm ci",
+    "rm -f .env"
+   ],
+   "done": [
+    "sed -i.bak -e s/PGAPPNAME=web/PGAPPNAME=ci/ -e s/USERNAME=me/USERNAME=ci/ .env"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "the override is there, and git brought the edited file back",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\nlocals { r = \"eu\" }\n"
+   },
+   "head": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n  }\n}\nlocals { r = \"eu\" }\n"
+   },
+   "setup": [
+    "sed -i.bak s/eu/us/ main.tf",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "done": [
+    "sed -i.bak s/eu/us/ main.tf",
+    "printf 'terraform { backend \"local\" {} }' > backend_override.tf"
+   ],
+   "back": [
+    "main.tf"
+   ],
+   "live": []
+  },
+  {
+   "name": "the name of the database in the way of the Postgres image",
+   "files": {
+    ".env": "DB_HOST=localhost\nPOSTGRES_DB=shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "sed -i.bak s/POSTGRES_DB=shop/POSTGRES_DB=shop_ci/ .env"
+   ],
+   "live": [
+    ".env"
    ]
   }
  ]

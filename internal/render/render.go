@@ -122,6 +122,18 @@ func ClientCut(state M) bool {
 	})
 }
 
+// Held is why ajx started no [[teardown]] command, and the step that comes first (runner.protect); empty when it did.
+func Held(state M) (why, step string) {
+	held := rec(rec(state["teardown"])["held_back"])
+	return util.S(held["why"]), util.S(held["step"])
+}
+
+// Steps: the way on for this cleanup is more than its command.
+func Steps(state M) bool {
+	why, _ := Held(state)
+	return why != "" || ClientCut(state)
+}
+
 // ByHand is " --cleaned-by-hand" when only the person's word is missing after ClientCut. Not while the teardown
 // itself failed, was cut or never ran: with the flag it would not run again. (One that had ended well before can fail
 // when it is repeated: what it removes is gone.) Else "".
@@ -138,9 +150,16 @@ func ByHand(state M) string {
 
 // CleanupWay is the way on for a cleanup that is not confirmed, in the order that works: command repeats it.
 func CleanupWay(state M, command string) string {
+	why, step := Held(state)
 	switch hand := "`" + command + " --cleaned-by-hand`"; {
 	case TeardownGone(state):
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
+	case why != "":
+		or := util.S(rec(rec(state["teardown"])["held_back"])["or"])
+		if or != "" {
+			or = " " + or + "."
+		}
+		return step + ", then `" + command + "`." + or + " Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then"
 	case ByHand(state) != "":
 		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
 			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand
@@ -175,7 +194,11 @@ func teardownWords(status string, teardown M) string {
 	if len(more) > 0 && status == "failed" && len(util.List(teardown["failed"])) == 0 {
 		return strings.Join(more, "; ")
 	}
-	return strings.Join(append([]string{TeardownProblems[status]}, more...), "; ")
+	problem := TeardownProblems[status]
+	if why, _ := Held(M{"teardown": teardown}); why != "" {
+		problem = "ajx started no [[teardown]] command: " + why
+	}
+	return strings.Join(append([]string{problem}, more...), "; ")
 }
 
 // TeardownOwed names the cleanup commands that an unconfirmed cleanup still
@@ -866,6 +889,9 @@ func TeardownRecord(state, sp M) M {
 		if util.Truthy(summary[k]) {
 			record[k] = summary[k]
 		}
+	}
+	if why, _ := Held(state); why != "" { // without the step: it can have a command
+		record["held_back"] = M{"why": why}
 	}
 	if n := notRunCount(summary); n != nil {
 		record["not_run"] = n

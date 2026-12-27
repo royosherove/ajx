@@ -336,6 +336,17 @@ def client_cut(state):
     return any(not stray["pid"] and (not stray.get("of") or stray["of"].startswith("exec")) for stray in state.get("still_running") or ())
 
 
+def held(state):
+    """Why ajx started no [[teardown]] command, and the step that comes first (Run._protect); empty when it did."""
+    record = (state.get("teardown") or {}).get("held_back")
+    return (record.get("why") or "", record.get("step") or "") if isinstance(record, dict) else ("", "")
+
+
+def steps(state):
+    """The way on for this cleanup is more than its command."""
+    return bool(held(state)[0]) or client_cut(state)
+
+
 def by_hand(state):
     """" --cleaned-by-hand" when only the person's word is missing after client_cut. Not while the teardown itself failed, was
     cut or never ran: with the flag it would not run again. (One that had ended well before can fail when it is repeated: what
@@ -351,6 +362,10 @@ def cleanup_way(state, command):
     hand = f"`{command} --cleaned-by-hand`"
     if teardown_gone(state):
         return f"Remove what is left yourself, then type {hand}: no teardown runs then"
+    why, step = held(state)
+    if why:
+        other = state["teardown"]["held_back"].get("or")
+        return f"{step}, then `{command}`.{f' {other}.' if other else ''} Or remove yourself what the attempt made, and type {hand}: no teardown runs then"
     if by_hand(state):
         if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
             return f"A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: {hand}"
@@ -374,7 +389,8 @@ def _teardown_words(status, teardown):
     if teardown.get("left_behind"):
         more.append(teardown["left_behind"])
     alone = more and status == "failed" and not teardown.get("failed")
-    return "; ".join(more if alone else [TEARDOWN_PROBLEMS[status], *more])
+    why = held({"teardown": teardown})[0]
+    return "; ".join(more if alone else [f"ajx started no [[teardown]] command: {why}" if why else TEARDOWN_PROBLEMS[status], *more])
 
 
 def teardown_owed(state):
@@ -446,6 +462,7 @@ def teardown_record(state, spec):
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
             | {k: summary[k] for k in ("owed", "by_hand", "still_running", "left_behind") if summary.get(k)}
+            | ({"held_back": {"why": held(state)[0]}} if held(state)[0] else {})   # without the step: it can have a command
             | ({"not_run": _not_run_count(summary)} if summary.get("not_run") else {}))
 
 

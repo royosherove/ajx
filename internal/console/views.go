@@ -156,9 +156,15 @@ func asksView(asks M, marks M) M {
 		"earlier": util.Truthy(asks["later_extraction"]) && util.Get(marks, "extract", "status") != "running"}
 }
 
+// heldWhy is why ajx started no cleanup command, nil when it did.
+func heldWhy(st M) any {
+	why, _ := render.Held(st)
+	return clipOrNil(why, 2000)
+}
+
 // cleanupWay is what a person does in a terminal when no retry can confirm the cleanup; "" else.
 func cleanupWay(st M, dir string) string {
-	if !render.ClientCut(st) && !render.TeardownGone(st) || runner.CopiedAttempt(dir, st) != "" {
+	if !render.Steps(st) && !render.TeardownGone(st) || runner.CopiedAttempt(dir, st) != "" {
 		return ""
 	}
 	return runner.CleanupAgain(st, dir)
@@ -411,6 +417,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		w, ok := words[util.S(td)]
 		if !ok || td == nil {
 			w = "had nothing to do"
+		}
+		if heldWhy(st) != nil {
+			w = "was not started; resources may still exist"
 		}
 		if util.WorkerMayRun(st) {
 			w = "is not confirmed: the worker may still run"
@@ -724,7 +733,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
 		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")), "teardown_note": envcheck.NotRun(util.MapOr(st["teardown"])),
-		"cleanup_way": cleanupWay(st, d),
+		"cleanup_way": cleanupWay(st, d), "teardown_held": heldWhy(st),
 	}
 }
 

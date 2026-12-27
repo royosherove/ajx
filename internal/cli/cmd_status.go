@@ -380,6 +380,9 @@ func readRun(d string) (runRow, []string, error) {
 		if s == "teardown" && (recorded == "done" || recorded == "interrupted") {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
+				if why, _ := render.Held(row.state); why != "" {
+					mark = "HELD"
+				}
 				row.bad = true
 				// With an environment, a folder made again is not the one its commands may run in.
 				row.redo = !render.TeardownGone(row.state) && !(td == "skipped" && util.Truthy(state["files_gone"]) && util.Truthy(state["environment"]))
@@ -389,14 +392,14 @@ func readRun(d string) (runRow, []string, error) {
 				}
 				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
-				} else if render.ClientCut(row.state) && row.redo && !util.WorkerMayRun(row.state) {
+				} else if render.Steps(row.state) && row.redo && !util.WorkerMayRun(row.state) {
 					line, row.redo, row.first = line+". "+runner.CleanupAgain(row.state, d), false, render.ByHand(row.state) == ""
 				}
 				cleanup = append(cleanup, line)
 			}
 		}
 		row.marks = append(row.marks, mark)
-		if v == "error" || v == "interrupted" || mark == "AUTH" || mark == "FAIL" || mark == "SKIP" {
+		if v == "error" || v == "interrupted" || mark == "AUTH" || mark == "FAIL" || mark == "SKIP" || mark == "HELD" {
 			row.bad = true
 		}
 	}
@@ -574,7 +577,7 @@ func countBad(rows []runRow) int {
 		}
 		for i, s := range runner.Stages {
 			v := util.S(r.stages[s])
-			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP") ||
+			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP" || r.marks[i] == "HELD") ||
 				(s == "teardown" && r.marks[i] == "INT") {
 				n++
 			}

@@ -20,10 +20,12 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 		{"a [[preflight]] fails", "[[preflight]]\nrun = 'false \"$AJX_RUN_TOKEN\"'\n" + note, ".pids"},
 		{"the Supabase stack", note + early + renamesStack, "supabase/config.toml"},
 		{"it had run, and the file is back", note + "[[setup]]\nrun = \"cp HERE/fixture/.pids .pids\"\n", ".pids"},
+		{"a database on this machine", early + "[[setup]]\nrun = \"cp .env.test .env\"\n", ".env"},
 		{"they had run", note + renamesStack + early, ""},
 	} {
 		dir := printedTrial(t, "true", "true", `cat .pids supabase/config.toml >> HERE/saw 2>&1; true`, c.setup)
 		put(t, dir+"fixture/supabase/config.toml", "project_id = \"shop\"\n")
+		put(t, dir+"fixture/.env", "DATABASE_URL=postgres://localhost:5432/shop\n")
 		server := exec.Command("sleep", "120")
 		server.Dir = dir + "fixture"
 		if err := server.Start(); err != nil {
@@ -41,7 +43,27 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 			if c.leads == "" && (held != 0 || !strings.Contains(string(saw), `project_id = "ajx-`)) || c.leads != "" && (held != 1 || len(saw) > 0) {
 				t.Errorf("%s %s: %s\n%s", which, c.name, saw, out)
 			}
-			said[i] = regexp.MustCompile(`[(]cd \S+|In \S+|ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
+			said[i] = regexp.MustCompile(`[(]cd \S+|In \S+|touch -t \d+ \S+|ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
+			if c.leads == "" {
+				continue
+			}
+			// What the person edits after the stop changes nothing, and each place says that no command was started.
+			trial, _ := os.ReadFile(dir + "trial.toml")
+			put(t, dir+"trial.toml", strings.ReplaceAll(strings.Replace(string(trial), c.setup, "", 1), "fixture_dir = \"fixture\"", "fixture_dir = \"other\""))
+			put(t, dir+"other/a.txt", "a\n")
+			runCLI(t, which, dir, "run", dir+"trial.toml", "--runs", "a-r1", "--stages", "teardown,render")
+			if saw, _ := os.ReadFile(dir + "saw"); len(saw) > 0 {
+				t.Errorf("%s %s: after an edit: %s", which, c.name, saw)
+			}
+			for _, command := range []string{"status", "results"} {
+				if which == "py" && command == "results" { // only the Go CLI has it
+					continue
+				}
+				if out := runCLI(t, which, dir, command, dir+"trial.toml").stdout; !strings.Contains(out, "ajx started no [[teardown]] command: "+c.leads+" in the") || strings.Contains(out, "a teardown command failed") || strings.Contains(out, "  failed  ") || strings.Contains(out, " FAIL ") {
+					t.Errorf("%s %s: %s: %s", which, c.name, command, out)
+				}
+			}
+			put(t, dir+"trial.toml", string(trial))
 			if c.leads != ".pids" {
 				continue
 			}

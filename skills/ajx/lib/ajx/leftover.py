@@ -70,7 +70,7 @@ def left_cleanup(state, run_dir):
         if not render.teardown_gone(state) and not util.worker_may_run(state):
             command, hand = cleanup_command(state, run_dir.name), render.by_hand(state)
             again = command + hand
-            if render.client_cut(state) and not held_sign_in.note_of(run_dir) and (not hand or state["teardown"].get("failed") or state["teardown"].get("auth_errors")):   # more than one step
+            if render.steps(state) and not held_sign_in.note_of(run_dir) and (not hand or state["teardown"].get("failed") or state["teardown"].get("auth_errors")):   # more than one step
                 why += f". {render.cleanup_way(state, command)}"
     elif status in render.TEARDOWN_PROBLEMS and _mark(state, "teardown") == "running" and not abandoned.look(run_dir, state):
         return f"its cleanup is running now, says the lock {run_dir.parent.parent / '.lock'}", ""
@@ -79,7 +79,7 @@ def left_cleanup(state, run_dir):
         why += _TEARDOWN_FIRST if render.client_cut(state) else ""
     if box := render.left_container(state, run_dir.name):
         why = f"{why}. Its {box}" if why else box
-        again = again if render.client_cut(state) else ""   # else those words have the command
+        again = again if render.steps(state) else ""   # else those words have the command
     if why and (note := held_sign_in.note_of(run_dir)):
         return f"{why}. First do what {note} says", ""
     return why, again

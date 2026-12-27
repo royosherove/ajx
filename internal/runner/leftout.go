@@ -933,7 +933,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			names = append(names, path)
 		}
 	}
-	back := util.Get(r.State, "teardown", "held_back") == true
+	back := util.Truthy(util.Get(r.State, "teardown", "held_back"))
 	if waits := r.stillNeeded(); err == nil && (len(names) > 0 || back) && len(waits) > 0 {
 		r.State["workspace_waits"] = anyList(waits)
 		if err := r.save(); err != nil {
