@@ -20,6 +20,7 @@ var realThings = sync.OnceValue(func() (list struct {
 	Skip, Dotenv, Assignment, Here   *regexp.Regexp
 	Aside, Code, Store, Names, Ports *regexp.Regexp // from here to OwnOnly: see leading.stores
 	StoreURL                         *regexp.Regexp `json:"store_url"`
+	NotName                          *regexp.Regexp `json:"not_name"`
 	StoreScheme                      *regexp.Regexp `json:"store_scheme"`
 	NoStore                          *regexp.Regexp `json:"no_store"`
 	StoreParam                       *regexp.Regexp `json:"store_param"`

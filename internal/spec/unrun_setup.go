@@ -81,6 +81,7 @@ func LeadsAfter(sp, cell, leads M, workspace, salt string) {
 		path, was, at := filepath.Join(l.b.root, rel), util.List(one["all"]), time.Now().Add(-time.Second) // the clock of files is not that fine
 		now := l.marks(path, rel, true)
 		missing := slices.DeleteFunc(slices.Clone(was), func(mark any) bool { return slices.Contains(now, mark) })
+		one["removed"] = !isFile(path)
 		changed := true
 		if isFile(path) {
 			at, changed = wroteAt(path).Add(time.Millisecond), len(missing) > 0 || one["at"] != util.FormatTS(wroteAt(path))
@@ -105,10 +106,13 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 		return nil
 	}
 	l, files := leadingIn(sp, cell, leads, workspace, salt), util.List(leads["files"])
-	first := []any{} // a [[setup]] can carry an address to another file
+	samples, first := []any{}, []any{} // a [[setup]] can carry an address to another file
 	for _, one := range util.Maps(files) {
-		first = append(first, util.List(one["marks"])...)
+		if first = append(first, util.List(one["marks"])...); one["sample"] == true {
+			samples = append(samples, util.List(one["marks"])...)
+		}
 	}
+	yoursIsThere := l.b.fixture != l.b.root && isDir(l.b.fixture)
 	without := func(a, b []any) []any {
 		return slices.DeleteFunc(slices.Clone(a), func(mark any) bool { return slices.Contains(b, mark) })
 	}
@@ -123,12 +127,19 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 		holds := server || len(without(now, first)) < len(now) && !l.overridden(rel, files)
 		if leads["ended"] == true {
 			gone, err := util.ParseTS(util.S(one["gone"]))
-			lost := util.List(one["lost"])
-			if leads["older"] == true && err == nil && wroteAt(path).After(gone) {
+			lost, left, older := util.List(one["lost"]), util.List(one["left"]), leads["older"] == true
+			if older && err == nil && wroteAt(path).After(gone) {
 				lost = util.List(one["marks"])
 			}
-			holds = server && one["stopped"] == true || one["overridden"] == true && holds || len(without(now, lost)) < len(now) ||
-				err == nil && len(without(now, util.List(one["left"]))) > 0 && l.b.cameBack(path, gone)
+			fresh, since := without(now, left), time.Time{}
+			if older {
+				since = gone
+			}
+			// Source code is written anew in right work, and so is what a build makes: there only the very bytes of the person's git tell.
+			again := len(without(now, lost)) < len(now) && (!yoursIsThere || !older && !realThings().Code.MatchString(rel) && (one["removed"] != true || l.b.cameBack(path, time.Time{}, false)))
+			holds = server && one["stopped"] == true || one["overridden"] == true && holds || again ||
+				err == nil && len(left) > 0 && len(without(fresh, samples)) < len(fresh) || // from an example, over what a [[setup]] had left
+				err == nil && len(fresh) > 0 && yoursIsThere && l.b.cameBack(path, since, true)
 		}
 		if holds {
 			out = append(out, one)
@@ -140,6 +151,7 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 type leading struct {
 	b       waysBack
 	own     map[string]string // what the trial sets
+	cleans  string            // the [[teardown]] commands
 	working map[int]int       // the person's processes, see workingIn
 	salt    string
 }
@@ -147,6 +159,9 @@ type leading struct {
 func leadingIn(sp, cell, from M, at, salt string) *leading {
 	fixture := util.OrStr(util.S(from["from"]), at)
 	l := &leading{b: waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(at), copied: true}, own: map[string]string{}, working: map[int]int{}, salt: salt}
+	for _, cmd := range util.Maps(sp["teardown"]) {
+		l.cleans += util.S(cmd["run"]) + "\n"
+	}
 	if auth, err := AuthFor(sp, cell, ""); err == nil {
 		l.own = WorkerEnv(sp, cell, auth)
 	}
@@ -224,6 +239,8 @@ func (l *leading) parts(path, rel string, whole bool) (out []string) {
 				part = initConfig.FindString(text) + smallText(filepath.Dir(path)+"/environment")
 			} else if f.What != "Terraform backend" {
 				part = util.OrStr(lineage.FindString(text), text)
+			} else {
+				part = plain(block(text[strings.Index(text, part):]))
 			}
 			out = append(out, part)
 		}
@@ -238,28 +255,34 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 	if len(text) > 1<<20 || strings.Contains(text, "\x00") || list.Aside.MatchString(rel) {
 		return nil
 	}
-	names := sync.OnceValue(func() []string { return list.Names.FindAllString(text, -1) })
+	named := func(text string) []string {
+		return slices.DeleteFunc(list.Names.FindAllString(text, -1), list.NotName.MatchString)
+	}
+	names := sync.OnceValue(func() []string { return named(text) })
+	own := l.own
+	if strings.Contains(l.cleans, filepath.Base(rel)) { // the teardown reads it itself
+		own = nil
+	}
 	// with adds the place with each name of a database, so that one more name in the file changes no other mark.
-	with := func(place string, given bool, around func() string) {
-		beside, ports := []string{}, []string{}
+	with := func(place string, given bool, beside string) {
+		all, ports := names, list.Ports.FindAllString(beside, -1)
 		if given {
-			beside, ports = names(), list.Ports.FindAllString(text, -1)
-			ports = slices.DeleteFunc(ports, func(port string) bool { return !list.Store.MatchString(port) })
+			ports = slices.DeleteFunc(list.Ports.FindAllString(text, -1), func(port string) bool { return !list.Store.MatchString(port) })
 		} else {
-			beside, ports = list.Names.FindAllString(around(), -1), list.Ports.FindAllString(around(), -1)
+			all = func() []string { return named(beside) }
 		}
-		if whole || len(beside) == 0 {
+		if whole || len(all()) == 0 {
 			out = append(out, place)
 		}
-		if whole { // a [[setup]] can change only the port
-			beside = append(beside, ports...)
+		if !whole { // a [[setup]] can change only the port
+			ports = nil
 		}
-		for _, one := range beside {
+		for _, one := range slices.Concat(all(), ports) {
 			out = append(out, place+"|"+plain(one))
 		}
 	}
 	code, small := list.Code.MatchString(rel), lower(text)
-	each := func(words string, pattern *regexp.Regexp, found func(line string, m []string, given bool, around func() string) string) {
+	each := func(words string, pattern *regexp.Regexp, found func(line string, m []string, given bool, around func(whole bool) string) string) {
 		lines := map[int]bool{}
 		for _, word := range list.Words[words] {
 			for from := 0; ; {
@@ -284,15 +307,20 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 			given := list.Assignment.FindStringSubmatch(line) // NAME=value of a shell or a .env
 			if given != nil && strings.ToUpper(given[1]) != given[1] {
 				given = nil
-			} else if given != nil && l.own[given[1]] != "" {
+			} else if given != nil && own[given[1]] != "" {
 				continue
 			}
-			around := func() string { // the lines around it, but not for NAME=value
-				from, to := begin, end
+			around := func(far bool) string { // the lines around it, but not for NAME=value; if not far, only those of its own block
+				from, to, deep := begin, end, len(line)-len(strings.TrimLeft(line, " \t"))
+				inBlock := func(line string) bool {
+					return far || strings.TrimSpace(line) != "" && len(line)-len(strings.TrimLeft(line, " \t")) >= deep && line[0] != '['
+				}
 				for range 8 {
-					if given == nil {
-						from, to = strings.LastIndexByte(text[:max(0, from-1)], '\n')+1, min(len(text), to+1)
-						to += strings.IndexByte(text[to:]+"\n", '\n')
+					if up := strings.LastIndexByte(text[:max(0, from-1)], '\n') + 1; given == nil && from > 0 && inBlock(text[up:from-1]) {
+						from = up
+					}
+					if down := min(len(text), to+1); given == nil && down < len(text) && inBlock(text[down:down+strings.IndexByte(text[down:]+"\n", '\n')]) {
+						to = down + strings.IndexByte(text[down:]+"\n", '\n')
 					}
 				}
 				return text[from:to]
@@ -308,7 +336,7 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 			}
 		}
 	}
-	each("url", list.StoreURL, func(_ string, m []string, given bool, around func() string) string {
+	each("url", list.StoreURL, func(_ string, m []string, given bool, around func(far bool) string) string {
 		rest := m[2] + m[3] + m[4]
 		rest = rest[strings.LastIndexByte(strings.SplitN(rest, "/", 2)[0], '@')+1:]
 		host := urlHost.FindString(rest)
@@ -317,51 +345,51 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 			return ""
 		}
 		place, params, _ := strings.Cut(rest[len(host):], "?")
-		place = sameHost(host) + place
+		place = sameHost(host) + strings.TrimRight(usualPort.ReplaceAllString(place, ""), "/}),;")
 		for _, param := range strings.Split(params, "&") {
 			if list.StoreParam.MatchString(param) {
 				place += "&" + param
 			}
 		}
 		if strings.ContainsAny(rest, "${%") {
-			with(place, given, around)
+			with(place, given, around(false))
 			return ""
 		}
 		return place
 	})
-	each("engine", list.StoreEngine, func(_ string, m []string, given bool, around func() string) string {
-		if !list.EngineHost.MatchString(around()) { // then it is this machine
-			with("localhost", given, around)
+	each("engine", list.StoreEngine, func(_ string, m []string, given bool, around func(far bool) string) string {
+		if !list.EngineHost.MatchString(around(true)) { // then it is this machine
+			with("localhost", given, around(false))
 		}
 		return ""
 	})
-	each("dbname", list.StoreDBName, func(line string, m []string, _ bool, _ func() string) string {
+	each("dbname", list.StoreDBName, func(line string, m []string, _ bool, _ func(far bool) string) string {
 		if strings.Contains(line, "host=") {
 			return ""
 		}
 		return m[1]
 	})
-	each("file", list.StoreFile, func(_ string, m []string, _ bool, _ func() string) string {
+	each("file", list.StoreFile, func(_ string, m []string, _ bool, _ func(far bool) string) string {
 		if place := m[1] + m[2]; inside(filepath.Clean(place), l.b.root) || m[2] != "" && !isFile(place) {
 			return ""
 		}
 		return m[1] + m[2]
 	})
-	each("host", list.StoreHost, func(line string, m []string, given bool, around func() string) string {
+	each("host", list.StoreHost, func(line string, m []string, given bool, around func(far bool) string) string {
 		here := yours(m[2]) && !strings.Contains(m[2], "/") || strings.ContainsAny(m[2][:1], "(./") || strings.Contains(m[2], "\\")
-		if !here || code && m[1] == "" && !given && codeName.MatchString(m[2]) && !local.MatchString(m[2]) || !list.Store.MatchString(around()) { // config.db.host in code
+		if !here || code && m[1] == "" && !given && codeName.MatchString(m[2]) && !local.MatchString(m[2]) || !list.Store.MatchString(around(true)) { // config.db.host in code
 			return ""
 		}
-		with(plain(wordBefore.FindString(line[:strings.Index(line, m[0])])+urlHost.FindString(m[0]))+"@"+sameHost(m[2]), given, around)
+		with(plain(wordBefore.FindString(line[:strings.Index(line, m[0])])+urlHost.FindString(m[0]))+"@"+sameHost(m[2]), given, around(false))
 		return ""
 	})
-	each("http", list.StoreHTTP, func(line string, m []string, given bool, _ func() string) string {
+	each("http", list.StoreHTTP, func(line string, m []string, given bool, _ func(far bool) string) string {
 		if !list.Store.MatchString(line) || !yours(m[1]) || !given && !local.MatchString(m[1]) && !strings.HasSuffix(m[1], ".supabase.co") {
 			return ""
 		}
 		return sameHost(m[1]) + m[0][strings.Index(m[0], m[1])+len(m[1]):]
 	})
-	each("name", list.StoreName, func(_ string, m []string, _ bool, _ func() string) string {
+	each("name", list.StoreName, func(_ string, m []string, _ bool, _ func(far bool) string) string {
 		if code && m[1] == "" || !list.StoreNamed.MatchString(text) || strings.Contains(m[2], "/") || strings.HasSuffix(m[2], ".sqlite3") {
 			return ""
 		}
@@ -369,7 +397,7 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 	})
 	if list.Dotenv.MatchString(rel) && !list.EnvHost.MatchString(text) {
 		for _, name := range list.EnvName.FindAllString(text, -1) {
-			if l.own[list.Assignment.FindStringSubmatch(name)[1]] == "" {
+			if own[list.Assignment.FindStringSubmatch(name)[1]] == "" {
 				out = append(out, plain(name))
 			}
 		}
@@ -388,9 +416,24 @@ func lower(text string) string {
 	return string(small)
 }
 
+// block is the text up to the end of its first { }.
+func block(text string) string {
+	deep := 0
+	for i, r := range text {
+		if r == '{' {
+			deep++
+		} else if r == '}' {
+			if deep--; deep <= 0 {
+				return text[:i+1]
+			}
+		}
+	}
+	return text
+}
+
 // plain is a name with its value, however it is written.
 func plain(text string) string {
-	return plainText.Replace(strings.ToLower(text))
+	return plainText.Replace(lower(text))
 }
 
 var plainText = strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "", `"`, "", "'", "", "`", "", "=>", "=", ":=", "=", ":", "=", "{", "", "(", "", ",", "", ";", "")
@@ -399,17 +442,17 @@ func sameHost(host string) string {
 	if local.MatchString(host) {
 		return "localhost"
 	}
-	return strings.ToLower(host)
+	return lower(host)
 }
 
 // yours: the host is this machine, or another by its full name that is no example.
 func yours(host string) bool {
-	return local.MatchString(host) || strings.Contains(host, ".") && !realThings().Here.MatchString(host) && fullName.MatchString(host)
+	return local.MatchString(host) || strings.Count(host, ":") > 1 || strings.Contains(host, ".") && !realThings().Here.MatchString(host) && fullName.MatchString(host)
 }
 
 // cameBack: the file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
-// stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between).
-func (b *waysBack) cameBack(path string, ended time.Time) bool {
+// stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between). Without bytes: git has or had the file.
+func (b *waysBack) cameBack(path string, ended time.Time, bytes bool) bool {
 	data, err := os.ReadFile(path)
 	rel, _ := filepath.Rel(b.root, Resolve(path))
 	top := b.fixture
@@ -423,10 +466,13 @@ func (b *waysBack) cameBack(path string, ended time.Time) bool {
 		said, _ := askGit(top, time.Now().Add(20*time.Second), input, args...)
 		return strings.TrimSpace(said)
 	}
-	if err != nil || b.fixture == b.root || !isDir(b.fixture) || !wroteAt(path).After(ended) {
+	if err != nil || !wroteAt(path).After(ended) {
 		return false
 	}
 	tracked := ask("", "--literal-pathspecs", "ls-files", "-s", "--", rel)
+	if !bytes {
+		return tracked != "" || ask("", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature", "--", rel) != ""
+	}
 	yours, _ := os.ReadFile(filepath.Join(top, rel))
 	return tracked != "" && string(yours) == string(data) ||
 		slices.ContainsFunc([]string{string(data), strings.ReplaceAll(string(data), "\r\n", "\n")}, func(text string) bool {
@@ -442,7 +488,7 @@ func onlyItsOwn(sp, cell M, workspace string) bool {
 	_, named := util.MapOr(sp["env"])[ComposeName]
 	fixed := slices.ContainsFunc(ComposeIn(workspace), func(file string) bool {
 		return namedVolume.MatchString(smallText(filepath.Join(workspace, filepath.Base(file))))
-	})
+	}) || strings.Contains(smallText(filepath.Join(workspace, ".env")), "COMPOSE_FILE")
 	for _, cmd := range util.Maps(sp["teardown"]) {
 		for _, part := range commandEnds.Split(quietEnd.ReplaceAllString(util.S(cmd["run"]), ""), -1) {
 			part = strings.Join(strings.Fields(quietEnd.ReplaceAllString(part, "")), " ")
@@ -472,12 +518,13 @@ var (
 	noHost       = regexp.MustCompile(`^(?:/\w|:\d)`) // postgres:///shop
 	local        = regexp.MustCompile(`(?i)^(?:localhost|127\.[\d.]+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal)$`)
 	codeName     = regexp.MustCompile(`^[\w-]*[A-Za-z][\w-]*(?:\.[\w-]+)+$`)
+	usualPort    = regexp.MustCompile(`^:(?:5432|3306|27017|6379|1433|5672)\b`)
 	wordBefore   = regexp.MustCompile(`\w*$`)
 	fullName     = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)+$`)
 	said         = regexp.MustCompile(`^[ \t]*(?:#|//|\*|/\*|--|<!--)`)
 	commandEnds  = regexp.MustCompile(`&&|;|\n`)
 	withVolumes  = regexp.MustCompile(` (?:-v|--volumes)\b`)
-	namedVolume  = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?^[ \t]+["']?name["']?:`)
+	namedVolume  = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
 	quietEnd     = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
 )
 

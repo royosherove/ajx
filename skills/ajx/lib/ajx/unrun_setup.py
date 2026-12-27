@@ -66,8 +66,9 @@ def leads_after(spec, cell, noted, workspace, salt):
         missing = [mark for mark in one["all"] if mark not in now]
         if one["server"] and not servers_in(path, one["file"], look.working):
             one["stopped"] = True
+        one["removed"] = not os.path.isfile(path)
         one["overridden"] = len(missing) < len(one["all"]) and look.overridden(one["file"], noted["files"])
-        if missing or not os.path.isfile(path) or one["at"] != _wrote(path):
+        if missing or one["removed"] or one["at"] != _wrote(path):
             one.update(gone=_wrote(path, 1), lost=missing, left=now)
 
 
@@ -83,6 +84,8 @@ def still_leads(spec, cell, noted, workspace, salt):
         return []
     look, out = _Leading(spec, cell, noted, workspace, salt), []
     first = {mark for one in noted["files"] for mark in one["marks"]}   # a [[setup]] can carry an address to another file
+    samples = {mark for one in noted["files"] if one["sample"] for mark in one["marks"]}
+    yours_is_there = look.ways.fixture != look.ways.root and os.path.isdir(look.ways.fixture)
     for one in noted["files"]:
         rel, path = one["file"], os.path.join(look.ways.root, one["file"])
         if one["sample"] or not os.path.exists(path) or abs(os.stat(path).st_mtime - 981173100) < 86400:   # in any time zone
@@ -90,10 +93,14 @@ def still_leads(spec, cell, noted, workspace, salt):
         now, server = set(look.marks(path, rel, True)), one["server"] and servers_in(path, rel, look.working) > 0
         holds = server or bool(now & first) and not look.overridden(rel, noted["files"])
         if noted["ended"]:
-            gone, lost = one.get("gone") and int(util.parse_ts(one["gone"]).timestamp() * 1e9), one.get("lost") or ()
-            if noted.get("older") and gone and os.stat(path).st_mtime_ns > gone:
+            gone, lost, left, older = one.get("gone") and int(util.parse_ts(one["gone"]).timestamp() * 1e9), one.get("lost") or (), set(one.get("left") or ()), noted.get("older")
+            if older and gone and os.stat(path).st_mtime_ns > gone:
                 lost = one["marks"]
-            holds = server and one.get("stopped") or one.get("overridden") and holds or now & set(lost) or gone and now - set(one.get("left") or ()) and _came_back(look.ways, path, gone)
+            # Source code is written anew in right work, and so is what a build makes: there only the very bytes of the person's git tell.
+            again = now & set(lost) and (not yours_is_there or not older and not _has(LIST["code"], rel) and (not one.get("removed") or _came_back(look.ways, path, 0, False)))
+            holds = (server and one.get("stopped") or one.get("overridden") and holds or again
+                     or gone and left and (now - left) & samples   # from an example, over what a [[setup]] had left
+                     or gone and now - left and yours_is_there and _came_back(look.ways, path, gone if older else 0))
         if holds:
             out.append(one)
     return out
@@ -103,6 +110,7 @@ class _Leading:
     def __init__(self, spec, cell, start, at, salt):
         self.ways = waysback._WaysBack(start["from"] or str(at), os.path.realpath(at), True, lambda folder, names: (), "")
         self.own, self.salt, self.working = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), salt, {}   # what the trial sets
+        self.cleans = "\n".join(cmd["run"] for cmd in spec.get("teardown") or ())
         if self.ways.root != self.ways.fixture:
             alive = {pid: pid for pid in start["working"] if isinstance(pid, int) and pid > 1 and _alive(pid)}   # the folder can be gone, or have another name
             its = working_in(self.ways.root)
@@ -145,6 +153,8 @@ class _Leading:
                 elif f["what"] != "Terraform backend":
                     lineage = re.search(r'"lineage":[ \t\n\r]*"[^"]+"', text)   # each new Terraform state has its own
                     part = lineage[0] if lineage else text
+                else:
+                    part = _plain(_block(text[held.start():]))
                 out.append(part)
         return out + self.stores(text, rel, whole)
 
@@ -154,6 +164,7 @@ class _Leading:
         if len(text) > 1 << 20 or "\0" in text or _has(LIST["aside"], rel):
             return []
         code, out, small = _has(LIST["code"], rel), [], _lower(text)
+        own = {} if os.path.basename(rel) in self.cleans else self.own   # the teardown reads it itself
 
         def each(key):   # each find, its line, and whether that is NAME=value of a shell or a .env
             begins = set()
@@ -170,18 +181,26 @@ class _Leading:
                     continue
                 given = re.search(LIST["assignment"], line, re.A)
                 given = given and given[1].upper() == given[1] and given[1]
-                if not (given and self.own.get(given)):
+                if not (given and own.get(given)):
                     yield from ((m, line, given, begin) for m in found if " #" not in line[:m.start()].lstrip(" \t"))
 
-        def around(begin, given):   # the lines around it, but not for NAME=value
+        def around(begin, given, far=True):   # the lines around it, but not for NAME=value; if not far, only those of its own block
             end = (text + "\n").index("\n", begin)
+            deep = len(text[begin:end]) - len(text[begin:end].lstrip(" \t"))
+
+            def in_block(line):
+                return far or line.strip() and len(line) - len(line.lstrip(" \t")) >= deep and line[0] != "["
             for _ in range(0 if given else 8):
-                begin, end = text.rfind("\n", 0, max(0, begin - 1)) + 1, (text + "\n").index("\n", min(len(text), end + 1))
+                if begin and in_block(text[(up := text.rfind("\n", 0, begin - 1) + 1):begin - 1]):
+                    begin = up
+                if end + 1 < len(text) and in_block(text[end + 1:(down := (text + "\n").index("\n", end + 1))]):
+                    end = down
             return text[begin:end]
 
         def add(place, begin, given):   # the place with each name of a database, so that one more name in the file changes no other mark
-            near = text if given else around(begin, given)
+            near = text if given else around(begin, given, False)
             names, ports = ([m[0] for m in re.finditer(LIST[key], near, re.A)] for key in ("names", "ports"))
+            names = [name for name in names if not _has(LIST["not_name"], name)]
             if whole or not names:
                 out.append(place)
             out.extend(f"{place}|{_plain(one)}" for one in names + [port for port in ports if whole and (not given or _has(LIST["store"], port))])   # a [[setup]] can change only the port
@@ -192,7 +211,7 @@ class _Leading:
             if m[1] and _has(LIST["no_store"], m[1]) or not _yours(host) and (host or not re.match(r"/\w|:\d", rest, re.A)) or m[1] and not _has(_LOCAL, host) and not _has(LIST["store_scheme"], m[1]):   # postgres:///shop
                 continue
             place, _, params = rest[len(host):].partition("?")
-            place = "&".join([_same_host(host) + place, *(param for param in params.split("&") if _has(LIST["store_param"], param))])
+            place = "&".join([_same_host(host) + re.sub(r"\A:(?:5432|3306|27017|6379|1433|5672)\b", "", place).rstrip("/}),;"), *(param for param in params.split("&") if _has(LIST["store_param"], param))])
             if re.search("[${%]", rest):
                 add(place, begin, given)
             else:
@@ -216,8 +235,18 @@ class _Leading:
             if not (code and not m[1]) and _has(LIST["store_named"], text) and "/" not in m[2] and not m[2].endswith(".sqlite3"):
                 out.append(_plain(m[0]))
         if _has(LIST["dotenv"], rel) and not _has(LIST["env_host"], text):
-            out += [_plain(m[0]) for m in re.finditer(LIST["env_name"], text, re.A) if not self.own.get(re.search(LIST["assignment"], m[0], re.A)[1])]
+            out += [_plain(m[0]) for m in re.finditer(LIST["env_name"], text, re.A) if not own.get(re.search(LIST["assignment"], m[0], re.A)[1])]
         return out
+
+
+def _block(text):
+    """The text up to the end of its first { }."""
+    deep = 0
+    for m in re.finditer("[{}]", text):
+        deep += 1 if m[0] == "{" else -1
+        if deep <= 0:
+            return text[:m.end()]
+    return text
 
 
 def _plain(text):
@@ -237,7 +266,7 @@ def _same_host(host):
 
 def _yours(host):
     """The host is this machine, or another by its full name that is no example."""
-    return _has(_LOCAL, host) or _has(r"^[\w-]+(?:\.[\w-]+)+\Z", host) and not _has(LIST["here"], host)
+    return _has(_LOCAL, host) or host.count(":") > 1 or _has(r"^[\w-]+(?:\.[\w-]+)+\Z", host) and not _has(LIST["here"], host)
 
 
 def _alive(pid):
@@ -248,9 +277,9 @@ def _alive(pid):
     return True
 
 
-def _came_back(look, path, ended):
+def _came_back(look, path, ended, whole=True):
     """The file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
-    stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between)."""
+    stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between). Not whole: git has or had the file."""
     rel, top = os.path.relpath(os.path.realpath(path), look.root), look.fixture
     folders = rel.split("/")[:-1]
     while folders and top == look.fixture:   # a submodule has a git of its own
@@ -268,9 +297,9 @@ def _came_back(look, path, ended):
             data = handle.read()
     except OSError:
         return False
-    if look.fixture == look.root or not os.path.isdir(look.fixture):
-        return False
     tracked = ask(b"", "--literal-pathspecs", "ls-files", "-s", "--", rel)
+    if not whole:
+        return tracked != "" or ask(b"", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature", "--", rel) != ""
     try:
         with open(os.path.join(top, rel), "rb") as handle:
             if tracked and handle.read() == data:
@@ -284,7 +313,7 @@ def _came_back(look, path, ended):
 def _only_its_own(spec, cell, workspace):
     """Each [[teardown]] can only reach what the attempt made: its command names that by the run token, by compose's project name of
     ajx, or as a thing in the folder. `down -v` deletes a volume with a name of its own too."""
-    fixed = any(re.search(r"""(?ms)^["']?volumes["']?:.*?^[ \t]+["']?name["']?:""", small_text(file)) for file in root_inside.compose_in(str(workspace)))
+    fixed = any(re.search(r"""(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:""", small_text(file)) for file in root_inside.compose_in(str(workspace))) or "COMPOSE_FILE" in small_text(os.path.join(workspace, ".env"))
     ours = compose_name.NAME not in (spec.get("env") or {}) and root_inside.starts_here(spec, specmod.environment_for(spec, cell))
     for cmd in spec.get("teardown") or ():
         for part in re.split(r"&&|;|\n", re.sub(_QUIET, "", cmd["run"])):

@@ -813,7 +813,7 @@
    }
   },
   {
-   "name": "the worker's own .env with the address that a setup had taken out",
+   "name": "the worker's own .env with the person's address: as it wants it",
    "files": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\nDEBUG=1\n"
    },
@@ -823,9 +823,7 @@
    "done": [
     "rm -f .env"
    ],
-   "live": [
-    ".env"
-   ],
+   "live": [],
    "head": {
     "a": ""
    },
@@ -1591,9 +1589,7 @@
    "setup": [
     "rm -f .env"
    ],
-   "live": [
-    ".env"
-   ],
+   "live": [],
    "done": [
     "rm -f .env"
    ],
@@ -3264,6 +3260,462 @@
    ],
    "teardown": [
     "docker compose down -v"
+   ]
+  },
+  {
+   "name": "all ended well: git brought the bucket of a Terraform backend back",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n    key    = \"x\"\n  }\n}\n"
+   },
+   "setup": [
+    "sed -i.bak s/prod/trial/ main.tf"
+   ],
+   "live": [
+    "main.tf"
+   ],
+   "done": [
+    "sed -i.bak s/prod/trial/ main.tf"
+   ],
+   "head": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n    key    = \"x\"\n  }\n}\n"
+   },
+   "workspace": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n    key    = \"x\"\n  }\n}\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought the name back: TYPEORM_DATABASE",
+   "files": {
+    ".env": "TYPEORM_HOST=localhost\nTYPEORM_DATABASE=shop_dev\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "head": {
+    ".env": "TYPEORM_HOST=localhost\nTYPEORM_DATABASE=shop_dev\n"
+   },
+   "workspace": {
+    ".env": "TYPEORM_HOST=localhost\nTYPEORM_DATABASE=shop_dev\n"
+   }
+  },
+  {
+   "name": "by content: TYPEORM_DATABASE",
+   "files": {
+    ".env": "TYPEORM_HOST=localhost\nTYPEORM_DATABASE=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "all ended well: git brought the name back: APP_DB_NAME",
+   "files": {
+    ".env": "APP_HOST=localhost\nAPP_DB_NAME=shop_dev\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "head": {
+    ".env": "APP_HOST=localhost\nAPP_DB_NAME=shop_dev\n"
+   },
+   "workspace": {
+    ".env": "APP_HOST=localhost\nAPP_DB_NAME=shop_dev\n"
+   }
+  },
+  {
+   "name": "by content: APP_DB_NAME",
+   "files": {
+    ".env": "APP_HOST=localhost\nAPP_DB_NAME=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "all ended well: git brought the name back: SQL_DATABASE",
+   "files": {
+    ".env": "SQL_HOST=localhost\nSQL_DATABASE=shop_dev\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "head": {
+    ".env": "SQL_HOST=localhost\nSQL_DATABASE=shop_dev\n"
+   },
+   "workspace": {
+    ".env": "SQL_HOST=localhost\nSQL_DATABASE=shop_dev\n"
+   }
+  },
+  {
+   "name": "by content: SQL_DATABASE",
+   "files": {
+    ".env": "SQL_HOST=localhost\nSQL_DATABASE=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "all ended well: git brought the name back: REDIS_DB",
+   "files": {
+    ".env": "REDIS_HOST=localhost\nREDIS_DB=shop_dev\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_test/ .env"
+   ],
+   "head": {
+    ".env": "REDIS_HOST=localhost\nREDIS_DB=shop_dev\n"
+   },
+   "workspace": {
+    ".env": "REDIS_HOST=localhost\nREDIS_DB=shop_dev\n"
+   }
+  },
+  {
+   "name": "by content: REDIS_DB",
+   "files": {
+    ".env": "REDIS_HOST=localhost\nREDIS_DB=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "all ended well: git brought the name back: db_name in JSON",
+   "files": {
+    "c.json": "{\"db\": {\"host\": \"localhost\", \"db_name\": \"shop_dev\"}}\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_t/ c.json"
+   ],
+   "live": [
+    "c.json"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_t/ c.json"
+   ],
+   "head": {
+    "c.json": "{\"db\": {\"host\": \"localhost\", \"db_name\": \"shop_dev\"}}\n"
+   },
+   "workspace": {
+    "c.json": "{\"db\": {\"host\": \"localhost\", \"db_name\": \"shop_dev\"}}\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought the name back: a default in ERB",
+   "files": {
+    "config/database.yml": "development:\n  adapter: postgresql\n  host: localhost\n  database: <%= ENV.fetch('DB') { 'shop_dev' } %>\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_t/ config/database.yml"
+   ],
+   "live": [
+    "config/database.yml"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_t/ config/database.yml"
+   ],
+   "head": {
+    "config/database.yml": "development:\n  adapter: postgresql\n  host: localhost\n  database: <%= ENV.fetch('DB') { 'shop_dev' } %>\n"
+   },
+   "workspace": {
+    "config/database.yml": "development:\n  adapter: postgresql\n  host: localhost\n  database: <%= ENV.fetch('DB') { 'shop_dev' } %>\n"
+   }
+  },
+  {
+   "name": "all ended well: git brought the name back: a default in Django",
+   "files": {
+    "settings.py": "DATABASES = {'default': {\n  'ENGINE': 'django.db.backends.postgresql',\n  'NAME': config('DB_NAME', default='shop_dev'),\n  'HOST': 'localhost',\n}}\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_t/ settings.py"
+   ],
+   "live": [
+    "settings.py"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_t/ settings.py"
+   ],
+   "head": {
+    "settings.py": "DATABASES = {'default': {\n  'ENGINE': 'django.db.backends.postgresql',\n  'NAME': config('DB_NAME', default='shop_dev'),\n  'HOST': 'localhost',\n}}\n"
+   },
+   "workspace": {
+    "settings.py": "DATABASES = {'default': {\n  'ENGINE': 'django.db.backends.postgresql',\n  'NAME': config('DB_NAME', default='shop_dev'),\n  'HOST': 'localhost',\n}}\n"
+   }
+  },
+  {
+   "name": "then a [[setup]] fails: a comment goes",
+   "files": {
+    ".env": "DB_HOST=localhost\nDB_NAME=shop # mine\n"
+   },
+   "setup": [
+    "sed -i.bak 's/ # mine//' .env",
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak 's/ # mine//' .env"
+   ]
+  },
+  {
+   "name": "then a [[setup]] fails: the usual port goes",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
+   },
+   "setup": [
+    "sed -i.bak s/:5432// .env",
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/:5432// .env"
+   ]
+  },
+  {
+   "name": "then a [[setup]] fails: the bucket was changed",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"prod\"\n    key    = \"x\"\n  }\n}\n"
+   },
+   "setup": [
+    "sed -i.bak s/prod/trial/ main.tf",
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "done": [
+    "sed -i.bak s/prod/trial/ main.tf"
+   ]
+  },
+  {
+   "name": "then a [[setup]] fails: another name in another block, and the own one was changed",
+   "files": {
+    "config.yml": "app:\n  name: api\ndb:\n  host: localhost\n  name: shop\n"
+   },
+   "setup": [
+    "sed -i.bak 's/name: shop/name: t/' config.yml",
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "done": [
+    "sed -i.bak 's/name: shop/name: t/' config.yml"
+   ]
+  },
+  {
+   "name": "all ended well: the worker writes the solution again that a [[setup]] took out",
+   "files": {
+    "src/cache.js": "module.exports = createClient({ url: 'redis://localhost:6379' })\n"
+   },
+   "setup": [
+    "rm -f src/cache.js"
+   ],
+   "live": [],
+   "done": [
+    "rm -f src/cache.js"
+   ],
+   "head": {
+    "src/cache.js": "module.exports = createClient({ url: 'redis://localhost:6379' })\n"
+   },
+   "workspace": {
+    "src/cache.js": "const r = createClient({ url: 'redis://localhost:6379' })\n"
+   }
+  },
+  {
+   "name": "all ended well: the build makes its settings again",
+   "files": {
+    "build/a.properties": "u=jdbc:postgresql://localhost/shop\n"
+   },
+   "setup": [
+    "rm -rf build"
+   ],
+   "live": [],
+   "done": [
+    "rm -rf build"
+   ],
+   "head": {
+    "a": "1\n"
+   },
+   "workspace": {
+    "build/a.properties": "u=jdbc:postgresql://localhost/shop\n"
+   }
+  },
+  {
+   "name": "all ended well: the worker adds a port of another block",
+   "files": {
+    "config.yml": "app:\n  port: 3000\ndb:\n  host: localhost\n  name: t\n"
+   },
+   "setup": [
+    "sed -i.bak 's/port: 3000/port: 3999/' config.yml"
+   ],
+   "live": [],
+   "done": [
+    "sed -i.bak 's/port: 3000/port: 3999/' config.yml"
+   ],
+   "head": {
+    "config.yml": "app:\n  port: 3000\ndb:\n  host: localhost\n  name: t\n"
+   },
+   "workspace": {
+    "config.yml": "app:\n  port: 3999\nmetrics:\n  port: 3000\ndb:\n  host: localhost\n  name: t\n"
+   }
+  },
+  {
+   "name": "all ended well: the example over what the [[setup]] had made of it",
+   "files": {
+    ".env.example": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=shop\n"
+   },
+   "setup": [
+    "sed s/shop/shop_t/ .env.example > .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed s/shop/shop_t/ .env.example > .env"
+   ],
+   "head": {
+    "a": "1\n"
+   },
+   "workspace": {
+    ".env": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=shop\n"
+   }
+  },
+  {
+   "name": "compose deletes what its file does not say in one line: volumes",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n",
+    "compose.yaml": "volumes: { data: { name: shop } }\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "docker compose down -v"
+   ]
+  },
+  {
+   "name": "compose deletes what its file does not say in one line: include",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n",
+    "compose.yaml": "include: [db.yml]\nservices: {}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "docker compose down -v"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -rf dist/ ./build apps/web/dist",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "rm -rf dist/ ./build apps/web/dist"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -rf ../x",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "rm -rf ../x"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -rf a/../../x",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "rm -rf a/../../x"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: dropdb -h localhost -U me shop_$AJX_RUN_TOKEN",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "dropdb -h localhost -U me shop_$AJX_RUN_TOKEN"
    ]
   },
   {
