@@ -128,6 +128,14 @@ func Held(state M) (why, step string) {
 	return util.S(held["why"]), util.S(held["step"])
 }
 
+// NotBegun is Held's why when no [[teardown]] command was started at all: the script before docker holds one docker command only (runner.guardDocker).
+func NotBegun(state M) string {
+	if why, _ := Held(state); !util.Truthy(rec(rec(state["teardown"])["held_back"])["part"]) {
+		return why
+	}
+	return ""
+}
+
 // AfterStep stands behind a line whose command cleans up, when a step comes before it.
 func AfterStep(state M) string {
 	if why, _ := Held(state); why != "" {
@@ -167,6 +175,14 @@ func CleanupWay(state M, command string) string {
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
 	case why != "":
 		or := util.S(rec(rec(state["teardown"])["held_back"])["or"])
+		if own, known := rec(rec(state["teardown"])["held_back"])["own"]; known { // the way that leaves the person's own there comes first
+			mine := ""
+			if own != "" {
+				mine = " (" + util.S(own) + " removes what has the attempt's own name)"
+			}
+			return step + ". If it is yours, leave it there: remove only what the attempt made" + mine + ", and type " + hand + ": no teardown runs then. " +
+				"Only if nothing in it is yours, " + or + ", then `" + command + "`. When a command fails there because it is gone, add --cleaned-by-hand" + OtherConsole()
+		}
 		if or != "" {
 			or = " " + or + "."
 		}
@@ -207,7 +223,9 @@ func teardownWords(status string, teardown M) string {
 	}
 	problem := TeardownProblems[status]
 	if why, _ := Held(M{"teardown": teardown}); why != "" {
-		problem = "ajx started no [[teardown]] command: " + why
+		if problem = why; NotBegun(M{"teardown": teardown}) != "" {
+			problem = "ajx started no [[teardown]] command: " + why
+		}
 	}
 	return strings.Join(append([]string{problem}, more...), "; ")
 }
