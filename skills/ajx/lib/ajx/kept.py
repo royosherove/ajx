@@ -12,6 +12,7 @@ The Go CLI does the same (internal/spec/kept.go), and each goes on with what the
 
 import base64
 import errno
+import functools
 import glob
 import hashlib
 import json
@@ -37,6 +38,7 @@ INSTALLED = (".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-st
 CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
 _NAME = re.compile(r"(?:all|.+)-[0-9a-f]{8}", re.S)
 _STATE = re.compile(r" (?:d [0-7]+|f [0-7]+ \d+ -?\d+ -?\d+ \d+)\Z", re.A)
+_LOCKED = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND   # macOS
 _stores, _guard = {}, threading.Lock()
 
 
@@ -294,6 +296,12 @@ def _sweep(place, mine):
             continue
 
 
+@functools.cache
+def _libc():
+    import ctypes
+    return ctypes.CDLL(None, use_errno=True)
+
+
 class _Copy:
     """One round of copying: what is not at hand yet."""
 
@@ -407,10 +415,9 @@ class _Copy:
         code = errno.ENOSYS
         if sys.platform == "darwin":
             import ctypes
-            calls = ctypes.CDLL(None, use_errno=True)
-            code = ctypes.get_errno() if calls.clonefile(os.fsencode(source), os.fsencode(target), 1) else 0   # CLONE_NOFOLLOW
-            if not code:
-                os.chflags(target, 0)   # a locked one could not be removed
+            code = ctypes.get_errno() if _libc().clonefile(os.fsencode(source), os.fsencode(target), 1) else 0   # CLONE_NOFOLLOW
+            if not code and info.st_flags & _LOCKED:
+                os.chflags(target, 0)   # it could not be removed
         elif sys.platform == "linux":
             import fcntl
             into = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)

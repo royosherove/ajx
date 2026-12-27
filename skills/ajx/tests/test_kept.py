@@ -81,6 +81,16 @@ class KeptTests(unittest.TestCase):
     def stores(self):
         return sorted((self.root / "state/ajx/kept").glob("*"))
 
+    @unittest.skipUnless(sys.platform == "darwin", "a locked file is one of macOS")
+    def test_the_copy_of_a_locked_file_can_be_removed(self):
+        self.begin()
+        self.sh("mkdir -p p; echo 1 > p/a; chflags uchg p/a")
+        self.addCleanup(self.sh, "chflags nouchg p/a")
+        with open(self.root / "p/a", "rb") as handle:
+            store = mock.Mock(no_clone=set())
+            self.assertTrue(kept._Copy(store, None)._clone(handle.fileno(), os.fstat(handle.fileno()), f"{self.root}/p/a", f"{self.root}/b"))
+        os.unlink(self.root / "b")
+
     def test_each_loss_comes_back_with_the_printed_command(self):
         for case in SHARED["cases"]:
             with self.subTest(case["name"]):

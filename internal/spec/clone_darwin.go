@@ -7,9 +7,14 @@ import (
 )
 
 // clone lets the file system share the bytes of source with a new file, where it can (APFS).
-func clone(_ *os.File, source, target string) error {
+func clone(in *os.File, source, target string) error {
 	if err := unix.Clonefile(source, target, unix.CLONE_NOFOLLOW); err != nil {
 		return cloneError(err)
 	}
-	return unix.Chflags(target, 0) // a locked one could not be removed
+	const locked = unix.UF_IMMUTABLE | unix.UF_APPEND | unix.SF_IMMUTABLE | unix.SF_APPEND
+	var info unix.Stat_t
+	if err := unix.Fstat(int(in.Fd()), &info); err != nil || info.Flags&locked == 0 {
+		return err
+	}
+	return unix.Chflags(target, 0) // it could not be removed
 }
