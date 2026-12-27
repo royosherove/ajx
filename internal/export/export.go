@@ -297,6 +297,9 @@ func RewritePaths(text string, rules []Rule, counts M) string {
 	return b.String()
 }
 
+// homeInQuotes is the home folder in a command of ajx's own: no shell opens a ~ that stands in quotes.
+var homeInQuotes = regexp.MustCompile("(\\bajx [a-z-]+ )('|&#x27;)~/")
+
 // keyOrder lists the rules' keys in first-use order (Python's counts dict order).
 func keyOrder(rules []Rule) []string {
 	var out []string
@@ -593,7 +596,7 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		if !utf8.Valid(data) {
 			return nil, &Error{fmt.Sprintf("%s is not UTF-8 text: %s", pyfmt.CleanPath(runDir)+"/"+f[0], decodeError(data))}
 		}
-		text := RewritePaths(util.UnmarkPage(string(data)), rules, counts)
+		text := homeInQuotes.ReplaceAllString(RewritePaths(util.UnmarkPage(string(data)), rules, counts), "$1~/$2")
 		if strings.HasSuffix(f[1], ".md") {
 			text = RewriteMarkdownLinks(text)
 		} else {

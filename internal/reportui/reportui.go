@@ -828,18 +828,31 @@ const (
 
 // projectNotice says what changed in the person's own folder during the attempt, or that ajx could not look.
 func projectNotice(record any) string {
-	note := strings.TrimSpace(spec.ProjectNote(record, false) + " " + spec.KeptWords(record))
-	if note == "" {
-		return ""
+	note, now := commandShown(spec.ProjectNote(record, false)), spec.KeptNow(record)
+	if len(now.Lines) == 0 {
+		if note == "" {
+			return ""
+		}
+		return `<div class="notice">` + note + `</div>`
 	}
-	return `<div class="notice">` + commandShown(note) + `</div>`
+	var steps strings.Builder
+	for _, line := range now.Lines {
+		shown := commandShown(line)
+		if words, own := strings.CutSuffix(line, " `"+now.Command+"`."); own && now.Command != "" {
+			shown = commandShown(words) + `<div class="command"><code>` + Esc(now.Command) + `</code><button type="button" class="copy">Copy</button></div>`
+		}
+		steps.WriteString("<li>" + shown + "</li>")
+	}
+	return `<div class="notice bad"><strong>Your own files changed during this attempt</strong><ol>` + steps.String() + `</ol><p class="small">` + note + `</p></div>`
 }
 
+var codeInText = regexp.MustCompile("`([^`]*)`([ .,:]|$)")
+
 func commandShown(note string) string {
-	if strings.Count(note, "`") != 2 { // a path can hold one itself: then the words stay as they are
+	if strings.Count(note, "`") != 2*len(codeInText.FindAllString(note, -1)) { // a path can hold one itself: then the words stay as they are
 		return Esc(note)
 	}
-	return strings.Replace(strings.Replace(Esc(note), "`", "<code>", 1), "`", "</code>", 1)
+	return codeInText.ReplaceAllString(Esc(note), "<code>$1</code>$2")
 }
 
 func changedNotice(files any) string {

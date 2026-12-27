@@ -52,7 +52,7 @@ class ProjectFilesTests(unittest.TestCase):
                 self.assertEqual(project_files.note(case["record"], True), case["several"])
         self.assertIn('<div class="notice">Your project&#x27;s folder changed', report_ui.project_notice(SHARED["notes"][2]["record"]))
         states = {"a-r1": SHARED["notes"][2]["record"], "a-r2": SHARED["notes"][2]["record"], "b-r1": SHARED["notes"][4]["record"], "b-r2": None}
-        said = project_files.lines((name, {"project_folder": record}, name == "b-r1") for name, record in states.items())
+        said = project_files.lines(None, ((name, {"project_folder": record}, name == "b-r1") for name, record in states.items()))
         self.assertEqual(said, ["a-r1, a-r2: " + SHARED["notes"][2]["several"]])
 
     def test_two_looks_come_to_one(self):
@@ -63,7 +63,7 @@ class ProjectFilesTests(unittest.TestCase):
         self.assertEqual(project_files.joined(SHARED["joined"]["lists"]), SHARED["joined"]["one"])
         states = {"a": {"count": 1, "files": ["a (new)"]}, "b": {"count": 300, "files": ["b (new)"]}, "c": {"count": 1, "files": ["a (gone)"]},
                   "d": {"count": 0, "files": [], "not_looked": "x"}}
-        said = project_files.lines((name, {"project_folder": record}, False) for name, record in states.items())
+        said = project_files.lines(None, ((name, {"project_folder": record}, False) for name, record in states.items()))
         self.assertEqual(len(said), 2, said)
         self.assertRegex(said[0], r"^a, b, c: .*ran: a \(changed\), b \(new\) and 299 more\. ")
         self.assertRegex(said[1], "^d: ajx could not see")
