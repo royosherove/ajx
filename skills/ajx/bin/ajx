@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
-from ajx.payers import PAYER_CHANGES, kept, named_but_missing, problems as auth_problems  # noqa: E402
+from ajx.payers import PAYER_CHANGES, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -912,6 +912,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
         probs = [] if offline else _problems(auth, specmod.worker_env(spec, cell, auth))
+        for name in () if offline else only_there(auth, specmod.worker_env(spec, cell, auth)):
+            _uncheck(unchecked, cell["id"], f"variable {name} where the worker runs", f"It has no value on this machine. {WHY_ELSEWHERE}")
         profile = specmod.environment_for(spec, cell)
         dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
         dropped += [why for why in [specmod.reporter_key_problem(spec)[0]] if why]
