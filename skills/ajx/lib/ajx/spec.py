@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import asks, closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
-from .payers import LOGIN_ALONE, PAYER_CHANGES
+from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, empty_credential, signs_in
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -616,14 +616,16 @@ def _note_proxy(name, address):
 
 def note_secrets(spec):
     """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
-    what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
-    and this command may not need that cell."""
-    from .builtin.own_address import NO_CALLERS_KEY   # it imports this module
-    known = [*NO_CALLERS_KEY, *(n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
+    what the caller's shell has for the sign-ins and the addresses that ajx knows, or that the trial names. A plugin's env() is not
+    asked: it can sign in, and this command may not need that cell."""
+    from .builtin.own_address import NO_CALLERS_KEY, named_in   # it imports this module
+    known = [*NO_CALLERS_KEY, "CLAUDE_CODE_MESSAGING_TOKEN", *(n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
              for n in (*cls.required_env, *cls.model_env))]
+    keys, others = named_in(spec)
     for name, value in os.environ.items():
-        if known_values.names_a_secret(name) and env_name_matches(name, known):
-            known_values.note(name, value, known_values.LONG)
+        if (name in keys or env_name_matches(name, known) and known_values.names_a_secret(name)
+                or (name in others or env_name_matches(name, known)) and known_values.typed_value_is_secret(name, value)):
+            known_values.note(name, value, 6 if name in others else known_values.LONG)
         if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
@@ -782,16 +784,15 @@ def runner_type(spec, cell):
     return conf if isinstance(conf, str) else conf.get("type", "local")
 
 
-def _openai_problems(spec, cell, ask, stages=None):
-    """What ask says of the auth type openai-api, of the worker's profile and of the reporter's, for the stages that use it."""
-    from .builtin.codex import OpenAIApi
+def _auth_problems(spec, cell, ask, stages=None):
+    """What ask says of the worker's sign-in and of the reporter's, for the stages that use it. env: what the trial gives that agent."""
     out = []
     for who, stage, item in (("", "execute", cell), ("reporter: ", "extract", {**(spec.get("reporter") or {}), "id": "reporter"})):
         if stages and stage not in stages:
             continue
         try:
             auth = auth_for(spec, item)
-            why = ask(auth) if isinstance(auth, OpenAIApi) else ""
+            why = ask(auth, auth.env() if who else worker_env(spec, cell, auth))
         except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
             why = ""
         out += [who + why] if why else []
@@ -799,8 +800,11 @@ def _openai_problems(spec, cell, ask, stages=None):
 
 
 def missing_keys(spec, cell, stages=None):
-    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api."""
-    return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
+    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api, and a credential that a sign-in
+    names."""
+    from .builtin.codex import OpenAIApi
+    out = _auth_problems(spec, cell, lambda auth, env: auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else empty_credential(auth, env), stages)
+    return [why for why in out if why.removeprefix("reporter: ") == why or why.removeprefix("reporter: ") not in out]   # once for both
 
 
 def _call_of(spec, cell, reporter=False, other=False):
@@ -863,7 +867,7 @@ def _key_warning(spec, plan):
     out, first = {}, ""
     for cell in (None, *(cell for cell, _ in plan)):
         note = _key_problem(spec, cell)[1] if cell else reporter_key_problem(spec)[1]
-        if note.startswith(PAYER_CHANGES) or LOGIN_ALONE in note:
+        if note.startswith(PAYER_CHANGES) or LOGIN_ALONE in note or TOKEN_FIRST in note:
             out.setdefault(note.partition(" Earlier calls")[0], note)
         else:
             first = first or note
@@ -876,6 +880,7 @@ def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
     and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.codex import OpenAIApi
     from .builtin.generic import docker_problems
     def right(table, want):
         return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
@@ -884,7 +889,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + [why for why in [_key_problem(spec, cell)[0]] if why])
+    out = sorted(out + _auth_problems(spec, cell, lambda auth, _: auth.refusal() if isinstance(auth, OpenAIApi) else "") + [why for why in [_key_problem(spec, cell)[0]] if why])
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
@@ -1268,15 +1273,28 @@ def _text_warnings(spec, plan):
             if not refs or name in filled or isolated and name in CACHE_VARS or _FILLED_LATER.fullmatch(name) and not whole:
                 continue
             braced = ", ".join(dict.fromkeys(f"${{{ref}}}" for ref in refs.values()))
+            # Written in the trial, these two mean the login alone: a key of the shell would pay no more.
+            kind = "inherit" if auth.plugin_name in ("cursor-login", "github-login") and not auth.named else auth.plugin_name
             place = (f"[auth.{auth.profile}]" if auth.profile in (spec.get("auth") or {}) else
-                     f'a table of its own such as [auth.mine], with type = "{auth.plugin_name}", and auth = "mine" in the cell')
+                     f'a table of its own such as [auth.mine], with type = "{kind}", and auth = "mine" in the cell')
             cure = f"Set {name} in the env of {place}: there ajx fills in {braced}"
+            # One that this agent signs in with: named in the table, it would pay in place of what pays today (payers.py).
+            if signs := signs_in(auth, name):
+                cure = (f"Named in an [auth.*] table, {name} can be what the agent signs in with, in place of another sign-in. When only the task "
+                        f"needs it, set it under another name, such as TASK_{name}, in the env of {place}, and set {name} from that in the "
+                        "commands that need it")
             if (inside or runner_type(spec, cell) == "docker") and {"HOME", "PATH", "PWD", "TMPDIR", "USER", "SHELL"} & set(refs.values()):
                 cure = "Write the value itself: the place where the agent runs has another one than your shell"
             elif (whole and not inside and runner_type(spec, cell) == "local" and name in os.environ
-                  and not (name in own and name in spec["env"]) and not _NOT_AS_IN_SHELL.match(name)
+                  and not (name in own and name in spec["env"])
+                  and name not in (getattr(auth, "required_env", None) or ())   # left out, it is not named: another credential can come first
+                  and not _NOT_AS_IN_SHELL.match(name)
                   and not env_name_matches(name, auth.unset()) and name not in withheld(auth, spec, cell, auth.env())):
-                cure += f". Or leave the line out: on this machine the agent and the checks get {name} from your shell"
+                cure = (f"Leave the line out: on this machine the agent and the checks get {name} from your shell. The agent can sign in "
+                        "with it, as it can without this line; named in an [auth.*] table, it can do so in place of another sign-in") if signs else (   # ajx knows these names, and hides their values
+                         f"{cure}. Or leave the line out: on this machine the agent and the checks get {name} from your shell"
+                         + ("" if name in ((getattr(auth, "conf", None) or {}).get("required_env") or ()) else
+                            ". But ajx hides only what the trial gives, so its value can then be shown"))
             said.setdefault(f"{name} in {'its env' if name in own else '[env]'} is taken as written, so the agent and the checks get the text "
                             f"{', '.join(refs)}, not the value. {cure}", []).append(cell["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in said.items()]

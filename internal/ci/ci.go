@@ -357,7 +357,7 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.CheckFixture(sp, runner.MatrixOpts{}); err != nil {
 		return s.refuseOutput(err)
 	}
-	if err := runner.CheckStart(sp, runner.MatrixOpts{OnlyCells: o.Cells}); err != nil {
+	if err := runner.CheckStart(sp, runner.MatrixOpts{OnlyCells: o.Cells, DryRun: true}); err != nil {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	if s.lock == nil {
@@ -422,7 +422,10 @@ func (s *Session) run(ctx context.Context) int {
 		}
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, text, nil))
 	}
-	sp["_version_asked"] = true // the run does not ask again
+	sp["_version_asked"] = true                        // the run does not ask again
+	for _, line := range spec.TextWarnings(sp, plan) { // before doctor: a preflight that needs the value stops there. The caller says it beside the decision
+		unsure = append(unsure, reason("env_taken_as_text", SevWarning, line, nil))
+	}
 	s.mu.Lock()
 	if s.done {
 		code := util.Int(s.result["exit_code"], ExitInterrupted)
@@ -494,6 +497,7 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: doctor ready")
 	}
 
+	said := s.notSaidByRun(sp, plan, slices.Concat(lines, dlines))
 	for _, line := range spec.CellWarnings(sp, plan) { // doctor does not know --output
 		if strings.HasPrefix(line, builtin.PayerChanges) {
 			s.o.Say("ci: WARNING " + line)
@@ -523,6 +527,9 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	for _, line := range since.UnsureLines() {
 		s.o.Say("ci: " + line)
+	}
+	for _, line := range said {
+		s.o.Say("ci: WARNING " + line)
 	}
 	hidden := spec.HiddenErrorChecks(sp)
 	for _, line := range hidden {
@@ -568,6 +575,55 @@ func (s *Session) run(ctx context.Context) int {
 		decision, code = Inconclusive, ExitInconclusive
 	}
 	return s.finish(decision, code, reasons...)
+}
+
+// kinds: how a warning is known, and the sentence for it in ci's log.
+var kinds = [][2]string{
+	{"task prompt still holds the placeholder", "the task prompt still holds the placeholder text from ajx init"},
+	{"is not a cell key that ajx knows", "a cell has a key that ajx does not know, so it has no effect"},
+	{"has no effect in ", "a cell has a setting that its agent does not take"},
+	{"start the same command", "cells start the same command, so a difference between their results is chance"},
+	{"give it the text another way", "an agent can read the task text as an option"},
+	{builtin.LoginAlone, "the trial names the login that an agent saved, so a key in the shell is not used"},
+	{"args go to the worker only", "args of a cell do not reach the call in which the agent tells how the work went: another model or account can answer that one"},
+	{"max_budget_usd", "max_budget_usd may not hold for an agent, so its spend may have no cap"},
+	{"(lifetime_seconds)", "a container can end before its attempt does"},
+	{"a server inside it is never reached", "an http check asks this machine, but the worker is in a container: right work can count as wrong"},
+	{"the same address in every attempt", "attempts run in parallel, and the server of another attempt can answer a check"},
+	{"which /bin/sh may not support", "a command of the trial uses syntax that /bin/sh may not know"},
+	{" always passes", "a check always passes, so it says nothing about the work"},
+	{" counts as done when ", "a setup, preflight or teardown counts as done though a part of it failed"},
+	{builtin.TokenFirst, "a token in the shell can pay before the key that the trial names"},
+	{"", "a setting of the trial can make the verdict wrong or move the bill"},
+}
+
+// notSaidByRun are the warnings of validate and doctor that can make the verdict
+// wrong or the run dangerous and that the run's own log does not hold. That log
+// has what the matrix says before the first worker (runner.RunMatrixLocked) and
+// what each attempt finds. A program that a check did not find is told by the
+// attempt. printed is what validate and doctor wrote. Others read this log, and
+// any text of a trial can hold a secret: only the kind of each stands in it.
+func (s *Session) notSaidByRun(sp util.M, plan []spec.PlanItem, printed []string) (out []string) {
+	found := slices.Concat(spec.CellWarnings(sp, plan), spec.AccountWarnings(sp, plan), spec.BudgetWarnings(sp, plan), spec.LifetimeWarnings(sp, plan),
+		spec.HTTPCheckWarnings(sp, plan), spec.PortWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp), spec.CheckWarnings(sp),
+		spec.LostFailureWarnings(sp, true, "setup", "preflight", "teardown"))
+	for _, line := range printed { // only the commands themselves can tell these
+		text, _ := strings.CutPrefix(strings.TrimSpace(line), "WARNING ")
+		if strings.HasPrefix(text, kinds[0][0]) {
+			found = append(found, text)
+		} else if strings.HasPrefix(text, "this differs from the worker's tool shell identity") {
+			out = append(out, "the checks and the cleanup act as another identity than the agent: see ci-doctor.txt")
+		}
+	}
+	said := slices.Concat(spec.TextWarnings(sp, plan), spec.HiddenErrorChecks(sp)) // they have lines of their own
+	for _, line := range found {
+		if strings.HasPrefix(line, builtin.PayerChanges) || util.Contains(said, line) {
+			continue
+		}
+		at := slices.IndexFunc(kinds, func(kind [2]string) bool { return strings.Contains(line, kind[0]) })
+		out = append(out, kinds[at][1]+". Run `ajx validate` here to see it")
+	}
+	return uniq(out)
 }
 
 func cellsInOrder(plan []spec.PlanItem) []any {

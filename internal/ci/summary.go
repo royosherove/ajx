@@ -189,7 +189,11 @@ func SummaryMarkdown(result util.M) string {
 			if where != "" {
 				where = " (" + mdCode(where) + ")"
 			}
-			line("- **%s** %s%s: %s", mdText(r["severity"], summaryText), mdCode(r["code"]), where, mdMessage(util.Str(r["message"])))
+			message := mdMessage(util.Str(r["message"]))
+			if r["code"] == "env_taken_as_text" { // its end is the way out
+				message = mdText(r["message"], summaryNote)
+			}
+			line("- **%s** %s%s: %s", mdText(r["severity"], summaryText), mdCode(r["code"]), where, message)
 		}
 	}
 
