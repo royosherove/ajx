@@ -823,7 +823,7 @@ func ReviewNotice(run, data M) string {
 // attempts of a report were made.
 const (
 	ChangedSince     = "Changed since these runs:"
-	ChangedSinceHelp = "The results are from before that change, and the worker or a check may depend on it. To check today's files and settings, run in a new output directory."
+	ChangedSinceHelp = "A result from before that change is not about today's files, and the worker or a check may depend on it. To check today's files and settings, run in a new output directory."
 )
 
 // projectNotice says what changed in the person's own folder during the attempt, or that ajx could not look.

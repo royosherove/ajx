@@ -975,9 +975,15 @@ func (r *Run) stagePrepare() error {
 			into = filepath.Join(util.S(paths["cache_dir"]), copyBegun)
 		}
 		r.copiedHere = true
+		before := spec.CheckInputs(r.Spec).StartedFrom(r.Spec)
 		done := util.SayWhenSlow()
 		if err := copyTree(r.goctx, fixture, into, leaveOut); err != nil {
 			return err
+		}
+		if delete(r.State, "starting_files"); before != nil {
+			if got := spec.CheckInputs(r.Spec).StartedFrom(r.Spec); util.Compact(got) == util.Compact(before) { // else one changed while it was copied: not known
+				r.State["starting_files"] = got
+			}
 		}
 		if into != workspace {
 			if err := errors.Join(os.Chmod(into, 0o700), os.Remove(workspace), os.Rename(into, workspace)); err != nil {

@@ -276,8 +276,8 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			}
 			return ids
 		}
-		settings := spec.CompareSettings(spec.SettingsSide{Out: before, Attempts: attempts(sides["before"])},
-			spec.SettingsSide{Out: after, Attempts: attempts(sides["after"])})
+		was, is := spec.SettingsSide{Out: before, Attempts: attempts(sides["before"])}, spec.SettingsSide{Out: after, Attempts: attempts(sides["after"])}
+		settings := spec.CompareSettings(was, is)
 		differs := map[string]bool{}
 		for _, d := range differ {
 			differs[d.What] = true
@@ -312,7 +312,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			differences = append(differences, util.M{"what": what, "before": []any{"as recorded"}, "after": []any{"another"}})
 		}
 		unchecked = append(unchecked, clean(settings.Unknown)...)
-		checked, starting := spec.CompareInputs(before, after)
+		checked, starting := spec.CompareInputs(was, is)
 		for _, d := range []struct {
 			what string
 			spec.InputDiff

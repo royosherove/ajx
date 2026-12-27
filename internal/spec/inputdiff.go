@@ -25,15 +25,18 @@ type inputSide struct {
 	output        map[string]bool      // "<folder>/<file>" that held ajx's output, or was just made for it
 	trial, starts map[string]inputMark // nil: not known
 	around        bool                 // the starting files hold the trial folder
+	fixture       bool                 // there are starting files
+	under         string               // where they are in the record: "trial/<folder>/"
+	inside        string               // what stands for the trial's folder when it is one of them
 }
 
 type inputMark struct{ mark, key string } // key is the file's name in the record, "<folder>/<file>"
 
 // CompareInputs compares the records of the files (input-files.json) in two
 // output folders: those of the trial folder, which a check can read, and the
-// starting files. It reads nothing else.
-func CompareInputs(before, after string) (checked, starting InputDiff) {
-	b, a := readSide(before), readSide(after)
+// starting files, as each attempt itself got them (StartedFrom). It reads nothing else.
+func CompareInputs(before, after SettingsSide) (checked, starting InputDiff) {
+	b, a := readSide(before.Out), readSide(after.Out)
 	for _, s := range []inputSide{b, a} { // `ajx export --dest`: the other side does not know whose these files are
 		for _, key := range util.Strings(s.exported) {
 			for _, side := range []inputSide{b, a} {
@@ -43,13 +46,71 @@ func CompareInputs(before, after string) (checked, starting InputDiff) {
 			}
 		}
 	}
-	checked, starting = b.compare(a, b.trial, a.trial), b.compare(a, b.starts, a.starts)
-	if b.around || a.around { // each file beside the trial is a starting file too
-		starting.Known = starting.Known && checked.Known
-		starting.Unsure = append(starting.Unsure, checked.Unsure...)
-		starting.Before, starting.After = append(starting.Before, checked.Before...), append(starting.After, checked.After...)
+	checked = b.compare(a, b.trial, a.trial)
+	own := [2]map[string]inputMark{b.startsOf(before), a.startsOf(after)}
+	b.during, a.during = nil, nil // what a file was when a run ended says nothing about how an attempt began
+	return checked, b.compare(a, own[0], own[1])
+}
+
+// startName is a file of the record by its way from the folder of the starting files, so that two trials can be compared. With
+// the trial's folder inside them, a file there is not the one of the same name beside it.
+func (s inputSide) startName(key string) string {
+	if name, own := strings.CutPrefix(key, "fixture/"); own {
+		return name
 	}
-	return checked, starting
+	return s.inside + strings.TrimPrefix(key, s.under)
+}
+
+// startsOf are the starting files that the attempts of this side got; nil when one of them did not record it.
+func (s inputSide) startsOf(side SettingsSide) map[string]inputMark {
+	if s.starts == nil || s.around && s.trial == nil {
+		return nil
+	}
+	files, seen := map[string]inputMark{}, map[string]string{}
+	for name, mark := range s.starts {
+		files[name] = mark
+	}
+	if s.around { // each file beside the trial is a starting file too
+		for _, mark := range s.trial {
+			files[s.startName(mark.key)] = mark
+		}
+	}
+	if len(files) == 0 && !s.fixture {
+		return files
+	}
+	for i, attempt := range side.Attempts {
+		got, ok := util.ReadMap(filepath.Join(side.Out, "runs", attempt, "state.json"))["starting_files"].(M)
+		if !ok {
+			return nil
+		}
+		marks := map[string]string{}
+		for key, mark := range got {
+			marks[key] = util.S(mark)
+		}
+		for key := range seen {
+			if _, here := got[key]; !here {
+				marks[key] = "as recorded"
+			}
+		}
+		for key, mark := range marks {
+			name := s.startName(key)
+			if before, known := seen[key]; i > 0 && (!known || before != mark) {
+				mark = "other" // than another attempt of this side
+			}
+			seen[key] = mark
+			if mark == "" {
+				delete(files, name)
+			} else if mark != "as recorded" {
+				files[name] = inputMark{mark, key}
+			}
+		}
+	}
+	for key, end := range s.during { // from then on its digests are of another key
+		if end := util.List(end); len(end) == 2 && end[1] == lostKey && (strings.HasPrefix(key, "fixture/") || strings.HasPrefix(key, s.under)) {
+			files[s.startName(key)] = inputMark{lostKey, key}
+		}
+	}
+	return files
 }
 
 // SettingsDiff is what the records say about settings that no run keeps.
@@ -380,6 +441,11 @@ func readSide(out string) inputSide {
 	}
 	s.trial = list("trial")
 	fixture := filepath.ToSlash(util.S(inputs["fixture_dir"]))
+	if s.fixture = fixture != ""; fixture == "." {
+		s.under = "trial/"
+	} else if s.under = "trial/" + fixture + "/"; strings.HasPrefix(fixture, "../") || fixture == ".." {
+		s.under, s.inside = "trial/", "(folder of the trial)/"
+	}
 	_, outside := files["fixture"]
 	switch {
 	case fixture == "":
@@ -425,6 +491,10 @@ func (b inputSide) compare(a inputSide, before, after map[string]inputMark) Inpu
 		switch {
 		case then && there && secret && (!sameKey || was.key != is.key || was.mark == "keyed" || is.mark == "keyed"):
 			d.Unsure = append(d.Unsure, name+" (digests made with another key)")
+		case was.mark == lostKey || is.mark == lostKey:
+			d.Unsure = append(d.Unsure, name+" (not compared when its key was lost)")
+		case was.mark == "other" || is.mark == "other":
+			d.Unsure = append(d.Unsure, name+" (not the same for all attempts of one side)")
 		case was.mark == "unreadable" || is.mark == "unreadable":
 			d.Unsure = append(d.Unsure, name+" (could not be read)")
 		case was.mark == is.mark && sameEnd(b.during[was.key], a.during[is.key]):
