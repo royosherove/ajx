@@ -140,6 +140,9 @@ func (k *Kept) begin(say func(string)) error {
 			return err
 		}
 	}
+	if err := os.WriteFile(k.dir+"/.gitignore", []byte("*\n"), 0o600); err != nil { // the home can be a repository, and a copy a .env
+		return err
+	}
 	if err := util.WriteJSON(k.dir+"/of", []any{1, encoded(k.out)}); err != nil {
 		return err
 	}
@@ -380,6 +383,7 @@ func dropKept(path string) {
 
 func dropEmptyKept(folder string) {
 	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 {
+		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
 		_ = os.Remove(folder)
@@ -1030,7 +1034,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 			return "", err
 		}
 	}
-	if err := util.WriteJSON(tmp+"/to", []any{1, l.before.At, list}); err != nil {
+	if err := util.WriteJSON(tmp+"/to", []any{1, l.before.At, list, encoded(l.before.Folder)}); err != nil {
 		return "", err
 	}
 	return folder, os.Rename(tmp, folder)
@@ -1071,7 +1075,7 @@ type keptUnit struct {
 // readKept is what an attempt lost, by the place where it lay.
 func readKept(folder string) (map[string]keptUnit, error) {
 	head := readList(folder + "/to")
-	if len(head) != 3 {
+	if len(head) < 3 {
 		return nil, Errorf("damaged")
 	}
 	list, _ := head[2].([]any)
@@ -1172,6 +1176,9 @@ func headOf(path string) string {
 // isBack: at the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
+	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
+		return false
+	}
 	switch u.kind {
 	case "r":
 		packed, refs := false, []string{}
@@ -1367,15 +1374,23 @@ func PutBack(folder string) (said string, err error) {
 	if len(back)+len(failed) > 0 {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
-	said = strings.Join(append([]string{said}, foldersWords([]string{real})...), "\n")
+	now := NotBack([]string{real})
+	if len(now.Left) == 0 { // the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
+		now.Lines = []string{"All is back. The copies stay in `" + real + "`. Delete that folder when you go on with your work: else ajx tells what you change there as not as before."}
+	}
+	said = strings.Join(append([]string{said}, now.Lines...), "\n")
 	if len(failed) > 0 {
 		err = errors.New("not brought back: " + firstFive(failed, 0))
 	}
 	return said, err
 }
 
-// foldersWords: what of these folders does not stand in its place now, the newest folder first.
-func foldersWords(folders []string) (said []string) {
+const againAsBefore = " (now as it was before an earlier attempt)"
+
+// NotBack: what of these folders does not stand in its place now, the newest folder first. Every place that tells a person of
+// it asks here, and nothing remembers an answer.
+func NotBack(folders []string) (now Now) {
+	var said []string
 	type left struct {
 		names, from              []string
 		databases, stand, copies []string            // of databases: also what stands there now, and the places of the copies
@@ -1391,7 +1406,18 @@ func foldersWords(folders []string) (said []string) {
 		for _, place := range util.SortedKeys(units) {
 			unit := units[place]
 			name, newer := ProjectName(strings.TrimPrefix(place[len(unit.root):], "/")), taken[place]
-			if unit.isBack(place, false) || newer.kept != "" && unit.isBack(newer.kept, false) {
+			if unit.isBack(place, false) {
+				if of := lefts[unit.root]; of != nil { // two attempts wrote to it: the earlier one may have made the version that is missed
+					if i := slices.Index(of.names, name); i >= 0 {
+						of.names[i] = name + againAsBefore
+					}
+				}
+				continue
+			}
+			if !slices.Contains(now.Left, folder) { // also when a newer one has the same: it speaks when that is deleted
+				now.Left = append(now.Left, folder)
+			}
+			if newer.kept != "" && unit.isBack(newer.kept, false) {
 				continue
 			}
 			if newer.kept == "" && unit.comesBack(place) {
@@ -1420,7 +1446,8 @@ func foldersWords(folders []string) (said []string) {
 		}
 	}
 	if len(gone) > 0 {
-		said = append(said, fmt.Sprintf("ajx kept what is gone now: %s. This brings it back and writes over nothing: `%s`.", firstFive(gone, 0), strings.Join(slices.Compact(from), " && ")))
+		now.Command = strings.Join(slices.Compact(from), " && ")
+		said = append(said, fmt.Sprintf("ajx kept what is gone now: %s. This brings it back and writes over nothing: `%s`.", firstFive(gone, 0), now.Command))
 	}
 	const order = " (the newest first; the last is from before the first loss)"
 	for _, root := range util.SortedKeys(lefts) {
@@ -1451,7 +1478,8 @@ func foldersWords(folders []string) (said []string) {
 		said = append(said, fmt.Sprintf("Before you open %s again: it can be a database, which is whole only with all its files. End the programs that use it, %sthen copy back %s.",
 			firstFive(util.Uniq(of.databases), 0), away, back))
 	}
-	return said
+	now.Lines = said
+	return now
 }
 
 // KeptWords is what a person is told of what these attempts changed: how to bring it back, and of what ajx has no copy. Only
@@ -1459,7 +1487,10 @@ func foldersWords(folders []string) (said []string) {
 func KeptWords(records ...any) string { return strings.Join(KeptLines(records...), " ") }
 
 // KeptLines are the same, one for each thing to do.
-func KeptLines(records ...any) []string {
+func KeptLines(records ...any) []string { return KeptNow(records...).Lines }
+
+// KeptNow is NotBack for what these attempts have on record, with the rest that a person is told of them.
+func KeptNow(records ...any) Now {
 	var all []M
 	for _, record := range records {
 		if rec := util.Map(record); rec != nil {
@@ -1483,7 +1514,8 @@ func KeptLines(records ...any) []string {
 		}
 	}
 	slices.Reverse(folders)
-	said := foldersWords(folders)
+	now := NotBack(folders)
+	said := now.Lines
 	if len(missing) > 0 {
 		said = append(said, "ajx has no earlier copy of "+firstFive(missing, more)+".")
 	}
@@ -1491,7 +1523,8 @@ func KeptLines(records ...any) []string {
 		said = append(said, fmt.Sprintf("%s, so ajx removed none of its copies: your files as they were before lie in `%s`. Delete that folder when you "+
 			"do not need them.", util.S(stays["why"]), util.S(stays["in"])))
 	}
-	return said
+	now.Lines = said
+	return now
 }
 
 var (

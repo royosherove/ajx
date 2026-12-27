@@ -350,6 +350,12 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 A repository (`.git`, `.hg`, `.svn`, `.jj`) is one thing: it comes back whole when it is gone, else you decide.
 ajx does nothing of this by itself: you may have changed the file yourself.
 
+The console shows it first in the attempt's card on Live and Results and at the top of Plan. A run in a fresh output
+folder gets your project as it is then, so `run`, `status`, `results` and the console go on saying it there,
+until all is back or you delete the folder with the copies that they name.
+`ajx put-back` leaves the copies there and says so: delete them before you go on with your work, else it counts as a change.
+When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first.
+
 - The copies lie in `~/.local/state/ajx/kept` (`$XDG_STATE_HOME/ajx/kept` when that is set to a
   full path), never in the reports. Only you can read them. They can hold secrets, such as `.env`.
 - Without a loss they are gone when `ajx run` ends. Else only what was changed or removed stays:

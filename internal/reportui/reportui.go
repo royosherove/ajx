@@ -828,16 +828,22 @@ const (
 
 // projectNotice says what changed in the person's own folder during the attempt, or that ajx could not look.
 func projectNotice(record any) string {
-	var shown []string
-	for _, line := range append([]string{spec.ProjectNote(record, false)}, spec.KeptLines(record)...) {
-		if line != "" {
-			shown = append(shown, commandShown(line))
+	note, now := commandShown(spec.ProjectNote(record, false)), spec.KeptNow(record)
+	if len(now.Lines) == 0 {
+		if note == "" {
+			return ""
 		}
+		return `<div class="notice">` + note + `</div>`
 	}
-	if len(shown) == 0 {
-		return ""
+	var steps strings.Builder
+	for _, line := range now.Lines {
+		shown := commandShown(line)
+		if words, own := strings.CutSuffix(line, " `"+now.Command+"`."); own && now.Command != "" {
+			shown = commandShown(words) + `<div class="command"><code>` + Esc(now.Command) + `</code><button type="button" class="copy">Copy</button></div>`
+		}
+		steps.WriteString("<li>" + shown + "</li>")
 	}
-	return `<div class="notice">` + strings.Join(shown, "<br><br>") + `</div>`
+	return `<div class="notice bad"><strong>Your own files changed during this attempt</strong><ol>` + steps.String() + `</ol><p class="small">` + note + `</p></div>`
 }
 
 var codeInText = regexp.MustCompile("`([^`]*)`([ .,:]|$)")

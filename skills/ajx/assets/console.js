@@ -195,32 +195,49 @@
 
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
-                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete]), s.plan_model, s.plan_options]),
+                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete, r.own_files]), s.own_files, s.plan_model, s.plan_options]),
     live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.start_dropped]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
-                                                       r.current, r.abandoned, r.container_left, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
+                                                       r.current, r.abandoned, r.container_left, r.own_files, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
                                     s.output.index, s.output.kept_pages, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, ui.exportAsks, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
 
+  // ajx's own words: what stands between `...` in them is code. A command to type gets a line and a Copy button of its own only
+  // when the server names it apart: a file can have a name that looks like a command.
+  function spokenWords(text, command) {
+    const own = command && text.endsWith(` \`${command}\`.`), parts = (own ? text.slice(0, -command.length - 4) : text).split("`");
+    return [h("p", {}, parts.length % 2 ? parts.map((part, i) => (i % 2 ? h("code", { text: part }) : part)) : parts.join("`")), own ? copyRow(command) : null];
+  }
+  const copyRow = (text) => h("div", { class: "row left-command" }, h("code", { text }),
+    h("button", { type: "button", onclick: () => copyText(text, "Copied. Paste it into a terminal.") }, "Copy"));
+
+  // Files of the person's own that an attempt changed or removed: which, and the way back that `ajx status` prints. The page puts nothing back.
+  function ownFilesBox(part, where, first) {
+    if (!part || !(part.kept || part.unseen)) return null;
+    return h("div", { class: "errbox own-files", "data-key": `own-files-${where}` },
+      h("b", { text: part.earlier && part.kept ? "Files of yours are still not as they were" : part.kept ? `${first ? "First: your" : "Your"} own files changed during ${part.who}` : `Did ${part.earlier ? "an earlier attempt" : part.who} change your own files? AJX does not know yet` }),
+      part.earlier ? h("p", { text: `It happened during ${part.who[0].toLowerCase()}${part.who.slice(1)}.` }) : null,
+      part.kept ? part.things.map((text, i) => [spokenWords(text, i ? "" : part.command), !i && part.command ? h("p", { class: "small", text: "Paste it into a terminal on the computer that runs AJX." }) : null]) : spokenWords(part.note),
+      part.end ? h("details", { "data-key": `own-files-more-${where}` }, h("summary", { text: "Was it you, or is it fine like this?" }), spokenWords(part.kept ? `${part.note} ${part.end}` : part.end)) : null);
+  }
+
   // A restart or a fresh folder left an attempt whose cleanup is not confirmed. No tab looks at that folder any more, so
   // every tab says it, until the cleanup is confirmed.
   function renderLeftCleanups() {
-    const box = $("#left-cleanups"), folders = (ui.snap && ui.snap.left_cleanups) || [], sig = JSON.stringify(folders);
+    const box = $("#left-cleanups"), folders = (ui.snap && ui.snap.left_cleanups) || [], own = ((ui.snap && ui.snap.own_files) || []).filter((x) => x.earlier), sig = JSON.stringify([own, folders]);
     if (!box || box.dataset.sig === sig) return;  // the same as before: a selection in it stays
     box.dataset.sig = sig;
-    const command = (text) => h("div", { class: "row left-command" }, h("code", { text }),
-      h("button", { type: "button", onclick: () => copyText(text, "Copied. Paste it into a terminal.") }, "Copy"));
-    box.hidden = !folders.length;
-    box.replaceChildren(...folders.map((f) => h("div", { class: "errbox left-cleanup" },
+    box.hidden = !folders.length && !own.length;
+    box.replaceChildren(...own.map((part) => h("div", { class: "left-cleanup" }, ownFilesBox(part, "earlier"))), ...folders.map((f) => h("div", { class: "errbox left-cleanup" },
       h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
       h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
       h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map((a) => [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
-        a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? command(line.trim()) : h("p", { text: line }))) : null,
-        a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When that is gone, and nothing that it used is left, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), command(a.command)] : null])))));
+        a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? copyRow(line.trim()) : h("p", { text: line }))) : null,
+        a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When that is gone, and nothing that it used is left, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), copyRow(a.command)] : null])))));
   }
 
   async function copyText(text, done) {
@@ -400,7 +417,10 @@
 
   function changedFiles(was, now) {  // "orders.json changed, run.sh added", or "" when the names are not known
     if (!was || !now) return "";
-    const all = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => was[f] !== now[f]).sort()
+    const name = (f) => (/^(.*?\/)?\.git\//.test(f) && !Object.keys(now).some((x) => x.startsWith(f.replace(/\.git\/.*$/, ".git/"))) ? f.replace(/\.git\/.*$/, ".git") : f);  // gone as a whole: one thing
+    if (Object.keys(was).some((f) => name(f) !== f)) was = Object.fromEntries(Object.keys(was).map((f) => [name(f), was[f]]));
+    const last = (f) => Number(/(^|\/)\.git$/.test(f));  // after the person's own files
+    const all = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => was[f] !== now[f]).sort((a, b) => last(a) - last(b) || (a < b ? -1 : 1))
       .map((f) => `${f} ${!(f in was) ? "was added" : !(f in now) ? "was removed" : "changed"}`);
     return all.slice(0, 8).join(", ") + (all.length > 8 ? ` and ${all.length - 8} more` : "");
   }
@@ -420,14 +440,24 @@
     return out.length ? out : [{ text: "Part of the plan changed. Look at all of it again.", lines: [] }];
   }
 
+  // The starting files changed, and an attempt saw it happen, works now or is not looked at yet: one of its commands can have done it.
+  function changedDuring(s) {
+    const a = (ui.seen || {}).parts, b = s.plan.parts, active = ["running", "stopping"].includes(s.process.state);
+    if (!a || !b || a.files === b.files || s.trial.error) return "";
+    const ids = s.runs.filter((r) => (r.own_files && (r.own_files.files.length || r.own_files.unseen)) || (active && r.current)).map((r) => r.id);
+    return ids.length ? someIds(ids) + (active ? " is at work or ran" : " ran") : (s.own_files || []).some((part) => part.earlier) ? "an earlier attempt ran" : "";
+  }
+
   // Start and Run again wait until the person has read what changed: this says it, and its button is the first press.
   function holdNotice(s) {
     if (!planHeld(s)) return null;
+    const during = changedDuring(s);
     return h("div", { class: "warnbox", "data-key": "plan-changed" }, h("b", { text: "The plan changed since you looked at it" }),
       h("ul", { class: "list" }, planChanges(s).map((c) => h("li", {}, c.text,
         c.lines.length ? h("pre", { class: "logtail", "data-scroll": "plan-lines", tabindex: "0", text: c.lines.slice(0, 200).join("\n") + (c.lines.length > 200 ? `\n… and ${c.lines.length - 200} more lines` : "") }) : null))),
       h("p", { class: "small", style: "margin:4px 0 8px", text: (Object.keys(ui.own || {}).length ? "This lists what you saved here together with what changed beside it: by your agent, an editor or another tab, or because a setting you saved leads to other files."
-        : "The change was not made on this page: your agent, an editor or another tab made it.") + " Nothing starts from this page until you have seen it." }),
+        : during ? "It was not made on this page." : "The change was not made on this page: your agent, an editor or another tab made it.")
+        + (during ? ` The starting files changed since you looked, and ${during} meanwhile: a command of this trial can have changed them, or you, your agent or an editor did.` : "") + " Nothing starts from this page until you have seen it." }),
       h("button", { type: "button", "data-key": "plan-seen", "data-fk": "plan-seen", onclick: () => { takeSeen(s); render(true); } }, "I have seen the changes"));
   }
 
@@ -985,6 +1015,7 @@
       : `${out.complete} of ${out.planned} planned attempt(s) finished` + (out.started > out.complete ? `, ${out.started - out.complete} in progress or stopped.` : ".");
     const st = startState(s);
     return h("div", { class: "card" },
+      s.runs.map((r) => ownFilesBox(r.own_files, `plan-${r.id}`)),
       h("h2", { text: "Your decisions" }),
       h("div", { class: "inline" },
         num("timeout_minutes", "Time limit (minutes)", null, { min: 1, step: 1 }),
@@ -1034,7 +1065,7 @@
     const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
                       "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
     const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
-    const freshAsks = ["Run again in a new, empty output folder?", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
+    const freshAsks = ["Run again in a new, empty output folder?", (s.own_files || []).some((part) => part.kept) ? "Files of yours are not as they were before an attempt. The new attempt gets your folder as it is now. To bring them back first, press Cancel: this page says how." : "", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
                        "Use this after changing the task or settings. The current folder and its attempts stay where they are."].filter(Boolean).join("\n\n");
     return h("div", { class: "againbox" },
       h("h3", { text: "Run again" }),
@@ -2703,6 +2734,7 @@
       const product = s.trial.product || "your product", running = s.process.state === "running" || s.process.state === "stopping";
       const done = !ACTIVE.includes(s.process.state) && s.output.blocker_kind === "complete", recovery = running && s.process.job !== "run";
       swap(P.headEl, [h("h1", { text: recovery ? "AJX is finishing an attempt" : running ? "The trial is running" : done ? "The trial has run" : "Review the trial, then start" }),
+        (s.own_files || []).filter((part) => !part.earlier).map((part, i) => ownFilesBox(part, `plan-${i}`)),
         h("p", { class: "cp-lede" }, recovery ? "A cleanup or report step of an earlier attempt is running. The task itself is not run again."
           : running ? `A fresh AI agent, the worker, is trying the task below with ${product}, on its own. AJX then checks the result and writes a report of what got in its way.`
           : done ? `A fresh AI agent, the worker, tried the task below with ${product}, on its own. AJX checked the result and wrote a report of what got in its way.`
@@ -2917,6 +2949,21 @@
                     onclick: () => { if (x.stages !== "extract,measure,render" || confirm(x.confirm || "This calls the reporter model again. Continue?")) actStop("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
       x.last_try ? h("div", { class: "small", role: "status", style: "margin:8px 0" }, said(`The last try, ${clock(x.last_try.at)}, ${x.last_try.text}`)) : null,
       x.command ? h("div", { class: "cmd", text: `runs: ${x.command}` }) : null);  // an older server names no command
+  }
+
+  // A cleanup that AJX held back: what the person does, in order, and the button that goes on is the last step.
+  const heldRetry = (r) => (r.recovery || []).find((x) => x.stages.startsWith("teardown"));
+  const heldSteps = (r) => (r.teardown_held && r.held_steps && r.held_steps.first.length && heldRetry(r) ? r.held_steps : null);
+  function heldBox(s, r) {
+    const steps = heldSteps(r), retry = heldRetry(r);
+    if (!steps) return null;
+    const last = retry.last_try;
+    return h("div", { class: "errbox", "data-key": `held-${r.id}` }, h("b", { text: r.own_files && r.own_files.kept ? "Then: the cleanup waits for you" : "The cleanup waits for you" }),
+      h("p", { text: `AJX did not start it at ${clock(runStage(r, "teardown").at)}: ${r.teardown_held}. What the attempt made may still exist.` }),
+      h("ol", { class: "held-steps" }, steps.first.map((text) => h("li", {}, spokenWords(`${text}.${/^In \//.test(text) ? " That folder is the attempt's copy, not your project." : ""}`))),
+        h("li", {}, h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null, onclick: () => actStop("/api/stages", { run: r.id, stages: retry.stages }, `${retry.label}\u2026`) }, retry.label),
+          last ? h("div", { class: "small", role: "status" }, said(`The last try, ${clock(last.at)}, ${last.text}`)) : null)),
+      h("details", { "data-key": `held-more-${r.id}` }, h("summary", { text: "Other ways" }), steps.others.map((text) => spokenWords(`${text}.`))));
   }
 
   function workspaceUrl(run, path) {  // the worker chose these names: percent-encode every segment
@@ -3223,6 +3270,7 @@
             h("span", { class: "badge " + BADGE[stt.tone], text: now ? `running: ${now}` : stt.text }),
             h("span", { class: "tiny muted", text: `${where} · model: ${r.model || "agent default"}` })),
           r.links.report ? link(r.links.report, "Open report") : null),
+        ownFilesBox(r.own_files, r.id, heldSteps(r)), heldBox(s, r),
         h("details", { class: "lv-stages", "data-key": "lv-stages-" + hk(r.id) }, h("summary", { "data-key": "lv-stages-sum-" + hk(r.id), text: stageLine(r, now) }), h("div", { class: "pills" }, pills)),
         timer, workerError(r),
         r.stages.filter((x) => x.status === "error" && x.error).map((x) => h("div", { class: "errbox", text: `${x.name}: ${x.error}` }))];
@@ -3411,6 +3459,7 @@
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
         : td === "ok" ? step(r.teardown_note ? "warn" : "ok", "Task cleanup", r.teardown_note ? `${r.teardown_note.replace("its cleanup was ", "")}.` : r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+          : heldSteps(r) ? step("bad", "Task cleanup", "not started. The steps for it are at the top of this card.")
           : r.teardown_held ? step("bad", "Task cleanup", `not started: ${r.teardown_held}. What the attempt made may still exist.`, failedCommands(r))
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
@@ -3442,7 +3491,7 @@
         : cur(r) === "archive" ? "archiving…" : arc === "error" ? "archiving failed" : "archived last");
       return h("div", { class: "mini" }, h("h3", { text: "Cleanup" }), h("ul", { class: "lv-steps" }, task, place, archive),
         owedCommands(r),
-        r.recovery.filter((x) => x.stages !== "extract,measure,render").map((x) => recoveryBox(s, r, x)));
+        r.recovery.filter((x) => x.stages !== "extract,measure,render" && !(heldSteps(r) && x.stages.startsWith("teardown"))).map((x) => recoveryBox(s, r, x)));
     }
 
     function journeySays(s, r) {
@@ -3734,11 +3783,12 @@
           h("span", { class: "t", text: clock(e.at) + " " }), h("span", { class: "k", text: (e.kind || "").padEnd(5) + " " }), e.text)))
       : r.feed_note ? h("p", { class: "note", text: r.feed_note })
         : ex.status === "running" ? h("p", { class: "note", text: "Waiting for the worker's first event\u2026" }) : null;
-    const recovery = r.recovery.map((x) => recoveryBox(s, r, x));
+    const recovery = r.recovery.filter((x) => !(heldSteps(r) && x.stages.startsWith("teardown"))).map((x) => recoveryBox(s, r, x));
     return h("div", { class: "card" },
       h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", { text: r.id, style: "margin:0" }), runStatus(r),
           h("span", { class: "tiny muted", text: `model: ${r.model || "agent default"}` })),
         r.links.report ? link(r.links.report, "Open report") : null),
+      ownFilesBox(r.own_files, r.id, heldSteps(r)), heldBox(s, r),
       h("div", { class: "pills" }, pills),
       timer, workerError(r), feed,
       errors.map((st) => h("div", { class: "errbox", text: `${st.name}: ${st.error}` })),
@@ -3879,7 +3929,7 @@
         r.links.report ? link(r.links.report, "Report") : null,
         r.links.journey ? link(r.links.journey, "Journey") : null,
         r.links.asks ? link(r.links.asks, "asks.md") : null));
-    const body = [workerError(r)];
+    const body = [ownFilesBox(r.own_files, `results-${r.id}`), workerError(r)];
     if (r.declared && !(r.result || {}).could_not_start) body.push(h("p", { class: "small" }, h("b", { text: "The worker said: " }), r.declared));
     if (r.journey_provenance && r.journey_provenance.startsWith("EDITORIAL")) body.push(h("p", { class: "note", text: "The journey is a labeled reconstruction, not the worker's own account." }));
     body.push(...asksBody(s, r, PLAIN_EVIDENCE));
@@ -4134,6 +4184,7 @@
             r.links.report ? link(r.links.report, "Report") : null,
             r.links.journey ? link(r.links.journey, "Journey") : null,
             r.links.asks ? link(r.links.asks, "asks.md") : null)),
+        ownFilesBox(r.own_files, `results-${r.id}`),
         workerError(r),
         outcomeSection(s, r),
         r.declared && !(r.result || {}).could_not_start

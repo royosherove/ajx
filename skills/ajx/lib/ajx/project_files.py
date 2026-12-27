@@ -14,6 +14,7 @@ import stat
 import unicodedata
 from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import inputfiles, kept, known_values
 from . import spec as specmod
@@ -276,13 +277,25 @@ def joined(lists):
     return sorted((f"{name} ({what}" for name, what in found.items()), key=os.fsencode)
 
 
+def _repos_as_one(files, count):
+    """Names a repository that is gone as one thing, after the person's own files: its many files say nothing."""
+    own, repos = [], []
+    for item in files:
+        repo = item.endswith(" (gone)") and kept.repo_of(item[:-7])
+        if not repo or any(f"{repo}/{part} (gone)" not in files for part in kept.REPO_PARTS[os.path.basename(repo)]):
+            own.append(item)
+        elif f"{repo} (gone)" not in repos:
+            repos.append(f"{repo} (gone)")
+    return own + repos, count - len(files) + len(own) + len(repos)
+
+
 def note(record, several=False):
     """What a person is told of an attempt's record (state.json, project_folder); "" for nothing. several: for more attempts
     that say the same. A record that is still open says that ajx did not look, when no ajx works on it."""
     if not isinstance(record, dict):
         return ""
     during, out = "these attempts" if several else "this attempt", []
-    files, count = record.get("files") or [], record.get("count") or 0
+    files, count = _repos_as_one(record.get("files") or [], record.get("count") or 0)
     if count > 0:
         more = count - len(files[:5])
         out.append(f"Your project's folder changed while {during} ran: {', '.join(files[:5])}{f' and {more} more' if more > 0 else ''}. "
@@ -290,15 +303,82 @@ def note(record, several=False):
                    + (" ajx was stopped in between, so this counts what changed in the pause too." if record.get("paused") else ""))
     if record.get("not_looked"):
         out.append(f"ajx could not see whether your project's folder changed while {during} ran: {record['not_looked']}."
-                   + (" When it is finished or cleaned up, ajx names what changed, and how to put it back."
+                   + (" The next `ajx run` of this trial looks, and names what changed and how to put it back."
                       if record["not_looked"] == STOPPED else ""))
     return " ".join(out)
 
 
-def lines(attempts):
-    """What a person is told of several attempts, the same words once. attempts: name, state and whether an ajx works on it
-    now, and so looks again."""
-    who, attempts = {}, list(attempts)
+def lines(spec, attempts):
+    """What a person is told of what happened to their own folder: not_back in lines."""
+    return [line(part) for part in not_back(spec, attempts)]
+
+
+def line(part):
+    """One of the parts of not_back in one line."""
+    return f"{part['who']}: " + " ".join(filter(None, (part["note"], part["kept"], part["earlier"] and part["end"])))
+
+
+def not_back(spec, attempts):
+    """What changed in the project's folder during these attempts, and what ajx keeps of it that is not back now: also what
+    other attempts on this project took, of another output folder or without reports. All places that tell of it print this
+    answer. spec: None asks for these attempts only. attempts: name, state and whether an ajx works on it now, and so looks
+    again. Each part: who, note (what changed), kept (how to bring it back, "" when all is), things (the same, one for each
+    thing to do), command (the one in the first of them), end (how the person says that it is well as it is), files, unseen
+    (an ajx was killed before it looked), earlier."""
+    from . import runner   # it imports this module
+    attempts = list(attempts)
+    said, project = _parts_of(attempts), ((spec or {}).get("task") or {}).get("fixture_dir")
+    if not project:
+        return said
+    told = {folder for _, state, _ in attempts for folder in _record(state).get("kept") or []}
+    outs = kept.of_project(project)
+    now = kept.not_back([folder for folder in outs if folder not in told])
+    if now.left:
+        said.append(_part(_earlier([f"{os.path.basename(folder)[:-9]} in {outs[folder]}" for folder in now.left]), "", now, [], False, True))
+    for path in _looks_owed(project):
+        out = path.parents[2]
+        if os.path.realpath(spec["trial"]["output_dir"]) == str(out) or runner.at_work(out):
+            continue
+        with suppress(OSError, ValueError):
+            record = _record(json.loads((path.parent / "state.json").read_text()))
+            if record.get("not_looked") == STOPPED:
+                said.append(_part(_earlier([f"{path.parent.name} in {out}"]), note(record), kept.Now(), [], True, True))
+    for store, out, places in kept.orphans(project):
+        if not runner.at_work(out):
+            now = kept.Now()
+            now.left = [store]
+            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
+    return said
+
+
+def _record(state):
+    record = state.get("project_folder") if isinstance(state, dict) else None
+    return record if isinstance(record, dict) else {}
+
+
+def _looks_owed(project):
+    """The first looks at this project of attempts that an ajx was killed in, by their files."""
+    found = []
+    for _, out in kept._outputs():
+        for path in sorted(Path(out).glob(f"runs/*/{FILE}")):
+            with suppress(OSError, ValueError, RecursionError):
+                if read(path).folder == os.path.realpath(project):
+                    found.append(path)
+    return found
+
+
+def _earlier(names):
+    many = len(names) > 1
+    return f"{'Earlier attempts' if many else 'An earlier attempt'} on this project, {_plain(inputfiles.listing(names))}"
+
+
+def _part(who, text, now, files, unseen, earlier):
+    return {"who": who, "note": text, "kept": " ".join(now.lines), "things": now.lines, "command": now.command, "end": now.end(),
+            "files": files, "unseen": unseen, "earlier": earlier}
+
+
+def _parts_of(attempts):
+    who = {}
     for name, state, live in attempts:
         record = state.get("project_folder")
         if live and isinstance(record, dict) and record.get("not_looked") == STOPPED:
@@ -307,22 +387,70 @@ def lines(attempts):
             who.setdefault(text, []).append((name, record))
     said = []
 
-    def and_words(text, records):
-        return " ".join(part for part in (text, kept.words(records)) if part)
+    def part(text, same):
+        records = [record for _, record in same]
+        unseen = any(record.get("not_looked") == STOPPED for record in records)
+        return _part(inputfiles.listing([name for name, _ in same]), text, kept.now_of(records), [name for record in records for name in record.get("files") or []], unseen, False)
 
     changed = [(name, state["project_folder"]) for name, state, _ in attempts if ((state.get("project_folder") or {}).get("count") or 0) > 0]
     if len(who) > 2 and len(changed) > 2:   # a watcher writes other files each time: said once, and each attempt's own list is on its record
         files = joined(record["files"] for _, record in changed)
         count = len(files) + sum(record["count"] - len(record["files"]) for _, record in changed)   # more than are kept by name
-        said.append(f"{inputfiles.listing([name for name, _ in changed])}: " + and_words(note({"count": count, "files": files}, True), [record for _, record in changed]))
+        said.append(part(note({"count": count, "files": files}, True), changed))
         who = {text: same for text, same in who.items() if not text.startswith("Your project") or "ajx could not see" in text}
-    return said + [f"{inputfiles.listing([one[0] for one in same])}: " + and_words(
-        note(same[0][1], True) if len(same) > 1 else text, [one[1] for one in same]) for text, same in who.items()]
+    return said + [part(note(same[0][1], True) if len(same) > 1 else text, same) for text, same in who.items()]
+
+
+def looks_again(spec, out, log):
+    """Takes the second look of attempts on this project that an ajx was killed before, in every output folder. Their own stages
+    would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds the
+    lock of out."""
+    from . import abandoned, runner   # it imports this module
+    for path in _looks_owed(spec["task"].get("fixture_dir") or ""):
+        folder, of, lock = path.parent, path.parents[2], None
+        try:
+            if str(of) != os.path.realpath(out):
+                lock = runner.acquire_lock(of)
+            state = json.loads((folder / "state.json").read_text())
+            record = state["project_folder"]
+            if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state):
+                continue   # its worker may be at work
+            if record.get("not_looked") == STOPPED:
+                record["paused"] = True
+            run = SimpleNamespace(spec={**spec, "trial": {**spec["trial"], "output_dir": str(of)}}, run_id=folder.name, out_dir=of, run_dir=folder, state=state,
+                                  log=log, save=lambda path=folder / "state.json", state=state: runner.write_record(path, state))
+            watch = Watch(run)
+            watch.open = True
+            watch.closes(False)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, runner.LockedError):
+            continue   # an ajx is at work there, or its record is damaged
+        finally:
+            if lock:
+                runner.release_lock(lock)
+
+
+def project_gone(trial):
+    """A trial does not load without the folder of its starting files. When a command of an attempt took that folder, this
+    says what ajx has of it; "" for nothing."""
+    from . import runner
+    try:
+        spec = specmod.load(trial, cleanup_only=True)
+        if not (project := spec["task"].get("fixture_dir")) or os.path.exists(project):
+            return ""
+        with suppress(OSError, runner.LockedError):
+            lock = runner.acquire_lock(Path(spec["trial"]["output_dir"]))
+            try:
+                looks_again(spec, spec["trial"]["output_dir"], lambda text: None)
+            finally:
+                runner.release_lock(lock)
+        return " ".join(lines(spec, []))
+    except (OSError, ValueError, KeyError, specmod.SpecError):
+        return ""
 
 
 def stopped_says(spec, runs, log):
     """The summary that would tell what changed does not come."""
-    said = lines((run.run_id, run.state, False) for run in runs)
+    said = lines(spec, ((run.run_id, run.state, False) for run in runs))
     for line in said:
         log(line)
     if said:

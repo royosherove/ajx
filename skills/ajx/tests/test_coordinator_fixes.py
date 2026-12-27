@@ -280,8 +280,9 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         self.assertEqual(self._run_cli("status", str(path)), (
             2, "", f"trial file error: cannot read matrix runs in {out}: open {out / 'runs'}: not a directory\n"))
         loop = self.root / "loop.toml"
-        loop.symlink_to(loop)   # no trial and no folder: the header only, as before
-        self.assertEqual(self._run_cli("status", str(loop))[::2], (0, ""))
+        loop.symlink_to(loop)   # no trial and no folder: the Go CLI's words
+        self.assertEqual(self._run_cli("status", str(loop)), (2, "", "trial file error: status input does not exist or is not "
+                                                              f"readable: {loop}; pass a trial.toml or matrix output directory\n"))
 
     def test_a_trial_file_in_a_folder_that_may_not_be_searched_is_not_found(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES).resolve()

@@ -77,7 +77,7 @@ class KeptTests(unittest.TestCase):
         return {path.parent.name: json.loads(path.read_text()) for path in sorted(self.out.glob("runs/*/state.json"))}
 
     def lines(self):
-        return project_files.lines((name, state, False) for name, state in self.states().items())
+        return project_files.lines(None, ((name, state, False) for name, state in self.states().items()))
 
     def stores(self):
         return sorted((self.root / "state/ajx/kept").glob("*"))
@@ -116,7 +116,7 @@ class KeptTests(unittest.TestCase):
                 self.assertRegex(said, f"^{expect}$" if expect else "^$")
                 if command := re.search(r"over nothing: `(.*?)`\.", said, re.S):
                     if "`" not in command[1]:
-                        self.assertIn(f"<code>{report_ui.esc(command[1])}</code>.", report_ui.project_notice(record))
+                        self.assertIn(f"<code>{report_ui.esc(command[1])}</code><button", report_ui.project_notice(record))
                     self.put_back(said)
                     self.assertNotIn("put-back", kept.words([record]))
                 now = tree(self.root, *names)
@@ -174,6 +174,88 @@ class KeptTests(unittest.TestCase):
         self.trial("true", extra='output_dir = "third"')
         self.run_all()
         self.assertEqual(len([run for store in self.stores() for run in (store / "runs").iterdir()]), 2)
+
+    def earlier(self, *states):
+        return "".join(project_files.line(part) for part in project_files.not_back(self.spec, [("a-r1", state, False) for state in states]) if part["earlier"])
+
+    def test_a_fresh_output_folder_says_what_is_still_gone(self):
+        self.sh("echo a > p/a; echo b > p/b; mkdir q; echo q > q/a")
+        self.trial("rm p/a; echo bad > p/b")
+        self.run_all()
+        self.assertEqual(self.earlier(self.states()["a-r1"]), "")   # an attempt at hand says it
+        self.assertEqual(self.sh("git init -q state; git -C state add -A; git -C state ls-files; rm -r state/.git").stdout, "")   # the home can be a repository
+        said = self.earlier()
+        self.assertRegex(said, "^An earlier attempt on this project, a-r1 in .*is gone now: a[.] .*for you to decide: b[.] .*delete `.*`, and ajx says no more of this[.]$")
+        self.put_back(said)
+        self.sh("rm p/a")   # a run that was at work meanwhile
+        self.assertIn("is gone now: a. ", self.earlier())
+        self.put_back(said)
+        self.assertRegex(self.earlier(), "for you to decide: b[.] ")
+        self.assertNotIn("put-back", self.earlier())
+        self.sh("echo b > p/b")
+        self.assertEqual(self.earlier(), "")
+        self.trial("rm -f p/b", extra='output_dir = "other"')
+        self.run_all()
+        self.assertIn("is gone now: b. ", self.earlier())
+        self.trial("true", fixture="../q")
+        self.assertEqual(self.earlier(), "")   # another project
+        self.trial("true")
+        self.sh("rm -r '" + re.search("delete `(.*?)`, and", self.earlier())[1].replace("` and `", "' '") + "'")
+        self.assertEqual(self.earlier(), "")   # the person said that it is well
+
+    def test_the_original_that_is_back_is_named_so(self):
+        self.sh("echo good > p/a; echo 0 > n")   # two attempts each write other content to one file
+        self.trial("echo x >> n; cat n > p/a", attempts=2)
+        self.run_all()
+        self.assertEqual("\n".join(project_files.lines(None, [one])[0] for one in self.attempts()).count("for you to decide: a. "), 2)
+        self.sh("echo good > p/a")
+        self.trial("true", extra='output_dir = "fresh"')
+        self.assertIn("for you to decide: a (now as it was before an earlier attempt). ", self.earlier())
+        self.begin()   # but an attempt that itself brings an older version of the file took the person's work
+        self.sh("echo good > p/a")
+        self.trial("echo bad > p/a")
+        self.run_all()
+        self.sh("echo work > p/a")
+        self.trial("echo good > p/a", extra='output_dir = "other"')
+        self.run_all()
+        self.assertIn("for you to decide: a. ", self.lines()[0])
+
+    def attempts(self):
+        return [(name, state, False) for name, state in self.states().items()]
+
+    def test_the_next_run_looks_for_a_killed_one(self):
+        self.sh("echo a > p/a")
+        self.trial("true")
+        self.run_all()
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        run.state["project_folder"]["not_looked"] = project_files.STOPPED
+        run.save()
+        look = project_files.look(self.spec, True)
+        run.project.kept.keep(look, self.said.append)
+        project_files.save(look, run.run_dir / project_files.FILE)
+        self.sh("rm p/a")
+        kept._stores.clear()
+        self.assertIn("The next `ajx run` of this trial looks", self.lines()[0])
+        old, self.spec["trial"]["output_dir"] = self.spec["trial"]["output_dir"], str(self.root / "fresh")   # nobody goes back to that run
+        self.assertRegex(self.earlier(), "^An earlier attempt on this project, a-r1 in .* The next `ajx run` of this trial looks")
+        project_files.looks_again(self.spec, self.root / "fresh", self.said.append)
+        self.assertIn("is gone now: a. ", self.earlier())
+        self.spec = specmod.load(str(self.root / "trial/trial.toml"))
+        with self.assertRaisesRegex(specmod.SpecError, "says how to bring them back"):   # it looks, also when it then refuses to go on
+            runner.run_matrix(self.spec, log=self.said.append)
+        self.assertIn("is gone now: a. ", self.lines()[0])
+        self.assertNotIn("could not see", self.lines()[0])
+
+    def test_copies_without_a_report_and_behind_a_new_link(self):
+        self.sh("mkdir p/d; echo a > p/d/a")
+        self.trial("cp -r p/d cache; rm -r p/d; ln -s ../cache p/d")
+        self.run_all()
+        self.assertIn("d/a", self.earlier() + self.lines()[0])   # it is seen through the link, but is not in its place
+        self.trial("true", extra='output_dir = "other"')
+        kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)   # killed, and then the reports went
+        self.sh("rm -rf trial/other trial/ajx-reports")
+        self.trial("true", extra='output_dir = "fresh"')
+        self.assertRegex(self.earlier(), "ajx was stopped before it looked again, and the reports are gone[.] Your files as they were before lie in `.*/all-.*/f`[.] When your folder")
 
     def test_each_moment_of_a_database_is_named_apart(self):
         self.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal")
@@ -327,7 +409,7 @@ class KeptTests(unittest.TestCase):
         (store / "runs/a-r1-0123abcd.tmp").mkdir()
         (self.root / "p/a").unlink()
         kept._stores.clear()   # another process
-        self.assertRegex(self.lines()[0], "When it is finished or cleaned up, ajx names what changed")
+        self.assertRegex(self.lines()[0], "The next `ajx run` of this trial looks, and names what changed")
         self.clean_up()
         self.put_back(self.lines()[0])
         self.assertEqual((self.root / "p/a").read_text(), "a\n")

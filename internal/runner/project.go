@@ -198,7 +198,7 @@ func stoppedSays(sp M, runs []*Run, log func(string)) {
 	for i, run := range runs {
 		ids[i], states[i] = run.RunID, run.State
 	}
-	lines := ProjectLines(ids, states, make([]bool, len(runs)))
+	lines := ProjectLines(sp, ids, states, false)
 	for _, line := range lines {
 		log(line)
 	}
@@ -211,14 +211,95 @@ func stoppedSays(sp M, runs []*Run, log func(string)) {
 	}
 }
 
-// ProjectLines are what a person is told of several attempts, the same words once.
-// live: an ajx works on it, and looks again.
-func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
+// ProjectLines are what a person is told of what happened to their own folder: NotBack in lines.
+func ProjectLines(sp M, ids []string, states []M, live bool) (lines []string) {
+	for _, part := range NotBack(sp, ids, states, live) {
+		lines = append(lines, ProjectLine(part))
+	}
+	return lines
+}
+
+// ProjectLine is one of the parts of NotBack in one line.
+func ProjectLine(part M) string {
+	words := util.S(part["who"]) + ": " + strings.TrimSpace(util.S(part["note"])+" "+util.S(part["kept"]))
+	if part["earlier"] == true {
+		words += " " + util.S(part["end"])
+	}
+	return strings.TrimSpace(words)
+}
+
+// NotBack answers what changed in the project's folder during these attempts, and what ajx keeps of it that is not back now:
+// also what other attempts on this project took, of another output folder or without reports. All places that tell of it print
+// this answer. sp: nil asks for these attempts only. live: an ajx works on them, and looks again.
+// who, note (what changed), kept (how to bring it back, "" when all is), things (the same, one for each thing to do), command (the one
+// in the first of them), end (how the person says that it is well as it is), files, unseen (an ajx was killed before it looked), earlier.
+func NotBack(sp M, ids []string, states []M, live bool) []M {
+	parts, project := attemptParts(ids, states, live), util.S(util.Get(sp, "task", "fixture_dir"))
+	if project == "" {
+		return parts
+	}
+	here, told := spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
+	for _, state := range states {
+		told = append(told, util.Strings(util.Get(state, "project_folder", "kept"))...)
+	}
+	folders, outs := spec.KeptOf(project)
+	if now := spec.NotBack(slices.DeleteFunc(folders, func(folder string) bool { return slices.Contains(told, folder) })); len(now.Left) > 0 {
+		var names []string
+		for _, folder := range now.Left {
+			name := filepath.Base(folder)
+			names = append(names, name[:len(name)-9]+" in "+outs[folder]) // the name ends with a random part
+		}
+		parts = append(parts, partOf(earlierAttempts(names), "", now, nil, false, true))
+	}
+	for _, path := range spec.LooksOwed(project) {
+		out := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+		if out == here || LockError(out) != nil {
+			continue
+		}
+		record := util.ReadMap(filepath.Join(filepath.Dir(path), "state.json"))["project_folder"]
+		if util.Get(record, "not_looked") == stoppedBefore {
+			parts = append(parts, partOf(earlierAttempts([]string{filepath.Base(filepath.Dir(path)) + " in " + out}), spec.ProjectNote(record, false), spec.Now{}, nil, true, true))
+		}
+	}
+	for _, one := range spec.Orphans(project) {
+		if LockError(one.Out) == nil {
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
+				spec.Now{Left: []string{one.Store}}, nil, true, true))
+		}
+	}
+	return parts
+}
+
+func earlierAttempts(names []string) string {
+	if len(names) == 1 {
+		return "An earlier attempt on this project, " + spec.ProjectName(names[0])
+	}
+	return "Earlier attempts on this project, " + spec.ProjectName(spec.InputList(names))
+}
+
+func partOf(who, note string, now spec.Now, files []any, unseen, earlier bool) M {
+	return M{"who": who, "note": note, "kept": strings.Join(now.Lines, " "), "things": anyList(now.Lines), "command": now.Command, "end": now.End(),
+		"files": append([]any{}, files...), "unseen": unseen, "earlier": earlier}
+}
+
+func attemptParts(ids []string, states []M, live bool) (parts []M) {
+	part := func(who []string, note string) M {
+		var records, files []any
+		unseen := false
+		for i, state := range states {
+			if slices.Contains(who, ids[i]) {
+				files = append(files, util.List(util.Get(state, "project_folder", "files"))...)
+				unseen = unseen || !live && util.Get(state, "project_folder", "not_looked") == stoppedBefore
+				records = append(records, state["project_folder"])
+			}
+		}
+		return partOf(spec.InputList(who), note, spec.KeptNow(records...), files, unseen, false)
+	}
 	who := map[string][]string{}
 	var order []string
 	for i, state := range states {
 		record := util.Map(state["project_folder"])
-		if live[i] && util.S(util.Get(record, "not_looked")) == stoppedBefore {
+		if live && util.S(util.Get(record, "not_looked")) == stoppedBefore {
 			record = util.Copy(record)
 			delete(record, "not_looked")
 		}
@@ -241,7 +322,7 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 		}
 		if len(changed) > 2 {
 			files := spec.JoinProjectChanges(lists...)
-			lines = append(lines, spec.InputList(changed)+": "+spec.ProjectNote(M{"count": int64(len(files) + more), "files": anyList(files)}, true)+keptWords(states, ids, changed))
+			parts = append(parts, part(changed, spec.ProjectNote(M{"count": int64(len(files) + more), "files": anyList(files)}, true)))
 			order = slices.DeleteFunc(order, func(note string) bool {
 				return strings.HasPrefix(note, "Your project") && !strings.Contains(note, "ajx could not see")
 			})
@@ -256,17 +337,53 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 				}
 			}
 		}
-		lines = append(lines, spec.InputList(same)+": "+strings.TrimSpace(note+keptWords(states, ids, same)))
+		parts = append(parts, part(same, note))
 	}
-	return lines
+	return parts
 }
 
-func keptWords(states []M, ids, of []string) string {
-	var records []any
-	for i, state := range states {
-		if slices.Contains(of, ids[i]) {
-			records = append(records, state["project_folder"])
+// looksAgain takes the second look of attempts on this project that an ajx was killed before, in every output folder. Their own
+// stages would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds
+// the lock of out.
+func looksAgain(sp M, out string, log func(string)) {
+	locked := map[string]bool{spec.Resolve(out): true}
+	for _, path := range spec.LooksOwed(util.S(util.Get(sp, "task", "fixture_dir"))) {
+		dir := filepath.Dir(path)
+		of := filepath.Dir(filepath.Dir(dir))
+		if !locked[of] {
+			lock, err := AcquireMatrixLock(of)
+			if err != nil {
+				continue // an ajx is at work there
+			}
+			defer lock.Close()
+			locked[of] = true
 		}
+		state := util.ReadMap(filepath.Join(dir, "state.json"))
+		record := util.Map(state["project_folder"])
+		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" {
+			continue // its worker may be at work
+		}
+		if record["not_looked"] == stoppedBefore {
+			record["paused"] = true
+		}
+		sp := util.Copy(sp)
+		sp["trial"] = util.Copy(util.MapOr(sp["trial"]))
+		util.Map(sp["trial"])["output_dir"] = of
+		run := &Run{Spec: sp, RunID: filepath.Base(dir), OutDir: of, RunDir: dir, StatePath: filepath.Join(dir, "state.json"), State: state, Log: log, projectOpen: true}
+		run.projectCloses()
 	}
-	return strings.TrimRight(" "+spec.KeptWords(records...), " ")
+}
+
+// ProjectGone: a trial does not load without the folder of its starting files. When a command of an attempt took that folder,
+// this says what ajx has of it; "" for nothing.
+func ProjectGone(trial string) string {
+	sp, err := spec.Load(trial, spec.LoadOpts{CleanupOnly: true})
+	if project := util.S(util.Get(sp, "task", "fixture_dir")); err != nil || project == "" || exists(project) {
+		return ""
+	}
+	if lock, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir"))); err == nil {
+		defer lock.Close()
+		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), func(string) {})
+	}
+	return strings.Join(ProjectLines(sp, nil, nil, false), " ")
 }

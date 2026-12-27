@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -90,6 +91,8 @@ func pick(m M, keys ...string) M {
 	return out
 }
 
+const ownFilesFirst = "start anything, here or in a fresh output folder, before the user has decided about their own files (own_files): a new worker gets their folder as it is now"
+
 // Since is what changed after cursor, for an agent catching up before it
 // replies (`ajx console since`). touch records the agent's check-in.
 func Since(trial string, cursor int, touch bool) (M, error) {
@@ -141,6 +144,9 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 	case "running", "stopping", "busy", "starting", "checking":
 		doNot = append(doNot, "start another run or edit the trial while this one is in progress")
 	default:
+		if len(util.List(snap["own_files"])) > 0 {
+			doNot = append(doNot, ownFilesFirst)
+		}
 		switch kind {
 		case "complete":
 			doNot = append(doNot, fmt.Sprintf("start again: every planned attempt finished. To run it again, use `ajx console again %s "+
@@ -187,7 +193,11 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"could_not_start": result["could_not_start"], "asks": asksV, "review_status": r["review_status"],
 			"files": files, "abandoned": r["abandoned"]})
 	}
-	head := strings.TrimRight(headline(snap), ".") + "."
+	head, own := strings.TrimRight(headline(snap), ".")+".", []any{}
+	for _, part := range util.Maps(snap["own_files"]) { // before the rest: the user has to know it before anything else starts
+		own = append(own, runner.ProjectLine(part))
+		head += " " + runner.ProjectLine(part)
+	}
 	for _, r := range util.Maps(snap["runs"]) {
 		if text := util.S(util.Get(r, "abandoned", "text")); text != "" {
 			head += " " + text + "."
@@ -233,6 +243,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call", "index",
 			"pending_reports", "unstarted", "to_start", "start_calls", "run_again"),
 		"left_cleanups": snap["left_cleanups"],
+		"own_files":     own,
 		"runs":          runs,
 		"console":       console,
 		"do_not":        doNot,

@@ -160,6 +160,7 @@ class Store:
                 raise OSError(f"{folder} is a link or belongs to another user")
             if info.st_mode & 0o7777 != 0o700:
                 os.chmod(folder, 0o700)
+        Path(f"{self.dir}/.gitignore").write_text("*\n")   # the home can be a repository, and a copy a .env
         write_json(f"{self.dir}/of", [1, _b64(self.out)])
         waits = self.waits()
         for name in _alls(self.dir):
@@ -273,6 +274,7 @@ def _some(names):
 
 def _drop_empty(folder):
     if not os.listdir(f"{folder}/runs") and not _alls(folder):
+        Path(f"{folder}/.gitignore").unlink(missing_ok=True)
         os.unlink(f"{folder}/of")
         os.rmdir(f"{folder}/runs")
         os.rmdir(folder)
@@ -630,7 +632,7 @@ class _Lost:
                     os.symlink(value, target)
             for path, mark in made.items():
                 os.chmod(path, int(mark[2:], 8) | 0o700 if mark[:2] == "d " else 0o755)   # ajx has to read it
-            write_json(f"{tmp}/to", [1, self.before.at, [_b64(root) for root in roots]])
+            write_json(f"{tmp}/to", [1, self.before.at, [_b64(root) for root in roots], _b64(self.before.folder)])
             os.rename(tmp, folder)
         except BaseException:
             _drop(tmp)
@@ -720,6 +722,8 @@ class _Unit:
     def is_back(self, place, strict=False):
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
+        if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
+            return False
         if self.kind == "r":
             packed, refs = False, []
             for path in (path for at, folders, files in os.walk(self.kept) for path in (at, *(f"{at}/{name}" for name in files))):
@@ -874,7 +878,7 @@ def put_back(folder):
     from .project_files import _plain
     real, units = os.path.realpath(folder), None
     if os.path.dirname(os.path.dirname(os.path.dirname(real))) == home():
-        with suppress(OSError, ValueError, TypeError, IndexError):
+        with suppress(OSError, ValueError, TypeError, IndexError, KeyError):
             units = _read(real)
     if units is None:
         return "", f"{folder} is no folder of an attempt in {home()}. Type the command as `ajx status` prints it"
@@ -888,22 +892,49 @@ def put_back(folder):
                 if not os.path.lexists(place):   # else something came there meanwhile
                     failed.append(f"{_plain(place)} ({exc.strerror or exc})")
     said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
-    return "\n".join([said, *_folders_words([real])]), f"not brought back: {_some(failed)}" if failed else ""
+    now = not_back([real])
+    if not now.left:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
+        now.lines = [f"All is back. The copies stay in `{real}`. Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
+    return "\n".join([said, *now.lines]), f"not brought back: {_some(failed)}" if failed else ""
 
 
-def _folders_words(folders):
-    """What of these folders does not stand in its place now, the newest folder first."""
+class Now:
+    """What not_back found: lines for the person, the command that is in the first of them ("" for none), and the folders of
+    attempts that hold something which is not back."""
+
+    def __init__(self):
+        self.lines, self.command, self.left = [], "", []
+
+    def end(self):
+        """How the person says that their folder is as they want it."""
+        return f"When your folder is as you want it, or it was you, delete `{'` and `'.join(self.left)}`, and ajx says no more of this." if self.left else ""
+
+
+AGAIN = " (now as it was before an earlier attempt)"
+
+
+def not_back(folders):
+    """What of these folders does not stand in its place now, the newest folder first. Every place that tells a person of it
+    asks here, and nothing remembers an answer."""
     from .project_files import _plain
+    now = Now()
     gone, commands, taken, lefts, said = [], [], {}, {}, []
     for folder in folders:
         try:
             units = _read(folder)
-        except (OSError, ValueError, TypeError, IndexError):
+        except (OSError, ValueError, TypeError, IndexError, KeyError):
             continue
         for place in sorted(units, key=os.fsencode):
             unit = units[place]
             name, newer = _plain(place[len(unit.root) + 1:]), taken.get(place)
-            if unit.is_back(place) or newer and unit.is_back(newer.kept):
+            if unit.is_back(place):
+                missed = lefts.get(unit.root, (set(), []))[0]
+                if name in missed:   # two attempts wrote to it: the earlier one may have made the version that is missed
+                    missed.remove(name)
+                    missed.add(name + AGAIN)
+                continue
+            now.left += [] if folder in now.left else [folder]   # also when a newer one has the same: it speaks when that is deleted
+            if newer and unit.is_back(newer.kept):
                 continue
             if not newer and unit.comes_back(place):
                 taken[place] = unit
@@ -919,7 +950,8 @@ def _folders_words(folders):
                 stand |= {_plain(part[len(unit.root) + 1:]) for part in parts if os.path.lexists(part)}
                 copies.setdefault(unit.top, set()).update(_plain(part[len(unit.root) + 1:]) for part, copied in parts.items() if copied)
     if gone:
-        said.append(f"ajx kept what is gone now: {_some(gone)}. This brings it back and writes over nothing: `{' && '.join(dict.fromkeys(commands))}`.")
+        now.command = " && ".join(dict.fromkeys(commands))
+        said.append(f"ajx kept what is gone now: {_some(gone)}. This brings it back and writes over nothing: `{now.command}`.")
     order = " (the newest first; the last is from before the first loss)"
     for root in sorted(lefts, key=os.fsencode):
         names, places, databases, stand, copies = lefts[root]
@@ -932,7 +964,8 @@ def _folders_words(folders):
             back = "; ".join(f"from `{top}`: {', '.join(sorted(whole, key=os.fsencode))}" for top, whole in copies.items())
             said.append(f"Before you open {_some(sorted(databases, key=os.fsencode))} again: it can be a database, which is whole only with all its files. End the programs that "
                         f"use it, {away}then copy back {f'all from one place only{order}: ' * (len(copies) > 1)}{back}.")
-    return said
+    now.lines = said
+    return now
 
 
 def words(records):
@@ -940,8 +973,12 @@ def words(records):
 
 
 def lines(records):
-    """What a person is told of what these attempts changed: how to bring it back, and of what ajx has no copy. Only folders
-    of this person's own store count, whatever a record says."""
+    return now_of(records).lines
+
+
+def now_of(records):
+    """not_back for what these attempts have on record, with the rest that a person is told of them. Only folders of this
+    person's own store count, whatever a record says."""
     folders, missing, more, stays, place = [], [], 0, None, home()
     for record in sorted((record for record in records if isinstance(record, dict)), key=lambda record: str(record.get("since"))):
         folders += [folder for folder in record.get("kept") or [] if os.path.dirname(os.path.dirname(os.path.dirname(folder))) == place]
@@ -951,10 +988,53 @@ def lines(records):
         held = record.get("stays") or {}
         if held and os.path.dirname(held["in"]) == place and os.path.isdir(held["in"]) and _alls(held["in"]):
             stays = held
-    said = _folders_words(folders[::-1])
+    now = not_back(folders[::-1])
+    said = now.lines
     if missing:
         said.append(f"ajx has no earlier copy of {_some(missing + [''] * more)}.")
     if stays:
         said.append(f"{stays['why']}, so ajx removed none of its copies: your files as they were before lie in `{stays['in']}`. Delete that folder when you "
                     "do not need them.")
-    return said
+    return now
+
+
+# What an attempt took from the person's folder outlives its output folder: a run in a fresh one gets the project as it is
+# now, and no report there tells of it. So who asks what ajx keeps of a project asks the store, not the reports, and not_back
+# compares anew each time (Go: spec/kept_now.go).
+
+def _outputs():
+    """(the folder of a store, the output folder that it is for)"""
+    place = home()
+    for folder in sorted(glob.glob(f"{glob.escape(place)}/*")) if place else ():
+        with suppress(OSError, ValueError, TypeError, IndexError, KeyError):   # none of ajx's
+            out = os.fsdecode(base64.b64decode(json.loads(Path(f"{folder}/of").read_text())[1]))
+            if os.path.basename(folder) == _id(out):
+                yield folder, out
+
+
+def of_project(project):
+    """The folders of all attempts on this project, the newest first: {folder: its output folder}."""
+    found = []
+    for place, out in _outputs():
+        for folder in glob.glob(f"{glob.escape(place)}/runs/*"):
+            with suppress(OSError, ValueError, TypeError, IndexError):
+                _, at, _, of = json.loads(Path(f"{folder}/to").read_text())
+                if _NAME.fullmatch(os.path.basename(folder)) and os.fsdecode(base64.b64decode(of)) == os.path.realpath(project):
+                    found.append((str(at), folder, out))
+    found = sorted(sorted(found, key=lambda one: os.fsencode(one[1])), key=lambda one: one[0], reverse=True)
+    return {folder: out for _, folder, out in found}
+
+
+def orphans(project):
+    """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
+    [(the store, the output folder, where the copies lie)]"""
+    found = []
+    for place, out in _outputs():
+        if not os.path.isdir(f"{out}/runs"):
+            of = []
+            for name in sorted(_alls(place)):
+                with suppress(OSError, ValueError, TypeError, IndexError):
+                    if os.fsdecode(base64.b64decode(read_records(f"{place}/{name}/marks")[0][1])) == os.path.realpath(project):
+                        of.append(f"`{place}/{name}/f`")
+            found += [(place, out, of)] if of else []
+    return found
