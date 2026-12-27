@@ -3682,10 +3682,11 @@ class Run(held_sign_in.Holder):
 
     def _told_changed(self, workspace, token):
         """(what is not as the [[setup]] commands left it, the notes). None: they are lost, or an older ajx made the attempt."""
-        told, left, (salt, key) = None, None, self._salt(False)
+        told = left = None
         try:
             left = self._left or read_json(self.run_dir / "setup-left.json", None)   # a command of the trial can remove the file
-            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token, salt) if unrun_setup.has_notes(left) and left.get("key") == key else None
+            if unrun_setup.has_notes(left) and left.get("key") == (keyed := self._salt(False))[1]:
+                told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token, keyed[0])
         except (OSError, ValueError, TypeError, AttributeError, LookupError):
             pass
         return told, left

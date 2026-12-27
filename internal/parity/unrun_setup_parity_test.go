@@ -66,6 +66,40 @@ func TestParityACleanupThatAsksFirst(t *testing.T) {
 	}
 }
 
+// TestParityACheckThatWaits: the worker took the setup back, so a check that could reach the person's own is not started. The printed
+// steps give its verdict, also a bad one, before the cleanup.
+func TestParityACheckThatWaits(t *testing.T) {
+	for _, c := range []struct{ suite, outcome string }{{"cat .env >> HERE/asked", "succeeded"}, {"cat .env >> HERE/asked; false", "partial"}} {
+		dir := printedTrial(t, "cp .env.example .env", "true", "echo ran >> HERE/saw", "[[setup]]\nrun = 'echo URL=db/$AJX_RUN_TOKEN > .env'\n[[verify]]\nname = \"suite\"\nrun = '"+c.suite+"'\n")
+		put(t, dir+"fixture/.env.example", "URL=postgres://localhost:5432/shop\n")
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			for _, name := range []string{"own", "saw", "asked"} {
+				_ = os.RemoveAll(dir + name)
+			}
+			there := func(name string) bool { _, err := os.Stat(dir + name); return err == nil }
+			outcome := func() string {
+				return regexp.MustCompile(`"outcome": "(\w+)"`).FindString(readFile(dir + "own/runs/a-r1/verify.json"))
+			}
+			r := runCLI(t, which, dir, "run", dir+"trial.toml")
+			line := regexp.MustCompile(`could not check 'suite': .*`).FindString(r.stdout + r.stderr)
+			said[i] = regexp.MustCompile(`in \S+, then|touch -t \d+ [^\x60]+`).ReplaceAllString(line, "X")
+			if line == "" || there("asked") || there("saw") || outcome() != `"outcome": "not_run"` {
+				t.Fatalf("%s %s: %v %v %s\n%s%s", which, c.suite, there("asked"), there("saw"), outcome(), r.stdout, r.stderr)
+			}
+			way, again := regexp.MustCompile("`(touch -t [^`]*)`").FindStringSubmatch(line), regexp.MustCompile("`ajx run <trial>( [^`]*)`").FindStringSubmatch(line)
+			if way == nil || again == nil || !strings.Contains(again[1], "--stages verify,teardown,render") {
+				t.Fatalf("%s: no way on: %s", which, line)
+			}
+			after := typed(t, which, dir, way[1]+" && ajx run trial.toml"+again[1])
+			if !there("asked") || !there("saw") || outcome() != `"outcome": "`+c.outcome+`"` {
+				t.Errorf("%s %s: after the way on: %s %s", which, c.suite, outcome(), after)
+			}
+		}
+		diff(t, c.suite, said[0], said[1])
+	}
+}
+
 // TestParityACommandThatNamesThePersonsStack: with the printed [[setup]] too, some commands reach the person's own Supabase stack.
 func TestParityACommandThatNamesThePersonsStack(t *testing.T) {
 	for _, c := range []struct{ before, teardown, told string }{
