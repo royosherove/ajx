@@ -303,7 +303,7 @@ type waysBack struct {
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 	seen           func(path, rel string) // gets each file, for RealThings
-	inner          func(rel string) bool  // with copied: also what a link in the workspace leads to in it, by the link's name; behind other links where this says so
+	inner          func(rel string) bool  // with copied: also what a link in the workspace leads to in it, by the link's name, where this says so
 	sp             M
 	early          []string          // see firstCommands
 	also           string            // what to do beside a [[setup]]
@@ -354,7 +354,7 @@ func (b *waysBack) look(dir string) {
 		}
 		if d.Type().IsRegular() {
 			b.names(path, rel, "")
-		} else if to := Resolve(path); b.inner != nil && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && (len(b.links) == 0 || len(b.links) < 3 && b.inner(rel)) {
+		} else if to := Resolve(path); b.inner != nil && d.Type()&os.ModeSymlink != 0 && inside(to, b.root) && !inside(path, to) && len(b.links) < 3 && b.inner(rel) {
 			if isDir(path) {
 				b.links = append(b.links, to)
 				b.look(path)
@@ -1166,7 +1166,7 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 
 // removedBy: the commands remove the file, by its name, with a folder that it is in, or with all that is in that (`dir/*`, `dir/*.php`).
 func removedBy(commands, rel string) bool {
-	setup := regexp.MustCompile(`(?m)^(?:.*[\s;&|(])?(?:cd|pushd)[ \t].*$`).ReplaceAllString(commands, "") // `cd sub && rm mlflow.db` removes another one
+	setup := otherFolder.ReplaceAllString(commands, "") // `cd sub && rm mlflow.db` removes another one
 	for at := rel; strings.Contains(at, "/"); at = filepath.Dir(at) {
 		if strings.Contains(setup, emptyFolder(filepath.Dir(at))) {
 			return true
@@ -1194,10 +1194,13 @@ func (b *waysBack) removed(rel string) bool {
 	for _, line := range strings.Split(b.setup, "\n") {
 		if otherFolder.MatchString(line) { // `cd sub && rm mlflow.db` removes another one
 			continue
-		} else if stopsServers.MatchString(line) && !removedBy(setup+line, rel) {
-			break // it reads the note before that is gone
 		}
-		setup += line + "\n"
+		for _, part := range strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(";&|", r) }) {
+			if stopsServers.MatchString(part) { // it reads the note, if that is not gone by now
+				return removedBy(setup, rel)
+			}
+			setup += part + "\n"
+		}
 	}
 	return removedBy(setup, rel)
 }
@@ -1306,8 +1309,8 @@ func (b *waysBack) artifacts(text string) string {
 }
 
 var (
-	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
-	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                                                                                                                   // and the end of the row, or of its value: a path can have the word too
+	stopsServers = regexp.MustCompile(`(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|xargs|if|then|else|do|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)`) // ./stop.sh, sh bin/stop, make stop
+	lifecycle    = regexp.MustCompile(`(?s)(?:active|deleted)(?:default|.?[\x00-\x1f]|.?\z)`)                                                                                                                                                                                         // and the end of the row, or of its value: a path can have the word too
 	experiment   = regexp.MustCompile(`/[0-9]+$`)
 )
 

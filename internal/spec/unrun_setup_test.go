@@ -20,10 +20,13 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 		Cases []struct {
 			Name                   string
 			Files, Links           map[string]string
+			Older, Head            map[string]string
 			Workspace              map[string]*string
 			Setup, Live, Old, Done []string
 			Step                   *string
 			YoursOld               bool `json:"yours_old"`
+			Ended                  bool
+			Teardown               []string
 		}
 	}
 	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Cases) == 0 {
@@ -46,6 +49,18 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			fill := strings.NewReplacer("@PID@", strconv.Itoa(server.Process.Pid), "@P@", project, "@W@", workspace).Replace
 			put := func(path, text string) {
 				must(errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(fill(text)), 0o644)))
+			}
+			for _, commit := range []map[string]string{c.Older, c.Head} {
+				for name, text := range commit {
+					put(filepath.Join(project, name), text)
+				}
+				if commit == nil {
+					continue
+				}
+				out, err := exec.Command("sh", "-c", `cd "$0" && git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a`, project).CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
 			}
 			for name, text := range c.Files {
 				put(filepath.Join(project, name), text)
@@ -72,8 +87,16 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			for _, run := range c.Setup {
 				setup = append(setup, M{"run": run})
 			}
+			teardown := []any{M{"run": "./stop.sh"}}
+			for i, run := range c.Teardown {
+				teardown = append(teardown[:i], M{"run": run})
+			}
+			var ended time.Time
+			if c.Ended {
+				ended = since.Add(time.Minute)
+			}
 			live := []string{}
-			undone := StillLeads(M{"task": M{"fixture_dir": project}, "setup": setup}, M{"harness": "claude-code"}, workspace, since, c.Done)
+			undone := StillLeads(M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": teardown}, M{"harness": "claude-code"}, workspace, since, ended, c.Done)
 			for _, one := range undone {
 				live = append(live, one.File)
 			}

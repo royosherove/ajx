@@ -399,7 +399,7 @@ func TestANoteOfAServerThatRunsIsNamed(t *testing.T) {
 	if said := StartingFileWarnings(sp); len(said) != 1 {
 		t.Fatalf("%q", said)
 	}
-	for run, want := range map[string]int{"./stop.sh && npm ci": 2, "make stop": 2, "npm ci": 1, "echo no stop": 1, "docker compose stop": 1, "docker stop db": 1, "cat stopwords.txt > w": 1, "npm run stop": 2, "bash -e bin/stop": 2} {
+	for run, want := range map[string]int{"./stop.sh && npm ci": 2, "make stop": 2, "npm ci": 1, "echo no stop": 1, "docker compose stop": 1, "docker stop db": 1, "cat stopwords.txt > w": 1, "npm run stop": 2, "bash -e bin/stop": 2, "./stop.sh; rm -f run/api run/state run/web": 2, "cat run/* | xargs -r kill; rm -rf run": 2, "rm -rf run; ./stop.sh": 1} {
 		sp["setup"] = []any{M{"run": run}, M{"run": "rm -f run/api run/state run/web"}}
 		if said := StartingFileWarnings(sp); len(said) != want {
 			t.Errorf("%s first: %q", run, said)
