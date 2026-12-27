@@ -850,6 +850,9 @@ func TestStatusNamesACleanupThatWasInterrupted(t *testing.T) {
 	if err := util.WriteJSON(filepath.Join(runDir, "state.json"), state); err != nil {
 		t.Fatal(err)
 	}
+	if err := util.WriteJSON(filepath.Join(runDir, "teardown.json"), []any{}); err != nil {
+		t.Fatal(err)
+	}
 	row, cleanup, err := readRun(runDir)
 	if err != nil {
 		t.Fatal(err)

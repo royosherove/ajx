@@ -121,7 +121,19 @@ func NoteOlderWorker(state M, runDir string, live bool) string {
 			state["teardown"] = M{"status": "skipped", "reason": "worker termination is unconfirmed"}
 		}
 	}
+	NoteOlderCut(state, runDir)
 	return reason
+}
+
+// NoteOlderCut gives a [[teardown]] that a signal cut under v1.2.3 the result that this ajx
+// records then: that one marked the stage only. Beside a worker that may still run nothing is
+// added: what is said of it comes first.
+func NoteOlderCut(state M, runDir string) {
+	if S(Get(state, "stages", "teardown", "status")) != "interrupted" || Truthy(state["teardown"]) || OlderWorker(state, runDir) != "" ||
+		len(List(Get(ReadMap(filepath.Join(runDir, "..", "..", "matrix-plan.json")), "task_inputs", "teardown"))) == 0 {
+		return
+	}
+	state["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 }
 
 // OlderKeyKnown: this ajx wrote key about the attempt as it is prepared now.
