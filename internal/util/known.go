@@ -46,7 +46,7 @@ const LongSecret = 8
 // wordEnd: a colon or a full stop behind a word ends it only before a space, a new line or a port.
 var wordEnd = regexp.MustCompile(`^[:.]?([ \n]|$)|^:[0-9<]`)
 
-const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@#?", "\x00 \t\r\n\"'`,;)]}<>&@\\#?"
+const beforeWord, afterWord = "\x00\a\x1b \t\r\n\"'`=:,;([{<>&@#?", "\x00\a\x1b \t\r\n\"'`,;)]}<>&@\\#?"
 
 var known struct {
 	sync.Mutex
@@ -149,7 +149,7 @@ func TypedValueIsSecret(name, value string) bool {
 			continue
 		}
 		// Behind a space it is no "user:password": "app:web;tier:db" is none. And "-parallel=4" is not mysql's -p.
-		if parts, words := secretsIn(" "+settingP.ReplaceAllString(text, " "), 0, 0, random); len(parts)+len(words) > 0 {
+		if parts, words := secretsIn(" "+settingP.ReplaceAllString(text, " "), 0, 0, random, nil); len(parts)+len(words) > 0 {
 			return true
 		}
 	}
@@ -419,6 +419,8 @@ type needle struct {
 	bareBack, valueBack         string // read backwards
 	least                       int
 	eaten                       string // what stands before it: the rest is looked for
+	placed                      bool   // see placedNeedles; user: what stands before it, or ""
+	user                        string
 }
 
 func needles(values map[string]bool, least int) (out []needle) {
@@ -469,6 +471,34 @@ func needles(values map[string]bool, least int) (out []needle) {
 	}
 	return out
 }
+
+// placedNeedles are needles for passwords of a user, or of "", that are hidden only
+// in the place of one, whatever stands around it: before an "@" and behind
+// `scheme://user:`, or behind their own user and a ":". No start and no end of one
+// counts.
+func placedNeedles(user string, passwords map[string]bool) (out []needle) {
+	places := map[string]bool{}
+	for p := range passwords {
+		if strings.Trim(unsigned(p), " \t\n\r\f\v") != "" {
+			places[":"+p+"@"] = true
+		}
+	}
+	for _, one := range needles(places, LongSecret) {
+		if one.eaten == "" {
+			out = append(out, needle{bare: one.bare, value: one.value, placed: true, user: unsigned(user)})
+		}
+	}
+	return out
+}
+
+func inPlace(before string, one needle) bool {
+	return one.user != "" && strings.HasSuffix(before, one.user) || one.user == "" && userOf.MatchString(before)
+}
+
+var (
+	userOf          = regexp.MustCompile(`//[^\s\v/:?#]*$`)
+	userAndPassword = regexp.MustCompile(`(?:^|://)([^\s\v:/@?#"'{]{1,64}):([^\s\v/]+)@`)
+)
 
 // latin1 is text in that encoding, or "".
 func latin1(text string) string {
@@ -729,6 +759,8 @@ func seedsOf(known []secretPlaces) map[string][]seed {
 	return out
 }
 
+var portOnly = regexp.MustCompile(`^[0-9]{1,5}$`)
+
 // plainEnds is how long the first and the last word of a text are, when they are
 // everyday ones, and whether it is one word.
 func plainEnds(text string) (first, last int, one bool) {
@@ -753,7 +785,7 @@ func plainEnds(text string) (first, last int, one bool) {
 // 8 characters in a row are enough, or 4 at the start of the output (begins), in front
 // of a line end; 3 of them in words that are not everyday ones (`postgres`,
 // `shop-app1`). Words alone count in an address, where `scheme://user:` or `@host`
-// beside them tells that they are the password, and when 8 characters or more are
+// beside them tells that they are the password (see placedNeedles too), and when 8 characters or more are
 // cut inside a word that is not the first, or the last at the start of the output
 // (`correct-horse-bat`). A whole value without its own signs is one too. What
 // stands in a value beside its secret does not count, and neither does what is hidden
@@ -828,7 +860,7 @@ func brokenPieces(bare string, whole []span, begins bool) (out []span) {
 			switch {
 			case i == 0 && j == len(p.bare) && long && p.saysSo: // without its own signs
 			case !number && odd >= need && (long || j == len(p.bare) && (front || lineEnd && !inWord) && !lone || i == 0 && lineEnd):
-			case p.address && long && i <= user && p.first < j && j < p.last:
+			case p.address && long && i <= user && p.first < j && (j < p.last || j == p.last && !goesOn && !portOnly.MatchString(p.bare[p.first:p.last])):
 			case p.address && long && p.first < i && i+4 <= p.last && p.last < j && j == len(p.bare) && bare[a:a+p.last-i] != p.bare[user+1:p.first-1]:
 			case i == 0 && j >= LongSecret && !goesOn && insideWord.MatchString(p.bare[min(p.first, j+1):min(j+1, len(p.bare))]):
 			case front && i > 0 && i+LongSecret <= p.last && insideWord.MatchString(reversed(p.bare[i-1:p.last])):
@@ -851,6 +883,9 @@ func spelledIn(text string, values []needle, start, end int, broken bool, depth 
 			continue
 		}
 		for at := range places(bare, value.bare) {
+			if value.placed && !inPlace(bare[max(at-300, 0):at], value) {
+				continue
+			}
 			hits = append(hits, foundValue{at, at + len(value.bare), &values[i]})
 		}
 	}
@@ -929,6 +964,13 @@ func spelledIn(text string, values []needle, start, end int, broken bool, depth 
 		}
 		for a > 0 && text[a-1] == '\\' && !isAlnum(text[a]) { // the backslash of its first sign
 			a--
+		}
+		if h.value.placed { // the ":" and the "@" stay
+			a, b = a+1, b-1
+			if rest := strings.TrimLeft(text[a:b], `\`); rest == "" || rest[0] != '"' && rest[0] != '\'' || rest[0] == h.value.value[1] { // {"http://a.test":"admin@example.org"}
+				out = append(out, foundValue{a, b, h.value})
+			}
+			continue
 		}
 		out = append(out, foundValue{a, b, h.value})
 		if h.value.least == 0 && h.value.eaten == "" { // spelled takes it
@@ -1092,12 +1134,13 @@ func looksRandom(text string) bool {
 // or beside a name that says so, a token behind "Bearer", and what looks random.
 // psql and redis-cli print it alone, or what stands before or behind a raw "/" or
 // "@" in it, when they cannot read an address. sure: the name of the variable
-// says that the value is a secret.
+// says that the value is a secret. passwords, if it is there, takes them all, also
+// those that are left out: for placedNeedles.
 // shortcut: a part that is a short word, or the user, the host or the database
-// too, stays readable: to hide "postgres" would blank ordinary output, and
-// one under 8 characters is not looked for in base64 and hex, which is slow.
-// Upgrade if ajx can tell where in an output a password stands.
-func secretsIn(value string, sure int, deeper int, random func(string) bool) (anywhere, words map[string]bool) {
+// too, stays readable outside an address: to hide "postgres" would blank ordinary
+// output, and one under 8 characters is not looked for in base64 and hex, which is
+// slow. Upgrade if ajx can tell where else in an output a password stands.
+func secretsIn(value string, sure int, deeper int, random func(string) bool, passwords map[string]bool) (anywhere, words map[string]bool) {
 	parts, maybe, public := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, token := range longToken.FindAllString(hostOrDigest.ReplaceAllString(value, " "), -1) {
 		if random(token) {
@@ -1265,6 +1308,13 @@ func secretsIn(value string, sure int, deeper int, random func(string) bool) (an
 			maybe[part] = true
 		}
 	}
+	if passwords != nil {
+		for _, some := range []map[string]bool{parts, maybe} {
+			for part := range some {
+				mark(passwords, part, toValidUTF8(percentDecoded(part)))
+			}
+		}
+	}
 	anywhere, words = map[string]bool{}, map[string]bool{}
 	if deeper > 0 { // a key file in base64, "Basic", what docker keeps
 		decoded := map[string]bool{decodedText(value, 16): true}
@@ -1274,7 +1324,7 @@ func secretsIn(value string, sure int, deeper int, random func(string) bool) (an
 		delete(decoded, "")
 		for text := range decoded {
 			parts[text] = true
-			more, moreWords := secretsIn(text, 2, deeper-1, looksRandom)
+			more, moreWords := secretsIn(text, 2, deeper-1, looksRandom, passwords)
 			maps.Copy(anywhere, more)
 			maps.Copy(words, moreWords)
 		}
@@ -1349,13 +1399,16 @@ func knownSecrets() secretLists {
 		return known.lists
 	}
 	coded, plain, short, inner, whole, keys, lines, quoted := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	out, partsAlone := secretLists{}, map[string]bool{}
+	out, partsAlone, passwords, anywhere := secretLists{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for v := range known.values {
 		whole[v] = true
 		if RuneLen(v) < LongSecret {
 			short[v] = true
 			if RuneLen(v) >= 4 {
 				out.short4 = append(out.short4, v)
+			}
+			if known.sure[v] == 2 {
+				passwords[v] = true
 			}
 			if RuneLen(v) > 4 {
 				out.places = append(out.places, placesOf(v, nil, nil, nil, known.sure[v])...)
@@ -1364,7 +1417,7 @@ func knownSecrets() secretLists {
 		}
 		mark(plain, v)
 		mark(coded, codedForms(v)...)
-		parts, words := secretsIn(v, known.sure[v], 2, looksRandom)
+		parts, words := secretsIn(v, known.sure[v], 2, looksRandom, passwords)
 		for part := range parts {
 			whole[part] = true
 			mark(plain, part)
@@ -1373,6 +1426,7 @@ func knownSecrets() secretLists {
 			}
 		}
 		maps.Copy(short, words)
+		maps.Copy(anywhere, parts)
 		alone := knownParts(v, parts, words)
 		maps.Copy(partsAlone, alone)
 		out.places = append(out.places, placesOf(v, parts, words, alone, known.sure[v])...)
@@ -1420,9 +1474,18 @@ func knownSecrets() secretLists {
 			quoted[v] = true
 		}
 	}
-	out.plain, out.lines, out.quoted = needles(plain, LongSecret), needles(lines, LongSecret), needles(quoted, LongSecret)
+	maps.DeleteFunc(passwords, func(p string, _ bool) bool { return anywhere[p] })
+	placed := placedNeedles("", passwords)
+	for v := range known.values {
+		for _, m := range userAndPassword.FindAllStringSubmatch(v, -1) {
+			if m[1] != "npm" && m[1] != "mailto" && !strings.Contains(v, "@sha256:") {
+				placed = append(placed, placedNeedles(m[1], map[string]bool{m[2]: true})...)
+			}
+		}
+	}
+	out.plain, out.lines, out.quoted = append(needles(plain, LongSecret), placed...), needles(lines, LongSecret), append(needles(quoted, LongSecret), placed...)
 	maps.Copy(coded, plain)
-	out.long, out.short, out.shortQuoted = needles(coded, LongSecret), longestFirst(short), needles(short, 4)
+	out.long, out.short, out.shortQuoted = append(needles(coded, LongSecret), placed...), longestFirst(short), needles(short, 4)
 	for v := range quoted { // a piece of 12 characters is hidden too, where base64 or hex breaks off: also of these forms
 		if inner[v] {
 			text := PyQuote(v)
@@ -1786,17 +1849,31 @@ func without(text string, spans []span) string {
 	return out.String() + text[end:]
 }
 
+// escapes are colour codes and what else a terminal is told: a title, a link, `tput sc`.
+var escapes = regexp.MustCompile(ansiCodes.String() + `|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b(?:[ #%()*+./-]+[0-~]|[78=>cDEHM\\])?`)
+
 // hidden is text without the spans that find gives. Colour codes are looked
-// through: a value can have one in it (grep --color).
+// through: a value can have one in it (grep --color). With what else a terminal is
+// told it is looked at twice, without that and with it: a title can hold a value too.
 func hidden(text string, find func(string) []span) string {
 	if !strings.Contains(text, "\x1b") {
 		return without(text, find(text))
 	}
-	var codes []span
-	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
-		codes = append(codes, span{m[0], m[1]})
+	all := spansOf(escapes, text)
+	if !slices.Equal(all, spansOf(ansiCodes, text)) {
+		text = without(text, through(text, all, find))
 	}
-	return without(text, through(text, codes, find))
+	if colours := spansOf(ansiCodes, text); len(colours) > 0 {
+		return without(text, through(text, colours, find))
+	}
+	return without(text, find(text))
+}
+
+func spansOf(pattern *regexp.Regexp, text string) (out []span) {
+	for _, m := range pattern.FindAllStringIndex(text, -1) {
+		out = append(out, span{m[0], m[1]})
+	}
+	return out
 }
 
 // through is what find gives for text without gaps, as it stands in text.
@@ -1926,11 +2003,7 @@ func said(text string, start bool) (found []span) {
 
 func saidIn(text string, start bool) []span {
 	find := func(text string) []span { return said(text, start) }
-	var codes []span
-	for _, m := range ansiCodes.FindAllStringIndex(text, -1) {
-		codes = append(codes, span{m[0], m[1]})
-	}
-	seen := through(text, codes, find)
+	seen := through(text, spansOf(ansiCodes, text), find)
 	found := slices.Clone(seen)
 	for _, s := range find(text) { // as it is, too: a cut colour code takes the next letter with it
 		if !slices.ContainsFunc(seen, func(f span) bool { return s[0] < f[1] && f[0] < s[1] }) {
@@ -2008,7 +2081,7 @@ func cut(told string, values []needle, only int, code int, least int, backwards 
 		if backwards {
 			value, text = one.bareBack, one.valueBack
 		}
-		if len(value) < 4 || (only < 0) != (one.eaten == "") || only >= 0 && i != only {
+		if len(value) < 4 || one.placed || (only < 0) != (one.eaten == "") || only >= 0 && i != only {
 			continue
 		}
 		for at := max(0, len(bare)-len(value)); at < len(bare)-most; at++ {

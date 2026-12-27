@@ -25,14 +25,17 @@ import (
 // ProjectFiles is a look at the project's folder: what each path was. The bytes
 // are kept by kept.go.
 type ProjectFiles struct {
-	Folder  string
-	At      string
-	marks   map[string]string
-	real    map[string]string            // where each link that leads out leads to
-	repos   map[string]map[string]string // each repository: its files, to be kept; Since says nothing of them
-	lost    []string                     // what Since found changed or gone
-	missing []string                     // folders that could not be read
-	own     []string                     // folders of ajx's own, of this trial or of another one in the project
+	Folder    string
+	At        string
+	marks     map[string]string
+	real      map[string]string            // where each link that leads out leads to
+	repos     map[string]map[string]string // each repository: its files, to be kept; Since says nothing of them
+	lost      []string                     // what Since found changed or gone
+	quietGone []string                     // and folders of tools that say nothing
+	Beside    []string                     // what is gone from below a repository
+	Lacks     []string                     // the repositories that miss commits
+	missing   []string                     // folders that could not be read
+	own       []string                     // folders of ajx's own, of this trial or of another one in the project
 }
 
 // quietFiles are written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
@@ -97,6 +100,11 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 		switch mode, base := info.Mode(), filepath.Base(path); {
 		case mode.IsRegular():
 			p.marks[name] = fileState(info)
+			if base == ".git" {
+				if repo := repositoryNamed(path); isDir(repo) && !inside(repo, p.Folder) { // a worktree, or a submodule: ajx keeps no copy of that
+					p.repos[name] = map[string]string{repo: noCopy}
+				}
+			}
 		case mode&os.ModeSymlink != 0:
 			text, _ := os.Readlink(path)
 			p.marks[name] = "l " + text
@@ -130,6 +138,11 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 			_ = filepath.WalkDir(path, func(at string, d os.DirEntry, err error) error {
 				if !repos {
 					return filepath.SkipAll
+				}
+				if err == nil && d.Type()&os.ModeSymlink != 0 {
+					text, _ := os.Readlink(at)
+					files[name+at[len(path):]] = "l " + text
+					return nil
 				}
 				if err != nil || !d.IsDir() && (!d.Type().IsRegular() || strings.HasSuffix(at, ".lock")) {
 					return nil
@@ -368,7 +381,9 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 		if !under[name] {
 			say(name, "gone")
 		}
-		p.lose(name)
+		if p.lose(name); was[0] == 'd' && quietFiles.MatchString(name) && !quietFiles.MatchString(filepath.Dir(name)) {
+			p.quietGone = append(p.quietGone, name)
+		}
 		for dir := filepath.Dir(name); dir != "." && dir != "/"; dir = filepath.Dir(dir) {
 			under[dir] = true
 		}
@@ -460,10 +475,32 @@ const StoppedBeforeLook = "it was stopped before it looked again"
 // reposAsOne names a repository that is gone as one thing, after the person's own files: its many files say nothing.
 func reposAsOne(files []string, count int) ([]string, int) {
 	var own, repos []string
+	gone := map[string]bool{}
 	for _, item := range files {
-		name := strings.TrimSuffix(item, " (gone)")
-		repo := repoOf(name)
-		if name == item || repo == "" || slices.ContainsFunc(repoParts[filepath.Base(repo)], func(part string) bool { return !slices.Contains(files, repo+"/"+part+" (gone)") }) {
+		if name, is := strings.CutSuffix(item, " (gone)"); is {
+			gone[name] = true
+		}
+	}
+	whole := func(name string) string { // the outermost one that the name lies in and that is gone; what it is, its parts tell
+		for i := range len(name) {
+			if repo := name[:i]; name[i] == '/' && repoOf(repo) != "" {
+				parts := repoParts[filepath.Base(repo)]
+				if parts == nil {
+					parts = repoParts[".git"]
+				}
+				if !slices.ContainsFunc(parts, func(part string) bool { return !gone[repo+"/"+part] }) {
+					return repo
+				}
+			}
+		}
+		return ""
+	}
+	for _, item := range files {
+		repo := ""
+		if name, is := strings.CutSuffix(item, " (gone)"); is {
+			repo = whole(name)
+		}
+		if repo == "" {
 			own = append(own, item)
 		} else if repo += " (gone)"; !slices.Contains(repos, repo) {
 			repos = append(repos, repo)
