@@ -2120,6 +2120,48 @@
     "GH_TOKEN"
    ],
    "missing": []
+  },
+  {
+   "name": "side-by-side-names-do-not-stand-in-for-each-other",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={AWS_CONFIG_FILE=\"${MY_KEY}\",AWS_SHARED_CREDENTIALS_FILE=\"/x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_CONFIG_FILE out of [auth.a]"
+   ]
+  },
+  {
+   "name": "required-key-that-the-table-blanks",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"\"}\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "named-token-missing-and-a-key-for-the-task-in-env",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "[env]\nANTHROPIC_API_KEY=\"k\"\n",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_AUTH_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "first-of-two-missing",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${MY_KEY}\",ANTHROPIC_API_KEY=\"k\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
   }
  ]
 }

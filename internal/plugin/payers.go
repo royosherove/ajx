@@ -189,7 +189,7 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 		if name == "CODEX_HOME" && auth.Name() == "codex-chatgpt" { // not env: a call has its own there
 			value = b.Account
 		}
-		if _, given := own[name]; !given && !b.elsewhere(name) && strings.TrimSpace(value) == "" && !mayBeMissing(auth, env, name) {
+		if len(EnvRefs(util.S(own[name]))) == 0 && !b.elsewhere(name) && strings.TrimSpace(value) == "" && !mayBeMissing(auth, env, name) {
 			ask(name, []string{name})
 		}
 	}
@@ -202,20 +202,24 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 }
 
 // mayBeMissing are the only names that a sign-in can go without: a lasting AWS key has no session token, codex_home counts before
-// CODEX_HOME, and of two credentials of one agent the one that it takes first, when the trial gives the next one too. The other way
+// CODEX_HOME, and of two credentials of one agent the one that it takes first, when the table gives the next one too. The other way
 // round the agent would not use the missing one: it is there for the task.
 func mayBeMissing(auth Auth, env map[string]string, name string) bool {
 	b := auth.Base()
+	own, required := util.Map(b.Conf["env"]), util.Strings(b.Conf["required_env"])
+	given := func(name string) bool {
+		value, here := own[name]
+		if !here && util.Contains(required, name) {
+			value = util.OrStr(env[name], os.Getenv(name))
+		}
+		return !isSwitch(name) && value != nil && strings.TrimSpace(Resolve(value)) != ""
+	}
 	if name == "AWS_SESSION_TOKEN" || name == "CODEX_HOME" && b.Account != "" && b.AccountIn == "" {
 		return true
 	}
 	return !isSwitch(name) && slices.ContainsFunc(Payers[AgentOf(auth)], func(order []string) bool {
-		names := strings.Split(strings.Join(order, "|"), "|")
-		at := slices.Index(names, name)
-		return at >= 0 && slices.ContainsFunc(names[at+1:], func(next string) bool {
-			return !isSwitch(next) && (strings.TrimSpace(env[next]) != "" ||
-				util.Contains(util.Strings(b.Conf["required_env"]), next) && strings.TrimSpace(os.Getenv(next)) != "")
-		})
+		at := slices.IndexFunc(order, func(rank string) bool { return slices.Contains(strings.Split(rank, "|"), name) })
+		return at >= 0 && slices.ContainsFunc(strings.Split(strings.Join(order[at+1:], "|"), "|"), given)
 	})
 }
 
@@ -230,7 +234,7 @@ func Problems(auth Auth, env map[string]string) []string {
 	b := auth.Base()
 	asked := func(problem string) bool { // by NamedButMissing
 		for name, value := range util.Map(b.Conf["env"]) {
-			for _, ref := range EnvRefs(util.Str(value)) {
+			for _, ref := range EnvRefs(util.S(value)) {
 				if problem == emptyRef(name, ref) || problem == missingVar(name) && strings.TrimSpace(os.Getenv(ref)) == "" {
 					return true
 				}

@@ -361,7 +361,7 @@ func (a *CodexChatGPT) named(sp M) bool {
 	home := util.S(util.Get(sp, "auth", a.Profile, "codex_home"))
 	if home == "" {
 		home = strings.ReplaceAll(util.S(util.Get(a.Conf, "env", "CODEX_HOME")), "${", "")
-		if _, err := os.Stat(filepath.Dir(a.SignInSource())); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Dir(a.SignInSource())); err == nil {
 			return false
 		}
 	}

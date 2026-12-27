@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +87,15 @@ func TestPayers(t *testing.T) {
 			if i >= len(fixture.Cases) { // the credential that the trial names is empty
 				if got := MissingKeys(sp, util.Maps(sp["cells"])[0], nil); strings.Join(got, "\n") != strings.Join(c.Missing, "\n") {
 					t.Errorf("missing %q, want %q", got, c.Missing)
+				}
+				auth, err := AuthFor(sp, util.Maps(sp["cells"])[0], "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, said := range plugin.Problems(auth, WorkerEnv(sp, util.Maps(sp["cells"])[0], auth)) { // doctor names a missing variable only when a start does
+					if (strings.Contains(said, "MY_KEY") || strings.Contains(said, "SHOP_TOKEN")) && !slices.Contains(c.Missing, said) {
+						t.Errorf("doctor says %q", said)
+					}
 				}
 				return
 			}
