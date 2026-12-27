@@ -703,6 +703,8 @@ def kernel_env(text):
     """The Python environment that the text of a kernel.json names, "" for none."""
     try:
         for word in json.loads(text)["argv"]:
+            if "\0" in word:   # of a damaged file
+                continue
             if os.path.isabs(word) and re.search(r"/(?:bin|Scripts)/python[0-9.]*\Z", word):
                 return os.path.dirname(os.path.dirname(os.path.normpath(word)))
             m = re.search(r"""(/[^\s"'`;]*?)/bin/(?:python[0-9.]*|activate)(?:[\s"'`;]|\Z)""", word, re.A)   # in a command
