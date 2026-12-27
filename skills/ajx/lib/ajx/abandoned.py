@@ -5,7 +5,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import held_sign_in, inputfiles, left_worker, older, render, runner, util, worker_owner
+from . import compose_name, held_sign_in, inputfiles, left_worker, older, render, runner, util, worker_owner
 
 
 ELSEWHERE = "elsewhere"  # the worker of a copy belongs to the folder it was copied from
@@ -159,6 +159,10 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     if cell and "harness" not in cell:
         again += "put back the cell or model that made it, then "
     command = f"{cli} run {quoted(trial)}{'' if own else ' --output ' + quoted(out)} --runs {run_id}"
+    if found["cleanup"] != "ran":
+        state = next((state for _, folder, state in inputfiles._attempts(out, every=True) if folder.name == run_id), {})
+        deletes = compose_name.cleanup_deletes(spec, inputfiles._dict(state.get("paths")).get("workspace") or "")
+        does, again = deletes + does, again and deletes + again
     if again and found["cleanup"] == "ran" and (found["box"] or found["call"] and found["stage"] in ("narrate", "extract")):   # no teardown: it ended well
         return f"{again}end what may still run of it with: {command} --stages release,archive"
     if again and found["cleanup"] == "ran" and not may_run(found):

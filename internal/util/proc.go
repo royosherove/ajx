@@ -656,7 +656,7 @@ func AskDocker(most time.Duration, docker string, env []string, args ...string) 
 	cmd := exec.CommandContext(limit, docker, args...)
 	cmd.Env, cmd.WaitDelay = env, time.Second // a wrapper can leave its child behind
 	out, err := cmd.Output()
-	return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), err == nil
+	return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), err == nil || errors.Is(err, exec.ErrWaitDelay)
 }
 
 // Which finds an executable on PATH ("" when absent).

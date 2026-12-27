@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -279,7 +280,24 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	var names, volumes, users []string
 	var there string
 	var texts [][2]string
-	look := sync.OnceFunc(func() { names, volumes, texts, users, there = fixedNames(sp) })
+	look := sync.OnceFunc(func() {
+		var code [][2]string
+		names, volumes, texts, users, code = fixedNames(sp, nil)
+		found, silent := askDockerFor(sp, code, nil, 2*time.Second, time.Time{})
+		if silent { // that is no "none"
+			for _, name := range code {
+				found = append(found, Found{What: name[0], File: name[1]})
+			}
+		}
+		var stacks []string
+		for _, f := range found {
+			stacks = append(stacks, strings.TrimPrefix(f.What, "compose project ")+" ("+f.File+")")
+		}
+		stacks = firstOnce(stacks)
+		if there = strings.Join(stacks[:min(3, len(stacks))], ", "); silent {
+			there = dockerSilent + there
+		}
+	})
 	fixed := func() ([]string, []string, [][2]string, []string, string) {
 		look()
 		return names, volumes, texts, users, there
