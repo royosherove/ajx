@@ -34,11 +34,12 @@ func TestWhatTheSettingsFilesGiveOrNameIsHidden(t *testing.T) {
 	put(`{"env": {"L_TOKEN": "Made7UpLocal"}}`, project, ".claude", "settings.local.json")
 	put(`{"env": {"C_TOKEN": "Made7UpCloned"}}`, cloned, ".claude", "settings.json")
 	for folder, name := range map[string]string{project: "BY_FOLDER", cloned: "BY_CLONED"} {
-		put(strings.ReplaceAll("[mcp_servers.a]\nbearer_token_env_var = \"N\"\nenv_http_headers = { X-Key = \"N_HEADER\" }\nenv_vars = [ # see [mcp]\n  \"N_TOKEN\", \"N_HOST\"]\n[model_providers.p]\nenv_key = \"N_PROVIDER\"\n", "\"N", "\""+name), folder, ".codex", "config.toml")
+		put(strings.ReplaceAll("[mcp_servers.a]\nbearer_token_env_var = \"N\"\nenv_http_headers = { X-Key = \"N_HEADER\" }\nenv_vars = [ # don't [see mcp]\n  \"N_TOKEN\", \"N_HOST\", \"N_WORD_KEY\"]\n[model_providers.p]\nenv_key = \"N_PROVIDER\"\n", "\"N", "\""+name), folder, ".codex", "config.toml")
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", own)
 	t.Setenv("CODEX_HOME", own)
 	t.Setenv("BY_FOLDER_HOST", "build-host-a")
+	t.Setenv("BY_FOLDER_WORD_KEY", "checkout")
 	first, later := []string{"Zq7made1Up9", "Made7UpOwn", "471147", "Made7UpProject", "Made7UpLocal"}, []string{"Made7UpCloned"}
 	for _, more := range []string{"", "_HEADER", "_TOKEN", "_PROVIDER"} {
 		t.Setenv("BY_FOLDER"+more, "Made7UpFOLDER"+more)
@@ -56,7 +57,7 @@ func TestWhatTheSettingsFilesGiveOrNameIsHidden(t *testing.T) {
 	sp := M{"env": M{}, "cells": []any{M{"id": "a", "harness": "claude-code"}}, "reporter": M{}, "task": M{"fixture_dir": project}}
 	spec.NoteSecrets(sp)
 	hidden(first)
-	plain := "lmstudio serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a"
+	plain := "lmstudio serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a, checkout"
 	if got := util.Hide(plain); got != plain {
 		t.Error(got)
 	}

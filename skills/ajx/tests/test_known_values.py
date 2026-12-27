@@ -259,15 +259,15 @@ class KnownValuesTest(unittest.TestCase):
             file.write_text(json.dumps({"env": env}), encoding="utf-8")
         for folder, name in ((project, "BY_FOLDER"), (cloned, "BY_CLONED")):
             (folder / ".codex").mkdir()
-            (folder / ".codex/config.toml").write_text(f'[mcp_servers.a]\nbearer_token_env_var = "{name}"\nenv_http_headers = {{ X-Key = "{name}_HEADER" }}\nenv_vars = [ # see [mcp]\n  "{name}_TOKEN", "{name}_HOST"]\n'
+            (folder / ".codex/config.toml").write_text(f'[mcp_servers.a]\nbearer_token_env_var = "{name}"\nenv_http_headers = {{ X-Key = "{name}_HEADER" }}\nenv_vars = [ # don\'t [see mcp]\n  "{name}_TOKEN", "{name}_HOST", "{name}_WORD_KEY"]\n'
                                                        f'[model_providers.p]\nenv_key = "{name}_PROVIDER"\n', encoding="utf-8")
         shell = {f"BY_{of}{more}": f"Made7Up{of}{more}" for of in ("FOLDER", "CLONED") for more in ("", "_HEADER", "_TOKEN", "_PROVIDER")}
         spec = {"env": {}, "cells": [{"id": "a", "harness": "claude-code"}], "reporter": {}, "task": {"fixture_dir": str(project)}}
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(own), "CODEX_HOME": str(own), "BY_FOLDER_HOST": "build-host-a", **shell}):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(own), "CODEX_HOME": str(own), "BY_FOLDER_HOST": "build-host-a", "BY_FOLDER_WORD_KEY": "checkout", **shell}):
             specmod.note_secrets(spec)
             for value in ("Zq7made1Up9", "Made7UpOwn", "471147", "Made7UpProject", "Made7UpLocal", *(v for n, v in shell.items() if "FOLDER" in n)):
                 self.assertEqual(known_values.hide(f"it is {value} now"), "it is <redacted> now", value)
-            plain = "lmstudio serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a"
+            plain = "lmstudio serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a, checkout"
             self.assertEqual(known_values.hide(plain), plain)
             envcheck.worker_view(spec, plugins.get("harness", "claude-code")(), plugins.get("auth", "inherit")({}), {"env": {}, "workspace": cloned, "cell": {"config": "user"}, "spec": spec})   # setup brought this project
             for value in ("Made7UpCloned", *shell.values()):

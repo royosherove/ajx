@@ -1575,18 +1575,12 @@ func noteProxy(name, address string) {
 	}
 }
 
-var (
-	passwordName = regexp.MustCompile(`PASS|PWD|PW|PIN|SECRET`)
-	placeholder  = regexp.MustCompile(`^([a-z]{1,8}|[0-9]{1,9})$`)
-)
-
 // NoteSettings gives util.Hide the secrets in the env of the agent's settings
-// files, by the rule of [env]. A short word or a number beside KEY or TOKEN is
-// none: ANTHROPIC_AUTH_TOKEN=lmstudio, MAX_MCP_OUTPUT_TOKENS=100000.
+// files, by the rule of [env].
 func NoteSettings(layers []plugin.SettingsLayer) {
 	for _, layer := range layers {
 		for name, value := range layer.Env {
-			if passwordName.MatchString(strings.ToUpper(name)) || !placeholder.MatchString(value) {
+			if !builtin.Placeholder(name, value) {
 				noteTyped(M{}, map[string]string{name: value})
 			}
 		}

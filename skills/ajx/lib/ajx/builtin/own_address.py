@@ -143,11 +143,16 @@ def _codex_setting(conf):
 # How a text of the trial or of a config.toml names a variable, and a header that carries a secret.
 _KEY_FROM = re.compile(r"\b(?:env_key|bearer_token_env_var)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
 _HEADERS_FROM = re.compile(r"\benv_http_headers([\"']*\s*=\s*\{[^}]*|[\"']*\s*\][^\[]*|\.[^=\n]*=[\"'\s]*\w+)", re.ASCII)
-_COMMENT = re.compile(r"(?m)#[^\"'\n]*$")   # a bracket in it would end a list
+_COMMENT = re.compile(r'''("""(?s:\\.|[^\\])*?"""|\'\'\'(?s:.)*?\'\'\'|"(?:\\.|[^"\\\n])*"|'[^'\n]*')|#[^\n]*''')   # a bracket in it would end a list
 _VARS_FROM = re.compile(r"\benv_vars[\"']*\s*=\s*\[([^\]]*)", re.ASCII)
 _HEADER_FROM = re.compile(r"(?<![\w-])([\w-]+)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
 _KEY_HEADER = re.compile(r"(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$")
 _HANDS_OVER = re.compile(r"[\s\"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)", re.ASCII)
+
+
+def placeholder(name, value):
+    """A short word or a number beside KEY or TOKEN in a settings file: ANTHROPIC_AUTH_TOKEN=lmstudio, MAX_MCP_OUTPUT_TOKENS=100000. It is no secret."""
+    return not re.search("PASS|PWD|PW|PIN|SECRET", name.upper()) and bool(re.fullmatch("[a-z]{1,8}|[0-9]{1,9}", str(value)))
 
 
 def named_in(spec, folder=None):
@@ -164,9 +169,9 @@ def named_in(spec, folder=None):
         homes.add(os.path.join(folder, ".codex"))
     for home in homes:
         with contextlib.suppress(OSError):   # with the profiles, which are files beside it in newer versions
-            texts += [_COMMENT.sub("", small_text(os.path.join(home, name))) for name in os.listdir(home) if name.endswith("config.toml")]
+            texts += [_COMMENT.sub(r"\1", small_text(os.path.join(home, name))) for name in os.listdir(home) if name.endswith("config.toml")]
     keys, others = _KEY_FROM.findall("\n".join(texts)), ",".join(_HANDS_OVER.findall(texts[0])).split(",")
-    others += re.findall(r"[A-Za-z_]\w*", " ".join(_VARS_FROM.findall("\n".join(texts))), re.ASCII)
+    others += [name for name in re.findall(r"[A-Za-z_]\w*", " ".join(_VARS_FROM.findall("\n".join(texts))), re.ASCII) if not placeholder(name, os.environ.get(name, ""))]
     for found in _HEADERS_FROM.findall("\n".join(texts)):
         for header, name in _HEADER_FROM.findall(found):
             (keys if _KEY_HEADER.search(header) or known_values.typed_secret(name) else others).append(name)

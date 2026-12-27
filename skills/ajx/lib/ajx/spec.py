@@ -615,11 +615,10 @@ def _note_proxy(name, address):
 
 
 def note_settings(layers):
-    """The secrets in the env of the agent's settings files, by the rule of [env]. A short word or a number beside KEY or TOKEN is none:
-    ANTHROPIC_AUTH_TOKEN=lmstudio, MAX_MCP_OUTPUT_TOKENS=100000."""
+    """The secrets in the env of the agent's settings files, by the rule of [env]."""
+    from .builtin.own_address import placeholder   # it imports this module
     for _, values in layers:
-        note_typed({}, {name: value for name, value in values.items()
-                        if re.search("PASS|PWD|PW|PIN|SECRET", name.upper()) or not re.fullmatch("[a-z]{1,8}|[0-9]{1,9}", str(value))})
+        note_typed({}, {name: value for name, value in values.items() if not placeholder(name, value)})
 
 
 def note_callers(spec, folder):
