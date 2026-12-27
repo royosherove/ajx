@@ -103,8 +103,43 @@ func TestHideTailOfAValueCutAtTheFront(t *testing.T) {
 		}
 	}
 	NoteSecret("DEBUG", "true", 1)
-	if got := HideTail(`0117 is true`, 8000); got != `0117 is true` {
+	if got := HideTail(`117 is true`, 8000); got != `117 is true` {
 		t.Error(got)
+	}
+}
+
+// The same as in skills/ajx/tests/test_known_values.py: app 2>&1 | tail -c 2000
+func TestAnOutputThatBeginsInsideAValueKeepsThreeCharactersAtMost(t *testing.T) {
+	password := "Zq7made1" + "Up9Kd8xW"
+	for value, secret := range map[string]string{password: password, "postgres://app:" + password + "@127.0.0.1:9/shop?pool=4": password, "postgres://app:garden" + "falcon@127.0.0.1:9/shop": "garden" + "falcon",
+		"host=db user=app password=" + password + " sslmode=disable": password, "https://api.example.test/v1/items?key=" + password + "&page=1": password} {
+		forgetSecrets(t)
+		NoteSecret(map[bool]string{true: "DB_PASSWORD", false: "DATABASE_URL"}[value == secret], value, 1)
+		_, behind, _ := strings.Cut(value, secret)
+		for n := 1; n < len(secret)-3; n++ {
+			for _, more := range []string{"\nError: no such table\n", " failed: 401", "\"\nok\n"} {
+				if got := HideTail(secret[n:]+behind+more, 8000); got != "<redacted>"+more {
+					t.Errorf("%d of %q: %q", n, secret, got)
+				}
+			}
+		}
+		if got := HideTail(behind+" refused\n", 8000); got != behind+" refused\n" {
+			t.Error(got)
+		}
+	}
+	for i, value := range []string{"correct-horse-battery", "summer2026", "newCheckoutFlow", "e2e-test-password", "mysecretpassword", "CorrectHorseBattery7", "gate-k3y"} {
+		NoteSecret(fmt.Sprintf("PW_%d_PASSWORD", i), value, 1)
+	}
+	NoteSecret("API_KEY", "Zq7made1"+"fowlKd8xW"+"test", 1)
+	for _, text := range []string{"2026-12-27 05:20 INFO ready\n", "battery low\n", "password: ***\n", "Flow started\n", "CheckoutFlow started\n", "horse-battery\n", "tests passed\n", "k3y\n"} { // everyday words
+		if got := HideTail(text, 8000); got != text {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+	for _, text := range []string{"rrect-horse-battery x\n", "attery7 x\n", "test x\n", "-k3y x\n"} {
+		if got := HideTail(text, 8000); got != "<redacted> x\n" {
+			t.Errorf("%q: %q", text, got)
+		}
 	}
 }
 
