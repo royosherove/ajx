@@ -2075,11 +2075,12 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 			told = append(told[:3], fmt.Sprintf("%d more files differ", len(told)-3))
 		}
 		since := "since the last [[setup]]"
+		step := "Put back what the [[setup]] commands had there, in "
 		if of == 0 {
-			since = "since the start"
+			since, step = "since the start", "Take out what was put there again, in "
 		}
 		r.heldBack = M{"why": fmt.Sprintf("%s, %s, so the workspace can lead to your own databases or servers now", since, strings.Join(told, "; ")),
-			"step": "Put back what the [[setup]] commands had there, in " + ctx.Workspace, "or": "If the change is right and the cleanup may use the workspace as it is, type " + touch + " in place of the first step"}
+			"step": step + ctx.Workspace, "or": "If the change is right and the cleanup may use the workspace as it is, type " + touch + " in place of the first step"}
 	case len(setups) > 0 && of == 0 && r.Status("execute") == "": // it ended before the worker
 		return ""
 	default:

@@ -3568,7 +3568,7 @@ class Run(held_sign_in.Holder):
             if not told:
                 return ""
             self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
-                              "step": f"Put back what the [[setup]] commands had there, in {workspace}", "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
+                              "step": ("Put back what the [[setup]] commands had there" if setups and setups["of"] else "Take out what was put there again") + f", in {workspace}", "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
         else:

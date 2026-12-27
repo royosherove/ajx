@@ -34,7 +34,7 @@ func TestParityACleanupThatAsksFirst(t *testing.T) {
 			if c.why == "" && (held != 0 || !ran()) || c.why != "" && (held != 1 || ran() || strings.Contains(out, "5432")) {
 				t.Errorf("%s %s: %v\n%s", which, c.name, ran(), out)
 			}
-			said[i] = regexp.MustCompile(`HERE|from \S+|right in \S+|touch -t \d+ \S+|ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
+			said[i] = regexp.MustCompile(`HERE|from \S+|(?:there|again), in \S+|touch -t \d+ \S+|ajx-\w+|\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
 			if c.why == "" {
 				continue
 			}
