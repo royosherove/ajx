@@ -46,10 +46,7 @@ func StillLeads(sp, cell M, workspace string, since, ended time.Time, done []str
 	b.leaveOut = func(path string) bool { rel, _ := filepath.Rel(b.root, path); return !named(filepath.ToSlash(rel)) }
 	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
-	from := b.fixture
-	if !ended.IsZero() { // an override that is as the person's is no less there
-		from = os.DevNull
-	}
+	made := func(path string) bool { return !ended.IsZero() && !b.cameBack(path, ended) }
 	b.seen = func(path, rel string) {
 		yours := filepath.Join(b.fixture, rel)
 		if stackFile.MatchString(rel) {
@@ -100,7 +97,7 @@ func StillLeads(sp, cell M, workspace string, since, ended time.Time, done []str
 			place := b.artifacts(store + smallText(path+"-wal"))
 			leads = place != "" && place == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}
-		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Join(from, filepath.Dir(rel)))) && (ended.IsZero() || server || !remove || b.cameBack(path, ended)) {
+		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Dir(yours), made)) && (ended.IsZero() || server || !remove || b.cameBack(path, ended)) {
 			out = append(out, Undone{rel, setup[i], remove})
 		}
 	}
@@ -126,7 +123,7 @@ func (b *waysBack) cameBack(path string, ended time.Time) bool {
 		slices.ContainsFunc([]string{string(data), strings.ReplaceAll(string(data), "\r\n", "\n")}, func(text string) bool {
 			id := ask(text, "hash-object", "--stdin")
 			return id != "" && (strings.Contains(tracked, id) ||
-				ask("", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", "--find-object="+id, "--", rel) != "")
+				ask("", "--literal-pathspecs", "log", "--all", "--reflog", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", "--find-object="+id, "--", rel) != "")
 		})
 }
 
@@ -162,12 +159,13 @@ func leadsElsewhere(name, value string) bool {
 	return false
 }
 
-// hasOverride: a file in dir gives Terraform another backend, not the one that it gives in the person's folder theirs.
-func hasOverride(dir, theirs string) bool {
+// hasOverride: a file in dir gives Terraform another backend, not the one that it gives in the person's folder theirs, or a setup made it so.
+func hasOverride(dir, theirs string, made func(path string) bool) bool {
 	entries, _ := os.ReadDir(dir)
 	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
 		text := smallText(filepath.Join(dir, e.Name()))
-		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) && !holdsPart(smallText(filepath.Join(theirs, e.Name())), saysBackend.FindString(text))
+		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) &&
+			(!holdsPart(smallText(filepath.Join(theirs, e.Name())), saysBackend.FindString(text)) || made(filepath.Join(dir, e.Name())))
 	})
 }
 
@@ -179,7 +177,7 @@ func holdsPart(text, part string) bool {
 
 var (
 	canCure      = regexp.MustCompile(`\brm\b|-delete|backend|project_id`)
-	stopsOwn     = regexp.MustCompile("^\\s*supabase stop(?: --no-backup)? --project-id[ =][\"']?[\\w-]*\\$(?:AJX_RUN_TOKEN|\\{AJX_RUN_TOKEN\\})[\\w-]*[\"']?(?: --no-backup)?(?: \\|\\| true)?\\s*$")
+	stopsOwn     = regexp.MustCompile("^\\s*supabase stop(?: --no-backup)? --project-id[ =][\"']?[\\w-]*\\$(?:AJX_RUN_TOKEN(?:-[\\w-]*)?|\\{AJX_RUN_TOKEN\\}[\\w-]*)[\"']?(?: --no-backup)?(?: \\|\\| true)?\\s*$")
 	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
 	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)

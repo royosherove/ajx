@@ -1129,7 +1129,11 @@
     "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
    ],
    "ended": true,
-   "live": []
+   "live": [],
+   "old": [
+    "main.tf",
+    "override.tf"
+   ]
   },
   {
    "name": "the stack's name is back, and supabase stop --no-backup # not --project-id ajx-$AJX_RUN_TOKEN",
@@ -1220,6 +1224,53 @@
    },
    "live": [
     ".env"
+   ]
+  },
+  {
+   "name": "the stack's name is back, and the teardown's variable is another one",
+   "files": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "setup": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "done": [
+    "sed -i.bak '/project_id/s/\"shop\"/\"ajx-1\"/' supabase/config.toml"
+   ],
+   "ended": true,
+   "live": [
+    "supabase/config.toml"
+   ],
+   "head": {
+    "supabase/config.toml": "project_id = \"shop\"\n"
+   },
+   "teardown": [
+    "supabase stop --project-id shop$AJX_RUN_TOKEN_db"
+   ]
+  },
+  {
+   "name": "git brought the person's own override back",
+   "files": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "override.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"dev\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "done": [
+    "printf 'terraform {\\n  backend \"local\" {}\\n}\\n' > override.tf"
+   ],
+   "ended": true,
+   "live": [
+    "main.tf",
+    "override.tf"
+   ],
+   "head": {
+    "main.tf": "terraform {\n  backend \"s3\" {}\n}\n",
+    "override.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"dev\"\n  }\n}\n"
+   },
+   "old": [
+    "main.tf"
    ]
   }
  ]

@@ -57,7 +57,7 @@ def still_leads(spec, cell, workspace, since, ended, done):
         if waysback._database_head(path):   # the attempt's own store has its files in another place
             place, theirs = (look.artifacts(waysback._database_head(at) + os.fsencode(small_text(f"{at}-wal"))) for at in (path, yours))
             leads = place != "" and place == theirs
-        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours) if not ended else os.devnull)) and (not ended or server or not remove or _came_back(look, path, ended)):
+        if leads and (remove or not _has_override(os.path.dirname(path), os.path.dirname(yours), lambda file: ended and not _came_back(look, file, ended))) and (not ended or server or not remove or _came_back(look, path, ended)):
             out.append((rel, cmd, remove))
     text = "\n".join(cmd["run"] for cmd in setup)
 
@@ -90,12 +90,12 @@ def _came_back(look, path, ended):
     except OSError:
         pass
     ids = [ask(text, "hash-object", "--stdin") for text in (data, data.replace(b"\r\n", b"\n"))]
-    return any(one and (one in tracked or ask(b"", "--literal-pathspecs", "log", "--all", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", f"--find-object={one}", "--", rel) != "") for one in ids)
+    return any(one and (one in tracked or ask(b"", "--literal-pathspecs", "log", "--all", "--reflog", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", f"--find-object={one}", "--", rel) != "") for one in ids)
 
 
 def _stops_own_stack(spec):
     """Each [[teardown]] only stops the Supabase stack with the attempt's own name."""
-    return all(re.search(r"""\A[ \t\n\r]*supabase stop(?: --no-backup)? --project-id[ =]["']?[\w-]*\$(?:AJX_RUN_TOKEN|\{AJX_RUN_TOKEN\})[\w-]*["']?(?: --no-backup)?(?: \|\| true)?[ \t\n\r]*\Z""", cmd["run"], re.A) for cmd in spec.get("teardown") or ())
+    return all(re.search(r"""\A[ \t\n\r]*supabase stop(?: --no-backup)? --project-id[ =]["']?[\w-]*\$(?:AJX_RUN_TOKEN(?:-[\w-]*)?|\{AJX_RUN_TOKEN\}[\w-]*)["']?(?: --no-backup)?(?: \|\| true)?[ \t\n\r]*\Z""", cmd["run"], re.A) for cmd in spec.get("teardown") or ())
 
 
 def _beside_cd(run):
@@ -113,10 +113,10 @@ def _leads_elsewhere(name, value):
     return False
 
 
-def _has_override(folder, theirs):
-    """A file in folder gives Terraform another backend, not the one that it gives in the person's folder theirs."""
+def _has_override(folder, theirs, made):
+    """A file in folder gives Terraform another backend, not the one that it gives in the person's folder theirs, or a setup made it so."""
     return any(_has(r"^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?\Z", name) and (says := re.search(r"(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?", small_text(os.path.join(folder, name)), re.A))
-               and not _holds_part(small_text(os.path.join(theirs, name)), says[0]) for name in os.listdir(folder))
+               and (not _holds_part(small_text(os.path.join(theirs, name)), says[0]) or made(os.path.join(folder, name))) for name in os.listdir(folder))
 
 
 def _holds_part(text, part):
