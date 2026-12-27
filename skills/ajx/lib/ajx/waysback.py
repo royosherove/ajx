@@ -73,7 +73,7 @@ QUIET_BINARIES = re.compile(
     r"\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|psd|heic|mp[34]|mov|wav|webm|avi|mkv|ogg|flac|ttf|otf|woff2?|eot|pdf|docx?|xlsx?|pptx?|od[tsp]|zip|t?gz|bz2|xz|zst|7z|rar|tar|jar|war|whl|egg|gem|nupkg|deb|rpm|dmg|iso"
     r"|pyc|pyo|elc|class|beam|hprof|heapsnapshot|trace|sw[op]|pdb|dwo|dwp|gcno|gcda|dll|exe|wasm|wandb|doctree)\Z|-(?:wal|shm|journal)\Z|(?:^|/)(?:labels\.cache|(?:\.?doctrees|\.gradle|\.kotlin)/.*|events\.out\.tfevents\.[^/]*|perf\.data[^/]*|core(?:\.\d+)?)\Z", re.I | re.A)
 # The name of a source file: assert() and the traces of an error have it in what they build or keep. shortcut: a test that finds its data beside its __FILE__ is not seen.
-COMPILED_FROM = rb"[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu|nim|cr|def|ad[bs]|pas|odin|rl|lex|in|gen|x"
+COMPILED_FROM = rb"[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu|nim|cr|ad[bs]|pas|odin"
 SOURCE_NAME, COMPILED_NAME = (re.compile(rb"/[^\x00-\x20\x7f\"'`:;,()<>]*?\.(?:" + kinds + rb")(?:[^\w.-]|\Z)", re.A) for kinds in (
     COMPILED_FROM + rb"|pyi?|java|kts?|scala|clj|rb|php|exs?|[eh]rl|cs|fs|vb|jl|lua|[cm]?jsx?|[cm]?tsx?|vue|svelte", COMPILED_FROM))   # a program can start the script that it names
 CONTROL = re.compile(r"[\x00-\x08\x0e-\x1a]")   # of a small binary file with no zero in it
@@ -542,7 +542,7 @@ class _WaysBack:
     def binaries(self, path, rel, text):
         """A binary or a large file. Of a compiled one only what its program works with counts: debug information names the folder in each."""
         cache, had = bool(self.cache_of(rel)[1]), len(self.naming)
-        if not cache and (QUIET_BINARIES.search(rel) or QUIET_STORES.search(rel) or text and not any(key in text for key in self.keys)):
+        if not os.path.isfile(path) or not cache and (QUIET_BINARIES.search(rel) or QUIET_STORES.search(rel) or text and not any(key in text for key in self.keys)):
             return
         room = self.room
         if text:   # a small file
@@ -794,24 +794,30 @@ class _WaysBack:
 
     def say_coverage(self):
         """coverage.py adds what it left before to what it measures: with parallel = true or -p at `coverage combine`, else with -a."""
-        checks, setup = "".join(f"{command.get('run') or ''}\n" for command in self.spec.get("verify") or []), OTHER_FOLDER.sub("", self.setup)
-        texts = [checks, *(small_text(os.path.join(self.fixture, at, name)) for at in dict.fromkeys(["", *map(os.path.dirname, self.counted)])
-                           for name in (".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "Makefile", "justfile"))]
-        every, files, remove = "\n".join(texts) + self.setup, [], {}
+        runs = self.setup + "".join(f"{command.get('run') or ''}\n" for command in self.spec.get("verify") or [])
+        texts, erase = [re.sub(r"(?m)^[ \t]*#.*$", "", runs.replace("\\\n", " "))], r"\bcoverage[ \t]+erase\b"
+        for at in dict.fromkeys(["", *map(os.path.dirname, self.counted)]):
+            for i, name in enumerate(("Makefile", "justfile", "noxfile.py", ".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini")):
+                text = small_text(os.path.join(self.fixture, at, name)).replace("\\\n", " ")
+                if i < 3:   # each task by itself
+                    texts += re.findall(r"(?m)^\S[^\n]*(?:\n+[ \t][^\n]*)*", text, re.A)
+                else:   # tox runs its environments one after the other
+                    texts.append("coverage erase\n" * bool(re.search(erase, text)) + text)
+        every, files, remove = "\n".join(texts), [], {}
         parallel, combines = re.search(r"(?mi)^[ \t]*parallel[ \t]*=[ \t]*(?:true|1|yes|on)\b", every), r"\bcoverage[ \t]+combine\b|--cov-append\b"
 
-        def first(cure):
-            """In a [[setup]], or before the check measures."""
-            at, start = re.search(cure, checks), re.search(r"\bcoverage[ \t]+(?:run|combine)\b|\bpytest\b", checks)
-            return re.search(cure, setup) or at and (not start or at.start() < start.start())
+        def first(text, cure):
+            """Before it measures."""
+            at, start = re.search(cure, text), re.search(r"\bcoverage[ \t]+(?:run|combine)\b|--cov\b", text)
+            return at and (not start or at.start() < start.start())
         for rel in self.counted:
             own, folder = os.path.basename(rel) == ".coverage", rel[:-len(os.path.basename(rel))]
             how = r"--cov-append\b|\bcoverage[ \t]+(?:run|combine)[ \t](?:[^\n;&|]*[ \t])?(?:-a|--append)\b" if own else combines
-            there, erase = r"(?:\./)?" + re.escape(folder) + r"\.coverage", r"\bcoverage[ \t]+erase\b"
-            adds = (not own and parallel and "--cov" not in every and not re.search(combines, every)   # pytest-cov erases it first
-                    or any(re.search(how, text) and not ((own or parallel) and i and re.search(erase, text)) for i, text in enumerate(texts)))
-            if adds and not ((own or parallel) and first(erase)) and not first(
-                    r"(?m)(?:^|[;&|(])[ \t]*rm[ \t](?:[^\n;&|]*[ \t])?(?:[\"']" + there + r"[\"']|" + there + ")" + (r"(?:\*|[\s;&|)]|$)" if own else r"\.?\*")):
+            there = r"(?:\./)?" + re.escape(folder) + r"\.coverage"
+            gone = r"(?m)(?:^|[;&|(])[ \t]*rm[ \t](?:[^\n;&|]*[ \t])?(?:[\"']" + there + r"[\"']|" + there + ")" + (r"(?:\*|[\s;&|)]|$)" if own else r"\.?\*")
+            alone = not own and parallel and "--cov" not in every and not re.search(combines, every)   # pytest-cov erases it first
+            adds = alone or any(re.search(how, text) and not ((own or parallel) and first(text, erase)) for text in texts)
+            if adds and not ((own or parallel) and first(texts[0], erase)) and not first(OTHER_FOLDER.sub("", texts[0]), gone):
                 files.append(rel)
                 remove[_shell_path(folder + ".coverage") + ".*" * (not own)] = None
         if not files:
