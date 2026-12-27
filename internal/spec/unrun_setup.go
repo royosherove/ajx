@@ -464,7 +464,7 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		return ""
 	})
 	each("http", list.StoreHTTP, func(on *storeLine, m []string) string {
-		if !on.store() || !yours(m[1]) || !on.given && !local.MatchString(m[1]) && !strings.HasSuffix(m[1], ".supabase.co") {
+		if !on.given && !local.MatchString(m[1]) && !strings.HasSuffix(m[1], ".supabase.co") || !yours(m[1]) || !on.store() {
 			return ""
 		}
 		return sameHost(m[1]) + m[0][strings.Index(m[0], m[1])+len(m[1]):]

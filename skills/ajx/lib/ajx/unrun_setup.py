@@ -253,7 +253,7 @@ class _Leading:
                     begin -= 1
                 add(_plain(on.text[begin:at] + re.match(r"[\w.-]*", m[0], re.A)[0]), _same_host(m[2]), on)
         for m, on in each("store_http"):
-            if on.store and _yours(m[1]) and (on.given or _has(_LOCAL, m[1]) or m[1].endswith(".supabase.co")):
+            if (on.given or _has(_LOCAL, m[1]) or m[1].endswith(".supabase.co")) and _yours(m[1]) and on.store:
                 out.append(_same_host(m[1]) + m[0].split(m[1], 1)[1])
         for m, _ in each("store_name"):
             if not (code and not m[1]) and of_file.named and "/" not in m[2] and not m[2].endswith(".sqlite3"):
