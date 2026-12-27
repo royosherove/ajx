@@ -100,7 +100,7 @@ def _make(run):
 
 def before(run):
     """Before a command: an earlier one can have removed the reports, and the folder in them."""
-    if run.guard_folder and not (run.guard_folder / "docker").exists():
+    if run and run.guard_folder and not (run.guard_folder / "docker").exists():   # none: a command without an attempt
         _make(run)
 
 
