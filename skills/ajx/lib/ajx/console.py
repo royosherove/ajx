@@ -1130,7 +1130,8 @@ def _cleanup_way(st, run_dir):
     if not (render.steps(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
             or (st.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS or ((st.get("stages") or {}).get("teardown") or {}).get("status") not in ("done", "interrupted"):
         return ""
-    return render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
+    why = "" if render.not_begun(st) else render.held(st)[0]   # else the page has said it
+    return (why and f"{why[0].upper()}{why[1:]}. ") + render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
 
 
 def _recovery(run_dir, marks, teardown, env_cleanup):

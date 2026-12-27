@@ -166,7 +166,11 @@ func cleanupWay(st M, dir string) string {
 	if !render.Steps(st) && !render.TeardownGone(st) || runner.CopiedAttempt(dir, st) != "" {
 		return ""
 	}
-	return runner.CleanupAgain(st, dir)
+	why, _ := render.Held(st)
+	if why == "" || render.NotBegun(st) != "" { // or the page has said it
+		return runner.CleanupAgain(st, dir)
+	}
+	return strings.ToUpper(why[:1]) + why[1:] + ". " + runner.CleanupAgain(st, dir)
 }
 
 // recovery lists the commands the page offers for one attempt. Each acts on
