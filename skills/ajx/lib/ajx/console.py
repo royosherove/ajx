@@ -1130,7 +1130,8 @@ def _cleanup_way(st, run_dir):
     if not (render.steps(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
             or (st.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS or ((st.get("stages") or {}).get("teardown") or {}).get("status") not in ("done", "interrupted"):
         return ""
-    return render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
+    why = "" if render.not_begun(st) else render.held(st)[0]   # else the page has said it
+    return (why and f"{why[0].upper()}{why[1:]}. ") + render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
 
 
 def _recovery(run_dir, marks, teardown, env_cleanup):
@@ -1300,7 +1301,7 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         if worker_may_run(st):
             return f"{rid}: task cleanup is not confirmed: the worker may still run"
-        if render.held(st)[0]:
+        if render.not_begun(st):
             return f"{rid}: task cleanup was not started; resources may still exist"
         if note := envcheck.not_run(st.get("teardown")):
             return f"{rid}: task cleanup was {note.removeprefix('its cleanup was ')}"
@@ -1522,7 +1523,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
     view = {
-        "id": rid, "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
+        "id": rid, "waits_for": leftover.waits_for_variable(spec, rid) if planned and (left or not current) else "", "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
         "complete": complete, "never_ran": never_ran, "to_start": to_start, "after_stop": after_stop, "current": current,
         # the most model calls that a start makes for its report
         "report_calls": runner.report_calls(specmod.harness_for(spec, cell["harness"]), st, d, to_start) if cell and planned and not never_ran else 0,
@@ -1578,7 +1579,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
-        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.held(st)[0], 2000) or None,
+        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.not_begun(st), 2000) or None,
     }
     return view
 
@@ -1599,7 +1600,7 @@ def _refused(spec, out):
     try:
         runner.refuse_output(spec)
         answer = "The docker image" if runner.image_refused(spec) else ""
-    except runner.ProcessRecoveryError:
+    except (runner.ProcessRecoveryError, runner.WaitsForVariable):
         pass   # the trial did not change: an attempt waits for a person to look for its worker
     except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
         answer = "The trial"

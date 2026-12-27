@@ -373,6 +373,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if r.crowd != nil {
 		defer r.crowd.leaves(r)
 	}
+	defer r.guardEnds()
 	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
 		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
 		// above: a run folder that holds something and no state is refused.
@@ -625,6 +626,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if stage == "verify" {
 			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
 				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
+				if r.Status(stage) == "running" { // cut by a kill, and never asked again
+					if err := r.mark(stage, "interrupted", nil); err != nil {
+						return r.State, err
+					}
+				}
 				continue
 			}
 		}

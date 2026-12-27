@@ -158,8 +158,7 @@ func asksView(asks M, marks M) M {
 
 // heldWhy is why ajx started no cleanup command, nil when it did.
 func heldWhy(st M) any {
-	why, _ := render.Held(st)
-	return clipOrNil(why, 2000)
+	return clipOrNil(render.NotBegun(st), 2000)
 }
 
 // cleanupWay is what a person does in a terminal when no retry can confirm the cleanup; "" else.
@@ -167,7 +166,11 @@ func cleanupWay(st M, dir string) string {
 	if !render.Steps(st) && !render.TeardownGone(st) || runner.CopiedAttempt(dir, st) != "" {
 		return ""
 	}
-	return runner.CleanupAgain(st, dir)
+	why, _ := render.Held(st)
+	if why == "" || render.NotBegun(st) != "" { // or the page has said it
+		return runner.CleanupAgain(st, dir)
+	}
+	return strings.ToUpper(why[:1]) + why[1:] + ". " + runner.CleanupAgain(st, dir)
 }
 
 // recovery lists the commands the page offers for one attempt. Each acts on
@@ -699,8 +702,12 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if abandoned == nil && prepared == "running" {
 		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
 	}
+	waitsFor := ""
+	if planned && (abandoned != nil || current == nil) {
+		waitsFor = runner.WaitsForVariable(sp, rid)
+	}
 	return M{
-		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
+		"id": rid, "waits_for": waitsFor, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "to_start": toStart, "after_stop": afterStop, "current": current,
 		"report_calls": reportCalls,
 		"stages":       stageViews,

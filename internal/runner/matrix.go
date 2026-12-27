@@ -45,8 +45,10 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckFixture(sp, o); err != nil {
 		return nil, err
 	}
-	if err := CheckStart(sp, o); err != nil {
-		return nil, err
+	if problem, err := util.While(ctx, func() error { return CheckStart(sp, o) }); err != nil {
+		return nil, &interruptError{}
+	} else if problem != nil {
+		return nil, problem
 	}
 	if !o.DryRun && (len(o.Stages) == 0 || util.Contains(o.Stages, "prepare") || util.Contains(o.Stages, "execute")) { // it can start a worker
 		// Asked before the folder is made, which would stand in the way of one that a person puts back.
@@ -502,6 +504,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 		if run.cleanedByHand = o.CleanedByHand; run.Status("execute") != "running" { // else its worker is ended first
 			if err := run.valuesProblem(o.Stages); err != nil {
+				var variable *waits
+				if left := leftBeside(sp, plan); left != "" && errors.As(err, &variable) { // this refusal comes before their end
+					err = &waits{spec.Errorf("%s%s", err.Error(), left)}
+				}
 				return nil, err
 			}
 			if why := run.mustPutBack(o.Stages); why != "" {
@@ -552,6 +558,23 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
+}
+
+// leftBeside names the attempts of the plan whose worker still runs without an ajx, and the command that ends it.
+func leftBeside(sp M, plan []spec.PlanItem) string {
+	var ids []string
+	way := ""
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		if end := endOnlyWorker(sp, filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id)); end != "" &&
+			util.Get(savedState(sp, id), "stages", "execute", "status") == "running" { // else it is a server that the checks still need
+			ids, way = append(ids, id), end
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return ". The worker of " + strings.Join(ids, ", ") + " still runs." + way
 }
 
 // Unplanned are the recorded attempts that the trial file no longer plans:
@@ -610,7 +633,8 @@ func OutputError(sp M) error {
 // a person to look for the worker of an older ajx.
 func TrialRefused(err error) bool {
 	var worker *ProcessRecoveryError
-	return err != nil && !errors.As(err, &worker)
+	var variable *waits
+	return err != nil && !errors.As(err, &worker) && !errors.As(err, &variable)
 }
 
 // MadeOtherwise: a run would refuse this attempt because its cell, profile or prompt is
@@ -641,9 +665,12 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
 	}
-	checked, err := inspectMatrix(sp, o)
+	var checked *matrixInspection
+	problem, err := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err })
 	if err != nil {
-		return nil, err
+		return nil, &interruptError{}
+	} else if problem != nil {
+		return nil, problem
 	}
 	if !checked.recovery && !o.DryRun && sp["_version_asked"] == nil {
 		if err := RefuseToday(ctx, sp, log); err != nil {
@@ -690,6 +717,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			if recovery && run.changed == "" && run.Auth != nil {
 				if problems := run.Auth.Problems(nil); len(problems) > 0 {
 					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
+				} else if missing := plugin.CommandsMiss(run.Auth, spec.WorkerEnv(run.Spec, run.Cell, run.Auth)); len(missing) > 0 {
+					run.changed = "its sign-in has no value here for " + strings.Join(missing, ", ")
 				}
 			}
 			run.pages = func() {
@@ -708,14 +737,23 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				starts = append(starts, plan[i])
 			}
 		}
-		warnings := spec.RunnerWarnings(sp, starts)
-		if len(starts) > 0 {
-			warnings = append(append(warnings, spec.StartingFileWarnings(sp)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...)
-			warnings = append(warnings, spec.OwnServerWarnings(sp, starts)...)
+		warnings, err := util.While(ctx, func() []string { return spec.RunnerWarnings(sp, starts) })
+		if err != nil {
+			return nil, &interruptError{}
 		}
-		if !o.DryRun {
-			warnings = append(warnings, PreparedInside(sp, plan)...)
+		more, err := util.While(ctx, func() (more []string) {
+			if len(starts) > 0 {
+				more = slices.Concat(spec.StartingFileWarnings(sp), spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp), spec.OwnServerWarnings(sp, starts))
+			}
+			if !o.DryRun {
+				more = append(more, PreparedInside(sp, plan)...)
+			}
+			return more
+		})
+		if err != nil {
+			return nil, &interruptError{}
 		}
+		warnings = append(warnings, more...)
 		for _, w := range warnings {
 			log("WARNING " + w)
 		}

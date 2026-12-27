@@ -58,6 +58,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `teardown.ended_well`, `teardown.each_ended_well` | The `[[teardown]]` commands that ended well at some run of a cleanup that is not confirmed yet, and whether each one did: a removal that is repeated can fail because it had worked |
 | `state.json` | `teardown.of_earlier` | The confirmed cleanup is from before the attempt was prepared again, and says nothing about what was made since |
 | `state.json` | `preflight_made` | A `[[preflight]]` that uses `$AJX_RUN_TOKEN` was started, and no `[[setup]]`: once its cleanup is confirmed the attempt can be prepared again |
+| `state.json` | `docker_seen` | Which containers and volumes were not this attempt's (`theirs`), and which its commands made (`ours`): digests, no names |
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
 | `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
@@ -465,11 +466,21 @@ doctor names the folder, which can hold copies of your starting files, and print
   The line then says where to look, and the console starts nothing before you accept it. For
   a compose file in a subfolder that holds only where `sudo docker compose` is used.
   A `container_name:` is not changed either.
+- While the commands of a trial run on this machine, a small script of ajx stands before `docker` and `docker-compose` in their `PATH`. In a `[[teardown]]` it does not
+  run what would remove or stop a container or volume that is not of the attempt, however the command came to its name: a constant, a Makefile, `npm run`, `xargs`. In a
+  `[[setup]]`, a `[[preflight]]` and a check it does so for `docker compose down`, `rm`, `kill` and `stop`. The command fails with one line that names the things, and
+  the cleanup is not confirmed. All else goes to docker as it was typed. `docker compose` itself says what it would do (`--dry-run`, 0.1 seconds).
+  Yours is what docker had before the first command of the attempt, also when a check starts it anew, and what came later from a compose folder outside the
+  workspace, unless a setup or check brought it. So a stack that the *worker* starts with a compose file outside the workspace counts as yours too, and what you start yourself while the same
+  setup command or check, or what it left in the background, brings something up counts as the attempt's. What you start while a cleanup or a check runs is not on the list yet. When docker gave no answer before the cleanup and gives one in it, only what has the attempt's own project name is removed.
+  It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
+  that goes on in the background after the attempt, a
+  container with docker's socket, a docker on another machine, podman, and commands in a container profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.
 - A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
   command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
   what the cleanup reads: its commands, `[env]`, and, unless these are plain `docker` commands, the setup commands and the scripts, settings and code of the workspace. So a name in a variable
   counts too, and at times ajx asks for nothing. A project that a script or code names with `-p` counts also when it was there before. One line names it, and the two
-  ways on: remove it when nothing in it is yours, and repeat; or remove yourself what the attempt made, and add `--cleaned-by-hand`. A docker that is on and gives no whole answer in
+  ways on: leave it there, remove yourself what the attempt made, and add `--cleaned-by-hand`; or, only when nothing in it is yours, remove it and repeat. A docker that is on and gives no whole answer in
   10 seconds, or answers only to root while something here uses `sudo`, holds the cleanup back as well. It asks too about an attempt's stack whose compose file lies in your project, not in a trial folder below it (`-f $AJX_TRIAL_DIR/../compose.yaml`). Not seen: a docker that is off and that the cleanup starts itself; podman's own; a folder of yours whose name has ten digits; a name that is put together from parts (`shop` and `-db`); what you started while an attempt ran, under a name that ajx cannot
   tell from its own; a volume with a `name:` in a compose file when the cleanup is a plain `docker compose down -v`; a docker that only `[env]` of the trial leads to; and that you used the
   attempt's own stack after a kill: there `ajx status` says that the cleanup deletes what is in it, and which file names it, when a script or code does so with `-p`. What an attempt was making at the moment of the kill can count as yours.

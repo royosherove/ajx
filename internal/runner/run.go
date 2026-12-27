@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -61,8 +62,14 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	cleanedByHand   bool     // MatrixOpts.CleanedByHand
-	waits           string   // what a plain run must leave to the person: see useFirstPlace
+	guardFolder     string   // see guardDocker, and the next six
+	guardFiles      map[string]string
+	dockerKnown     map[string]bool
+	dockerHangs     bool
+	dockerWaits     time.Duration
+	afterDocker     func()
+	cleanedByHand   bool   // MatrixOpts.CleanedByHand
+	waits           string // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	copiedHere      bool   // this process copied the starting files: nobody else was in the copy
 	keptNamed       bool   // keeps has said where the workspace of an earlier run stays
@@ -82,6 +89,7 @@ type Run struct {
 	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
+	lookOwed        *bool              // the look after a [[setup]] was stopped; whether that was the last one
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -608,6 +616,7 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 		location = defaultLocation
 	}
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
+	r.beforeCommand()
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
 		return res, util.ErrInterrupted
@@ -816,6 +825,11 @@ func EnvironmentFixture(sp M, workspace string) error {
 // copyBegun, in the cache folder, is the workspace of a named environment until all starting files are in it. A kill leaves it there.
 const copyBegun = ".ajx-starting-files"
 
+// leadsBack is spec.LeadsBack that a stop ends.
+func (r *Run) leadsBack(workspace, next string) (string, error) {
+	return util.While(r.goctx, func() string { return spec.LeadsBack(r.Spec, workspace, next) })
+}
+
 func (r *Run) stagePrepare() error {
 	if util.Truthy(r.Spec["_cleanup_only"]) {
 		return spec.Errorf("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -960,7 +974,8 @@ func (r *Run) stagePrepare() error {
 		}
 		r.copiedHere = true
 		before := spec.CheckInputs(r.Spec).StartedFrom(r.Spec)
-		if err := copyTree(fixture, into, leaveOut); err != nil {
+		done := util.SayWhenSlow()
+		if err := copyTree(r.goctx, fixture, into, leaveOut); err != nil {
 			return err
 		}
 		if delete(r.State, "starting_files"); before != nil {
@@ -973,7 +988,8 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		left, err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil)
+		left, err := spec.OwnCopyUntil(r.goctx, r.Spec, workspace, r.EnvironmentProfile == nil)
+		done()
 		if err != nil {
 			return err
 		}
@@ -989,10 +1005,17 @@ func (r *Run) stagePrepare() error {
 	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
 	leads := spec.LeadsFrom(fixture) // see protect
 	if leads["ended"] = len(util.Maps(r.Spec["setup"])) == 0; leads["ended"] != true && fixture != "" {
-		leads["files"] = spec.Leads(r.Spec, r.Cell, nil, leads, workspace, util.S(r.State["run_token"]))
+		token := util.S(r.State["run_token"])
+		files, err := util.While(r.goctx, func() []any { return spec.Leads(r.Spec, r.Cell, nil, leads, workspace, token) })
+		if err != nil {
+			return err
+		}
+		leads["files"] = files
 	}
 	r.State["leads"] = leads
-	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
+	if why, err := r.leadsBack(workspace, "setup"); err != nil {
+		return err
+	} else if why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}
 	ctx := r.Ctx()
@@ -1078,6 +1101,7 @@ func (r *Run) stagePrepare() error {
 		r.State["shell_values"] = values
 	}
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
+	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
 		r.State["commands_started"] = true
@@ -1153,6 +1177,7 @@ func (r *Run) stagePrepare() error {
 		if err != nil {
 			return err
 		}
+		r.afterDocker()
 		setupResults = append(setupResults, pick(res, "cmd", "exit_code", "timed_out", "started_at",
 			"stopped_at", "stdout", "stderr", "location"))
 		if err := r.writeJSON("setup.json", setupResults); err != nil {
@@ -1163,14 +1188,25 @@ func (r *Run) stagePrepare() error {
 			if problem := util.S(res["error"]); problem != "" {
 				why = problem
 			}
-			if left := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
+			if left, _ := r.leadsBack(ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
 				why += "; " + left
 			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
-		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
-		leads["ended"] = i == len(util.Maps(r.Spec["setup"]))-1
-		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken) // what it made can lead there too
+		ended := i == len(util.Maps(r.Spec["setup"]))-1
+		after := util.DeepCopy(leads).(M) // a stop leaves the first as it is
+		r.lookOwed = &ended               // a stop leaves the look after this [[setup]] to the cleanup, see protect
+		_, err = util.While(r.goctx, func() M {
+			spec.LeadsAfter(r.Spec, r.Cell, after, ctx.Workspace, ctx.RunToken)
+			after["ended"] = ended
+			after["files"] = spec.Leads(r.Spec, r.Cell, util.List(after["files"]), after, ctx.Workspace, ctx.RunToken) // what it made can lead there too
+			return after
+		})
+		if err != nil {
+			return err
+		}
+		r.lookOwed = nil
+		maps.Copy(leads, after)
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -1187,7 +1223,9 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); why != "" {
+	if why, err := r.leadsBack(ctx.Workspace, "worker"); err != nil {
+		return err
+	} else if why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -1675,6 +1713,7 @@ func (r *Run) stageVerify() (err error) {
 		delete(ctx.CheckEnv, spec.ComposeName)
 	}
 	r.checksRan = true
+	defer r.guardDocker(ctx, "verify")()
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
 		// The worker was there, and git would start what it left in its repository.
 		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
@@ -1730,6 +1769,7 @@ func (r *Run) stageVerify() (err error) {
 			before, asked = r.ports(check), true
 			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
+			r.beforeCommand()
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -1752,6 +1792,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
+			r.afterDocker()
 			said := r.judge(check, res, before, ctx)
 			notes := []string{said, spec.OwnServerNote(r.Spec, check, r.Cell, res, own, said), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
 			note = strings.Join(slices.DeleteFunc(notes, func(text string) bool { return text == "" }), "; ")
@@ -2044,7 +2085,12 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 			one["gone"], one["overridden"] = util.Or(util.Get(r.State, "stages", "prepare", "started_at"), util.Get(r.State, "stages", "prepare", "at")), strings.Contains(fmt.Sprint(setups), "override")
 		}
 	}
-	if leads["ended"] != true { // what the last [[setup]] left
+	if r.lookOwed != nil { // a stop came after a [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
+		leads = util.DeepCopy(leads).(M)
+		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
+		leads["ended"], r.lookOwed = *r.lookOwed, nil
+		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
+	} else if leads["ended"] != true { // what the last [[setup]] left
 		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
 	}
 	r.State["leads"] = leads
@@ -2086,13 +2132,12 @@ func (r *Run) othersStack(ctx *plugin.Ctx) string {
 	for _, f := range found {
 		what, remove = append(what, f.What+" ("+f.File+")"), append(remove, "`"+f.Remove+"`")
 	}
-	held := M{"why": "docker has what this attempt may not have made, and the cleanup can delete it: " + strings.Join(what, ", "),
-		"step": "Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with " + strings.Join(remove, " and "),
-		"or":   "When a command fails there because it is gone, add --cleaned-by-hand. If it is yours, leave it there"}
-	if silent {
-		held = M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
-	} else if len(found) == 0 {
+	held := r.heldDocker("silent")
+	if !silent && len(found) == 0 {
 		return ""
+	} else if !silent {
+		held = r.heldDocker("")
+		held["why"], held["or"] = "docker has what this attempt may not have made, and the cleanup can delete it: "+strings.Join(what, ", "), "remove it with "+strings.Join(remove, " and ")
 	}
 	r.heldBack = held
 	return "ajx did not run this command: " + util.S(held["why"]) + ". " + util.S(held["step"])
@@ -2258,6 +2303,9 @@ func (r *Run) stageTeardown() error {
 		if stays == "" {
 			stays = r.othersStack(ctx)
 		}
+		if stays == "" {
+			defer r.guardDocker(ctx, "teardown")()
+		}
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -2272,6 +2320,12 @@ func (r *Run) stageTeardown() error {
 					"location": cmd["location"]}
 			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
+			} else if names := r.guardHeld(); names != "" { // also when the command hid it
+				if exitZero(res) {
+					res["exit_code"] = 1
+				}
+				r.heldBack = r.heldDocker(names)
+				r.heldBack["part"] = true
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
 				unrun = util.S(res["error"])
@@ -2349,7 +2403,10 @@ func (r *Run) stageTeardown() error {
 			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
 			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
 	} else if why, _ := render.Held(r.State); why != "" {
-		r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s. %s%s", r.RunID, why, again(), render.TeardownOwed(r.State)))
+		if render.NotBegun(r.State) != "" {
+			why = "no [[teardown]] command was started: " + why
+		}
+		r.Log(fmt.Sprintf("[%s] WARNING %s. %s%s", r.RunID, why, again(), render.TeardownOwed(r.State)))
 	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json%s%s", r.RunID,
 			pyStr(util.Get(r.State, "teardown", "status")), render.Follows(", then ", again()), render.TeardownOwed(r.State)))

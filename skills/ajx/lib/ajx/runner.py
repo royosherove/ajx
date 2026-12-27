@@ -45,10 +45,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import kept, project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -817,6 +817,10 @@ def never_raising(log):
         except (OSError, ValueError):  # ValueError: a closed file
             pass
     return said
+
+
+class WaitsForVariable(specmod.SpecError):
+    """Nothing changed since the attempt: it goes on when the variable that its sign-in names is there (Run._refuse_missing)."""
 
 
 class ProcessRecoveryError(RuntimeError):
@@ -1813,6 +1817,8 @@ class Run(held_sign_in.Holder):
     cleaned_by_hand = False  # see run_matrix
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
+    guard_folder = guard_files = docker_known = None   # see docker_guard.py
+    docker_hangs, docker_waits = False, 2
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -1957,6 +1963,7 @@ class Run(held_sign_in.Holder):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
         is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
         self.project = project_files.Watch(self)
+        self._look_owed = None   # the look after a [[setup]] was stopped: whether that was the last one
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
             self.state["place"] = {"run_dir": self.made_in}
@@ -2013,9 +2020,30 @@ class Run(held_sign_in.Holder):
             return f"its cell is gone from {Path(self.spec['path']).name}, and without it its variables are not the same"
         return why
 
+    def _refuse_missing(self, stages):
+        """Raise while a variable that the sign-in names for the checks and the cleanup has no value here: they could act in another
+        account. Nothing of the attempt changes, so the same command goes on when it is back."""
+        missing = ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))
+        if not missing or self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
+            return
+        cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
+        first, refusal = self._check_again()   # refused: no variable brings these checks back
+        checks = (not refusal and self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
+                  and first_place.asks_command(self, first))
+        if cleans or checks:
+            what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were"
+            again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
+            hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`{' (its checks are not asked then)' * checks}"
+            if not cleans or self.status("execute") not in TERMINAL and self.done("prepare"):   # one whose worker can still start has nothing to confirm
+                hand = ""
+            raise WaitsForVariable(specmod.name_output(
+                self.spec, f"{self.run_id}: its {what} not run: auth {self.auth.profile} has no value for {missing}, so the "
+                f"commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command{hand}"))
+
     def refuse_values(self, stages):
         """Raise when the cleanup's commands would get other variables than the attempt ran with: they could remove
         something else, and leave what the attempt made. The values themselves are kept nowhere: they can be secret."""
+        self._refuse_missing(stages)
         if not self.done("prepare") and not self.state.get("setup_started"):
             return   # nothing was made yet, and it is prepared with today's values
         if self.cleaned_by_hand or not self.spec["teardown"] or not self._teardown_runs(stages) or self._teardown_settled():
@@ -2286,11 +2314,13 @@ class Run(held_sign_in.Holder):
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
+        docker_guard.before(self)
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
 
     # ------------------------------------------------------------------ stages
 
+    @docker_guard.stage
     def stage_prepare(self):
         if self.spec.get("_cleanup_only"):
             raise specmod.SpecError("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -2377,7 +2407,7 @@ class Run(held_sign_in.Holder):
                 os.mkdir(into, 0o700)
             self._copied_here = True
             before = inputfiles.check(self.spec).started_from(self.spec)
-            shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             self.state.pop("starting_files", None)
             if before is not None and inputfiles.check(self.spec).started_from(self.spec) == before:   # else one changed while it was copied: not known
                 self.state["starting_files"] = before
@@ -2385,7 +2415,7 @@ class Run(held_sign_in.Holder):
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
             self.state.pop("helpers_left_out", None)
-            if left := owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile):
+            if left := util.say_when_slow()(owncopy.own_copy)(self.spec, paths["workspace"], links=not self.environment_profile):
                 self.state["helpers_left_out"] = left   # only for who wonders where they are
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
@@ -2395,8 +2425,8 @@ class Run(held_sign_in.Holder):
         self.state["leads"] = noted = unrun_setup.leads_from(fixture)   # see _protect
         noted["ended"] = not self.spec["setup"]
         if self.spec["setup"] and fixture:
-            noted["files"] = unrun_setup.leads(self.spec, self.cell, [], noted, str(paths["workspace"]), self.state["run_token"])
-        if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
+            noted["files"] = util.say_when_slow()(unrun_setup.leads)(self.spec, self.cell, [], noted, str(paths["workspace"]), self.state["run_token"])
+        if why := util.say_when_slow()(waysback.leads_back)(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -2435,6 +2465,7 @@ class Run(held_sign_in.Holder):
         if values := self._shell_values(ctx, True):
             self.state["shell_values"] = values
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
+        docker_guard.stands(self, ctx, "prepare")
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             self.state["commands_started"] = True
             self.save()
@@ -2459,15 +2490,18 @@ class Run(held_sign_in.Holder):
                         self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
+                    docker_guard.after(self)
                     setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
                     if res["exit_code"] != 0:
                         left = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
+                    self._look_owed = i == len(self.spec["setup"])   # a stop leaves the look after this [[setup]] to the cleanup, see _protect
                     unrun_setup.leads_after(self.spec, self.cell, noted, str(ctx["workspace"]), ctx["run_token"] or "")
                     noted["ended"] = i == len(self.spec["setup"])
-                    noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
+                    noted["files"] = util.say_when_slow()(unrun_setup.leads)(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
+                    self._look_owed = None
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -2774,6 +2808,7 @@ class Run(held_sign_in.Holder):
         with first_place.for_checks(self), first_place.noted(self), git_checks.GitLog() as git_log:
             self._ask_checks(git_log)
 
+    @docker_guard.stage
     def _ask_checks(self, git_log):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
@@ -2781,6 +2816,7 @@ class Run(held_sign_in.Holder):
         if compose_left.older(self, ctx) and not self.state.get("own_compose_worker"):   # what the worker of an older ajx started has the other name
             ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
+        docker_guard.stands(self, ctx, "verify")
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
             try:
                 env = self.runner.host_env(ctx, ctx["check_env"], ctx.get("unset_env") or ())
@@ -2826,6 +2862,7 @@ class Run(held_sign_in.Holder):
                 git_log.read()
                 try:
                     specmod.note_workspace(self.spec, ctx["workspace"])
+                    docker_guard.before(self)
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
@@ -2835,6 +2872,7 @@ class Run(held_sign_in.Holder):
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
+                docker_guard.after(self)
                 res = dict(res)
                 note = "; ".join(filter(None, (said := self._judge(check, res, before, ctx), own_server.note(self, check, res, own, said), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
@@ -3278,7 +3316,8 @@ class Run(held_sign_in.Holder):
                           "raise repetitions, or use a new output directory")
 
         teardown = self.state.get("teardown")
-        if not self._cleanup_began():
+        by_hand = self.cleaned_by_hand or bool((teardown or {}).get("by_hand"))
+        if not self._cleanup_began() and not by_hand:
             return None, ""
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
@@ -3305,6 +3344,8 @@ class Run(held_sign_in.Holder):
             return refuse("each has its verdict from before the cleanup")
         if all(map(self._needs_released, still)):
             return refuse("they run inside the attempt's environment, and that is released")
+        if by_hand and first_place.asks_command(self, first):   # a file is what it was
+            return refuse("you cleaned up by hand")
         return first or None, ""
 
     def _could_not_check(self, check, res, ctx):
@@ -3550,7 +3591,11 @@ class Run(held_sign_in.Holder):
             stage = self.state["stages"].get("prepare", {})
             for one in noted["files"]:
                 one.update(gone=stage.get("started_at") or stage.get("at"), overridden="override" in str(setups))
-        if not noted["ended"]:   # what the last [[setup]] left
+        if self._look_owed is not None:   # a stop came after a [[setup]] had ended well. Only this process knows: until a later one, the workspace can change
+            unrun_setup.leads_after(self.spec, self.cell, noted, workspace, token)
+            noted["ended"], self._look_owed = self._look_owed, None
+            noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)
+        elif not noted["ended"]:   # what the last [[setup]] left
             noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)
         self.state["leads"] = noted
         held = unrun_setup.still_leads(self.spec, self.cell, noted, workspace, token)
@@ -3562,6 +3607,15 @@ class Run(held_sign_in.Holder):
                           "or": f"If the teardown may use it as it is, type `{touch}` in place of the first step"}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
+    def _held_docker(self, names):
+        """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
+        if names == "silent":
+            return {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
+        own = self.state.get("compose_project")
+        remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ") + "`" for each in names.split(", "))
+        return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}",
+                "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"remove it with {remove}"}
+
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
         and that this attempt may not have made. The person can have started it since."""
@@ -3572,10 +3626,9 @@ class Run(held_sign_in.Holder):
         found, silent = compose_name.not_the_attempts(self.spec, self.cell, ctx["workspace"], began)
         if not found and not silent:
             return ""
-        self.held_back = {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"} if silent else {
+        self.held_back = self._held_docker("silent" if silent else "") | ({} if silent else {
             "why": f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}",
-            "step": f"Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}",
-            "or": "When a command fails there because it is gone, add --cleaned-by-hand. If it is yours, leave it there"}
+            "or": f"remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}"})
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
     def _teardown_commands(self, ctx, results):
@@ -3588,6 +3641,8 @@ class Run(held_sign_in.Holder):
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
             stays = self._protect(ctx) or self._others_stack(ctx)
+            if not stays:
+                docker_guard.stands(self, ctx, "teardown")
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3600,6 +3655,9 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": why, "location": cmd["location"]}
                     else:
                         res = self._command(cmd, ctx)
+                        if names := docker_guard.held(self):   # also when the command hid it
+                            res = {**res, "exit_code": res["exit_code"] or 1}
+                            self.held_back = {**self._held_docker(names), "part": True}
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
@@ -3743,6 +3801,7 @@ class Run(held_sign_in.Holder):
         return bool(self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error"
                     and not self.state.get("setup_started") and not (self.run_dir / "preflight.json").exists())   # by an older ajx since
 
+    @docker_guard.stage
     def _clean_up_now(self, ctx):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
@@ -3896,7 +3955,7 @@ class Run(held_sign_in.Holder):
                      f"run <trial> --runs {self.run_id} --stages {retry}`"
                      + render.teardown_owed(self.state))
         elif held := render.held(self.state)[0]:
-            self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {held}. {again()}{render.teardown_owed(self.state)}")
+            self.log(f"[{self.run_id}] WARNING {'no [[teardown]] command was started: ' if render.not_begun(self.state) else ''}{held}. {again()}{render.teardown_owed(self.state)}")
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json{render.follows(', then ', again())}"
@@ -4781,6 +4840,7 @@ class Run(held_sign_in.Holder):
         return self.state.get("journey_provenance") not in (None, "", JOURNEY_UNAVAILABLE) \
             and (self.run_dir / "journey.md").is_file()
 
+    @docker_guard.attempt
     def go(self, stages=None, keep_workspace=False):
         """A stop is raised where it lands while the gate is open. Who catches it closes the gate with the first
         statement, a plain assignment: Python runs no signal handler between the two. While ajx answers the
@@ -4969,6 +5029,8 @@ class Run(held_sign_in.Holder):
                 continue
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
+                if self.status(stage) == "running":   # cut by a kill, and never asked again
+                    self.mark(stage, "interrupted")
                 continue
             self._gate.open = True  # no stop is being answered here
             unstopped = None
@@ -5502,11 +5564,18 @@ def refuse_output(spec, plan=None, stages=None):
             f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
             "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
             "stages to recover the original attempts")
-    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+    plan = specmod.run_plan(spec) if plan is None else plan
+    for cell, rep in plan:
         run = Run(spec, cell, rep, None, read_only=True)
         run.refuse_place(stages)
         if run.status("execute") != "running":   # else its worker is ended first
-            run.refuse_values(stages)
+            try:
+                run.refuse_values(stages)
+            except WaitsForVariable as exc:   # this comes before the end of the workers that others left
+                left = {f"{c['id']}-r{n}": _end_only_worker(spec, out / "runs" / f"{c['id']}-r{n}") for c, n in plan
+                        if Run(spec, c, n, None, read_only=True).status("execute") == "running"}   # else it is a server that the checks still need
+                left = {name: way for name, way in left.items() if way}
+                raise WaitsForVariable(f"{exc}" + (f". The worker of {', '.join(left)} still runs.{list(left.values())[-1]}" if left else "")) from None
     refuse_older_workers(spec, plan)
     refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
     return inputs
@@ -5583,7 +5652,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
-        refuse_start(spec, only_cells, only_runs, stages, dry_run)
+        util.say_when_slow()(refuse_start)(spec, only_cells, only_runs, stages, dry_run)
     named = spec.get("_output_name")
     # Asked before the folder is made, which would stand in the way of the link that a person puts back.
     live = beside_record(out, named) or {}
@@ -5617,7 +5686,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         # Cleanup of recorded attempts is not held up by a report file or a change.
-        inputs = None if recovery else refuse_output(spec, plan, stages=stages)
+        inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
             refuse_today(spec, log)
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
@@ -5662,11 +5731,14 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = run._other_values()
             if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
+            elif recovery and not run._changed and (missing := payers.commands_miss(run.auth, specmod.worker_env(run.spec, run.cell, run.auth))):
+                run._changed = f"its sign-in has no value here for {', '.join(missing)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else []):
-                log(f"WARNING {warning}")
-            for warning in prepared_inside(spec, plan) if not dry_run else ():
+            with util.say_when_slow():
+                warnings = specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else [])
+                warnings += prepared_inside(spec, plan) if not dry_run else []
+            for warning in warnings:
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
                 log(f"NOTE {note}")
