@@ -164,7 +164,7 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 	}
 	byWord := map[string][]string{} // for there can be many
 	for _, name := range names {
-		for _, word := range nameWords(name) {
+		for _, word := range slices.Compact(slices.Sorted(slices.Values(nameWords(name)))) {
 			byWord[word] = append(byWord[word], name)
 		}
 	}
@@ -447,7 +447,7 @@ func settingsOf(root, fixture string) (sure []string) {
 	root = Resolve(root)
 	var ask []string
 	for rel := range smallFiles(root) {
-		if quietFile(rel) || realThings().Skip.MatchString(rel) {
+		if quietFile(rel) || realThings().Skip.MatchString(rel) || slices.ContainsFunc(nameWords(rel), func(word string) bool { return slices.Contains(sampleWords, word) }) {
 			continue
 		}
 		if at := places(textOf(root, rel)); len(at) == 0 {

@@ -98,9 +98,10 @@ def changed(left, workspace, fixture, token, salt):
     def settings(rel):
         return set(_told(token, salt, rel, _read(root, rel))["set"])
 
-    @functools.cache
-    def samples_of(first):   # by the first word of a name, for there can be many
-        return [other for other in left["names"] if other in now and first in _words(other)]
+    by_word = {}   # for there can be many
+    for name in left["names"]:
+        for word in set(_words(name)) if name in now else ():
+            by_word.setdefault(word, []).append(name)
     made = [rel for rel, states in files.items() if states[-1] and not states[0] and (states[-1]["settings"] or states[-1]["quoted"]) and not built(rel)]
     cleaned = not any(rel in now for rel in made)   # `git clean`, `git stash -u`: nothing that they made is left
     for rel in sorted({*files, *(rel for rel in now if rel not in names and not _quiet(rel))}):
@@ -129,7 +130,7 @@ def changed(left, workspace, fixture, token, salt):
                 out[rel] = "has a text again that a [[setup]] had taken out"
         elif not quiet:
             fresh, lost = {mark: name for mark, name in its.items() if mark not in mine}, set(mine) - set(its)
-            samples = [other for other in samples_of((_words(rel) or [""])[0]) if other != rel and _made_from(rel, other)]
+            samples = [other for other in by_word.get((_words(rel) or [""])[0], ()) if other != rel and _made_from(rel, other)]
             again, dotenv = (old - set(mine)) & set(its), _has(LIST["dotenv"], rel)
             if again and (was or dotenv or len(again) * 2 >= len(its)):   # a solution that is written anew has some line of the old one
                 out[rel] = "has a line again that a [[setup]] had taken out"
@@ -211,7 +212,7 @@ def _settings_of(root, fixture):
     """The files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name, one with an address that is no web page's."""
     root, sure, ask = os.path.realpath(root), [], []
     for rel in _dates(root):
-        if _quiet(rel) or _has(LIST["skip"], rel) or not (places := _places(_text(root, rel))):
+        if _quiet(rel) or _has(LIST["skip"], rel) or _SAMPLE & set(_words(rel)) or not (places := _places(_text(root, rel))):
             continue
         (sure if _has(LIST["dotenv"], rel) or any(_ADDRESS.match(place) or "://" not in place and _HERE.search(place) for place in places) else ask).append(rel)
     top, above = _repository(fixture)

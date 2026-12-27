@@ -153,6 +153,6 @@
   {"name": "the token elsewhere", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "setup": ["echo $AJX_RUN_TOKEN > .env.local"], "says": ""},
   {"name": "other files with an address or a path", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n", "web/.env.example": "API=http://localhost:3000\n"}, "setup": ["cp web/.env.example web/.env; mkdir vendor; echo '{\n\"url\": \"https://x.example\", \n\"dir\": \"/usr/lib\"\n}' > vendor/i.json"], "says": "[[teardown]] `make reset` runs with your project's own .env and web/.env: if"},
   {"name": "another database on the same host", "files": {"config/database.yml": "development:\n  host: localhost\n  database: shop_dev\n"}, "setup": ["sed -i.bak s/shop_dev/shop_t/ config/database.yml"], "says": ""},
-  {"name": "the same host and database", "files": {"config/database.yml.dist": "development:\n  host: localhost\n  database: shop_dev\n"}, "setup": ["cp config/database.yml.dist config/database.yml"], "says": "[[teardown]] `make reset` runs with your project's own config/database.yml and config/database.yml.dist: if"}
+  {"name": "the same host and database", "files": {"config/database.yml.dist": "development:\n  host: localhost\n  database: shop_dev\n"}, "setup": ["cp config/database.yml.dist config/database.yml"], "says": "[[teardown]] `make reset` runs with your project's own config/database.yml: if"}
  ]
 }
