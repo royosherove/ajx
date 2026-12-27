@@ -38,6 +38,7 @@
   "ajx cannot tell whether your stack is reached": "of the line about a fixed compose name: it asks then"
  },
  "does_not_ask": {
+  "Its page follows the rules of that ajx: it can run a cleanup that this one holds back": "about a console that still runs, not about an attempt",
   "would run it: end that console first with": "said at the cleanup: no teardown command was started",
   "in the workspace still leads to your own servers or data": "said at the cleanup: no teardown command was started",
   "and coverage.py adds that to what it measures": "about a check",
