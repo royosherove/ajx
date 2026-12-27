@@ -155,7 +155,7 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 					t.Fatalf("exit %d\n%s", code, out)
 				}
 				_ = os.Remove(at("down"))
-				if code, out, _ := ajx("run", "ARG=--runs", "ARG=c-r1", "STAGES=teardown,render", "ARG=--cleaned-by-hand"); code != 0 {
+				if code, out, _ := ajx("run", set, "ARG=--runs", "ARG=c-r1", "STAGES=teardown,render", "ARG=--cleaned-by-hand"); code != 0 || strings.Contains(out, "succeeded") { // also with the variable
 					t.Errorf("by hand: exit %d\n%s", code, out)
 				}
 				_, out, _ = ajx("status")

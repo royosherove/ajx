@@ -625,6 +625,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if stage == "verify" {
 			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
 				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
+				if r.Status(stage) == "running" { // cut by a kill, and never asked again
+					if err := r.mark(stage, "interrupted", nil); err != nil {
+						return r.State, err
+					}
+				}
 				continue
 			}
 		}

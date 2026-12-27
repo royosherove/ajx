@@ -276,16 +276,14 @@ func answersForNothing(check, res M, cleaned bool) bool {
 // Without a first record (nil) every check is asked. refusal is why nothing
 // can be asked, with the way on. (Python: Run._check_again.)
 func (r *Run) checkAgain() (first []M, refusal string) {
-	if !r.cleanupBegan() {
+	byHand := r.cleanedByHand || util.Truthy(util.Get(r.State, "teardown", "by_hand"))
+	if !r.cleanupBegan() && !byHand {
 		return nil, ""
 	}
 	refuse := func(why string) ([]M, string) {
 		return nil, "the checks are not run: " + why + "; they would now judge a world that ajx has cleaned up, " +
 			"not the worker's result. What is recorded stays. For another verdict make a new attempt: raise " +
 			"repetitions, or use a new output directory"
-	}
-	if util.Truthy(util.Get(r.State, "teardown", "by_hand")) {
-		return refuse("you cleaned up by hand")
 	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	ran := util.Maps(saved)
@@ -323,6 +321,8 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 		return refuse("each has its verdict from before the cleanup")
 	case possible == 0:
 		return refuse("they run inside the attempt's environment, and that is released")
+	case byHand && r.asksCommand(first): // a file is what it was
+		return refuse("you cleaned up by hand")
 	}
 	return first, ""
 }

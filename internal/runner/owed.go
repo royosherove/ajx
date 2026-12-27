@@ -46,9 +46,9 @@ func (r *Run) variableGone(stages []string) error {
 	if checks && cleans {
 		what, lost = "its checks and its cleanup were not run", " (its checks are not asked then)"
 	}
-	if cleans {
+	if cleans && (isTerminal(r.Status("execute")) || !r.done("prepare")) { // one whose worker can still start has nothing to confirm
 		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`" + lost
-	} else {
+	} else if !cleans {
 		what = "its checks were not run"
 	}
 	return &waits{spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": "+what+": auth "+auth.Base().Profile+" has no value for "+missing+

@@ -2030,7 +2030,9 @@ class Run(held_sign_in.Holder):
         if cleans or checks:
             what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were"
             again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
-            hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`{' (its checks are not asked then)' * checks}" if cleans else ""
+            hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`{' (its checks are not asked then)' * checks}"
+            if not cleans or self.status("execute") not in TERMINAL and self.done("prepare"):   # one whose worker can still start has nothing to confirm
+                hand = ""
             raise WaitsForVariable(specmod.name_output(
                 self.spec, f"{self.run_id}: its {what} not run: auth {self.auth.profile} has no value for {missing}, so the "
                 f"commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command{hand}"))
@@ -3297,10 +3299,9 @@ class Run(held_sign_in.Holder):
                           "raise repetitions, or use a new output directory")
 
         teardown = self.state.get("teardown")
-        if not self._cleanup_began():
+        by_hand = self.cleaned_by_hand or bool((teardown or {}).get("by_hand"))
+        if not self._cleanup_began() and not by_hand:
             return None, ""
-        if (teardown or {}).get("by_hand"):
-            return refuse("you cleaned up by hand")
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
@@ -3326,6 +3327,8 @@ class Run(held_sign_in.Holder):
             return refuse("each has its verdict from before the cleanup")
         if all(map(self._needs_released, still)):
             return refuse("they run inside the attempt's environment, and that is released")
+        if by_hand and first_place.asks_command(self, first):   # a file is what it was
+            return refuse("you cleaned up by hand")
         return first or None, ""
 
     def _could_not_check(self, check, res, ctx):
@@ -4990,6 +4993,8 @@ class Run(held_sign_in.Holder):
                 continue
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
+                if self.status(stage) == "running":   # cut by a kill, and never asked again
+                    self.mark(stage, "interrupted")
                 continue
             self._gate.open = True  # no stop is being answered here
             unstopped = None
@@ -5531,9 +5536,10 @@ def refuse_output(spec, plan=None, stages=None):
             try:
                 run.refuse_values(stages)
             except WaitsForVariable as exc:   # this comes before the end of the workers that others left
-                left = [r.run_id for r in (Run(spec, c, n, None, read_only=True) for c, n in plan) if r.status("execute") == "running"]
-                raise WaitsForVariable(f"{exc}" + specmod.name_output(
-                    spec, f". The worker of {', '.join(left)} may still run: `ajx run <trial> --end-left-worker` ends it") * bool(left)) from None
+                left = {f"{c['id']}-r{n}": _end_only_worker(spec, out / "runs" / f"{c['id']}-r{n}") for c, n in plan
+                        if Run(spec, c, n, None, read_only=True).status("execute") == "running"}   # else it is a server that the checks still need
+                left = {name: way for name, way in left.items() if way}
+                raise WaitsForVariable(f"{exc}" + (f". The worker of {', '.join(left)} still runs.{list(left.values())[-1]}" if left else "")) from None
     refuse_older_workers(spec, plan)
     refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
     return inputs

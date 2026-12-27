@@ -503,8 +503,8 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if run.cleanedByHand = o.CleanedByHand; run.Status("execute") != "running" { // else its worker is ended first
 			if err := run.valuesProblem(o.Stages); err != nil {
 				var variable *waits
-				if left := mayRun(sp, plan); left != "" && errors.As(err, &variable) { // this refusal comes before their end
-					err = &waits{spec.Errorf("%s", spec.NameOutput(sp, err.Error()+". The worker of "+left+" may still run: `ajx run <trial> --end-left-worker` ends it"))}
+				if left := leftBeside(sp, plan); left != "" && errors.As(err, &variable) { // this refusal comes before their end
+					err = &waits{spec.Errorf("%s%s", err.Error(), left)}
 				}
 				return nil, err
 			}
@@ -558,15 +558,21 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
 }
 
-// mayRun are the attempts of the plan whose worker is on record as running.
-func mayRun(sp M, plan []spec.PlanItem) string {
+// leftBeside names the attempts of the plan whose worker still runs without an ajx, and the command that ends it.
+func leftBeside(sp M, plan []spec.PlanItem) string {
 	var ids []string
+	way := ""
 	for _, it := range plan {
-		if id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep); util.Get(savedState(sp, id), "stages", "execute", "status") == "running" {
-			ids = append(ids, id)
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		if end := endOnlyWorker(sp, filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id)); end != "" &&
+			util.Get(savedState(sp, id), "stages", "execute", "status") == "running" { // else it is a server that the checks still need
+			ids, way = append(ids, id), end
 		}
 	}
-	return strings.Join(ids, ", ")
+	if len(ids) == 0 {
+		return ""
+	}
+	return ". The worker of " + strings.Join(ids, ", ") + " still runs." + way
 }
 
 // Unplanned are the recorded attempts that the trial file no longer plans:
