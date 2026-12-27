@@ -42,7 +42,6 @@ func TestParityChangedInputFiles(t *testing.T) {
 			{"expected.csv (changed)", func() { write("expected.csv", "NEVER\n") }, func() { write("expected.csv", string(expected)) }},
 			{"expected.csv (gone)", func() { os.Remove(filepath.Join(dir, "expected.csv")) }, func() { write("expected.csv", string(expected)) }},
 			{"expected.csv (changed)", func() { os.Chmod(filepath.Join(dir, "expected.csv"), 0o755) }, func() { os.Chmod(filepath.Join(dir, "expected.csv"), 0o644) }},
-			{"fixture/more/case.json (new)", func() { write("fixture/more/case.json", "{}") }, func() { os.RemoveAll(filepath.Join(dir, "fixture", "more")) }},
 			{"the worker's command ([adapters]) of demo (changed)", func() {
 				write("trial.toml", strings.Replace(original, "echo one", "echo TWO", 1))
 			}, func() { write("trial.toml", original) }},

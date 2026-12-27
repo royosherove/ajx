@@ -479,16 +479,17 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	var inputs *spec.InputCheck
 	if !recovery {
 		inputs = spec.CheckInputs(sp)
-		if len(inputs.Changed) > 0 {
+		finishes := Finishes(sp, inputs, plan, o.Stages)
+		if len(inputs.Changed) > 0 && !finishes {
 			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
 				"the worker may depend on them, so the recorded results are not today's, and nothing was run or checked again; use a new "+
-				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts%s",
-				spec.InputList(inputs.Changed), howBack(sp, out, states))
+				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts%s%s",
+				spec.InputList(inputs.Changed), CanFinish(sp, inputs, plan), howBack(sp, out, states))
 		}
-		if len(inputs.Doubt) > 0 {
+		if len(inputs.Doubt) > 0 && !finishes {
 			return nil, spec.Errorf("it is not known whether the attempts in this output folder are about today's files: an older ajx made them "+
 				"and recorded none, and now this is other: %s. Nothing was run or checked again; use a new output directory, put back what was "+
-				"there when this ajx first ran here, or request only cleanup stages to recover the original attempts", spec.InputList(inputs.Doubt))
+				"there when this ajx first ran here, or request only cleanup stages to recover the original attempts%s", spec.InputList(inputs.Doubt), CanFinish(sp, inputs, plan))
 		}
 	}
 	if recovery {
@@ -697,6 +698,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	parallel, recovery := checked.parallel, checked.recovery
 	if recovery {
 		log("Recovering original attempts with cleanup and offline rendering only.")
+	} else if len(checked.inputs.Refused()) > 0 {
+		log("NOTE " + FinishedAsBegun(checked.inputs) + strings.TrimPrefix(howBack(sp, checked.out, util.GlobIn(checked.out, "runs/*/state.json")), "."))
 	}
 	logf := log
 	if parallel > 1 {
@@ -720,7 +723,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			if changed = spec.InputList(InputsSinceFor(sp, false).Refused()); changed != "" {
+			since := InputsSinceFor(sp, false)
+			if changed = spec.InputList(since.Refused()); changed != "" && since.OnlyStarting() && !since.StartingReadBy(sp, "verify") {
+				changed = "" // the checks look at the copy
+			}
+			if changed != "" {
 				changed = "these changed since the attempt was made: " + changed
 			}
 		}

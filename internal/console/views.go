@@ -661,7 +661,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	var abandoned any
 	if left := runner.AbandonedAttempt(d, st); left != nil {
 		what := M{"stage": left.Stage, "worker": left.Worker, "left": append([]string{}, left.Left...), "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
-			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true, refused(sp, out)))}
+			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true, refused(sp, out, rid)))}
 		abandoned = what
 		if left.MayRun() && older == "" {
 			repair = append([]any{M{"stages": stopStages, "label": StageSets[stopStages],
@@ -754,14 +754,16 @@ type runRefusal struct {
 	at   time.Time
 	took time.Duration
 	what string
+	// what changed, when it is the trial
+	since *spec.InputCheck
 }
 
 var refusals = map[string]runRefusal{} // under inputsMu
 
 // refused is what changed since the attempts in out, so that `ajx run` would
-// refuse to go on: "The trial", "The docker image", or "" for nothing. Asked as
+// refuse to go on with this one: "The trial", "The docker image", or "" for nothing. Asked as
 // seldom as inputsSince.
-func refused(sp M, out string) string {
+func refused(sp M, out, id string) string {
 	if sp == nil {
 		return ""
 	}
@@ -773,7 +775,7 @@ func refused(sp M, out string) string {
 		start := time.Now()
 		a = runRefusal{}
 		if err := runner.DoctorOutputError(sp); runner.TrialRefused(err) {
-			a.what = "The trial"
+			a.what, a.since = "The trial", runner.InputsSince(sp)
 		} else if err == nil && runner.ImageRefused(sp) {
 			a.what = "The docker image"
 		}
@@ -781,6 +783,9 @@ func refused(sp M, out string) string {
 		inputsMu.Lock()
 		refusals = map[string]runRefusal{key: a}
 		inputsMu.Unlock()
+	}
+	if a.since != nil && runner.FinishesAttempt(sp, a.since, id) {
+		return ""
 	}
 	return a.what
 }
@@ -1001,6 +1006,7 @@ func outputView(sp M, out string, runs []M) M {
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
 		elsewhere := runner.PlaceProblem(sp)
+		plan, _ := spec.RunPlan(sp, nil)
 		switch {
 		case elsewhere != "":
 			kind, blocker = "changed", elsewhere
@@ -1032,10 +1038,12 @@ func outputView(sp M, out string, runs []M) M {
 		case len(mayRun) > 0:
 			kind = "worker"
 			blocker = "Worker cleanup is not confirmed. " + strings.Join(mayRun, "\n")
+		case len(done) < len(planned) && runner.Finishes(sp, since, plan, nil):
+			unsure = append([]string{runner.FinishedAsBegun(since)}, unsure...)
 		case len(since.Refused()) > 0:
 			kind = "changed"
 			blocker = "This changed after this output folder was started: " + spec.InputList(since.Refused()) +
-				". The worker or a check may depend on it, so the recorded results are not today's. " + freshOrUndo
+				". The worker or a check may depend on it, so the recorded results are not today's. " + freshOrUndo + strings.TrimPrefix(runner.CanFinish(sp, since, plan), ".")
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
 			blocker = "Every planned attempt in this output folder has finished. Add another attempt (same folder, " +

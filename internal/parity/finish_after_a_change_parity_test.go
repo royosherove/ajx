@@ -1,0 +1,192 @@
+package parity
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// TestParityAnAttemptIsFinishedAfterAStartingFileChanged: the report call failed and the same command is typed again, but a
+// starting file changed meanwhile (a dev server writes its cache). The attempt has its own copy, so it is finished, with no
+// second worker. What the refusal protects stays: a new attempt, a finished one, the files a check reads, the settings.
+func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
+	standin, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "fixtures", "agent-standin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(t *testing.T, path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const refused, noted = "are older than these changes: ", "NOTE Starting files changed since: "
+	const inside, beside = "../..", "fixture" // the trial lies in the project, or the starting files beside the trial
+	for _, c := range []struct {
+		name, fixture, check, toml string
+		change                     func(t *testing.T, proj, trial string)
+		first, args                []string // of the first command, which cannot reach the reporter, and of the second
+		ends                       bool
+		want                       string
+	}{
+		{name: "changed", fixture: inside, ends: true, want: noted + "../../.next/cache/a (changed)"},
+		{name: "beside the trial", fixture: beside, ends: true, want: noted + "fixture/.next/cache/a (changed)"},
+		{name: "new and gone and a secret", fixture: inside, ends: true, want: noted, change: func(t *testing.T, proj, _ string) {
+			write(t, filepath.Join(proj, "dist", "new.js"), "n\n")
+			write(t, filepath.Join(proj, "src", "b.txt"), "n\n")
+			write(t, filepath.Join(proj, ".env"), "TOKEN=other\n")
+			if err := os.RemoveAll(filepath.Join(proj, ".next")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "2000 files", fixture: inside, ends: true, want: " and 1995 more", change: func(t *testing.T, proj, _ string) {
+			for i := range 2000 {
+				write(t, filepath.Join(proj, "src", fmt.Sprint(i)), "n\n")
+			}
+		}},
+		{name: "a check that reads the copy", fixture: inside, check: "test -f made.txt && test -f src/a.txt", ends: true, want: noted + "../../src/a.txt", change: func(t *testing.T, proj, _ string) {
+			write(t, filepath.Join(proj, "src", "a.txt"), "other\n")
+		}, first: []string{"--stages", "prepare,execute"}},
+		{name: "a check that reads the first place", fixture: inside, check: `test -f made.txt && test -f "$AJX_TRIAL_DIR/../../src/a.txt"`, want: refused + "../../src/a.txt", change: func(t *testing.T, proj, _ string) {
+			write(t, filepath.Join(proj, "src", "a.txt"), "other\n")
+		}, first: []string{"--stages", "prepare,execute"}},
+		{name: "that check was made", fixture: inside, check: `test -f made.txt && test -f "$AJX_TRIAL_DIR/../../src/a.txt"`, ends: true, want: noted + "../../src/a.txt", change: func(t *testing.T, proj, _ string) {
+			write(t, filepath.Join(proj, "src", "a.txt"), "other\n")
+		}},
+		{name: "a file of the checks too", fixture: inside, want: refused, change: func(t *testing.T, proj, trial string) {
+			write(t, filepath.Join(proj, ".next", "cache", "a"), "2\n")
+			write(t, filepath.Join(trial, "want.csv"), "other\n")
+		}},
+		{name: "a check in trial.toml", fixture: inside, want: "verification, setup, preflight, teardown or task inputs changed", change: func(t *testing.T, proj, trial string) {
+			write(t, filepath.Join(proj, ".next", "cache", "a"), "2\n")
+			text, _ := os.ReadFile(filepath.Join(trial, "trial.toml"))
+			write(t, filepath.Join(trial, "trial.toml"), strings.Replace(string(text), "test -f made.txt", "test -s made.txt", 1))
+		}},
+		{name: "an attempt to start", fixture: inside, toml: "repetitions = 2\n", first: []string{"--runs", "c-r1"}, want: " can be finished as it is: `ajx run TRIAL --runs c-r1`"},
+		{name: "that one alone", fixture: inside, toml: "repetitions = 2\n", first: []string{"--runs", "c-r1"}, args: []string{"--runs", "c-r1"}, ends: true, want: noted},
+		{name: "a cleanup makes the checks first", fixture: inside, first: []string{"--stages", "prepare,execute"}, args: []string{"--stages", "teardown,render"}, ends: true, want: "the checks come first"},
+	} {
+		for _, which := range []string{"go", "py", "go then py", "py then go"} {
+			t.Run(c.name+"/"+which, func(t *testing.T) {
+				if strings.Contains(which, "then") && c.name != "changed" {
+					t.Skip("one case is enough")
+				}
+				dir, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				proj, trial := filepath.Join(dir, "my shop"), filepath.Join(dir, "my shop", "trials", "t")
+				files := map[string]string{filepath.Join(dir, "bin", "claude"): string(standin), filepath.Join(dir, "home", "x"): "", filepath.Join(trial, "task.md"): "Make made.txt\n", filepath.Join(trial, "want.csv"): "1\n",
+					filepath.Join(trial, "trial.toml"): fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = %q\noutput_dir = \"ajx-reports\"\n%s[task]\nprompt_file = \"task.md\"\nfixture_dir = %q\n[reporter]\nharness = \"claude-code\"\n"+
+						"[[verify]]\nname = \"made\"\nrun = '''%s'''\n[[teardown]]\nrun = \"true\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\n", filepath.Join(dir, "ws"), c.toml, c.fixture, util.OrStr(c.check, "test -f made.txt"))}
+				for file, text := range map[string]string{".next/cache/a": "1\n", "src/a.txt": "a\n", ".env": "TOKEN=x\n"} {
+					files[filepath.Join(trial, c.fixture, file)] = text
+				}
+				for file, text := range files {
+					write(t, file, text)
+				}
+				ajx := func(which string, fail bool, args ...string) (string, int) {
+					argv := []string{goBin}
+					if which == "py" {
+						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+					}
+					cmd := exec.Command(argv[0], append(argv[1:], args...)...)
+					cmd.Env = append(env(), "HOME="+filepath.Join(dir, "home"), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+filepath.Join(dir, "rec"))
+					if fail {
+						cmd.Env = append(cmd.Env, "STANDIN_FAIL=claude")
+					}
+					out, _ := cmd.CombinedOutput()
+					return string(out), cmd.ProcessState.ExitCode()
+				}
+				one, two, both := strings.Cut(which, " then ")
+				if !both {
+					two = one
+				}
+				toml := filepath.Join(trial, "trial.toml")
+				if out, _ := ajx(one, true, append([]string{"run", toml}, c.first...)...); !strings.Contains(out, "c-r1") {
+					t.Fatal(out)
+				}
+				if c.change != nil {
+					c.change(t, proj, trial)
+				} else {
+					write(t, filepath.Join(trial, c.fixture, ".next", "cache", "a"), "2\n")
+				}
+				out, code := ajx(two, false, append([]string{"run", toml}, c.args...)...)
+				want := strings.Replace(c.want, "TRIAL", util.ShellQuote(toml), 1)
+				if (code != 2) != c.ends || !strings.Contains(out, want) {
+					t.Fatalf("exit %d, want %q in\n%s", code, want, out)
+				}
+				rec, _ := os.ReadFile(filepath.Join(dir, "rec"))
+				if n := strings.Count(string(rec), `"prompt": "Make made.txt`); n != 1 {
+					t.Errorf("%d workers", n)
+				}
+				if !c.ends {
+					return
+				}
+				if status := util.S(util.ReadMap(filepath.Join(trial, "ajx-reports", "runs", "c-r1", "asks.json"))["extraction_status"]); status != "ok" && len(c.args) != 2 || !strings.Contains(out, "succeeded") {
+					t.Errorf("asks %q\n%s", status, out)
+				}
+				if said, _ := ajx(two, false, "status", toml); !strings.Contains(said, "CHANGED SINCE THESE RUNS: ") {
+					t.Error(said)
+				}
+				if len(c.args) > 0 {
+					return
+				}
+				if out, code := ajx(two, false, "run", toml); code != 2 || !strings.Contains(out, refused) || strings.Contains(out, "can be finished") {
+					t.Errorf("a finished attempt: exit %d\n%s", code, out)
+				}
+			})
+		}
+	}
+}
+
+// TestCIFinishesAndDoesNotPassOlderFiles: the gate asks about today's files, so an attempt that is finished with the ones
+// that it began with is no pass.
+func TestCIFinishesAndDoesNotPassOlderFiles(t *testing.T) {
+	standin, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "fixtures", "agent-standin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(name string) string { return filepath.Join(dir, name) }
+	for file, text := range map[string]string{"bin/claude": string(standin), "home/x": "", "proj/src/a.txt": "1\n", "proj/trials/t/task.md": "Make made.txt\n",
+		"proj/trials/t/trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\noutput_dir = \"own\"\n[task]\nprompt_file = \"task.md\"\nfixture_dir = \"../..\"\n[reporter]\nharness = \"claude-code\"\n" +
+			"[[verify]]\nname = \"made\"\nrun = \"test -f made.txt\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\n"} {
+		if err := os.MkdirAll(filepath.Dir(at(file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at(file), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, fail := range []string{"STANDIN_FAIL=claude", ""} {
+		cmd := exec.Command(goBin, "ci", at("proj/trials/t/trial.toml"), "--output", at("out"), "--allow-reuse", "--skip-doctor")
+		cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+at("rec"), fail)
+		out, _ := cmd.CombinedOutput()
+		if i == 0 {
+			if err := os.WriteFile(at("proj/src/a.txt"), []byte("2\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		result := util.Compact(util.ReadMap(at("out/ci-result.json")))
+		if cmd.ProcessState.ExitCode() != 4 || !strings.Contains(result, "Their verdict is not about today's files") || !strings.Contains(string(out), "NOTE Starting files changed since: ") {
+			t.Errorf("exit %d\n%s\n%s", cmd.ProcessState.ExitCode(), out, result)
+		}
+	}
+	rec, _ := os.ReadFile(at("rec"))
+	if n := strings.Count(string(rec), `"prompt": "Make made.txt`); n != 1 {
+		t.Errorf("%d workers", n)
+	}
+}

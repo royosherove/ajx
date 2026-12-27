@@ -2,7 +2,8 @@
 opens. So a run records every file of the trial folder and of the starting files, with its content's
 digest, in <output>/input-files.json, and a later command compares. A file that was there and is changed
 or gone, or a new file in a folder that held files then, means the recorded verdicts are not about today's
-files: `ajx run` refuses the folder and the other surfaces say so. Another new file (notes, a saved log), and
+files: `ajx run` refuses the folder and the other surfaces say so. (An attempt that began is finished after a change of
+starting files only: runner.finishes.) Another new file (notes, a saved log), and
 a file that was written while the trial's own commands ran, is only mentioned.
 
 A person saves what ajx prints beside the trial (`| tee logs/run.txt`, `>> NOTES.md`). What ajx printed counts as
@@ -58,6 +59,7 @@ class InputCheck:
         self.now = {}
         self.out = None       # the output folder
         self.notes = None     # attempt -> its starting_files, read once
+        self.starting = []    # the paths of those of changed that are only starting files: the trial folder does not hold them
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
 
     def started_from(self, spec):
@@ -116,6 +118,32 @@ class InputCheck:
         """What a new run refuses: what changed since the attempts, and in the folder of an older ajx what changed since
         this one first saw it."""
         return self.changed + self.doubt
+
+    def only_starting(self):
+        """Something is refused, and all of it is starting files. An attempt that has its copy of them is not made with
+        these; the trial folder, where the checks lie, and the settings are as they were."""
+        return 0 < len(self.starting) == len(self.refused())
+
+    def starting_read_by(self, spec, table):
+        """A command of this table of the trial ("verify") names a changed starting file, or a folder that holds it, where it
+        lies and not in the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change.
+        shortcut: what a script reads by itself is not seen; the run says so before it goes on."""
+        typed, fixture = os.path.dirname(spec["path"]), str(Path(spec["task"]["fixture_dir"]).resolve())
+        trial, text = str(Path(typed).resolve()), ""
+        given = re.compile("|".join([r"[\"'\\]", r"\$\{AJX_TRIAL_DIR\}", r"\$AJX_TRIAL_DIR", re.escape(typed)]))
+        for command in spec[table]:
+            one = given.sub(lambda m: "" if m[0] in "\"'\\" else trial, " ".join(str(value) for value in command.values()))
+            if trial in one or fixture in one:
+                text += one + "\n"
+        asked = set()
+        for path in self.starting:
+            while text and path not in asked and specmod._inside(path, fixture):
+                asked.add(path)
+                names = f"{re.escape(path)}|{re.escape(os.path.relpath(path, trial))}"
+                if re.search(rf"(^|[^\w.-])({names})(/\.?)?($|[^\w./@%+-])", text, re.ASCII):
+                    return True
+                path = os.path.dirname(path)
+        return False
 
     def since(self):
         """The text for the pages and for `ajx report` and `ajx export`: what changed since the attempts, or that
@@ -874,6 +902,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         return
     if today is None:
         c.changed.append(f"{where} (holds more files than ajx can compare)")
+        if label == "fixture":
+            c.starting.append(root)
         return
     # Files that held ajx's output only when the attempts were made. They count as not there.
     opened = _keys_of(c.record.get("opened"), label)
@@ -969,6 +999,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what}{c.who_began(f'{label}/{key}', end[0]) if starting else ''})")
+            if only or label == "fixture":
+                c.starting.append(path)
         else:
             c.unsure.append(f"{name} ({what})")
 

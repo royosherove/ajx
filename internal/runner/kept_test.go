@@ -536,9 +536,10 @@ func TestTheNextRunLooksForAKilledOne(t *testing.T) {
 	if part := earlierPart(fresh); part == nil || !strings.Contains(ProjectLine(part), "is gone now: a. ") {
 		t.Fatal(part)
 	}
-	_, err = RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Log: func(string) {}})
-	if err == nil || !strings.Contains(err.Error(), "says how to bring them back") {
-		t.Error("it refuses, and says where the way back is:", err)
+	var logged []string
+	_, err = RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{DryRun: true, Log: func(line string) { logged = append(logged, line) }})
+	if err != nil || !strings.Contains(strings.Join(logged, "\n"), "says how to bring them back") {
+		t.Error("it finishes the attempt, and says where the way back is:", err, logged)
 	}
 	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "is gone now: a. ") || strings.Contains(said, "could not see") {
 		t.Error(said)
