@@ -152,6 +152,17 @@ func (s inputSide) readBy(side SettingsSide, noted map[string]bool) (files map[s
 			delete(files, name)
 		}
 	}
+	for _, note := range notes {
+		made := 0
+		for key, now := range util.MapOr(note["after_checks"]) {
+			if s.trial[strings.TrimPrefix(key, "trial/")].mark == "" && util.List(now)[1] == "unsure" {
+				made++
+			}
+		}
+		if made >= maxMadeFiles {
+			came["more files than ajx notes"] = movedMark
+		}
+	}
 	for key, end := range s.during { // from then on its digests are of another key
 		if name, here := strings.CutPrefix(key, "trial/"); here && len(util.List(end)) == 2 && util.List(end)[1] == lostKey && s.inner[name].key == "" {
 			files[name] = plainMark(lostKey, key)

@@ -1010,6 +1010,8 @@ func (c *InputCheck) StartedFrom(sp M) M {
 	return other
 }
 
+const maxMadeFiles = 200
+
 // TrialFiles is how the files of the trial folder differ now from the record of the output folder, for an attempt whose commands
 // read them now: a file and [what it is today (nil: gone), "changed", or "unsure" when a command may have written it, for a new file
 // beside the trial and for a log that grew]. Empty: they are as recorded. nil: that cannot be known. shortcut: of new files that
@@ -1025,7 +1027,7 @@ func (c *InputCheck) TrialFiles() M {
 		now := c.differ[key].([]any)
 		if _, then := was[name]; here && !then && now[1] == "unsure" {
 			made++
-			here = made <= 200
+			here = made <= maxMadeFiles
 		}
 		if here {
 			differ[key] = now
