@@ -1282,8 +1282,9 @@ def _text_warnings(spec, plan):
                   and not env_name_matches(name, auth.unset()) and name not in withheld(auth, spec, cell, auth.env())):
                 cure = (f"Leave the line out: on this machine the agent and the checks get {name} from your shell. The agent can sign in "
                         "with it, as it can without this line; named in an [auth.*] table, it can do so in place of another sign-in") if signs else (   # ajx knows these names, and hides their values
-                         f"{cure}. Or leave the line out: on this machine the agent and the checks get {name} from your shell. "
-                         "But ajx hides only what the trial gives, so its value can then be shown")
+                         f"{cure}. Or leave the line out: on this machine the agent and the checks get {name} from your shell"
+                         + ("" if name in ((getattr(auth, "conf", None) or {}).get("required_env") or ()) else
+                            ". But ajx hides only what the trial gives, so its value can then be shown"))
             said.setdefault(f"{name} in {'its env' if name in own else '[env]'} is taken as written, so the agent and the checks get the text "
                             f"{', '.join(refs)}, not the value. {cure}", []).append(cell["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in said.items()]

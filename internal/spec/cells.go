@@ -374,7 +374,10 @@ func TextWarnings(sp M, plan []PlanItem) (out []string) {
 					cure = "Leave the line out: on this machine the agent and the checks get " + name + " from your shell. " +
 						"The agent can sign in with it, as it can without this line; named in an [auth.*] table, it can do so in place of another sign-in"
 				} else {
-					cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell. But ajx hides only what the trial gives, so its value can then be shown"
+					cure += ". Or leave the line out: on this machine the agent and the checks get " + name + " from your shell"
+					if !util.Contains(util.Strings(auth.Base().Conf["required_env"]), name) {
+						cure += ". But ajx hides only what the trial gives, so its value can then be shown"
+					}
 				}
 			}
 			said.add(fmt.Sprintf("%s in %s is taken as written, so the agent and the checks get the text %s, not the value. %s",

@@ -621,7 +621,9 @@ url = "http://me:never-shown@localhost:8124/x?key=never-shown"
 [[verify]]
 run = "echo never-shown"
 [[setup]]
-run = "[[ never-shown = x ]] && true"
+run = "[[ never-shown = x ]]&&true"
+[[teardown]]
+run = "[[ never-shown = x ]]&&true --never-shown"
 [[teardown]]
 run = "true"
 `)
@@ -639,7 +641,7 @@ run = "true"
 	}
 	code, result, junit := evaluate(t, Options{Trial: trial, Say: say}, h)
 	for _, want := range []string{"'modle' in cell b is not a cell key", "start the same command", "enforces max_budget_usd", "parallel = 2, and the checks 'page', 'web'", "(bash) uses [[ ... ]] tests",
-		"the check 'verify 4' always passes", "[[setup]] 2 (setup 2) uses", "the http check 'web' asks http://localhost:8124/x on this machine", "[[setup]] 1 counts as done when 'make' fails", "task prompt still holds the placeholder", "this differs from the worker's"} {
+		"the check 'echo ...' always passes", "[[setup]] 2 (setup 2) uses", "[[teardown]] 1 (teardown 1) uses", "the http check 'web' asks http://localhost:8124/... on this machine", "[[setup]] 1 counts as done when 'make' fails", "task prompt still holds the placeholder", "this differs from the worker's"} {
 		if strings.Count(said, want) != 1 || strings.Index(said, want) < strings.Index(said, "ci: doctor ready") {
 			t.Errorf("%q stands %d times in the log", want, strings.Count(said, want))
 		}
