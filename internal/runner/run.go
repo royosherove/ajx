@@ -64,6 +64,7 @@ type Run struct {
 	guardFolder     string   // see guardDocker, and the next two
 	dockerKnown     map[string]bool
 	dockerHangs     bool
+	dockerWaits     time.Duration
 	afterDocker     func()
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
 	waits           string // what a plain run must leave to the person: see useFirstPlace

@@ -48,6 +48,10 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 		return func() {}, nil
 	}
 	_, env := r.dockerOf(ctx)
+	r.dockerWaits = 2 * time.Second
+	if at == "teardown" { // one that was only slow before is asked once more, and longer: without an answer nothing is removed
+		r.dockerHangs, r.dockerWaits = false, 5*time.Second
+	}
 	theirs, answered := r.lookAtDocker(docker, env, at == "prepare", false)
 	if !answered && !r.dockerHangs {
 		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
@@ -157,7 +161,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 			return nil
 		}
 		var lines []string
-		lines, whole = util.AskDocker(2*time.Second, docker, env, args...)
+		lines, whole = util.AskDocker(r.dockerWaits, docker, env, args...)
 		for _, line := range lines {
 			rows = append(rows, append(strings.Split(line, "\t"), "", "", "", ""))
 		}
@@ -174,7 +178,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 		whole = len(volumes) > 0 // one can be gone by now: the answer has the others
 	}
 	if !whole {
-		r.dockerHangs = time.Since(began) >= 2*time.Second // waited for once
+		r.dockerHangs = time.Since(began) >= r.dockerWaits // not waited for at each stage
 		return nil, false
 	}
 	seen := util.Map(r.State["docker_seen"])

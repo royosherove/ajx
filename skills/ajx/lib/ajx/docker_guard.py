@@ -54,6 +54,8 @@ def stands(run, ctx, at):
     if run.environment_profile or not commands or not names or os.pathsep in str(folder):   # no such folder can stand in PATH
         return
     run.docker_ctx = {**ctx, "check_env": dict(ctx.get("check_env") or {})}
+    if at == "teardown":   # one that was only slow before is asked once more, and longer: without an answer nothing is removed
+        run.docker_hangs, run.docker_waits = False, 5
     theirs = _look(run, first=at == "prepare")
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(shutil.which("docker", path=path), None, "--version", most=2)[0]):
         return   # one that does not know these questions
@@ -106,15 +108,15 @@ def _look(run, brought=False, first=False):
         return None
 
     def ask(*args):
-        lines, whole = compose_left.ask(docker, env, *args, most=2)
+        lines, whole = compose_left.ask(docker, env, *args, most=run.docker_waits)
         return [(line + "\t\t\t\t").split("\t") for line in lines] if whole else None
     began = time.monotonic()
     containers = ask("ps", "-a", "--no-trunc", "--format", _CONTAINER)
     volumes = None if containers is None else ask("volume", "ls", "-q")
     if volumes:   # one can be gone by now: the answer has the others
-        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *(name for name, *_ in volumes), most=2)[0]] or None
+        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *(name for name, *_ in volumes), most=run.docker_waits)[0]] or None
     if volumes is None:
-        run.docker_hangs = time.monotonic() - began >= 2   # waited for once
+        run.docker_hangs = time.monotonic() - began >= run.docker_waits   # not waited for at each stage
         return None
     first = first and "docker_seen" not in run.state
     seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command

@@ -470,9 +470,10 @@ doctor names the folder, which can hold copies of your starting files, and print
   `[[setup]]`, a `[[preflight]]` and a check it does so for `docker compose down`, `rm`, `kill` and `stop`. The command fails with one line that names the things, and
   the cleanup is not confirmed. All else goes to docker as it was typed. `docker compose` itself says what it would do (`--dry-run`, 0.1 seconds).
   Yours is what docker had before the first command of the attempt, also when a check starts it anew, and what came later from a compose folder outside the
-  workspace, unless a setup or check brought it. So a stack that the *worker* starts with a compose file outside the workspace counts as yours too, and what you start yourself while a setup or a
-  check brings something up counts as the attempt's. When docker gave no answer before the cleanup and gives one in it, nothing is removed.
-  It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a
+  workspace, unless a setup or check brought it. So a stack that the *worker* starts with a compose file outside the workspace counts as yours too, and what you start yourself while the same
+  setup command or check brings something up counts as the attempt's. What you start while a cleanup or a check runs is not on the list yet. When docker gave no answer before the cleanup and gives one in it, only what has the attempt's own project name is removed.
+  It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
+  that goes on in the background after the attempt, a
   container with docker's socket, a docker on another machine, podman, and commands in a container profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.
 - A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
   command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
