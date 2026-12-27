@@ -37,7 +37,7 @@ def real_things(spec, plan):
     machine that only source code reads and a file above 8 MB are not seen; a [[setup]] with cd settles nothing."""
     fixture, names, files = spec["task"].get("fixture_dir"), [], []
     given, named, in_shell = [], {}, []   # what a .env gives (file, variable, value); the files that count, with their variables; the shell's variables
-    setup = "".join(f"{run}\n" for cmd in spec["setup"] if not _has(r"\b(?:cd|pushd)\b", run := cmd.get("run") or ""))
+    setup = "".join(f"{run}\n" for cmd in spec["setup"] if not waysback.OTHER_FOLDER.search(run := cmd.get("run") or ""))
 
     def seen(path, rel):
         if not _has(LIST["skip"], rel):
