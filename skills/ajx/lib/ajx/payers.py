@@ -141,19 +141,27 @@ def named_but_missing(auth, env):
         if "_USE_" not in name and "_SKIP_" not in name:
             judged |= {name, _OTHER_HALF.get(name)}
 
+    if agent_of(auth) == "codex" and (auth.plugin_name == "codex-chatgpt" or env.get("CODEX_API_KEY") or env.get("CODEX_ACCESS_TOKEN")):
+        judged.add("OPENAI_API_KEY")   # it does not pay beside these
+    account, place = getattr(auth, "account", ("", ""))
+    if account and not place:
+        judged.add("CODEX_HOME")   # codex_home counts
+
     def ask(name, text):
         refs = _ENV_REF.findall(text) if isinstance(text, str) else []
         return [(name, ref) for ref in refs if not os.environ.get(ref, "").strip()]
+
+    def filled(text):   # not env: a call has its own CODEX_HOME there
+        return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(text)).strip()
 
     def say(found, place):
         what, named = (", ".join(sorted({one[at] for one in found})) for at in (1, 0))
         out.append(f"auth {auth.profile} has no value for {what}, so its calls could use another account, address or setting: "
                    f"set {what}, or take {named} out of {place}")
-    account, place = getattr(auth, "account", ("", ""))
-    found = [one for name in own if name not in judged or str(env.get(name) or "").strip() for one in ask(name, own[name])]
+    found = [one for name in own if name not in judged or filled(own[name]) for one in ask(name, own[name])]
     found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", account) if not place else [])
     found += [(name, name) for name in conf.get("required_env") or ()
-              if name not in own and name not in judged and not str(env.get(name) or os.environ.get(name) or "").strip()]
+              if name not in own and name not in judged and name not in getattr(auth, "given", ()) and not str(env.get(name) or os.environ.get(name) or "").strip()]
     if found:
         say(found, f"[auth.{auth.profile}]")
     if place and ask("CODEX_HOME", account):

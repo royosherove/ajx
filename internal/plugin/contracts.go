@@ -597,6 +597,7 @@ type AuthBase struct {
 	IdentityDry      bool // AsksIdentity: record the question, run nothing
 	// The folder of the Codex account as the trial writes it (spec.AuthFor), and where, when that is not this profile.
 	Account, AccountIn string
+	Given              map[string]bool // the trial writes a value for it, in [env] or a cell: the reporter need not have it
 }
 
 // NewAuthBase builds the defaults for conf (Python Auth.__init__).

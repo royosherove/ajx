@@ -1337,7 +1337,14 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		return nil, err
 	}
 	b.Profile = ref
-	b.Account, b.AccountIn = account, accountIn
+	b.Account, b.AccountIn, b.Given = account, accountIn, map[string]bool{}
+	for _, holder := range append(util.List(spec["cells"]), spec) {
+		for name, value := range util.MapOr(util.MapOr(holder)["env"]) {
+			if strings.TrimSpace(util.Str(value)) != "" && name != "CODEX_HOME" { // that is for each call its own
+				b.Given[name] = true
+			}
+		}
+	}
 	b.Harness = harnessName
 	b.Execute = util.Strings(util.Get(spec, "adapters", harnessName, "execute"))
 	b.Named = override != "" || util.Str(cell["auth"]) != ""

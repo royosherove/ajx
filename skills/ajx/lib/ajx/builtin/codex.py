@@ -256,9 +256,8 @@ class CodexChatGPT(Auth):
 
     def problems(self):
         src, out = self.sign_in_source(), self.missing({**os.environ, **self.env()})
-        if why := named_but_missing(self, self.env()):
-            return out or [why]
-        return out + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
+        return out + ([] if src.exists() or named_but_missing(self, self.env()) else [   # payers.problems says that one
+            f"no codex login found at {src} (run `codex login`)"])
 
 
 _LOCAL_PROVIDER = re.compile(r"--(oss|local-provider)(=|\Z)")

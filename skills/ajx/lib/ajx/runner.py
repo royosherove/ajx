@@ -5440,11 +5440,14 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
-    found, begins = [], False
+    found, began, begins = [], [], False
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
-        state, prepare, execute, _ = _stages_of(spec, attempt)
-        if _has_begun(spec, state, prepare, execute) or only_runs is not None and attempt not in only_runs:
+        state, prepare, execute, archive = _stages_of(spec, attempt)
+        if only_runs is not None and attempt not in only_runs:
+            continue
+        if _has_begun(spec, state, prepare, execute):
+            began += [attempt] if archive not in TERMINAL else []
             continue
         begins = True
         problems = specmod.setting_problems(spec, cell) + ([] if dry_run else specmod.missing_keys(spec, cell, stages))
@@ -5458,7 +5461,8 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
     plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
     inside = [text for text in [root_problem(spec, plan)] if text]
     if inside or found:
-        raise specmod.SpecError("; ".join(inside + sorted(set(found))))
+        cleanup = [f"what began is not cleaned up by this: for that, run with --runs {','.join(began)}"] if began else []
+        raise specmod.SpecError("; ".join(inside + sorted(set(found)) + cleanup))
 
 
 def refuse_output(spec, plan=None, stages=None):

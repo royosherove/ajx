@@ -169,6 +169,12 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 			judged[name], judged[otherHalf[name]] = true, true
 		}
 	}
+	if AgentOf(auth) == "codex" && (auth.Name() == "codex-chatgpt" || env["CODEX_API_KEY"] != "" || env["CODEX_ACCESS_TOKEN"] != "") {
+		judged["OPENAI_API_KEY"] = true // it does not pay beside these
+	}
+	if b.Account != "" && b.AccountIn == "" {
+		judged["CODEX_HOME"] = true // codex_home counts
+	}
 	var missing, named []string
 	ask := func(name string, refs []string) {
 		for _, ref := range refs {
@@ -187,7 +193,7 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 	}
 	own := util.Map(b.Conf["env"])
 	for _, name := range util.SortedKeys(own) {
-		if !judged[name] || strings.TrimSpace(env[name]) != "" {
+		if !judged[name] || strings.TrimSpace(Resolve(own[name])) != "" { // not env: a call has its own CODEX_HOME there
 			ask(name, EnvRefs(util.S(own[name])))
 		}
 	}
@@ -198,7 +204,7 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 		ask("codex_home", EnvRefs(b.Account))
 	}
 	for _, name := range util.Strings(b.Conf["required_env"]) {
-		if _, given := own[name]; !given && !judged[name] && strings.TrimSpace(env[name]) == "" {
+		if _, given := own[name]; !given && !judged[name] && !b.Given[name] && strings.TrimSpace(env[name]) == "" {
 			ask(name, []string{name})
 		}
 	}

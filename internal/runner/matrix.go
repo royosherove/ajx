@@ -91,13 +91,16 @@ func CheckStart(sp M, o MatrixOpts) error {
 	if err != nil {
 		return err
 	}
-	var found []string
+	var found, began []string
 	begins := false
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := savedState(sp, fmt.Sprintf("%s-r%d", id, it.Rep))
 		prepare := util.S(util.Get(state, "stages", "prepare", "status"))
 		if hasBegun(sp, state) {
+			if !isTerminal(util.S(util.Get(state, "stages", "archive", "status"))) {
+				began = append(began, fmt.Sprintf("%s-r%d", id, it.Rep))
+			}
 			continue
 		}
 		begins = true
@@ -126,7 +129,11 @@ func CheckStart(sp M, o MatrixOpts) error {
 		found = append([]string{inside}, found...)
 	}
 	if len(found) > 0 {
-		return spec.Errorf("%s", strings.Join(util.Uniq(found), "; "))
+		found = util.Uniq(found)
+		if len(began) > 0 {
+			found = append(found, "what began is not cleaned up by this: for that, run with --runs "+strings.Join(began, ","))
+		}
+		return spec.Errorf("%s", strings.Join(found, "; "))
 	}
 	return nil
 }

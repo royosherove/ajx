@@ -1762,6 +1762,73 @@
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take MYAGENT_KEY, args out of [auth.a]"
    ]
+  },
+  {
+   "name": "codex-account-and-another-key-for-the-task",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nenv={OPENAI_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "codex-one-of-two-keys",
+   "harness": "codex",
+   "auth": "type=\"env\"\nenv={OPENAI_API_KEY=\"${MY_KEY}\",CODEX_API_KEY=\"k\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "codex-by-the-key-of-an-older-one",
+   "harness": "codex",
+   "auth": "type=\"env\"\nenv={OPENAI_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take OPENAI_API_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-folder-twice",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\ncodex_home=\"~/work\"\nenv={CODEX_HOME=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "required-name-that-the-trial-gives",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "",
+   "more": "[env]\nSHOP_TOKEN=\"t\"\n",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "required-name-that-the-cell-gives",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "env={SHOP_TOKEN=\"t\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "required-folder-that-the-cell-gives",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nrequired_env=[\"CODEX_HOME\"]\n",
+   "cell": "env={CODEX_HOME=\"~/work\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "reporter: auth a has no value for CODEX_HOME, so its calls could use another account, address or setting: set CODEX_HOME, or take CODEX_HOME out of [auth.a]"
+   ]
   }
  ]
 }

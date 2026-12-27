@@ -44,7 +44,13 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 					}
 					_ = os.Remove(at("rec"))
-					cmd := exec.Command(argv[0], append(argv[1:], verb, at("trial.toml"))...)
+					argv = append(argv, verb, at("trial.toml"))
+					for _, one := range more {
+						if stages, ok := strings.CutPrefix(one, "STAGES="); ok {
+							argv = append(argv, "--stages", stages)
+						}
+					}
+					cmd := exec.Command(argv[0], argv[1:]...)
 					cmd.Env = append(append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+at("rec")), more...)
 					return cmd
 				}
@@ -102,6 +108,18 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				code, out, calls := ajx("run")
 				if _, err := os.Stat(at("down")); err != nil || code == 2 || calls != 0 {
 					t.Errorf("cleanup: exit %d, %d calls, %v\n%s", code, calls, err, out)
+				}
+
+				// The checks of a finished worker need no sign-in: they come before a cleanup without the variable.
+				_ = os.RemoveAll(at("ajx-reports"))
+				if code, out, calls := ajx("run", set, "STAGES=prepare,execute"); code != 0 || calls != 1 {
+					t.Fatalf("exit %d, %d calls\n%s", code, calls, out)
+				}
+				if _, out, calls = ajx("run", "STAGES=teardown,render"); calls != 0 || strings.Contains(out, "without its checks") {
+					t.Errorf("%d calls, and the checks were lost\n%s", calls, out)
+				}
+				if _, out, _ = ajx("run", set); !strings.Contains(out, "succeeded") {
+					t.Errorf("no verdict\n%s", out)
 				}
 			})
 		}
