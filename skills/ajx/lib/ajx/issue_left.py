@@ -16,10 +16,10 @@ _PART = re.compile("[^,;(){}<>|=\\[\\]\\\\/:&?@]+")
 _JOINED = re.compile("[,;(){}<>|=\\[\\]\\\\/:&?]")
 _OPEN, _CLOSE = "([{<\"'`", ",;:.)]}>\"'`"
 _ODD = "!@#$%^&*~?+"
-_ID = "(?:[0-9a-f]+|[0-9A-F]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"
+_ID = "(?:[0-9a-f]{7,}|[0-9A-F]{7,}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"
 _ID_NAME = "(?:^|[^a-z])(?:(?:sha[0-9]*|md5|digest|commit|tree|rev|revision)[\"'`]?[:= -]{1,3}|(?:etag|id|trace|span|request|build|image|job|run)[\"'`]?[ ]?[:=-][ ]?)[\"'`(<]?|/[A-Za-z0-9_./-]+@"
 _AN_ID, _ID_BEFORE = re.compile(_ID), re.compile("(?:" + _ID_NAME + ")\\Z")
-_NAMED_ID = re.compile("(?:.*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
+_NAMED_ID = re.compile("(?:[^,;&?{=\"'`]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
 _PLAIN = "(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)"
 _NAMED = re.compile(
     "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|0[xXob][0-9A-Fa-f]{1,16}"
@@ -34,9 +34,9 @@ _MOST_TOLD, _MOST_SHOWN, _MOST_LINES = 20, 80, 5
 _MARKED = re.compile(_MARKER.pattern + "|^removed>")   # one that was broken over two lines
 _BOLD = ("**", "__", "~~")
 # Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
-_BY_HAND = re.compile("[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[-_.]?[A-Za-z]{3,})*|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}")
+_BY_HAND = re.compile("[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}")
 _CODE = re.compile("[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+")
-_CODE_BEFORE = re.compile("(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|login) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\\Z")
+_CODE_BEFORE = re.compile("(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|mfa|login|your) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\\Z")
 
 
 def _made(word, before):
@@ -45,7 +45,7 @@ def _made(word, before):
     if _CODE.fullmatch(word) and _CODE_BEFORE.search(before):
         return 3
     if _BY_HAND.fullmatch(word) and not _PRODUCT.fullmatch(word):
-        return 1
+        return 5
     if len(word) < 6 or _PRODUCT.fullmatch(word) or _NAMED.fullmatch(word) or _NAMED_ID.fullmatch(lower(word)):
         return 0
     mixed, size, runs = _runs(word)
@@ -59,6 +59,8 @@ def _made(word, before):
     if _FILE.fullmatch(word) or _CALL.match(word):
         return 0
     if mixed and size > 3 and any(c in _ODD for c in word[1:]):
+        return 2 if _JOINED.search(word) else 3
+    if low and up and len(word) >= 8 and len(set(word) & set(_ODD)) > 1:
         return 2
     if low and up and (mixed or size >= 12) and size * 10 <= runs * 29:
         return 2
@@ -66,7 +68,7 @@ def _made(word, before):
         return 0
     if mixed and runs > 2 and (size >= 10 and size <= runs * 4 or size >= 8 and size * 10 <= runs * 27):
         return 2
-    return int(mixed and (size >= 16 or bool(_BY_HAND.fullmatch(word.lstrip("$%-")))))
+    return int(mixed and (size >= 16 or bool(_BY_HAND.fullmatch(word.lstrip("$%-!")))))
 
 
 def made_in(value):
@@ -77,7 +79,7 @@ def made_in(value):
             word = value[start:match.end()]
             for form in (word, word.partition(";")[0], word.rstrip("/|#")):
                 form = form.lstrip(_OPEN + "-").rstrip(_CLOSE)
-                if form not in out and _made(form, "") > 1:
+                if form not in out and len(form) <= 300 and "/" not in form and not _AN_ID.fullmatch(form) and 1 < _made(form, "") < 5:   # a path or an id is only named
                     out.append(form)
     return out
 
@@ -116,7 +118,7 @@ def words_left(text):
                     look(*part.span())
             if sum(len(at) for _, at in found.values()) == count and _QUOTED_IN.search(text):
                 look(*word.span(), 3)
-    return [{"lines": at, "word": word} for word, (_, at) in sorted(found.items(), key=lambda item: item[1])]
+    return [{"lines": at, "word": word} for word, (_, at) in sorted(found.items(), key=lambda item: item[1][0])]
 
 
 def told(left, name):

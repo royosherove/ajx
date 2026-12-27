@@ -482,9 +482,10 @@ class AskIssueTest(unittest.TestCase):
             self.assertTrue(all(item["lines"] == [2] for item in got), got)
         twice = export_issue.issue_left.words_left("Falcon2019!\nx\nit was **Falcon2019!**.")
         self.assertEqual(export_issue.issue_left.told(twice, "x.md").split("\n")[1:], ["  line 1, 3: Falcon2019!"])
-        many = export_issue.issue_left.words_left("\n".join(f"Falcon20{n}! and Falcon{n}" for n in range(10, 32)) + "\nx" + "aB3" * 40)
+        self.assertEqual(export_issue.issue_left.told(export_issue.issue_left.words_left("x" + "aB3" * 40), "x.md")[-85:], ": x" + ("aB3" * 40)[:79] + "...")
+        many = export_issue.issue_left.words_left("\n".join(f"q{n}w{n}e{n}r{n} and Falcon{n}" for n in range(10, 32)) + "\nx" + "aB3" * 40)
         told = export_issue.issue_left.told(many, "x.md").split("\n")
-        self.assertEqual((told[1], told[2], told[-1], len(told)), ("  line 23: x" + ("aB3" * 40)[:79] + "...", "  line 1: Falcon2010!", "  and 25 more: read all of the text", 22))
+        self.assertEqual((told[1], told[2], told[-1], len(told)), ("  line 1: Falcon10", "  line 2: Falcon11", "  and 25 more: read all of the text", 22))
 
     def test_the_middle_of_a_very_long_text_is_left_out_before_the_mask(self):
         got = export_issue.shorten("a b" * 30000)
@@ -528,7 +529,7 @@ class AskIssueTest(unittest.TestCase):
         for text in ("x" * 200000, "-" * 200000, "token" * 40000, "a.b" * 60000 + "@", "ab://" * 40000, "\\" * 200000,
                      "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
                      ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000,
-                     " login" * 30000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
+                     " login" * 30000, "login: " + "ab_" * 190 + "\n" + "password: x " + "aa_" * 40000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
                      "echo " * 4000, "echo x" * 3000 + "|", '","' * 7000, 'login","' * 2500, '\\"' * 10000,
                      "--password\"," * 1600, "login <<<" * 2200, "docker login\",\"" * 700, "stdin<<" * 3000,
                      "sshpass\",\"-P" * 1600, "printf %s " * 2000, "-key" * 5000, "echo '" * 3300,

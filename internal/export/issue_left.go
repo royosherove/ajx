@@ -22,7 +22,7 @@ import (
 const (
 	leftOpen, leftClose = "([{<\"'`", ",;:.)]}>\"'`"
 	oddSigns            = "!@#$%^&*~?+"
-	idText              = `(?:[0-9a-f]+|[0-9A-F]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})`
+	idText              = `(?:[0-9a-f]{7,}|[0-9A-F]{7,}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})`
 	idName              = `(?:^|[^a-z])(?:(?:sha[0-9]*|md5|digest|commit|tree|rev|revision)["'` + "`" + `]?[:= -]{1,3}|(?:etag|id|trace|span|request|build|image|job|run)["'` + "`" + `]?[ ]?[:=-][ ]?)["'` + "`" + `(<]?|/[A-Za-z0-9_./-]+@`
 	plainName           = `(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)`
 
@@ -38,7 +38,7 @@ var (
 	joinedRe     = regexp.MustCompile(`[,;(){}<>|=\[\]\\/:&?]`)
 	anIDRe       = whole(idText)
 	leftIDRe     = regexp.MustCompile(`(?:` + idName + `)\z`)
-	namedIDRe    = whole(`(?:.*(?:` + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
+	namedIDRe    = whole("(?:[^,;&?{=\"'`]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
 	namedRe      = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|0[xXob][0-9A-Fa-f]{1,16}` +
 		`|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}` +
 		`|` + plainName + `(?:[-_./]` + plainName + `)*`)
@@ -50,9 +50,9 @@ var (
 	notASCIIRe = regexp.MustCompile(`[^\x00-\x7f]`)
 	productRe  = whole(`(?i:u?int[0-9]+|float[0-9]+|(?:linux|win|arm|amd|node|python|base|rsa|aes|oauth|fips|edwards|curve|macos|ssh-ed)-?[0-9]+(?:-(?:arm|x|amd)[0-9]+)?)`)
 	// Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
-	byHandRe     = whole(`[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[-_.]?[A-Za-z]{3,})*|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}`)
+	byHandRe     = whole(`[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}`)
 	codeRe       = whole(`[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+`)
-	codeBeforeRe = regexp.MustCompile(`(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|login) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\z`)
+	codeBeforeRe = regexp.MustCompile(`(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|mfa|login|your) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\z`)
 	leftMarkerRe = regexp.MustCompile(markers + `|^removed>`) // one that was broken over two lines
 	boldSigns    = []string{"**", "__", "~~"}
 )
@@ -65,7 +65,7 @@ func madeWord(word, before string) int {
 		return 3
 	}
 	if byHandRe.MatchString(word) && !productRe.MatchString(word) {
-		return 1
+		return 5
 	}
 	if len(word) < 6 || productRe.MatchString(word) || namedRe.MatchString(word) || namedIDRe.MatchString(lowerASCII(word)) {
 		return 0
@@ -85,16 +85,30 @@ func madeWord(word, before string) int {
 		return 3
 	case fileRe.MatchString(word) || leftCallRe.MatchString(word):
 		return 0
-	case mixed && size > 3 && strings.ContainsAny(word[1:], oddSigns), low && up && (mixed || size >= 12) && within(29):
+	case mixed && size > 3 && strings.ContainsAny(word[1:], oddSigns):
+		if joinedRe.MatchString(word) {
+			return 2
+		}
+		return 3
+	case low && up && (len(word) >= 8 && differentSigns(word) > 1 || (mixed || size >= 12) && within(29)):
 		return 2
 	case joinedRe.MatchString(word):
 		return 0
 	case mixed && runs > 2 && (size >= 10 && size <= runs*4 || size >= 8 && within(27)):
 		return 2
-	case mixed && (size >= 16 || byHandRe.MatchString(strings.TrimLeft(word, "$%-"))):
+	case mixed && (size >= 16 || byHandRe.MatchString(strings.TrimLeft(word, "$%-!"))):
 		return 1
 	}
 	return 0
+}
+
+func differentSigns(word string) (n int) {
+	for _, sign := range oddSigns {
+		if strings.ContainsRune(word, sign) {
+			n++
+		}
+	}
+	return n
 }
 
 // madeIn are the words that look made in what was taken for a value: V of
@@ -109,8 +123,10 @@ func madeIn(value string) (out []string) {
 			first, _, _ := strings.Cut(text[start:], ";")
 			for _, form := range []string{text[start:], first, strings.TrimRight(text[start:], "/|#")} {
 				form = strings.TrimRight(strings.TrimLeft(form, leftOpen+"-"), leftClose)
-				if !slices.Contains(out, form) && madeWord(form, "") > 1 {
-					out = append(out, form)
+				if !slices.Contains(out, form) && utf8.RuneCountInString(form) <= mostLetters && !strings.Contains(form, "/") && !anIDRe.MatchString(form) { // a path or an id is only named
+					if score := madeWord(form, ""); 1 < score && score < 5 {
+						out = append(out, form)
+					}
 				}
 			}
 		}
