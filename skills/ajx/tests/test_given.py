@@ -117,6 +117,26 @@ class GivenTest(unittest.TestCase):
         told = [self.ajx("verify", OPENAI_API_KEY=self.key).count("did not note which keys and passwords it was given") for _ in range(2)]
         self.assertEqual(told, [1, 0])
 
+    def test_what_a_check_of_the_trials_own_read(self):
+        plugins = self.root / "plugins"
+        plugins.mkdir()
+        (plugins / "mine.py").write_text("""from ajx.base import Check
+from ajx.plugins import register
+
+@register("check", "mine")
+class Mine(Check):
+    def run(self, check, ctx):
+        text = open(str(ctx["workspace"]) + "/dev.log").read()
+        return {"passed": True, "detail": text, "note": text, "no_program": text, text: 1, "more": [text], "stderr": "AccessDenied for " + text}
+""")
+        self.trial.write_text(self.trial.read_text().replace('name = "seen"\nrun = "cat dev.log"\nexpect_stdout = "client key=Zq7"', 'name = "seen"\ntype = "mine"'))
+        self.ajx("prepare,execute", OPENAI_API_KEY=self.key)
+        said = self.ajx("verify,teardown,render", OPENAI_API_KEY=self.new)
+        check = json.loads((self.run_dir / "verify.json").read_text())["checks"][0]
+        self.assertEqual((check["passed"], check["detail"].partition(":")[0], check["auth_errors"][0].partition(" ")[0]), (True, "not kept", "AccessDenied"), said)
+        self.assertEqual([path.name for path in (self.root / "out").rglob("*") if path.is_file() and self.key in path.read_text(errors="replace")], [])
+        self.assertNotIn(self.key, said)
+
 
 if __name__ == "__main__":
     unittest.main()

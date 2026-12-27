@@ -18,8 +18,6 @@ _HERE = secrets.token_hex(32)   # makes the marks where there is no key: only th
 _told_older = []
 # Claude Code gives each of its sessions a new one, for messages on this machine: it would hold back the output of whoever goes on in a new session.
 _EACH_SESSION = "CLAUDE_CODE_MESSAGING_TOKEN"
-OWN_CHECKS = ("shell", "file_exists", "http")
-_NO_TEXT = ("type", "cmd", "location", "started_at", "stopped_at", "no_program", "note")
 
 
 def note(name, value, least=1):
@@ -84,21 +82,39 @@ def _error_words(line, why):
     return f"{words} (the rest is {why})"
 
 
-def keep_back(run, res, errors, own=True):
-    """A command's result and its sign-in errors, without what they printed when a value is gone. own: ajx made the other texts of
-    the result; else they are a check plugin's, and can repeat what it read."""
+def found(run, check, res):
+    """What a check found, at once when it answered: its `detail` can name a file or repeat an answer, and a check plugin can put what
+    it read into each field. Only the exit code of a shell command and the status of an http answer are ajx's own words."""
+    names = gone(run)
+    if not names or check["type"] == "shell" or check["type"] == "http" and str(res.get("detail")).startswith("status="):
+        return res
+    from .envcheck import auth_error_lines   # it imports spec, which imports this module
+    why = _why(names)
+    kept = {key: res[key] for key in ("exit_code", "timed_out", "not_made") if isinstance(res.get(key), (bool, int, float))}
+    errors = [_error_words(line, why) for line in auth_error_lines(str(res.get("stderr") or ""))]
+    words = re.match("check crashed|request failed", str(res.get("detail")))
+    _tell(run, why)
+    return {"passed": bool(res.get("passed")), **kept, "detail": (words[0] + "; " if words else "") + why, **({"stderr": "\n".join(errors)} if errors else {})}
+
+
+def keep_back(run, res, errors):
+    """A command's result and its sign-in errors, without what it printed when a value is gone."""
     names = gone(run)
     if not names:
         return res, errors
     why = _why(names)
-    keep = {key: why if (key in ("stdout", "stderr") if own else key not in _NO_TEXT) and value and not isinstance(value, (bool, int, float)) else value
-            for key, value in res.items()}
-    if keep != res and not getattr(run, "_told_gone", False):
-        run._told_gone = True
-        run.log(f"[{run.run_id}] what its checks and its cleanup print is {why}. Their verdicts count as always. To have the text in the reports, go on in "
-                "a terminal that has that value" + (", with the .ajx-console/settings.key that was beside the trial file" if set(run.state["given"]) - {_marks(run, False)[1]} else "")
-                + ". Or run the command yourself in the workspace")
-    return keep, [_error_words(line, why) for line in errors]
+    if res.get("stdout") or res.get("stderr"):
+        _tell(run, why)
+    return {**res, **{key: why for key in ("stdout", "stderr") if res.get(key)}}, [_error_words(line, why) for line in errors]
+
+
+def _tell(run, why):
+    if getattr(run, "_told_gone", False):
+        return
+    run._told_gone = True
+    key = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)" if set(run.state["given"]) - {_marks(run, False)[1]} else ""
+    run.log(f"[{run.run_id}] what its checks and its cleanup print is {why}{key}. Their verdicts count as always. To read it, run the command yourself in the "
+            "workspace. Another time, go on in a terminal that has that value")
 
 
 def version(run, text):

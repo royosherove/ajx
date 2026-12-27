@@ -2892,6 +2892,7 @@ class Run(held_sign_in.Holder):
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
                         res["error"] = known_values.message(exc)  # the environment did not start the command
+                res = given.found(self, check, res)
                 unstarted = res.get("exit_code") is None and not res.get("timed_out")
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
@@ -2932,7 +2933,7 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        f"could not check: it was asked after the files went into the reports, and a container can miss them there, so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
             if asked:
-                res, errors = given.keep_back(self, res, errors, check["type"] in given.OWN_CHECKS and "request failed" not in str(res.get("detail")))
+                res, errors = given.keep_back(self, res, errors)
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})

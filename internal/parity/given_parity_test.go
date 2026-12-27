@@ -34,7 +34,7 @@ workspace_root = "%s"
 [task]
 prompt_file = "task-prompt.md"
 [adapters.w]
-execute = ["/bin/sh", "-c", "echo client key=$OPENAI_API_KEY > dev.log"]
+execute = ["/bin/sh", "-c", "echo client key=$OPENAI_API_KEY > dev.log; : > got-$OPENAI_API_KEY"]
 [auth.k]
 type = "openai-api"
 [[verify]]
@@ -46,6 +46,10 @@ name = "server"
 type = "http"
 url = "http://127.0.0.1:1/"
 timeout = 5
+[[verify]]
+name = "named"
+type = "file_exists"
+path = "got-*"
 [[teardown]]
 run = "echo ExpiredToken $(cat dev.log) >&2; exit 1"
 location = "host"
@@ -72,17 +76,17 @@ auth = "k"
 					said := call(then, "verify,teardown", today...)
 					run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
 					checks, _ := readJSON(filepath.Join(run, "verify.json"))["checks"].([]any)
-					if len(checks) != 2 {
+					if len(checks) != 3 {
 						t.Fatalf("no checks: %s", said)
 					}
-					seen, server := checks[0].(map[string]any), checks[1].(map[string]any)
-					if seen["passed"] != true || seen["detail"] != "exit=0" || server["passed"] != false {
-						t.Errorf("another verdict: %v %v", seen, server)
+					seen, server, named := checks[0].(map[string]any), checks[1].(map[string]any), checks[2].(map[string]any)
+					if seen["passed"] != true || seen["detail"] != "exit=0" || server["passed"] != false || named["passed"] != true {
+						t.Errorf("another verdict: %v %v %v", seen, server, named)
 					}
 					if out := fmt.Sprint(seen["stdout"]); (out == "client key=<redacted>\n") != kept || strings.HasPrefix(out, "not kept: this attempt was given a value of OPENAI_API_KEY") == kept {
 						t.Errorf("the output is %q", out)
 					}
-					if strings.HasPrefix(fmt.Sprint(server["detail"]), "request failed") != kept {
+					if strings.HasPrefix(fmt.Sprint(server["detail"]), "request failed; not kept") == kept {
 						t.Errorf("the server's check says %q", server["detail"])
 					}
 					if strings.Contains(said, "what its checks and its cleanup print is not kept") == kept {

@@ -1800,6 +1800,9 @@ func (r *Run) stageVerify() (err error) {
 		if err != nil {
 			res = M{"passed": false, "detail": "check crashed: " + pyErrString(err)}
 		}
+		if asked && res != nil {
+			res = r.foundGiven(check, res)
+		}
 		if res == nil {
 			res = M{}
 		}
@@ -1859,8 +1862,7 @@ func (r *Run) stageVerify() (err error) {
 			res["passed"], res["not_made"] = false, true
 		}
 		if asked {
-			own := util.Contains([]string{"shell", "file_exists", "http"}, util.S(check["type"])) && !strings.Contains(util.S(res["detail"]), "request failed")
-			errs = r.keepBack(res, errs, own)
+			errs = r.keepBack(res, errs)
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
@@ -2379,7 +2381,7 @@ func (r *Run) stageTeardown() error {
 			}
 			said := util.AuthErrorsOf(res, "stdout", "stderr")
 			if why == "" {
-				said = r.keepBack(res, said, true)
+				said = r.keepBack(res, said)
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
 			errs := anyList(said)

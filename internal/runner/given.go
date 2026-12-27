@@ -2,7 +2,6 @@ package runner
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -111,40 +110,55 @@ func errorWords(line, why string) string {
 	return fmt.Sprintf("%s (the rest is %s)", words, why)
 }
 
-// keepBack takes out of a command's result, and of its sign-in errors, what they
-// printed when a value is gone. own: ajx made the other texts of the result; else
-// they are a check plugin's, and can repeat what it read.
-func (r *Run) keepBack(res M, errs []string, own bool) []string {
+// foundGiven is for what a check found, at once when it answered: its detail can name
+// a file or repeat an answer. Only the exit code of a shell command and the status of
+// an http answer are ajx's own words.
+func (r *Run) foundGiven(check, res M) M {
+	names := r.goneValues()
+	if len(names) == 0 || check["type"] == "shell" || check["type"] == "http" && strings.HasPrefix(util.S(res["detail"]), "status=") {
+		return res
+	}
+	why := whyNotKept(names)
+	r.tellGone(why)
+	for _, words := range []string{"check crashed", "request failed"} {
+		if strings.HasPrefix(util.S(res["detail"]), words) {
+			why = words + "; " + why
+		}
+	}
+	return M{"passed": util.Truthy(res["passed"]), "detail": why}
+}
+
+// keepBack takes out of a command's result, and of its sign-in errors, what it printed when a value is gone.
+func (r *Run) keepBack(res M, errs []string) []string {
 	names := r.goneValues()
 	if len(names) == 0 {
 		return errs
 	}
-	why, held := whyNotKept(names), false
-	for key, value := range res {
-		if own && key != "stdout" && key != "stderr" || !own && util.Contains([]string{"type", "cmd", "location", "started_at", "stopped_at", "no_program", "note"}, key) || !util.Truthy(value) {
-			continue
+	why, out := whyNotKept(names), []string{}
+	for _, key := range []string{"stdout", "stderr"} {
+		if util.Truthy(res[key]) {
+			res[key] = why
+			r.tellGone(why)
 		}
-		switch value.(type) {
-		case bool, int, int64, float64, json.Number:
-			continue
-		}
-		res[key], held = why, true
 	}
-	if held && !r.toldGone {
-		r.toldGone = true
-		_, sign := r.marks(false)
-		key := ""
-		for each := range util.MapOr(r.State["given"]) {
-			if each != sign {
-				key = ", with the .ajx-console/settings.key that was beside the trial file"
-			}
-		}
-		r.Log(fmt.Sprintf("[%s] what its checks and its cleanup print is %s. Their verdicts count as always. To have the text in the reports, go on in "+
-			"a terminal that has that value%s. Or run the command yourself in the workspace", r.RunID, why, key))
-	}
-	out := []string{}
 	for _, line := range errs {
 		out = append(out, errorWords(line, why))
 	}
 	return out
+}
+
+func (r *Run) tellGone(why string) {
+	if r.toldGone {
+		return
+	}
+	r.toldGone = true
+	_, sign := r.marks(false)
+	key := ""
+	for each := range util.MapOr(r.State["given"]) {
+		if each != sign {
+			key = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)"
+		}
+	}
+	r.Log(fmt.Sprintf("[%s] what its checks and its cleanup print is %s%s. Their verdicts count as always. To read it, run the command yourself in the "+
+		"workspace. Another time, go on in a terminal that has that value", r.RunID, why, key))
 }
