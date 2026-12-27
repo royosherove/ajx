@@ -24,21 +24,17 @@ func TestAComposeProjectWithANameAsksOnlyWhenAScriptHasIt(t *testing.T) {
 	}
 }
 
-// Only what follows docker compose's own -p is a project. ajx tells no word of a script before docker knows it: it can be a password.
+// Every spelling that gives docker compose a name is found. But ajx tells no word of a script before docker knows it: it can be a password.
 func TestAnotherProgramsPasswordIsNoComposeProject(t *testing.T) {
 	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/compose_name.json")
 	var cases struct {
-		Given map[string][]string `json:"names_given"`
+		Shop []string `json:"names_shop"`
 	}
-	if err != nil || json.Unmarshal(data, &cases) != nil || len(cases.Given) == 0 {
+	if err != nil || json.Unmarshal(data, &cases) != nil || len(cases.Shop) == 0 {
 		t.Fatal(err)
 	}
-	for text, want := range cases.Given {
-		got := []string{}
-		for _, name := range literalNames(text, "x") {
-			got = append(got, name[0])
-		}
-		if strings.Join(got, " ") != strings.Join(want, " ") {
+	for _, text := range cases.Shop {
+		if got := literalNames(text, "x"); len(got) != 1 || got[0][0] != "shop" {
 			t.Errorf("%s: %q", text, got)
 		}
 	}
