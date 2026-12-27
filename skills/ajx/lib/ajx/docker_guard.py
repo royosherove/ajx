@@ -22,14 +22,27 @@ def _key(*words):
 
 
 def stage(method):
-    """For a stage whose commands start after a stands(): what that put there goes at the end."""
+    """For a stage whose commands start after a stands()."""
     @functools.wraps(method)
     def run_stage(run, *args):
         try:
             return method(run, *args)
         finally:
-            _ends(run)
+            after(run)
     return run_stage
+
+
+def attempt(method):
+    """For all that a run does with an attempt. The folder stays until then: a setup can keep the path of docker, and a command goes on in the background."""
+    @functools.wraps(method)
+    def run_attempt(run, *args, **words):
+        try:
+            return method(run, *args, **words)
+        finally:
+            after(run)
+            run.guard_folder = None
+            shutil.rmtree(run.run_dir / "docker-guard", ignore_errors=True)   # also that of an ajx that was killed
+    return run_attempt
 
 
 def stands(run, ctx, at):
@@ -44,11 +57,15 @@ def stands(run, ctx, at):
     theirs = _look(run, first=at == "prepare")
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(shutil.which("docker", path=path), None, "--version", most=2)[0]):
         return   # one that does not know these questions
-    shutil.rmtree(folder, ignore_errors=True)   # of an ajx that was killed
-    folder.mkdir(parents=True)
-    (folder / "theirs").write_text("".join(line + "\n" for line in theirs or ()), encoding="utf-8")
+    if not run.guard_folder:
+        shutil.rmtree(folder, ignore_errors=True)   # of an ajx that was killed
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "list").write_text("".join(line + "\n" for line in theirs or ()), encoding="utf-8")
+    os.replace(folder / "list", folder / "theirs")   # a command in the background can ask now
     if theirs is None:
         (folder / "silent").touch()
+    else:
+        (folder / "silent").unlink(missing_ok=True)
     for name in names:
         (folder / name).write_text(f"#!/bin/sh\nG={shlex.quote(str(folder))} AT={at} OWN={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
         (folder / name).chmod(0o755)
@@ -79,14 +96,6 @@ def after(run):
         _look(run, True)
 
 
-def _ends(run):
-    after(run)
-    folder, run.guard_folder = run.guard_folder, None
-    if not folder:
-        return
-    shutil.rmtree(folder, ignore_errors=True)
-
-
 def _look(run, brought=False, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME"]; None when docker gives no answer.
     first: before the first command of the attempt. brought: a command since the last look has made something, so what is new is the attempt's."""
@@ -109,10 +118,14 @@ def _look(run, brought=False, first=False):
         return None
     first = first and "docker_seen" not in run.state
     seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
-    begins = compose_name._seconds((run.state["stages"].get("prepare") or {}).get("started_at")) if seen.get("late") else None
+    prepare = run.state["stages"].get("prepare") or {}
+    begins = compose_name._seconds(prepare.get("started_at") or prepare.get("at")) if seen.get("late") else None
 
     def old(made):
         return begins is not None and made is not None and made + 1 < begins
+
+    def fresh(key, made):
+        return brought and (key not in known if known is not None else begins is not None and made is not None and not old(made))
     theirs, ours, known = set(seen["theirs"]), set(seen["ours"]), run.docker_known
     others = [inputfiles._dict(state.get("docker_seen")) for folder in _beside(run.spec) for *_, state in inputfiles._attempts(folder, every=True)] if first else []
     earlier = {key for one in others for key in one.get("ours") or ()}
@@ -129,13 +142,13 @@ def _look(run, brought=False, first=False):
         name = next((each for each in names.split(",") if "/" not in each), names)
         mine, where = _key("container", ident), os.path.realpath(folder) if folder else ""
         new.add(mine)
-        made = brought and known is not None and mine not in known
+        made = compose_name._seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z")
         in_attempt = project and project == own or where.startswith(root + os.sep) and compose_name._IN_ATTEMPT.search(where)
         # compose makes the person's container anew under its name and project; one of `docker run` is another one then
         key = _key("container", name, project) if project else mine
-        if key not in theirs and made and not in_attempt:
+        if key not in theirs and fresh(mine, made) and not in_attempt:
             ours.add(mine)
-        is_theirs = tell("container", name, key, key in theirs or not in_attempt and mine not in ours and mine not in earlier and bool(first or folder or old(compose_name._seconds(' '.join(at.split()[:3]), '%Y-%m-%d %H:%M:%S %z'))))
+        is_theirs = tell("container", name, key, key in theirs or not in_attempt and mine not in ours and mine not in earlier and bool(first or folder or old(made)))
         if project:
             whose[project] = whose.get(project) or is_theirs
     execute = inputfiles._dict(run.state.get("execute"))
@@ -145,7 +158,7 @@ def _look(run, brought=False, first=False):
         new.add(key)
         if project and project == own:
             continue
-        if key not in theirs and not whose.get(project) and brought and known is not None and key not in known:
+        if key not in theirs and not whose.get(project) and fresh(key, made):
             ours.add(key)
         by_worker = project not in whose and None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         is_theirs = whose.get(project, True) or not project or key in not_its if first else whose.get(project, not by_worker) if project else old(made)

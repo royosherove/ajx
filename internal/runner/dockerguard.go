@@ -31,7 +31,8 @@ func guardKey(words ...string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// guardDocker puts the script first in the PATH of these commands; the func takes it away. at: prepare, verify or teardown.
+// guardDocker puts the script first in the PATH of these commands; the func ends their stage. at: prepare, verify or teardown. The folder stays until
+// guardEnds: a setup can keep the path of docker, and a command goes on in the background.
 func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 	commands := false
 	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
@@ -53,7 +54,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 			return func() {}, nil
 		}
 	}
-	_ = os.RemoveAll(folder) // of an ajx that was killed
+	if r.guardFolder == "" {
+		_ = os.RemoveAll(folder) // of an ajx that was killed
+	}
 	if err := os.MkdirAll(folder, 0o777); err != nil {
 		return nil, err
 	}
@@ -61,9 +64,11 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 	for _, line := range theirs {
 		list += line + "\n"
 	}
-	files := map[string]string{"theirs": list}
+	files := map[string]string{"list": list}
 	if !answered {
 		files["silent"] = ""
+	} else {
+		_ = os.Remove(filepath.Join(folder, "silent"))
 	}
 	text := "#!/bin/sh\nG=" + util.ShellQuote(folder) + " AT=" + at + " OWN=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + "\n" + res.MustText("assets/docker-guard.sh")
 	for _, name := range []string{"docker", "docker-compose"} {
@@ -76,6 +81,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 			return nil, err
 		}
 	}
+	if err := os.Rename(filepath.Join(folder, "list"), filepath.Join(folder, "theirs")); err != nil { // a command in the background can ask now
+		return nil, err
+	}
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{"PATH": folder + string(os.PathListSeparator) + path})
 	r.guardFolder = folder
 	r.afterDocker = func() { // after a command of a setup or a check: what it brought is the attempt's, and what was not run is told, also when the command hid it
@@ -86,11 +94,16 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 			r.lookAtDocker(docker, env, false, true)
 		}
 	}
-	return func() {
+	return r.afterDocker, nil
+}
+
+// guardEnds stands at the end of all that a run does with an attempt.
+func (r *Run) guardEnds() {
+	if r.guardFolder != "" {
 		r.afterDocker()
-		r.guardFolder, r.afterDocker = "", func() {}
-		_ = os.RemoveAll(folder)
-	}, nil
+		r.guardFolder = ""
+	}
+	_ = os.RemoveAll(filepath.Join(r.RunDir, "docker-guard")) // also that of an ajx that was killed
 }
 
 // guardHeld is what a command since the last call would have removed and was not run: names, "silent" when docker had not answered; "".
@@ -167,9 +180,17 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 	seen := util.Map(r.State["docker_seen"])
 	first = first && seen == nil
 	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command
-	begins, err := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
+	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
+	begins, err := util.ParseTS(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"])))
 	old := func(made time.Time, bad error) bool {
 		return late && err == nil && bad == nil && made.Add(time.Second).Before(begins)
+	}
+	known := r.dockerKnown
+	fresh := func(key string, made time.Time, bad error) bool {
+		if known != nil {
+			return brought && !known[key]
+		}
+		return brought && late && err == nil && bad == nil && !old(made, bad)
 	}
 	set := func(into map[string]bool, keys any) map[string]bool {
 		for _, key := range util.Strings(keys) {
@@ -177,7 +198,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 		}
 		return into
 	}
-	theirs, ours, known := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"]), r.dockerKnown
+	theirs, ours := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"])
 	earlier, notIts := map[string]bool{}, map[string]bool{} // of the trial's other attempts; a fresh start has an output folder of its own
 	if first {
 		for _, folder := range util.GlobIn(filepath.Dir(util.S(util.Get(r.Spec, "trial", "output_dir"))), "*") {
@@ -207,10 +228,11 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 		}
 		now[mine] = true
 		inAttempt := row[2] != "" && row[2] == own || strings.HasPrefix(where, root+"/") && attemptFolder.MatchString(where)
-		if brought && known != nil && !known[mine] && !theirs[key] && !inAttempt {
+		made, bad := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(row[4]), "", "", "")[:3], " "))
+		if fresh(mine, made, bad) && !theirs[key] && !inAttempt {
 			ours[mine] = true
 		}
-		isTheirs := theirs[key] || !inAttempt && !ours[mine] && !earlier[mine] && (first || where != "" || old(time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(row[4]), "", "", "")[:3], " "))))
+		isTheirs := theirs[key] || !inAttempt && !ours[mine] && !earlier[mine] && (first || where != "" || old(made, bad))
 		tell("container "+name, key, isTheirs)
 		if row[2] != "" {
 			whose[row[2]] = whose[row[2]] || isTheirs
@@ -224,10 +246,10 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 			continue
 		}
 		others, there := whose[project]
-		if brought && known != nil && !known[key] && !theirs[key] && !others {
+		made, err := util.ParseTS(row[2])
+		if fresh(key, made, err) && !theirs[key] && !others {
 			ours[key] = true
 		}
-		made, err := util.ParseTS(row[2])
 		byWorker := err1 == nil && err2 == nil && err == nil && made.Add(time.Second).After(start) && !made.After(stop) // docker tells whole seconds
 		isTheirs := project != "" && (others || !there && !byWorker) || project == "" && old(made, err)
 		if first {

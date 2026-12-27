@@ -4799,6 +4799,7 @@ class Run(held_sign_in.Holder):
         return self.state.get("journey_provenance") not in (None, "", JOURNEY_UNAVAILABLE) \
             and (self.run_dir / "journey.md").is_file()
 
+    @docker_guard.attempt
     def go(self, stages=None, keep_workspace=False):
         """A stop is raised where it lands while the gate is open. Who catches it closes the gate with the first
         statement, a plain assignment: Python runs no signal handler between the two. While ajx answers the

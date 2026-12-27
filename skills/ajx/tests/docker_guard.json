@@ -139,6 +139,18 @@
    "theirs": true
   },
   {
+   "name": "a setup keeps the path of docker",
+   "teardown": "$(cat HERE/path) -v; $(cat HERE/path) compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "setup": "command -v docker >HERE/path",
+   "theirs": true
+  },
+  {
    "name": "docker is off",
    "teardown": "docker compose down -v || true",
    "left": [],

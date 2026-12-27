@@ -54,6 +54,13 @@ class DockerGuardTest(unittest.TestCase):
         done, held, _ = self.run_it("docker cp 'a  b' '' '*' \"it's\"; echo $?")
         self.assertEqual((done.stdout, held), ("<cp><a  b><><*><it's>7\n", ""))
 
+    def test_a_wrapper_that_runs_the_next_docker_which_is_not_its_own(self):
+        own = self.dir / "own"
+        own.mkdir()
+        self.put(own / "docker", '#!/bin/bash\nIFS=$\'\\n\'\nfor each in $(type -ap docker); do [ "$each" -ef "$0" ] || exec "$each" "$@"; done\n')
+        done, held, _ = self.run_it(f'PATH="$1:{own}:$2:$PATH"; docker login; docker compose -p shop down -v')
+        self.assertEqual((done.stdout, held), ("<login>", "container shop-db-1, volume shop_data"), done.stderr)
+
     def test_docker_that_does_not_answer(self):
         (self.state / "off").touch()
         done, held, _ = self.run_it("docker compose -p shop down -v")

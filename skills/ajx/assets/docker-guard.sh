@@ -2,14 +2,19 @@
 # a container or volume that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
 # lines: G, this folder ("theirs": what is not of the attempt; "silent": docker did not say), AT, the stage, and OWN, the attempt's
 # compose project. When the folder is gone meanwhile, nothing is removed.
-me=${0##*/} real= IFS=:
+me=${0##*/} real= first= past=$AJX_DOCKER_PAST IFS=:
 set -f
-for d in $PATH; do
-  if [ "$d" != "$G" ] && [ -f "${d:-.}/$me" ] && [ -x "${d:-.}/$me" ]; then real=${d:-.}/$me; break; fi
+for d in $PATH; do # a wrapper of the person that comes back here gets the docker behind it
+  if [ "$d" = "$G" ] || [ ! -f "${d:-.}/$me" ] || [ ! -x "${d:-.}/$me" ]; then continue; fi
+  first=${first:-${d:-.}/$me}
+  if [ ! "$past" ]; then real=${d:-.}/$me; break; fi
+  [ "$past" != "${d:-.}/$me" ] || past=
 done
 unset IFS
 set +f
+export AJX_DOCKER_PAST="${real:=$first}"
 [ "$real" ] || { echo "$me: not found" >&2; exit 127; }
+[ ! "$AJX_DOCKER_ASKS" ] || exec "$real" "$@"
 
 # The command is word $n; docker's own options are the words before $g.
 n=0 g=0 i=0 skip= verb= group=
@@ -46,6 +51,7 @@ trap 'exit 130' HUP INT TERM
 on() { rm -rf "$t"; exec "$real" "$@"; }
 # ask K WORDS ARGS: the first K-1 of ARGS, then WORDS (quoted for eval). K 0: docker itself, for docker-compose.
 ask() (
+  export AJX_DOCKER_ASKS=1
   k=$1 words=$2 j=0
   shift 2
   for a; do
@@ -69,7 +75,7 @@ if [ "$group" = compose ]; then # compose itself tells what it would do, with th
   case " $* " in *" - "* | *"-f- "* | *"=- "* | */dev/fd/* | */dev/stdin*) piped=1 ;; esac # can be read only once: the real one gets it
   case " $* " in *" --progress"*) plain=1 ;; esac # an older one has no such option
   (
-    export COMPOSE_PROGRESS=plain
+    export COMPOSE_PROGRESS=plain AJX_DOCKER_ASKS=1
     file=
     for a; do
       j=$((j + 1))
