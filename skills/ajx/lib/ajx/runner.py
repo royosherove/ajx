@@ -76,11 +76,6 @@ CREDENTIAL_FILES = ("auth.json", ".credentials.json", "credentials.json", "crede
 TASK_INPUT_KEYS = ("materials", "fixture_dir", "human", "identity_cmd")
 
 
-def _not_started(cmd):
-    """This [[teardown]] command waits for the person."""
-    return cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command")
-
-
 def _no_verdict(check):
     """A recorded check that could not sign in, or could not be made. It says nothing about the worker's result."""
     return bool(check.get("auth_errors") or check.get("not_made"))
@@ -3330,12 +3325,16 @@ class Run(held_sign_in.Holder):
             os.unlink(home)
             self._drop_workspace_parent()
 
+    def _not_started(self, cmd):
+        """This [[teardown]] command waits for the person, and none was started in an earlier cleanup."""
+        return not self.state.get("cleanup_ran") and cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command")
+
     def _world_changed(self):
         """(changed, cleaned): whether ajx may have ended or removed something since the worker stopped, that a check
         asked now would look for, and whether a [[teardown]] command was started."""
         left, began = self.state.get("worker_left_running"), self._cleanup_began()
         try:
-            cleaned = began and not all(map(_not_started, read_json(self.run_dir / "teardown.json", []) or []))
+            cleaned = began and not all(map(self._not_started, read_json(self.run_dir / "teardown.json", []) or []))
         except (OSError, ValueError, AttributeError):
             cleaned = False
         return bool(cleaned or left or began and (self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
@@ -3373,7 +3372,7 @@ class Run(held_sign_in.Holder):
                 or (teardown or {}).get("status") == "unfinished":
             return refuse("its [[teardown]] began")
         for cmd in ran:
-            if _not_started(cmd):
+            if self._not_started(cmd):
                 continue   # the cleanup waits for the person
             errors = "\n".join([*(cmd.get("auth_errors") or []), *(cmd.get("allowed_auth_errors") or [])])
             if not any(re.search(pattern, errors) for pattern in envcheck.CREDENTIAL_PATTERNS):
@@ -3715,8 +3714,8 @@ class Run(held_sign_in.Holder):
 
     def _look_first(self, step, workspace):
         """While a check waits: who puts the setup's text back in right work makes it wrong."""
-        return (f"Look at that change. When it is the worker's right work and leads to nothing of yours, type `{unrun_setup.STAYS} {shlex.quote(workspace)}`. "
-                f"Else {step[0].lower()}{step[1:]}")
+        return (f"Look at that change. Either type `{unrun_setup.STAYS} {shlex.quote(workspace)}` (it is the worker's right work and leads to nothing of yours), "
+                f"or {step[0].lower()}{step[1:]}")
 
     def _held_docker(self, names):
         """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
@@ -3753,7 +3752,9 @@ class Run(held_sign_in.Holder):
             self._tell_other_shell(ctx)
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
-                self.state.pop("checks_wait", None)   # the cleanup begins: no check is asked after it
+                self.state.pop("checks_wait", None)   # the cleanup begins: no check is asked after it, also when a later one is held
+                self.state["cleanup_ran"] = True
+                self.save()
                 docker_guard.stands(self, ctx, "teardown")
             for cmd in self.spec["teardown"]:
                 try:

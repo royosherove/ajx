@@ -2224,7 +2224,7 @@ func (r *Run) checksWait(ctx *plugin.Ctx) string {
 
 // lookFirst: while a check waits, who puts the setup's text back in right work makes it wrong.
 func (r *Run) lookFirst(step string, ctx *plugin.Ctx) string {
-	return fmt.Sprintf("Look at that change. When it is the worker's right work and leads to nothing of yours, type `%s %s`. Else %s%s",
+	return fmt.Sprintf("Look at that change. Either type `%s %s` (it is the worker's right work and leads to nothing of yours), or %s%s",
 		spec.Stays, util.ShellQuote(ctx.Workspace), strings.ToLower(step[:1]), step[1:])
 }
 
@@ -2419,7 +2419,11 @@ func (r *Run) stageTeardown() error {
 			return cut(err)
 		}
 		if stays == "" {
-			delete(r.State, "checks_wait") // the cleanup begins: no check is asked after it
+			delete(r.State, "checks_wait") // the cleanup begins: no check is asked after it, also when a later one is held
+			r.State["cleanup_ran"] = true
+			if err := r.save(); err != nil {
+				return r.teardownNotRun(err)
+			}
 			defer r.guardDocker(ctx, "teardown")()
 		}
 		for _, cmd := range teardown {
