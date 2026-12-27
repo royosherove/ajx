@@ -102,12 +102,12 @@ if [ "$group" = compose ]; then # compose itself tells what it would do, with th
   sed -n 's/^.*Container \([^ ]*\) .*$/container \1/p; s/^.*Volume \([^ ]*\) .*$/volume \1/p' "$t/out" >>"$t/hit"
   sed -n 's/^.*Going to remove //p' "$t/out" | tr -d , | tr ' ' '\n' | sed 's/^/container /' >>"$t/hit"
 else
-  i=0 skip= volumes= only= ids=
+  i=0 skip= volumes= all= only= ids=
   for a; do
     i=$((i + 1))
     [ $i -gt $n ] || continue
     if [ "$skip" ]; then
-      case $skip$a in "f"label=*) only="$only --filter $(quoted "$a")" ;; esac
+      case $skip$a in "f"label=*) only="$only --filter $(quoted "$a")" ;; "f"all*) all=1 ;; esac
       skip=
       continue
     fi
@@ -116,6 +116,9 @@ else
     --filter) skip=f ;;
     --filter=label=*) only="$only --filter $(quoted "${a#--filter=}")" ;;
     --volumes*) volumes=1 ;;
+    --all* | --filter=all*) all=1 ;;
+    --*) ;;
+    -*a*) all=1 ;;
     -* | *[!A-Za-z0-9_./-]*) ;;
     *)
       case $group in
@@ -132,6 +135,11 @@ else
   [ ! "$ids" ] || ask $g "container inspect -f 'container {{.Name}}' $ids" "$@" 2>/dev/null </dev/null | tr -d / >>"$t/hit"
   if [ "$verb" = prune ]; then
     [ "$group" = volume ] || ask $g "ps -a --filter status=exited --filter status=created --filter status=dead $only --format 'container {{.Names}}'" "$@" >>"$t/hit" 2>/dev/null </dev/null
+    # docker before 23 removes those with a name as well
+    [ "$group$all" = volume1 ] || case $(ask $g "version --format '{{.Client.APIVersion}}'" "$@" 2>/dev/null </dev/null) in
+    1.[0-9] | 1.[123][0-9] | 1.4[01] | '') ;;
+    *) only="$only --filter label=com.docker.volume.anonymous" ;;
+    esac
     [ "$group$volumes" = container ] || [ "$group$volumes" = system ] || ask $g "volume ls --filter dangling=true $only --format 'volume {{.Name}}'" "$@" >>"$t/hit" 2>/dev/null </dev/null
   fi
 fi
