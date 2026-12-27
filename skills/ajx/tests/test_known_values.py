@@ -272,13 +272,47 @@ class KnownValuesTest(unittest.TestCase):
         known_values.note("FEED_URL", "https://api.example.test/v1?page=1&amp;size=20&amp;sort=asc&amp;password=g6pD" + "96mjTw")
         self.assertEqual(known_values.hide_tail("https://a\nError: x\n", 8000), "https://a\nError: x\n")   # shorter when its codes are read
         for name, value in (("DB_SECRET", json.dumps({"username": "shop1user", "password": "Tq5Rw8" + "Lz3Nv7Kc", "host": "shop-prod.c9akciq32rv1.db.example.test", "dbname": "orders2db"})),   # what stands beside a secret stays
-                            ("JDBC_URL", "jdbc:postgresql://main-prod.c8bkciq31rv7.db.example.test/shop?user=app&password=" + "Bf6Gk2" + "Mx9Dy4Ws"), ("GIT_REMOTE", "https://git:" + "Wd5Pz7Rk3Hs8" + "@git.example.test/acme2/checkout2go.git"),
+                            ("JDBC_URL", "jdbc:postgresql://main-prod.c8bkciq31rv7.db.example.test/shop?user=app&password=" + "Bf6Gk2" + "Mx9Dy4Ws"), ("GIT_REMOTE", "https://git:" + "Wd5Pz7Rk3Hs8" + "@example.com/acme2/checkout2go.git"),
                             ("SIGNING_KEY", "arn:aws:kms:eu-west-1:2109" + "87654321:key/65b38268")):
             known_values.note(name, value)
         for text in ('no host "shop-prod.c9akciq32rv1.db.example.test"\n', "shop1user is not in orders2db\n", "lookup main-prod.c8bkciq31rv7.db.example.test: no such host\n", "in 'https://git.example.test/acme2/checkout2go.git/'\n", "a arn:aws:kms:eu-west-1:9999" + "99999999:alias/x\n",
                      "it is made1Up here\n", "at 127.0.0.1:9/shop now\n", "user app:***@127.0.0.1:9/shop\n", "root@localhost:3306/app\n", "mysql://root:***@localhost:3306/other\n", "use gpt-4o-mini or gpt-4o\n",
                      "in acme-prod-logs and prod-123456789012-logs\n", "the checkout-service-2 and checkout-service\n", "run test\nok\n", "the garden-falcon\n"):
             self.assertEqual(known_values.hide_tail(text, 8000), text)
+
+    def test_a_word_in_the_place_of_a_password_is_hidden_in_any_address(self):   # createdb, a replica, `git remote -v`
+        for name, value in (("DATABASE_URL", "postgres://app:tiger" + "moon@db:5432/shop?sslmode=require"), ("DEV_URL", "postgres://postgres:post" + "gres@localhost:5432/dev"), ("CACHE_URL", "redis://:54" + "32@cache:6379/0"),
+                            ("CONN", "Server=db;User Id=app;Password=rab" + "bits;Encrypt=true"), ("MINI_PASSWORD", "x" + "y"), ("GO_DSN", "app:spar" + "row@tcp(db:3306)/shop"), ("SITE_URL", "http://web:30" + "00@proxy:3128"), ("MAIL_URL", "smtp://mailer:ad" + "min@example.com"), ("RU_URL", "postgres://app:%D0%BC%D0%B8" + "%D1%80@db/x"), ("MYSQL_ARGS", "-h db -u app -pbad" + "ger shop")):
+            known_values.note(name, value)
+        for text in ("to postgres://app:tigermoon@db:5432/postgres failed", "to postgres://app:tigermoon@db/shop", "x postgresql+psycopg2://web:tigermoon@10.0.0.9:6432/other y", "app:sparrow@tcp(db-2:3306)/other",
+                     '{"url":"postgres:\\/\\/app:tigermoon\\u0040db-2\\/shop"}', "u=postgres%3A%2F%2Fapp%3Atigermoon%40replica%2Fshop", "postgres://app:\x1b[1mtiger\x1b[0mmoon@db/x", "redis://:5432@cache:6379/1", "postgres://postgres:postgres@localhost:5432/test_dev", "amqp://app:rabbits@mq/", "ftp://app:xy@files/", "redis://web:мир@replica/9", "mysql://app:badger@db/other"):
+            for got in (known_values.hide_tail(f"a\n{text}\nb\n", 8000), known_values.hide_line(text), known_values.hide(text)):
+                self.assertNotRegex(got, "tiger|moon|sparrow|:postgres@|:5432@|rabbits|:xy@|мир|badger", text)
+                self.assertIn("<redacted>", got)
+        self.assertEqual(known_values.hide_tail("to postgres://app:tigermoon@db/other failed\n", 8000), "to postgres://app:<redacted>@db/other failed\n")
+        for text in ("see postgres://app:tigermoon...\nnext\n",):   # shortened right behind it
+            self.assertNotIn("tigermoon", known_values.hide_tail("--- log\n" + text, 8000))
+        for text in ("tigermoon is ready\n", "postgres@localhost:5432/dev\n", "docker run postgres:16 on localhost:5432", "http://localhost:5432/ and rabbits:5432 are up\n", "postgres:postgres is up\n", "xy: x@y\n", '[{"email":"admin@example.com"},{"http://a.test":"admin@example.org"}]\n', json.dumps({"m": '{"http://a.test":"admin@example.org"}'}) + "\n", "mailto:admin@example.com or admin@example.com\n", "FROM node:tigermoon@sha256:11\n", "GET http://web:3000/health 200\n"):
+            self.assertEqual(known_values.hide_tail(text, 8000), text)
+
+        token = "ghp_" + "a1B2c3" * 6
+        for given, printed, secret in ((f"https://{token}:x@example.com/api.git", f"https://{token}:x@example.com/web.git", "a1B2|:x@"), ("postgres://app:r00t:pw@db/shop", "postgres://web:r00t:pw@db2/x", "r00t|pw")):   # a token as the user; a ":" in the password
+            known_values._values, known_values._sure, known_values._ready = set(), {}, None
+            known_values.note("REPO_URL", given)
+            self.assertNotRegex(known_values.hide_tail(f"to {printed} (fetch)\n", 8000), secret)
+
+    def test_an_escape_never_makes_ajx_hide_less(self):   # a window title, a link, `tput sc`, `tput sgr0`
+        short, long = "Kd8!" + "w2x", "Zq7made1" + "Up9Kd8xW"
+        known_values.note("DB_PASSWORD", long)
+        known_values.note("PIN_PASSWORD", short)
+        for escape in ("\x1b]0;my app\x07", "\x1b]8;;http://x.example.test\x1b\\docs\x1b]8;;\x1b\\ ", "\x1b7", "\x1b(B", "\x1b", "\x1b[1m\x1b]2;x\x07"):
+            for secret in (short, long, long[5:], long[:8] + "\n" + long[8:]):
+                for text in (f"{escape}app\nlog: {secret} no\n", f"app {escape}{secret}{escape}\n"):
+                    got = known_values.hide_tail(text, 8000)
+                    self.assertNotRegex(got, "Kd8|Zq7", text)
+                    self.assertIn("<redacted>", got)
+        for text, want in ((f"\x1b]0;pin {short}\x07ok\n", "\x1b]0;pin <redacted>\x07ok\n"), (f"{short[:4]}\x1b(B{short[4:]}\n", "<redacted>\n"), ("\x1b]0;my app\x07ok \x1b7\n",) * 2):
+            self.assertEqual(known_values.hide_tail(text, 8000), want)
 
     def test_a_command_that_is_stopped_inside_a_value_keeps_nothing_of_it(self):
         known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")

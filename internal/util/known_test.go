@@ -382,7 +382,7 @@ func TestAPieceOfASecretIsHiddenWhereverItStands(t *testing.T) { // echo "--- lo
 		t.Error(got)
 	}
 	for _, v := range [][2]string{{"DB_SECRET", `{"username": "shop1user", "password": "` + "Tq5Rw8" + "Lz3Nv7Kc" + `", "host": "shop-prod.c9akciq32rv1.db.example.test", "dbname": "orders2db"}`}, // what stands beside a secret stays
-		{"JDBC_URL", "jdbc:postgresql://main-prod.c8bkciq31rv7.db.example.test/shop?user=app&password=" + "Bf6Gk2" + "Mx9Dy4Ws"}, {"GIT_REMOTE", "https://git:" + "Wd5Pz7Rk3Hs8" + "@git.example.test/acme2/checkout2go.git"},
+		{"JDBC_URL", "jdbc:postgresql://main-prod.c8bkciq31rv7.db.example.test/shop?user=app&password=" + "Bf6Gk2" + "Mx9Dy4Ws"}, {"GIT_REMOTE", "https://git:" + "Wd5Pz7Rk3Hs8" + "@example.com/acme2/checkout2go.git"},
 		{"SIGNING_KEY", "arn:aws:kms:eu-west-1:2109" + "87654321:key/65b38268"}} {
 		NoteSecret(v[0], v[1], 1)
 	}
@@ -390,6 +390,64 @@ func TestAPieceOfASecretIsHiddenWhereverItStands(t *testing.T) { // echo "--- lo
 		"it is made1Up here\n", "at 127.0.0.1:9/shop now\n", "user app:***@127.0.0.1:9/shop\n", "root@localhost:3306/app\n", "mysql://root:***@localhost:3306/other\n", "use gpt-4o-mini or gpt-4o\n",
 		"in acme-prod-logs and prod-123456789012-logs\n", "the checkout-service-2 and checkout-service\n", "run test\nok\n", "the garden-falcon\n"} {
 		if got := HideTail(text, 8000); got != text {
+			t.Errorf("%q\n%q", text, got)
+		}
+	}
+}
+
+func TestAWordInThePlaceOfAPasswordIsHiddenInAnyAddress(t *testing.T) { // createdb, a replica, `git remote -v`
+	forgetSecrets(t)
+	for _, v := range [][2]string{{"DATABASE_URL", "postgres://app:tiger" + "moon@db:5432/shop?sslmode=require"}, {"DEV_URL", "postgres://postgres:post" + "gres@localhost:5432/dev"}, {"CACHE_URL", "redis://:54" + "32@cache:6379/0"},
+		{"CONN", "Server=db;User Id=app;Password=rab" + "bits;Encrypt=true"}, {"MINI_PASSWORD", "x" + "y"}, {"GO_DSN", "app:spar" + "row@tcp(db:3306)/shop"}, {"SITE_URL", "http://web:30" + "00@proxy:3128"}, {"MAIL_URL", "smtp://mailer:ad" + "min@example.com"}, {"RU_URL", "postgres://app:%D0%BC%D0%B8" + "%D1%80@db/x"}, {"MYSQL_ARGS", "-h db -u app -pbad" + "ger shop"}} {
+		NoteSecret(v[0], v[1], 1)
+	}
+	for _, text := range []string{"to postgres://app:tigermoon@db:5432/postgres failed", "to postgres://app:tigermoon@db/shop", "x postgresql+psycopg2://web:tigermoon@10.0.0.9:6432/other y", "app:sparrow@tcp(db-2:3306)/other",
+		`{"url":"postgres:\/\/app:tigermoon\u0040db-2\/shop"}`, "u=postgres%3A%2F%2Fapp%3Atigermoon%40replica%2Fshop", "postgres://app:\x1b[1mtiger\x1b[0mmoon@db/x", "redis://:5432@cache:6379/1", "postgres://postgres:postgres@localhost:5432/test_dev", "amqp://app:rabbits@mq/", "ftp://app:xy@files/", "redis://web:мир@replica/9", "mysql://app:badger@db/other"} {
+		for name, got := range map[string]string{"tail": HideTail("a\n"+text+"\nb\n", 8000), "line": HideLine(text), "whole": Hide(text)} {
+			if left := regexp.MustCompile(`tiger|moon|sparrow|:postgres@|:5432@|rabbits|:xy@|мир|badger`).FindString(got); left != "" || !strings.Contains(got, "<redacted>") {
+				t.Errorf("%s: %q\n%q", name, text, got)
+			}
+		}
+	}
+	if got := HideTail("to postgres://app:tigermoon@db/other failed\n", 8000); got != "to postgres://app:<redacted>@db/other failed\n" {
+		t.Error(got)
+	}
+	for _, text := range []string{"see postgres://app:tigermoon...\nnext\n"} { // shortened right behind it
+		if got := HideTail("--- log\n"+text, 8000); strings.Contains(got, "tigermoon") {
+			t.Errorf("%q\n%q", text, got)
+		}
+	}
+	for _, text := range []string{"tigermoon is ready\n", "postgres@localhost:5432/dev\n", "docker run postgres:16 on localhost:5432", "http://localhost:5432/ and rabbits:5432 are up\n", "postgres:postgres is up\n", "xy: x@y\n", `[{"email":"admin@example.com"},{"http://a.test":"admin@example.org"}]` + "\n", "{\"m\":\"{\\\"http://a.test\\\":\\\"admin@example.org\\\"}\"}\n", "mailto:admin@example.com or admin@example.com\n", "FROM node:tigermoon@sha256:11\n", "GET http://web:3000/health 200\n"} {
+		if got := HideTail(text, 8000); got != text {
+			t.Errorf("%q\n%q", text, got)
+		}
+	}
+	forgetSecrets(t)
+	token := "ghp_" + strings.Repeat("a1B2c3", 6)
+	for _, v := range [][3]string{{"https://" + token + ":x@example.com/api.git", "https://" + token + ":x@example.com/web.git", "a1B2|:x@"}, {"postgres://app:r00t:pw@db/shop", "postgres://web:r00t:pw@db2/x", "r00t|pw"}} { // a token as the user; a ":" in the password
+		NoteSecret("REPO_URL", v[0], 1)
+		if got := HideTail("to "+v[1]+" (fetch)\n", 8000); regexp.MustCompile(v[2]).MatchString(got) {
+			t.Error(got)
+		}
+	}
+}
+
+func TestAnEscapeNeverMakesAjxHideLess(t *testing.T) { // a window title, a link, `tput sc`, `tput sgr0`
+	forgetSecrets(t)
+	long := "Zq7made1" + "Up9Kd8xW"
+	NoteSecret("DB_PASSWORD", long, 1)
+	NoteSecret("PIN_PASSWORD", "Kd8!"+"w2x", 1)
+	for _, escape := range []string{"\x1b]0;my app\x07", "\x1b]8;;http://x.example.test\x1b\\docs\x1b]8;;\x1b\\ ", "\x1b7", "\x1b(B", "\x1b", "\x1b[1m\x1b]2;x\x07"} {
+		for _, secret := range []string{"Kd8!" + "w2x", long, long[5:], long[:8] + "\n" + long[8:]} {
+			for _, text := range []string{escape + "app\nlog: " + secret + " no\n", "app " + escape + secret + escape + "\n"} {
+				if got := HideTail(text, 8000); strings.Contains(got, "Kd8") || strings.Contains(got, "Zq7") || !strings.Contains(got, "<redacted>") {
+					t.Errorf("%q\n%q", text, got)
+				}
+			}
+		}
+	}
+	for text, want := range map[string]string{"\x1b]0;pin Kd8!" + "w2x\x07ok\n": "\x1b]0;pin <redacted>\x07ok\n", "Kd8!\x1b(B" + "w2x\n": "<redacted>\n", "\x1b]0;my app\x07ok \x1b7\n": "\x1b]0;my app\x07ok \x1b7\n"} {
+		if got := HideTail(text, 8000); got != want {
 			t.Errorf("%q\n%q", text, got)
 		}
 	}
