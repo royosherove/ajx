@@ -561,6 +561,7 @@ class _WaysBack:
             data = self.head(path)
             hive = hive or b"Default Hive database" in data
             for default, place in HIVE_PLACE.findall(data):
+                place = b"/" + os.path.normpath(place).lstrip(b"/")   # normpath leaves // at the start
                 places[place] = None
                 if default:   # of the default database, where each table without a place of its own lies
                     home = os.fsdecode(place)

@@ -934,8 +934,9 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 			data := b.head(path)
 			hive = hive || strings.Contains(data, "Default Hive database")
 			for _, m := range hivePlace.FindAllStringSubmatch(data, -1) {
-				if all = append(all, m[2]); m[1] != "" { // of the default database, where each table without a place of its own lies
-					home = m[2]
+				place := filepath.Clean(m[2])
+				if all = append(all, place); m[1] != "" { // of the default database, where each table without a place of its own lies
+					home = place
 				}
 			}
 		}
