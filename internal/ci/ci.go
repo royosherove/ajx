@@ -964,9 +964,10 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		if r.CleanupNote != "" {
 			reasons = append(reasons, reason("cleanup_by_hand", SevWarning, r.ID+": "+r.CleanupNote, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
-		if r.CleanupOK {
+		if r.CleanupOK && r.Outcome != "missing" { // a run that never started has none
 			inc("cleanup_confirmed")
-		} else {
+		}
+		if !r.CleanupOK {
 			sev := SevWarning
 			if pol.RequireCleanup {
 				sev = SevFailure

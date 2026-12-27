@@ -117,6 +117,21 @@ func seconds(v any) string {
 	return "n/a"
 }
 
+// CleanupText says for how many attempts the cleanup is confirmed, or "" when no attempt was made. A
+// planned run that never started is not counted; one that left a folder without a record is.
+func CleanupText(result util.M) string {
+	attempts := 0
+	for _, r := range util.Maps(result["runs"]) {
+		if r["outcome"] != "missing" || util.Get(r, "cleanup", "confirmed") != true {
+			attempts++
+		}
+	}
+	if attempts == 0 {
+		return ""
+	}
+	return fmt.Sprintf("cleanup confirmed for %d of %d", util.Int(util.Get(result, "coverage", "cleanup_confirmed"), 0), attempts)
+}
+
 // SummaryMarkdown renders a result document as Markdown: the verdict first,
 // then the checks, time and cost, the top asks and where the files are. It
 // reads the result and the runs' saved asks and measurements; it calls no
@@ -150,9 +165,11 @@ func SummaryMarkdown(result util.M) string {
 	}
 	if cov := util.MapOr(result["coverage"]); len(cov) > 0 {
 		planned := util.Int(cov["planned"], 0)
-		head = append(head, fmt.Sprintf("%d of %d runs passed", util.Int(cov["passed"], 0), planned),
-			fmt.Sprintf("cleanup confirmed for %d of %d", util.Int(cov["cleanup_confirmed"], 0), planned),
-			fmt.Sprintf("reports complete for %d of %d", util.Int(cov["reports_complete"], 0), planned))
+		head = append(head, fmt.Sprintf("%d of %d runs passed", util.Int(cov["passed"], 0), planned))
+		if cleanups := CleanupText(result); cleanups != "" {
+			head = append(head, cleanups)
+		}
+		head = append(head, fmt.Sprintf("reports complete for %d of %d", util.Int(cov["reports_complete"], 0), planned))
 	}
 	noted := 0
 	for _, r := range util.Maps(result["runs"]) {

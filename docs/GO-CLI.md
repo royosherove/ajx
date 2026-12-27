@@ -742,7 +742,7 @@ counts as success.
 | `validate`, `doctor` | their warnings and output lines; doctor's `ready` and `file` |
 | `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`, `checks_without_program[]`, `check_notes[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
 | `cells[]` | `cell`, `planned`, `passed`, `failed`, `unknown`, `success_rate`, `target`, `status` |
-| `coverage` | counts: `planned`, `recorded`, `verified`, `passed`, `failed`, `unknown`, `cleanup_confirmed`, `reports_complete` |
+| `coverage` | counts: `planned`, `recorded`, `verified`, `passed`, `failed`, `unknown`, `cleanup_confirmed` (of the attempts that were made; a planned run that never started has no cleanup to confirm), `reports_complete` |
 | `artifacts` | `output_dir`, `matrix_report`, `matrix_json`, `matrix_markdown`, `result`, `junit`, `doctor` |
 
 Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
