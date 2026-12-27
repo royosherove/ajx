@@ -408,6 +408,21 @@ func TestARepositoryOfAnyNameComesBackAlsoAfterAStop(t *testing.T) {
 	}
 }
 
+func TestAPartOfARepositoryThatWentMeanwhileStaysInTheStore(t *testing.T) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("mkdir s; for d in s p; do (cd $d; git init -q .; echo a > a; git add -A; " + git + " commit -qm x); done; cd p; git -c protocol.file.allow=always submodule --quiet add ../s sub; " +
+		"mkdir -p .git/modules/sub/lfs/objects; echo 1 > .git/modules/sub/lfs/objects/k; git checkout -qb side; " + git + " commit -qm y --allow-empty; git checkout -q -; git pack-refs --all")
+	k.run(k.trial("rm -r p/.git/modules/sub/lfs p/.git/packed-refs", 1), false, allStages...)
+	line := strings.Join(ProjectLines(nil, []string{"a-r1"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json")}, false), "\n")
+	k.sh("cd p; rm -rf .git/modules/sub; git reflog expire --expire=now --all; git prune --expire=now")
+	said, err := spec.PutBack(regexp.MustCompile("ajx put-back ([^`]*)`").FindStringSubmatch(line)[1])
+	if err != nil || !strings.Contains(said, "for you to decide: .git/modules/sub/lfs/objects/k, .git/packed-refs.") {
+		t.Error(said, err)
+	}
+	k.sh("test ! -e p/.git/modules/sub && test ! -e p/.git/packed-refs")
+}
+
 func TestAMovedProjectIsNotAllBack(t *testing.T) {
 	k := newKeptTrial(t)
 	k.sh("echo a > p/a; echo b > p/b; git init -q --bare p/x.git; echo 1 > p/x.git/refs/heads/z")
