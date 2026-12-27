@@ -17,10 +17,12 @@ import (
 // Now is what NotBack found: lines for the person, the command that is in the first of them ("" for none), and the folders
 // of attempts that hold something which is not back, or that ajx cannot read.
 type Now struct {
-	Lines   []string
-	Command string
-	Left    []string
-	Told    map[string]bool // the places that it tells of
+	Lines     []string
+	Command   string
+	Left      []string
+	Told      map[string]bool   // the places that it tells of
+	never     map[string]string // what is gone and never had a copy, and the same with the number of its files
+	onlyNever bool              // nothing else is told
 }
 
 // End is how the person says that their folder is as they want it.
