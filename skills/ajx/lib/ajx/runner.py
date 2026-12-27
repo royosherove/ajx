@@ -2024,12 +2024,13 @@ class Run(held_sign_in.Holder):
         if not missing or self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
             return
         cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
-        checks = (self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
-                  and first_place.asks_command(self, self._check_again()[0]))
+        first, refusal = self._check_again()   # refused: no variable brings these checks back
+        checks = (not refusal and self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
+                  and first_place.asks_command(self, first))
         if cleans or checks:
             what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were"
             again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
-            hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`" if cleans else ""
+            hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`{' (its checks are not asked then)' * checks}" if cleans else ""
             raise WaitsForVariable(specmod.name_output(
                 self.spec, f"{self.run_id}: its {what} not run: auth {self.auth.profile} has no value for {missing}, so the "
                 f"commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command{hand}"))
@@ -3298,6 +3299,8 @@ class Run(held_sign_in.Holder):
         teardown = self.state.get("teardown")
         if not self._cleanup_began():
             return None, ""
+        if (teardown or {}).get("by_hand"):
+            return refuse("you cleaned up by hand")
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
@@ -5520,11 +5523,17 @@ def refuse_output(spec, plan=None, stages=None):
             f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
             "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
             "stages to recover the original attempts")
-    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+    plan = specmod.run_plan(spec) if plan is None else plan
+    for cell, rep in plan:
         run = Run(spec, cell, rep, None, read_only=True)
         run.refuse_place(stages)
         if run.status("execute") != "running":   # else its worker is ended first
-            run.refuse_values(stages)
+            try:
+                run.refuse_values(stages)
+            except WaitsForVariable as exc:   # this comes before the end of the workers that others left
+                left = [r.run_id for r in (Run(spec, c, n, None, read_only=True) for c, n in plan) if r.status("execute") == "running"]
+                raise WaitsForVariable(f"{exc}" + specmod.name_output(
+                    spec, f". The worker of {', '.join(left)} may still run: `ajx run <trial> --end-left-worker` ends it") * bool(left)) from None
     refuse_older_workers(spec, plan)
     refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
     return inputs

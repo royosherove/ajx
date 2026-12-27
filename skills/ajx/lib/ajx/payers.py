@@ -176,7 +176,7 @@ def commands_miss(auth, env):
             named = [name]
         if (name, agent_of(auth)) not in _PAYS_ONLY.items() and not may_be_missing(auth, env, name):
             missing += [ref for ref in named if not os.environ.get(ref, "").strip()]
-    return list(dict.fromkeys(missing))
+    return sorted(set(missing))
 
 
 def may_be_missing(auth, env, name):

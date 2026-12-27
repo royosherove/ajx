@@ -36,18 +36,18 @@ func (r *Run) variableGone(stages []string) error {
 		return nil // whoever needs it says the error
 	}
 	cleans := r.teardownRuns(stages) && r.cleansWithCommand()
-	first, _ := r.checkAgain()
-	checks := isTerminal(r.Status("execute")) && (util.Contains(stages, "verify") || (len(stages) == 0 || cleans) && !r.skip("verify")) && r.asksCommand(first)
+	first, refusal := r.checkAgain() // refused: no variable brings these checks back
+	checks := refusal == "" && isTerminal(r.Status("execute")) && (util.Contains(stages, "verify") || (len(stages) == 0 || cleans) && !r.skip("verify")) && r.asksCommand(first)
 	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
 	if missing == "" || !cleans && !checks {
 		return nil
 	}
-	what, hand := "its cleanup was not run", ""
+	what, hand, lost := "its cleanup was not run", "", ""
 	if checks && cleans {
-		what = "its checks and its cleanup were not run"
+		what, lost = "its checks and its cleanup were not run", " (its checks are not asked then)"
 	}
 	if cleans {
-		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`"
+		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`" + lost
 	} else {
 		what = "its checks were not run"
 	}

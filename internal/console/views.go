@@ -700,7 +700,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
 	}
 	waitsFor := ""
-	if planned && abandoned == nil && current == nil {
+	if planned && (abandoned != nil || current == nil) {
 		waitsFor = runner.WaitsForVariable(sp, rid)
 	}
 	return M{

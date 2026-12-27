@@ -284,6 +284,9 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 			"not the worker's result. What is recorded stays. For another verdict make a new attempt: raise " +
 			"repetitions, or use a new output directory"
 	}
+	if util.Truthy(util.Get(r.State, "teardown", "by_hand")) {
+		return refuse("you cleaned up by hand")
+	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	ran := util.Maps(saved)
 	if err != nil || util.S(util.Get(r.State, "teardown", "status")) == "unfinished" || len(ran) != len(util.List(saved)) {

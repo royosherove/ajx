@@ -502,6 +502,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 		if run.cleanedByHand = o.CleanedByHand; run.Status("execute") != "running" { // else its worker is ended first
 			if err := run.valuesProblem(o.Stages); err != nil {
+				var variable *waits
+				if left := mayRun(sp, plan); left != "" && errors.As(err, &variable) { // this refusal comes before their end
+					err = &waits{spec.Errorf("%s", spec.NameOutput(sp, err.Error()+". The worker of "+left+" may still run: `ajx run <trial> --end-left-worker` ends it"))}
+				}
 				return nil, err
 			}
 			if why := run.mustPutBack(o.Stages); why != "" {
@@ -552,6 +556,17 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
+}
+
+// mayRun are the attempts of the plan whose worker is on record as running.
+func mayRun(sp M, plan []spec.PlanItem) string {
+	var ids []string
+	for _, it := range plan {
+		if id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep); util.Get(savedState(sp, id), "stages", "execute", "status") == "running" {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, ", ")
 }
 
 // Unplanned are the recorded attempts that the trial file no longer plans:

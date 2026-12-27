@@ -229,6 +229,7 @@ func CommandsMiss(auth Auth, env map[string]string) (missing []string) {
 			}
 		}
 	}
+	slices.Sort(missing)
 	return util.Uniq(missing)
 }
 
