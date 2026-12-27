@@ -116,7 +116,7 @@ class KeptTests(unittest.TestCase):
                 self.assertRegex(said, f"^{expect}$" if expect else "^$")
                 if command := re.search(r"over nothing: `(.*?)`\.", said, re.S):
                     if "`" not in command[1]:
-                        self.assertIn(f"<code>{report_ui.esc(command[1])}</code>.", report_ui.project_notice(record))
+                        self.assertIn(f"<code>{report_ui.esc(command[1])}</code><button", report_ui.project_notice(record))
                     self.put_back(said)
                     self.assertNotIn("put-back", kept.words([record]))
                 now = tree(self.root, *names)
@@ -170,7 +170,7 @@ class KeptTests(unittest.TestCase):
             self.assertEqual(tree(self.root, "p"), before)
         said, = first()
         self.assertNotIn("put-back", said)
-        self.assertIn("for you to decide: a, b. ", said)   # git only packed what was brought back
+        self.assertNotIn("for you to decide", said)   # all of it came back: later work is no loss   # git only packed what was brought back
         self.trial("true", extra='output_dir = "third"')
         self.run_all()
         self.assertEqual(len([run for store in self.stores() for run in (store / "runs").iterdir()]), 1)
@@ -375,7 +375,7 @@ class KeptTests(unittest.TestCase):
         (store / "runs/a-r1-0123abcd.tmp").mkdir()
         (self.root / "p/a").unlink()
         kept._stores.clear()   # another process
-        self.assertRegex(self.lines()[0], "When it is finished or cleaned up, ajx names what changed")
+        self.assertRegex(self.lines()[0], "The next `ajx run` of this trial looks, and names what changed")
         self.clean_up()
         self.put_back(self.lines()[0])
         self.assertEqual((self.root / "p/a").read_text(), "a\n")
