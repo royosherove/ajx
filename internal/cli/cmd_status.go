@@ -383,7 +383,10 @@ func readRun(d string) (runRow, []string, error) {
 				row.bad = true
 				// With an environment, a folder made again is not the one its commands may run in.
 				row.redo = !render.TeardownGone(row.state) && !(td == "skipped" && util.Truthy(state["files_gone"]) && util.Truthy(state["environment"]))
-				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
+				line := filepath.Base(d) + ": " + render.TeardownProblem(td, row.state)
+				if file := filepath.Join(d, "teardown.json"); isFile(file) { // an older ajx that was cut wrote none
+					line += "; see " + file
+				}
 				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
 				} else if render.ClientCut(row.state) && row.redo && !util.WorkerMayRun(row.state) {
