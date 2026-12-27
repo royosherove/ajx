@@ -105,6 +105,7 @@ func LeadsAfter(sp, cell, leads M, workspace, salt string) {
 		}
 		if one["overridden"] = len(missing) < len(was) && l.overridden(rel, files); changed {
 			one["gone"], one["lost"], one["left"], one["left_text"] = util.FormatTS(at), missing, now, l.text(path)
+			one["commit"] = len(missing) == 0 && l.b.fixture != l.b.root && l.b.cameBack(path, time.Time{}, true) // it took another of the person's, and cured nothing
 		}
 	}
 }
@@ -160,7 +161,7 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 				err == nil && len(left) > 0 && len(without(without(named, left), samples)) < len(without(named, left)) || // from an example, over what a [[setup]] had left
 				err == nil && len(fresh) > 0 && yoursIsThere && l.b.cameBack(path, since, true) ||
 				// As it began, though a [[setup]] had changed it, in what no mark tells.
-				err == nil && !older && len(now) > 0 && !l.overridden(rel, files) && one["left_text"] != one["text"] && l.text(path) == one["text"] && (!yoursIsThere || l.b.cameBack(path, since, true))
+				err == nil && !older && len(now) > 0 && !l.overridden(rel, files) && one["commit"] != true && one["left_text"] != one["text"] && l.text(path) == one["text"] && (!yoursIsThere || l.b.cameBack(path, since, true))
 		}
 		if holds {
 			out = append(out, one)

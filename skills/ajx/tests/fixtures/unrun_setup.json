@@ -3749,6 +3749,28 @@
    }
   },
   {
+   "name": "all ended well: a [[setup]] goes to an older commit, and the worker merges the newer",
+   "files": {
+    "c.yml": "url: postgres://localhost/shop\npool: 5\n"
+   },
+   "setup": [
+    "git show HEAD~1:./c.yml > c.yml || printf 'url: postgres://localhost/shop\\n' > c.yml"
+   ],
+   "live": [],
+   "done": [
+    "git show HEAD~1:./c.yml > c.yml || printf 'url: postgres://localhost/shop\\n' > c.yml"
+   ],
+   "head": {
+    "c.yml": "url: postgres://localhost/shop\npool: 5\n"
+   },
+   "workspace": {
+    "c.yml": "url: postgres://localhost/shop\npool: 5\n"
+   },
+   "older": {
+    "c.yml": "url: postgres://localhost/shop\n"
+   }
+  },
+  {
    "name": "then a [[setup]] fails: git had brought another commit of the person's",
    "files": {
     ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"

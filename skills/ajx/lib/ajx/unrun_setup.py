@@ -78,7 +78,8 @@ def leads_after(spec, cell, noted, workspace, salt):
         one["removed"] = not os.path.isfile(path)
         one["overridden"] = len(missing) < len(one["all"]) and look.overridden(one["file"], noted["files"])
         if missing or one["removed"] or one["at"] != _wrote(path) or one["text"] != look.text(path):
-            one.update(gone=_wrote(path, 1), lost=missing, left=now, left_text=look.text(path))
+            one.update(gone=_wrote(path, 1), lost=missing, left=now, left_text=look.text(path),
+                       commit=not missing and look.ways.root != look.ways.fixture and _came_back(look.ways, path, 0))   # it took another of the person's, and cured nothing
 
 
 def _wrote(path, after=0):
@@ -115,7 +116,7 @@ def still_leads(spec, cell, noted, workspace, salt):
                      or gone and left and (named - left) & samples   # from an example, over what a [[setup]] had left
                      or gone and now - left and yours_is_there and _came_back(look.ways, path, gone if older else 0)
                      # As it began, though a [[setup]] had changed it, in what no mark tells.
-                     or gone and not older and now and not look.overridden(rel, noted["files"]) and one.get("left_text") != one["text"] == look.text(path) and (not yours_is_there or _came_back(look.ways, path, 0)))
+                     or gone and not older and now and not look.overridden(rel, noted["files"]) and not one.get("commit") and one.get("left_text") != one["text"] == look.text(path) and (not yours_is_there or _came_back(look.ways, path, 0)))
         if holds:
             out.append(one)
     return out
