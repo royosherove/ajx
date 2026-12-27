@@ -1575,17 +1575,35 @@ func noteProxy(name, address string) {
 	}
 }
 
-// NoteSecrets comes before the first command: one cell's command can print what
-// another cell or the reporter signs in with, and what the caller's shell has
-// for the sign-ins and the addresses that ajx knows, or that the trial names.
-func NoteSecrets(spec M) {
+var (
+	passwordName = regexp.MustCompile(`PASS|PWD|PW|PIN|SECRET`)
+	placeholder  = regexp.MustCompile(`^([a-z]{1,7}|[0-9]{1,9})$`)
+)
+
+// NoteSettings gives util.Hide the secrets in the env of the agent's settings
+// files, by the rule of [env]. A short word or a number beside KEY or TOKEN is
+// none: ANTHROPIC_AUTH_TOKEN=ollama, MAX_MCP_OUTPUT_TOKENS=100000.
+func NoteSettings(layers []plugin.SettingsLayer) {
+	for _, layer := range layers {
+		for name, value := range layer.Env {
+			if passwordName.MatchString(strings.ToUpper(name)) || !placeholder.MatchString(value) {
+				noteTyped(M{}, map[string]string{name: value})
+			}
+		}
+	}
+}
+
+// NoteCallers gives it what the caller's shell has for the sign-ins and the
+// addresses that ajx knows, or that the trial, the person's Codex or the project
+// in folder names.
+func NoteCallers(spec M, folder string) {
 	known := append(slices.Clone(builtin.NoCallersKey), "CLAUDE_CODE_MESSAGING_TOKEN")
 	for _, name := range plugin.Names("auth") {
 		if auth, err := plugin.NewAuth(name, M{}); err == nil {
 			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
 		}
 	}
-	keys, others := builtin.NamedIn(spec)
+	keys, others := builtin.NamedIn(spec, folder)
 	for name, value := range util.Environ() {
 		knows := cloudauth.Matches(name, known)
 		if util.Contains(keys, name) || knows && util.NamesASecret(name) || (knows || util.Contains(others, name)) && util.TypedValueIsSecret(name, value) {
@@ -1599,6 +1617,14 @@ func NoteSecrets(spec M) {
 			noteProxy(name, value)
 		}
 	}
+}
+
+// NoteSecrets comes before the first command: one cell's command can print what
+// another cell or the reporter signs in with, what the caller's shell has
+// (NoteCallers), and what Claude Code's settings give.
+func NoteSecrets(spec M) {
+	fixture := util.S(util.Get(spec, "task", "fixture_dir"))
+	NoteCallers(spec, fixture)
 	reporter := util.Copy(util.MapOr(spec["reporter"]))
 	reporter["id"] = "reporter"
 	for _, cell := range append(util.Maps(spec["cells"]), reporter) {
@@ -1606,7 +1632,11 @@ func NoteSecrets(spec M) {
 		if err != nil {
 			auth = nil // whoever needs it says so
 		}
-		WorkerEnv(spec, cell, auth)
+		env := WorkerEnv(spec, cell, auth)
+		if env["CLAUDE_CONFIG_DIR"] == "" {
+			env["CLAUDE_CONFIG_DIR"] = os.Getenv("CLAUDE_CONFIG_DIR")
+		}
+		NoteSettings((&builtin.ClaudeCode{}).SettingsEnv(env, fixture))
 	}
 }
 

@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import auth_lines, inputfiles, known_values, plugins, runner, spec as specmod, util  # noqa: E402
+from ajx import auth_lines, envcheck, inputfiles, known_values, plugins, runner, spec as specmod, util  # noqa: E402
 from ajx.builtin.generic import HttpCheck  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -246,6 +246,42 @@ class KnownValuesTest(unittest.TestCase):
             self.assertEqual(known_values.hide(f"401 at {address}, password {name}-Gate7way"), "401 at <redacted>, password <redacted>")
         for text in ("it is -mod=vendor", "/home/ec2-user/app", "ollama serve", "it is Made7UpNOBODY_TOKEN", "at https://plain.example.test/bedrock"):
             self.assertEqual(known_values.hide(text), text)
+
+    def test_what_the_settings_files_give_or_name_is_hidden(self):
+        """The env of Claude Code's settings.json (the person's and the project's), and the variables that the project's Codex config names;
+        internal/envcheck/settings_secrets_test.go has the same."""
+        own, project, cloned = (Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(3))
+        settings = {"DATABASE_URL": "postgres://app:Zq7made1Up9@db/shop", "SHOP_TOKEN": "Made7UpOwn", "SHOP_PASSWORD": "471147", "ANTHROPIC_AUTH_TOKEN": "ollama", "MAX_MCP_OUTPUT_TOKENS": "100000",
+                    "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "3600000", "ANTHROPIC_MODEL": "claude-opus-4-5", "BASH_DEFAULT_TIMEOUT_MS": 1200000, "DISABLE_TELEMETRY": True}
+        for file, env in ((own / "settings.json", settings), (project / ".claude/settings.json", {"P_TOKEN": "Made7UpProject"}), (project / ".claude/settings.local.json", {"L_TOKEN": "Made7UpLocal"}),
+                          (cloned / ".claude/settings.json", {"C_TOKEN": "Made7UpCloned"})):
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(json.dumps({"env": env}), encoding="utf-8")
+        for folder, name in ((project, "BY_FOLDER"), (cloned, "BY_CLONED")):
+            (folder / ".codex").mkdir()
+            (folder / ".codex/config.toml").write_text(f'[mcp_servers.a]\nbearer_token_env_var = "{name}"\nenv_http_headers = {{ X-Key = "{name}_HEADER" }}\nenv_vars = [\n  "{name}_TOKEN", "{name}_HOST"]\n'
+                                                       f'[model_providers.p]\nenv_key = "{name}_PROVIDER"\n', encoding="utf-8")
+        shell = {f"BY_{of}{more}": f"Made7Up{of}{more}" for of in ("FOLDER", "CLONED") for more in ("", "_HEADER", "_TOKEN", "_PROVIDER")}
+        spec = {"env": {}, "cells": [{"id": "a", "harness": "claude-code"}], "reporter": {}, "task": {"fixture_dir": str(project)}}
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(own), "CODEX_HOME": str(own), "BY_FOLDER_HOST": "build-host-a", **shell}):
+            specmod.note_secrets(spec)
+            for value in ("Zq7made1Up9", "Made7UpOwn", "471147", "Made7UpProject", "Made7UpLocal", *(v for n, v in shell.items() if "FOLDER" in n)):
+                self.assertEqual(known_values.hide(f"it is {value} now"), "it is <redacted> now", value)
+            plain = "ollama serve: 100000 rows, 3600000 ms, claude-opus-4-5, 1200000, True, on build-host-a"
+            self.assertEqual(known_values.hide(plain), plain)
+            envcheck.worker_view(spec, plugins.get("harness", "claude-code")(), plugins.get("auth", "inherit")({}), {"env": {}, "workspace": cloned, "cell": {"config": "user"}, "spec": spec})   # setup brought this project
+            for value in ("Made7UpCloned", *shell.values()):
+                self.assertEqual(known_values.hide(f"it is {value} now"), "it is <redacted> now", value)
+
+    def test_a_pipe_in_place_of_a_settings_file_does_not_hold_ajx(self):
+        project = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in (".claude/settings.json", ".codex/config.toml"):
+            (project / name).parent.mkdir()
+            os.mkfifo(project / name)
+        done = threading.Thread(target=specmod.note_secrets, args=({"env": {}, "cells": [], "reporter": {}, "task": {"fixture_dir": str(project)}},), daemon=True)
+        done.start()
+        done.join(20)
+        self.assertFalse(done.is_alive())
 
     def test_a_curl_trace_cut_inside_a_value_keeps_nothing_of_it(self):
         long = "CANARY" + "".join(f"{i:04x}" for i in range(40))

@@ -553,6 +553,8 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 var (
 	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
 	headersFrom = regexp.MustCompile(`\benv_http_headers(["']*[\s\v]*=[\s\v]*\{[^}]*|["']*[\s\v]*\][^\[]*|\.[^=\n]*=["'\s\v]*\w+)`)
+	varsFrom    = regexp.MustCompile(`\benv_vars["']*[\s\v]*=[\s\v]*\[([^\]]*)`)
+	varName     = regexp.MustCompile(`[A-Za-z_]\w*`)
 	headerFrom  = regexp.MustCompile(`([\w-]+)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
 	keyHeader   = regexp.MustCompile(`(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$`)
 	handsOver   = regexp.MustCompile(`[\s\v"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\v"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)`)
@@ -560,10 +562,10 @@ var (
 )
 
 // NamedIn are the variables from which Codex takes a key (keys): in the
-// config.toml of the person, or in an option that the trial has; and those that
-// can hold a secret or not: for its other headers, and what a runner or a
-// command of the trial hands over by name.
-func NamedIn(sp M) (keys, others []string) {
+// config.toml of the person or of the project in folder, or in an option that the
+// trial has; and those that can hold a secret or not: for its other headers, what
+// its MCP servers get, and what a runner or a command of the trial hands over by name.
+func NamedIn(sp M, folder string) (keys, others []string) {
 	holders := append([]M{sp, util.MapOr(sp["reporter"])}, util.Maps(sp["cells"])...)
 	trial := util.Compact(sp["runner"])
 	for _, name := range []string{"reporter", "auth", "adapters", "environments", "cells"} {
@@ -579,6 +581,9 @@ func NamedIn(sp M) (keys, others []string) {
 			homes = append(homes, home)
 		}
 	}
+	if folder != "" {
+		homes = append(homes, filepath.Join(folder, ".codex"))
+	}
 	for _, home := range util.Uniq(homes) {
 		files, _ := os.ReadDir(home)
 		for _, file := range files { // with the profiles, which are files beside it in newer versions
@@ -593,6 +598,9 @@ func NamedIn(sp M) (keys, others []string) {
 	}
 	for _, m := range handsOver.FindAllStringSubmatch(trial, -1) {
 		others = append(others, strings.Split(m[1], ",")...)
+	}
+	for _, m := range varsFrom.FindAllStringSubmatch(text, -1) {
+		others = append(others, varName.FindAllString(m[1], -1)...)
 	}
 	for _, found := range headersFrom.FindAllStringSubmatch(text, -1) {
 		for _, m := range headerFrom.FindAllStringSubmatch(found[1], -1) {

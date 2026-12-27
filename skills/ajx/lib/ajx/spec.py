@@ -614,27 +614,48 @@ def _note_proxy(name, address):
             known_values.note(key, urllib.parse.unquote(value))
 
 
-def note_secrets(spec):
-    """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
-    what the caller's shell has for the sign-ins and the addresses that ajx knows, or that the trial names. A plugin's env() is not
-    asked: it can sign in, and this command may not need that cell."""
+def note_settings(layers):
+    """The secrets in the env of the agent's settings files, by the rule of [env]. A short word or a number beside KEY or TOKEN is none:
+    ANTHROPIC_AUTH_TOKEN=ollama, MAX_MCP_OUTPUT_TOKENS=100000."""
+    for _, values in layers:
+        note_typed({}, {name: value for name, value in values.items()
+                        if re.search("PASS|PWD|PW|PIN|SECRET", name.upper()) or not re.fullmatch("[a-z]{1,7}|[0-9]{1,9}", str(value))})
+
+
+def note_callers(spec, folder):
+    """What the caller's shell has for the sign-ins and the addresses that ajx knows, or that the trial, the person's Codex or
+    the project in folder names."""
     from .builtin.own_address import NO_CALLERS_KEY, named_in   # it imports this module
     known = [*NO_CALLERS_KEY, "CLAUDE_CODE_MESSAGING_TOKEN", *(n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
              for n in (*cls.required_env, *cls.model_env))]
-    keys, others = named_in(spec)
+    keys, others = named_in(spec, folder)
     for name, value in os.environ.items():
         if (name in keys or env_name_matches(name, known) and known_values.names_a_secret(name)
                 or (name in others or env_name_matches(name, known)) and known_values.typed_value_is_secret(name, value)):
             known_values.note(name, value, 6 if name in others else known_values.LONG)
         if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)
+
+
+def note_secrets(spec):
+    """Before the first command: one cell's command can print what another cell or the reporter signs in with, what the caller's
+    shell has (note_callers), and what Claude Code's settings give. A plugin's env() is not asked: it can sign in, and this
+    command may not need that cell."""
+    from .builtin.claude_code import ClaudeCode   # it imports this module
+    fixture = (spec.get("task") or {}).get("fixture_dir")
+    note_callers(spec, fixture)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
-        note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
+        env = {**spec["env"], **(cell.get("env") or {})}
+        note_typed(spec, env)
         try:
             auth = auth_for(spec, cell)
-            (auth_env if type(auth).__module__.startswith("ajx.") else _note_named)(auth)
+            if type(auth).__module__.startswith("ajx."):
+                env.update(auth_env(auth))
+            else:
+                _note_named(auth)
         except Exception:  # noqa: BLE001 - whoever needs it says so
             pass
+        note_settings(ClaudeCode().settings_env({**os.environ, **env}, fixture))
 
 
 def worker_env(spec, cell, auth):

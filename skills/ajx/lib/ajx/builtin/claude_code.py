@@ -12,7 +12,7 @@ from ..agent_configuration import (configuration, ensure_reporter_context, launc
                                    launch_context, launch_env)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
-from .own_address import key_stays
+from .own_address import _own_settings, key_stays
 
 MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json") if sys.platform == "darwin"
                     else Path("/etc/claude-code/managed-settings.json"))
@@ -20,8 +20,8 @@ MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settin
 
 def _settings_file_env(path):
     try:
-        env = json.loads(Path(path).read_text(encoding="utf-8")).get("env")
-    except (OSError, ValueError, AttributeError):
+        env = json.loads(_own_settings(path)[0]).get("env")
+    except (ValueError, AttributeError, RecursionError):
         return {}
     return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
 
