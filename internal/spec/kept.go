@@ -252,7 +252,7 @@ func (k *Kept) Lost(before, now *ProjectFiles, attempt string) (string, []string
 	} else {
 		k.have = map[[2]string]string{} // a command of the trial removed it
 	}
-	l := &lostFiles{k: k, before: before, now: now, items: map[[2]string]lostItem{}, repos: map[string]string{}, inRepos: map[string]string{}}
+	l := &lostFiles{k: k, before: before, now: now, items: map[[2]string]lostItem{}, repos: map[string]string{}, inRepos: map[string]string{}, noRepo: map[string]bool{}}
 	for _, files := range before.repos {
 		maps.Copy(l.inRepos, files)
 	}
@@ -261,6 +261,7 @@ func (k *Kept) Lost(before, now *ProjectFiles, attempt string) (string, []string
 			l.repos[name] = state
 		}
 	}
+	l.gitRepos = gitReposIn(l.inRepos)
 	l.find()
 	if len(l.items) == 0 {
 		return "", l.missing, nil
@@ -664,7 +665,7 @@ func (c *keptCopy) repo(repo string, files map[string]string) error {
 		return strings.Compare(fmt.Sprint(strings.Contains(a, "/objects/")), fmt.Sprint(strings.Contains(b, "/objects/")))
 	})
 	for _, name := range names {
-		if files[name][0] == 'd' || files[name] == noCopy || c.k.have[[2]string{name, files[name]}] != "" {
+		if files[name][0] != 'f' || c.k.have[[2]string{name, files[name]}] != "" {
 			continue
 		}
 		now, fits, err := c.put(name, false)
@@ -682,8 +683,10 @@ func (c *keptCopy) repo(repo string, files map[string]string) error {
 				size += stateSize(state)
 			}
 			c.left = append(c.left, sized{size: size, name: repo})
-			for name := range files { // what of it is gone later is said
-				files[name] = noCopy
+			for name, state := range files { // what of it is gone later is said
+				if state[0] != 'd' {
+					files[name] = noCopy
+				}
 			}
 			return nil
 		}
@@ -839,6 +842,8 @@ type lostFiles struct {
 	before, now *ProjectFiles
 	repos       map[string]string // what ajx has copies of
 	inRepos     map[string]string // all
+	gitRepos    map[string]bool
+	noRepo      map[string]bool // repositories without a copy
 	missing     []string
 	items       map[[2]string]lostItem
 	bases       map[string]string // the files of databases
@@ -846,6 +851,9 @@ type lostFiles struct {
 
 // place: behind a link that leads out it is another folder than the project's.
 func (l *lostFiles) place(name string) [2]string {
+	if name[0] == '/' { // the repository of a worktree or a submodule
+		return [2]string{filepath.Dir(name), filepath.Base(name)}
+	}
 	for i := len(name) - 1; i > 0; i-- {
 		if real := l.before.real[name[:i]]; name[i] == '/' && real != "" {
 			return [2]string{real, name[i+1:]}
@@ -873,56 +881,53 @@ func (l *lostFiles) there(name string) bool {
 	return lexistsThere(at[0] + "/" + at[1])
 }
 
-// beside is what is gone from below a repository that is there, and that git does not remove by itself: a name that says it,
-// and its files. A repository in it, as a submodule's or the entry of a worktree; a folder in it, whoever made that; a file in
-// a store that is not git's own (lfs, annex). What a repository is, its content tells.
+// beside is what is gone from a repository of git that is there, and that git does not remove by itself: a name that says it,
+// and its files. Also of one inside another, as a submodule's, or the entry of a worktree. What one is, its content tells.
 func (l *lostFiles) beside() map[string][]string {
-	names, repos := l.inRepos, map[string]bool{}
-	for name := range names {
-		if repo, is := strings.CutSuffix(name, "/HEAD"); is && (names[repo+"/commondir"] != "" || names[repo+"/objects"] != "" && names[repo+"/refs"] != "") {
-			repos[repo] = true
+	gone, lost := map[string][]string{}, map[string]bool{}
+	below := func(dir string) (names []string) {
+		for name := range l.inRepos {
+			if name == dir || strings.HasPrefix(name, dir+"/") {
+				names = append(names, name)
+			}
 		}
+		return names
 	}
-	above := func(name string) string {
+	above := func(name, last string) string {
 		for name = filepath.Dir(name); name != "." && name != "/"; name = filepath.Dir(name) {
-			if repos[name] {
+			if l.gitRepos[name] || name == last {
 				return name
 			}
 		}
 		return ""
 	}
-	gone, tops := map[string][]string{}, map[[2]string][]string{}
-	for name := range names {
-		if repo := above(name); repo != "" && !repos[name] {
-			if top, _, deeper := strings.Cut(name[len(repo)+1:], "/"); deeper {
-				tops[[2]string{repo, top}] = append(tops[[2]string{repo, top}], name)
-			}
+	for repo := range l.gitRepos {
+		parts := repoParts[".git"]
+		if l.inRepos[repo+"/commondir"] != "" {
+			parts = []string{"HEAD"}
+		}
+		outer := above(repo, repoOf(repo)) // one of Jujutsu holds one of git
+		if slices.ContainsFunc(parts, func(part string) bool { return !l.there(repo + "/" + part) }) && (l.there(repo) || outer != "" && l.there(outer) && l.misses(repo)) {
+			gone[repo] = below(repo)
 		}
 	}
-	for repo := range repos {
-		if outer := above(repo); outer != "" && l.there(outer) && !l.there(repo) && l.misses(repo, repos) {
-			for name := range names {
-				if name == repo || strings.HasPrefix(name, repo+"/") {
-					gone[repo] = append(gone[repo], name)
-				}
-			}
+	for name, state := range l.inRepos {
+		if state[0] == 'd' || l.before.marks[name] != "" || name[0] == '/' {
+			continue
+		}
+		repo := above(name, "")
+		if repo == "" || gone[repo] != nil || goesByItself.MatchString(name[len(repo):]) || l.there(name) || !l.there(repo) {
+			continue
+		}
+		top, _, _ := strings.Cut(name[len(repo)+1:], "/")
+		if top = repo + "/" + top; l.there(top) || l.before.marks[top] != "" {
+			gone[name] = []string{name}
+		} else {
+			lost[top] = true
 		}
 	}
-	for at, files := range tops {
-		repo, top := at[0], at[0]+"/"+at[1]
-		if !l.there(repo) || l.before.marks[top] != "" || comesAndGoes.MatchString(at[1]) {
-			continue
-		} else if !l.there(top) {
-			if slices.ContainsFunc(files, func(name string) bool { return names[name][0] != 'd' }) {
-				gone[top] = files
-			}
-			continue
-		}
-		for _, name := range files {
-			if notGits(name[len(repo):]) && names[name][0] != 'd' && !l.there(name) {
-				gone[name] = []string{name}
-			}
-		}
+	for top := range lost {
+		gone[top] = below(top)
 	}
 	for _, dir := range append(slices.Clone(l.before.missing), l.now.missing...) { // could not be read
 		maps.DeleteFunc(gone, func(name string, _ []string) bool { return dir == "." || strings.HasPrefix(name, dir+"/") })
@@ -932,14 +937,17 @@ func (l *lostFiles) beside() map[string][]string {
 
 // misses: the entry of a worktree is of no use when that was removed too, as `git worktree remove` does, and it was not in the
 // project's folder; but a submodule of it has its commits there.
-func (l *lostFiles) misses(repo string, repos map[string]bool) bool {
-	state := l.repos[repo+"/gitdir"]
-	if state == "" || slices.ContainsFunc(slices.Collect(maps.Keys(repos)), func(other string) bool { return strings.HasPrefix(other, repo+"/") }) {
-		return true
+func (l *lostFiles) misses(repo string) bool {
+	for other := range l.gitRepos {
+		if strings.HasPrefix(other, repo+"/") {
+			return true
+		}
 	}
-	at := worktreeOf(l.k.have[[2]string{repo + "/gitdir", state}], l.before.Folder+"/"+repo)
+	state := l.repos[repo+"/gitdir"]
+	gitdir, entry := l.k.have[[2]string{repo + "/gitdir", state}], l.before.Folder+"/"+repo
+	at := worktreeOf(gitdir, entry)
 	rel, inside := strings.CutPrefix(at, l.before.Folder+"/")
-	return at == "" || lexistsThere(at) || inside && l.before.marks[rel] != ""
+	return ofWorktree(gitdir, entry) || !lexistsThere(at) && inside && l.before.marks[rel] != ""
 }
 
 func (l *lostFiles) find() {
@@ -1027,8 +1035,19 @@ func (l *lostFiles) find() {
 	}
 	beside := l.beside()
 	for repo := range beside {
-		if torn[repo] = true; marks[repo+"/HEAD"] == "" { // else Since names it
-			l.now.Beside = append(l.now.Beside, repo)
+		if torn[repo] = true; marks[repo+"/HEAD"] != "" {
+			continue // Since names it
+		} else if l.there(repo) {
+			l.now.Beside = append(l.now.Beside, ProjectName(repo)+" (changed)")
+		} else {
+			l.now.Beside = append(l.now.Beside, ProjectName(repo)+" (gone)")
+		}
+	}
+	for name, state := range l.inRepos {
+		if name[0] == '/' && !lexistsThere(name) {
+			l.missing, l.now.Beside = append(l.missing, name), append(l.now.Beside, ProjectName(name)+" (gone)")
+		} else if state[0] == 'f' && neverGoes.MatchString(name) && !l.there(name) {
+			torn[repoOf(name)] = true
 		}
 	}
 	for repo, is := range torn { // all of it, too
@@ -1040,13 +1059,16 @@ func (l *lostFiles) find() {
 		if names == nil {
 			names = slices.Collect(maps.Keys(l.repos))
 		}
+		if beside[repo] != nil && !slices.ContainsFunc(names, func(name string) bool { return l.repos[name] != "" && l.repos[name][0] != 'd' }) {
+			names = nil // without a copy
+		}
 		for _, name := range names {
 			state := l.repos[name]
 			if state == "" || beside[repo] == nil && !strings.HasPrefix(name, repo+"/") {
 				continue
 			}
-			if whole = true; state[0] == 'd' {
-				l.add(l.place(name), lostItem{name, "d", ""})
+			if whole = whole || state[0] != 'd'; state[0] != 'f' {
+				l.add(l.place(name), lostItem{name, state[:1], state[2:]})
 			} else {
 				l.file(name, state, l.place(name))
 			}
@@ -1055,8 +1077,8 @@ func (l *lostFiles) find() {
 		for name, mark := range marks {
 			there = there && (mark != "x" || filepath.Dir(name) != repo || l.there(name))
 		}
-		if !whole && !there {
-			l.missing = append(l.missing, repo)
+		if !whole && (!there || slices.Contains(l.now.Lacks, repo)) {
+			l.missing, l.noRepo[repo] = append(l.missing, repo), beside[repo] == nil || l.gitRepos[repo]
 		}
 	}
 	all := map[string]bool{}
@@ -1112,7 +1134,7 @@ func holdsNothing(name string) bool {
 }
 
 // withoutCopy is what is gone and has no copy: the outermost folder that is gone with nothing kept in it, or a file; and how
-// many files.
+// many files; 0: a repository.
 func (l *lostFiles) withoutCopy() map[string]int {
 	holds, lost, count := map[string]bool{}, map[string]int{}, map[string]int{}
 	for _, item := range l.items {
@@ -1121,7 +1143,11 @@ func (l *lostFiles) withoutCopy() map[string]int {
 		}
 	}
 	for _, name := range l.missing {
-		if !l.there(name) {
+		if at := l.place(name); l.noRepo[name] {
+			if !isWhole(at[0] + "/" + at[1]) {
+				count[name] = 0
+			}
+		} else if !l.there(name) {
 			lost[name] = 1
 		}
 	}
@@ -1133,7 +1159,7 @@ func (l *lostFiles) withoutCopy() map[string]int {
 		}
 	}
 	for name, files := range lost {
-		for up := filepath.Dir(name); up != "." && up != "/" && !holds[up] && !l.there(up); up = filepath.Dir(up) {
+		for up := filepath.Dir(name); name[0] != '/' && up != "." && !holds[up] && !l.there(up); up = filepath.Dir(up) {
 			name = up
 		}
 		count[name] += files
@@ -1269,20 +1295,40 @@ func worktreeOf(gitdir, entry string) string {
 	return filepath.Join(entry, text)
 }
 
-// repositoryGone is the folder that a file .git names as its repository, when it is not there.
-func repositoryGone(place string) string {
+// repositoryNamed is the folder that a file .git names as its repository, "" for none.
+func repositoryNamed(place string) string {
 	found := namesRepo.FindStringSubmatch(smallText(place))
 	if found == nil {
 		return ""
 	}
-	at := found[1]
-	if !filepath.IsAbs(at) {
-		at = filepath.Join(filepath.Dir(place), at)
+	if filepath.IsAbs(found[1]) {
+		return filepath.Clean(found[1])
 	}
-	if lexistsThere(at) {
-		return ""
+	return filepath.Join(filepath.Dir(place), found[1])
+}
+
+// ofWorktree: a worktree still names this entry as its repository, or that cannot be told: at its place can be another one now.
+func ofWorktree(gitdir, entry string) bool {
+	at := worktreeOf(gitdir, entry)
+	return at == "" || repositoryNamed(at) == entry
+}
+
+func isWhole(path string) bool {
+	if parts := repoParts[filepath.Base(path)]; parts != nil {
+		return !slices.ContainsFunc(parts, func(part string) bool { return !lexistsThere(path + "/" + part) })
 	}
-	return filepath.Clean(at)
+	return isRepo(path)
+}
+
+// gitReposIn are the repositories of git and the entries of worktrees among the files of repositories.
+func gitReposIn(names map[string]string) map[string]bool {
+	repos := map[string]bool{}
+	for name := range names {
+		if repo, is := strings.CutSuffix(name, "/HEAD"); is && (names[repo+"/commondir"] != "" || names[repo+"/objects"] != "" && names[repo+"/refs"] != "") {
+			repos[repo] = true
+		}
+	}
+	return repos
 }
 
 // repoBack: the repository at the place has each file, or the same commits, and what git does not remove by itself.
@@ -1297,15 +1343,13 @@ func repoBack(kept, place string, strict bool) bool {
 		if rel != "" && d.IsDir() && isRepo(path) {
 			if there && !repoBack(path, place+rel, strict) {
 				return fs.ErrNotExist
-			} else if of := worktreeOf(path+"/gitdir", place+rel); !there && (strict || of == "" || lexistsThere(of)) { // else it went with its worktree
+			} else if !there && (strict || ofWorktree(path+"/gitdir", place+rel)) { // else it went with its worktree
 				return fs.ErrNotExist
 			}
 			return filepath.SkipDir
 		}
 		if !there {
-			top, _, deeper := strings.Cut(strings.TrimPrefix(rel, "/"), "/")
-			if strict || neverGoes.MatchString(rel) && !byGit.MatchString(rel) ||
-				git && !d.IsDir() && (notGits(rel) || deeper && !comesAndGoes.MatchString(top) && !lexistsThere(place+"/"+top)) {
+			if strict || slices.Contains([]string{"", "/objects", "/refs", "/store", "/repo"}, rel) || !d.IsDir() && (git && !goesByItself.MatchString(rel) || !git && neverGoes.MatchString(path)) {
 				return fs.ErrNotExist
 			}
 		} else if (strict || writtenOnce.MatchString(rel)) && !keptSame(path, place+rel) {
@@ -1354,11 +1398,11 @@ func missingOf(away map[string]string) (names []string) {
 func neverOf(away map[string]string, project string) map[string]string {
 	gone := map[string]string{}
 	for place, mark := range away {
-		if mark[:1] != noCopy || lexistsThere(place) {
+		if there := lexistsThere(place); mark[:1] != noCopy || there && (mark[2:] != "0" || isWhole(place)) {
 			continue
 		}
 		name := ProjectName(strings.TrimPrefix(place, project+"/"))
-		if gone[name] = name; mark[2:] != "1" {
+		if gone[name] = name; mark[2:] > "1" {
 			gone[name] = name + " (" + mark[2:] + " files)"
 		}
 	}
@@ -1931,21 +1975,6 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 			leave(folder)
 		}
 	}
-	known := slices.Concat(slices.Collect(maps.Keys(now.Told)), slices.Collect(maps.Keys(told)))
-	for _, folder := range folders {
-		for _, place := range util.SortedKeys(own[folder]) { // the file .git of a worktree or a submodule says only where its repository is
-			if filepath.Base(place) != ".git" || own[folder][place].kind != "f" || slices.Contains(known, place) {
-				continue
-			}
-			at := repositoryGone(place)
-			if at == "" || slices.ContainsFunc(known, func(one string) bool { return at == one || strings.HasPrefix(at, one+"/") }) {
-				continue
-			}
-			known = append(known, place)
-			said = append(said, fmt.Sprintf("`%s` names the folder `%s`, which is not there, and ajx has no copy of that: git knows nothing of the files beside it.", ProjectName(place), ProjectName(at)))
-			leave(folder)
-		}
-	}
 	if len(now.never) > 0 {
 		var names []string
 		for _, name := range util.SortedKeys(now.never) {
@@ -2018,45 +2047,44 @@ func KeptNowAsked(asked *Asked, records ...any) Now {
 var (
 	refFiles = regexp.MustCompile(`(?s)^/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)$`)
 	commitID = regexp.MustCompile(`[0-9a-f]{40,64}`)
-	// what git writes once, and what never goes by itself
+	// what git writes once
 	writtenOnce = regexp.MustCompile(`/objects/(?:[0-9a-f]{2}/[0-9a-f]{38,}|pack/pack-[0-9a-f]+\.(?:pack|idx))$`)
-	neverGoes   = regexp.MustCompile(`(?s)^/(?:HEAD|objects|refs|config|config\.worktree|commondir|gitdir|index|shallow|hooks(?:/.*)?|info/(?:exclude|attributes|sparse-checkout)|hgrc|store(?:/(?:data|meta|00).*)?|wc\.db|repo|repo/store(?:/.*)?)?$`)
-	byGit       = regexp.MustCompile(`/(?:objects|refs|logs)/`)
-	// what git is at, until it is done
-	comesAndGoes = regexp.MustCompile(`(?s)^(?:objects|refs|rebase-.*|sequencer|NOTES_MERGE_WORKTREE)$`)
+	// of Mercurial and Subversion
+	neverGoes = regexp.MustCompile(`(?s)(?:^|/)\.(?:hg|svn)/(?:hgrc|store/(?:data/.*|meta/.*|00.*)|wc\.db)$`)
+	// what git and the programs beside it remove by themselves: they pack it, are done with it, or make it again; the rest says that something is lost
+	goesByItself = matchBut{regexp.MustCompile(`(?s)^/(?:[^/]*|(?:objects|refs|logs|reftable|rebase-[^/]*|sequencer|NOTES_MERGE_WORKTREE|fsmonitor--daemon)/.*|(?:.*/)?(?:[^/]*(?:tmp|cache)[^/]*|incomplete)/.*|(?:.*/)?[^/]*(?:\.lock|\.sw[a-z]|~))$`),
+		regexp.MustCompile(`^/(?:HEAD|index|packed-refs|config|config\.worktree|description|commondir|gitdir|logs/HEAD|reftable/tables\.list)$`)}
 	// these decide what git does: only the person brings them back
 	repoSettings = regexp.MustCompile(`(?s)/(?:config|config\.worktree|info/[^/]*|hooks(?:/.*)?)$`)
 	namesRepo    = regexp.MustCompile(`^gitdir: ([^\r\n]+)`)
 )
 
-// notGits: a file in a store that is not git's own.
-func notGits(rel string) bool {
-	top, below, deeper := strings.Cut(strings.TrimPrefix(rel, "/"), "/")
-	at := strings.Index("/"+below, "/objects/")
-	return deeper && top != "objects" && top != "refs" && top != "logs" && at >= 0 && at+len("/objects/") < len(below)+1
+// matchBut matches what the first does and the second does not.
+type matchBut [2]*regexp.Regexp
+
+func (m matchBut) MatchString(text string) bool {
+	return m[0].MatchString(text) && !m[1].MatchString(text)
 }
 
 // commitsGone are the repositories that miss a commit which a branch, a tag or the stash named before. A branch that a
 // person deletes keeps its commits until git cleans up.
 func (k *Kept) commitsGone(before, now *ProjectFiles) (gone []string) {
-	for _, head := range util.SortedKeys(now.marks) {
-		repo := strings.TrimSuffix(head, "/HEAD")
-		if !strings.HasSuffix(head, "/HEAD") || now.marks[head] != "x" || now.marks[repo+"/objects"]+now.marks[repo+"/refs"] != "xx" {
-			continue // no repository, or one that is told as a whole
-		}
-		whole, refs := true, []string{}
-		for _, files := range before.repos {
-			for name, state := range files {
-				if !strings.HasPrefix(name, repo+"/") || state[0] != 'f' {
-					continue
-				}
-				whole = whole && lexistsThere(now.Folder+"/"+name)
-				if copied := k.have[[2]string{name, state}]; copied != "" && refFiles.MatchString(name[len(repo):]) {
-					refs = append(refs, copied)
-				}
+	all := map[string]string{}
+	for _, files := range before.repos {
+		maps.Copy(all, files)
+	}
+	for _, repo := range util.SortedKeys(gitReposIn(all)) {
+		whole, refs, place := true, []string{}, now.Folder+"/"+repo
+		for name, state := range all {
+			if !strings.HasPrefix(name, repo+"/") || state[0] == 'd' {
+				continue
+			}
+			whole = whole && lexistsThere(now.Folder+"/"+name)
+			if ref := util.OrStr(k.have[[2]string{name, state}], now.Folder+"/"+name); refFiles.MatchString(name[len(repo):]) && isFile(ref) {
+				refs = append(refs, ref)
 			}
 		}
-		if !whole && lacksCommits(now.Folder+"/"+repo, refs) {
+		if !whole && isRepo(place) && lacksCommits(place, refs) { // else nothing is gone, or it is told as a whole
 			gone = append(gone, repo)
 		}
 	}
@@ -2073,6 +2101,12 @@ func lacksCommits(repo string, refs []string) bool {
 	}
 	delete(named, strings.Repeat("0", 40)) // before the first stash there was none
 	delete(named, strings.Repeat("0", 64))
+	if len(named) == 0 && isDir(repo+"/reftable") { // only git reads that
+		said, _ := askGit(repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "for-each-ref", "--format=%(objectname)")
+		for _, id := range strings.Fields(said) {
+			named[id] = true
+		}
+	}
 	if len(named) == 0 {
 		return false
 	}

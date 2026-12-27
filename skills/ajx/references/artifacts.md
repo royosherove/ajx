@@ -353,8 +353,9 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is gone and ajx never had a copy: an installed `node_modules`, a tool's cache, a file that is written all the time, what is too large | the name, and how many files. `ajx put-back` does not say "All is back" until something stands there again |
 
 A repository (`.git`, `.hg`, `.svn`, `.jj`) is one thing: it comes back whole when it is gone, else you decide.
-So is a repository inside `.git`: the clone of a submodule, or what git knows of a worktree. Other files that only `.git` has,
-such as those of Git LFS, come back too. When a file `.git` names a repository that is not there, ajx says so.
+So is a repository inside `.git`: the clone of a submodule, or what git knows of a worktree. Any other file that is gone from `.git` is
+told and comes back too, but for what git removes by itself. When your project is a worktree or a submodule, its repository lies elsewhere:
+ajx keeps no copy of that, and says when it is gone.
 ajx does nothing of this by itself: you may have changed the file yourself.
 
 The console shows it first in the attempt's card on Live and Results and at the top of Plan. A run in a fresh output

@@ -72,7 +72,7 @@ func TestWhatIsGoneFromARepositoryWithoutACopyIsSaid(t *testing.T) {
 		t.Error(missing, err)
 	}
 	said, err := PutBack(folder)
-	if want := "Gone, and ajx has no copy: .git/lfs, .git/modules. What an install or a build made, it makes again.\nAll that ajx kept is back."; err != nil || !strings.Contains(said, want) {
+	if want := "Gone, and ajx has no copy: .git/lfs, .git/modules/s. What an install or a build made, it makes again.\nAll that ajx kept is back."; err != nil || !strings.Contains(said, want) {
 		t.Error(said, err)
 	}
 }

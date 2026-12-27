@@ -100,6 +100,11 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 		switch mode, base := info.Mode(), filepath.Base(path); {
 		case mode.IsRegular():
 			p.marks[name] = fileState(info)
+			if base == ".git" {
+				if repo := repositoryNamed(path); isDir(repo) && !inside(repo, p.Folder) { // a worktree, or a submodule: ajx keeps no copy of that
+					p.repos[name] = map[string]string{repo: noCopy}
+				}
+			}
 		case mode&os.ModeSymlink != 0:
 			text, _ := os.Readlink(path)
 			p.marks[name] = "l " + text
@@ -133,6 +138,11 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 			_ = filepath.WalkDir(path, func(at string, d os.DirEntry, err error) error {
 				if !repos {
 					return filepath.SkipAll
+				}
+				if err == nil && d.Type()&os.ModeSymlink != 0 {
+					text, _ := os.Readlink(at)
+					files[name+at[len(path):]] = "l " + text
+					return nil
 				}
 				if err != nil || !d.IsDir() && (!d.Type().IsRegular() || strings.HasSuffix(at, ".lock")) {
 					return nil

@@ -135,9 +135,7 @@ func (r *Run) projectCloses() {
 		if copies, noCopy, full = store.Lost(before, now, r.RunID); full != nil { // the disk, for one
 			stays = spec.KeptWhy(full)
 		}
-		for _, name := range now.Beside {
-			files = append(files, spec.ProjectName(name)+" (gone)")
-		}
+		files = append(files, now.Beside...)
 		slices.Sort(files)
 		files = slices.Compact(files)
 	}

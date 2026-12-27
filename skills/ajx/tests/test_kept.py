@@ -599,7 +599,7 @@ class KeptTests(unittest.TestCase):
         with mock.patch.object(kept, "LIMIT", 1000), mock.patch.object(kept, "_clone", lambda *a: 95):
             self.run_all()
         said, problem = kept.put_back(re.search("ajx put-back ([^`]*)", self.lines()[0])[1])
-        self.assertIn("Gone, and ajx has no copy: .git/lfs, .git/modules. What an install or a build made, it makes again.\nAll that ajx kept is back.", said)
+        self.assertIn("Gone, and ajx has no copy: .git/lfs, .git/modules/s. What an install or a build made, it makes again.\nAll that ajx kept is back.", said)
         self.assertEqual(problem, "")
 
     def test_a_file_that_is_written_all_the_time_is_said(self):
