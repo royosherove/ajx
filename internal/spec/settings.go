@@ -34,7 +34,7 @@ func authProblems(sp, cell M, stages []string, keys bool) (out []string) {
 			} else if keys {
 				why = plugin.EmptyCredential(made, made.Env())
 			}
-			if why != "" && !util.Contains(out, why) { // once for both
+			if why != "" && !(keys && util.Contains(out, why)) { // a key: once for both
 				out = append(out, of.who+why)
 			}
 		}

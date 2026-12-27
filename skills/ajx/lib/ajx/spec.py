@@ -793,7 +793,7 @@ def _auth_problems(spec, cell, ask, stages=None):
             why = ask(auth, auth.env() if who else worker_env(spec, cell, auth))
         except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
             why = ""
-        out += [who + why] if why and why not in out else []   # once for both
+        out += [who + why] if why else []
     return out
 
 
@@ -801,7 +801,8 @@ def missing_keys(spec, cell, stages=None):
     """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api, and a credential that a sign-in
     names."""
     from .builtin.codex import OpenAIApi
-    return _auth_problems(spec, cell, lambda auth, env: auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else empty_credential(auth, env), stages)
+    out = _auth_problems(spec, cell, lambda auth, env: auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else empty_credential(auth, env), stages)
+    return [why for why in out if why.removeprefix("reporter: ") == why or why.removeprefix("reporter: ") not in out]   # once for both
 
 
 def _call_of(spec, cell, reporter=False, other=False):
