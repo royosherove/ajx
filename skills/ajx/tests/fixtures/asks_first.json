@@ -38,7 +38,7 @@
  },
  "does_not_ask": {
   "in the workspace still leads to your own servers or data": "said at the cleanup: no teardown command was started",
-  "left from your own test runs, and coverage.py adds": "about a check",
+  "and coverage.py adds that to what it measures": "about a check",
   "asks git what changed: git counts that as work": "about a check",
   "what is built or installed with it uses your folder": "stops the start",
   "of your shell is not used: each attempt has a docker compose project of its own": "nothing is reached",

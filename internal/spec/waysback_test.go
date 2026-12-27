@@ -190,7 +190,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
-// Debug information and the name of a source file say nothing. With a makefile whose own rule removes the file, `make clean` is the cure; else that is not known.
+// Debug information and the name of a source file say nothing, that of a script does. A pickle of Python 3.12 has a path in parts.
 func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler")
@@ -204,22 +204,21 @@ func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
 	}
 	write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
 	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
-	named := "t.o and test name " + root + "/proj in full"
-	for _, c := range []struct{ flags, clean, setup, says string }{
-		{"", "rm -f *.o test", "", ""},
-		{`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f *.o test", "", `run = "make clean": the tool then makes that anew`},
-		{`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f *.o test", "make clean", ""},
-		{`-DDATA='"'$PWD'/golden/a.txt"'`, "$(RM) $(OBJ)", "make clean", "Let a first [[setup]] of its own remove there"},
-		{`-DDATA='"'$PWD'/golden/a.txt"'`, "cd sub && rm -f *.o test", "", "Let a first [[setup]] of its own remove there"},
+	write("proj/pathlib.pkl", "\x80\x04\x8c\x07pathlib\x8c\x09PosixPath("+strings.ReplaceAll(root[1:]+"/proj", "/", "\x94\x8c\x04")+"\x94")
+	for _, c := range []struct{ flags, setup, says string }{
+		{"", "", ""}, {`-DDATA='"'$PWD'/run.py"'`, "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o test", ""}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o", "test names"},
 	} {
-		write("proj/Makefile", "OBJ = other.o\nclean:\n\t"+c.clean+"\n")
 		cmd := exec.Command("sh", "-c", `cc -g `+c.flags+` -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM`)
 		cmd.Dir = root + "/proj"
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
 		sp["setup"] = []any{M{"run": c.setup}}
-		if found := StartingFileWarnings(sp); (c.says == "") != (len(found) == 0) || c.says != "" && (!strings.Contains(found[0], c.says) || !strings.Contains(found[0], named)) {
+		found := StartingFileWarnings(sp)
+		if len(found) == 1 && c.says == "" && strings.Contains(found[0], "starting files: pathlib.pkl names "+root+"/proj in full") {
+			continue
+		}
+		if len(found) != 1 || c.says == "" || !strings.Contains(strings.Replace(found[0], "pathlib.pkl and test name", "test names", 1), c.says) {
 			t.Errorf("%+v: %q", c, found)
 		}
 	}
