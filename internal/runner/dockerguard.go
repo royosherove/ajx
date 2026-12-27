@@ -65,9 +65,9 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 		r.dropGuards() // of an ajx that was killed
 		r.guardFolder = filepath.Join(resolvePath(r.RunDir), guardName)
 	}
-	asked := `"$DOCKER_HOST $DOCKER_CONTEXT"` // for a silent docker: these commands got what ajx asked with, or changed it themselves
-	if r.EnvironmentProfile != nil {
-		asked = "' '"
+	since := ""
+	if prepare := util.MapOr(util.Get(r.State, "stages", "prepare")); r.EnvironmentProfile != nil { // its commands cannot be given another docker: they name it themselves, and ajx asked the usual one
+		since = util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"]))
 	}
 	list := ""
 	for _, line := range theirs {
@@ -79,7 +79,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	}
 	for _, name := range []string{"docker", "docker-compose"} {
 		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
-			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_asked=" + asked + "\n" + res.MustText("assets/docker-guard.sh")
+			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_since=" + util.ShellQuote(since) + "\n" + res.MustText("assets/docker-guard.sh")
 		}
 	}
 	if err := r.makeGuard(); err != nil {
@@ -206,20 +206,23 @@ func (r *Run) writeGuard() error {
 // Outside stands before docker for the commands that a trial starts outside an attempt: those of doctor, and the version command. No attempt made
 // anything there, so all that docker has before the first of them is the person's.
 type Outside struct {
-	Tmp  string            // a folder that the caller removes
-	Say  func(text string) // tells the person, before the command, that it cannot stand
-	runs map[string]*Run
+	Tmp   string            // a folder that the caller removes
+	Say   func(text string) // tells the person, before the command, that it cannot stand
+	runs  map[string]*Run
+	since string // the first command
 }
 
 var dockerHung atomic.Bool
 
 // Guard is a plugin.GuardFunc.
 func (o *Outside) Guard(env map[string]string) string {
-	which := env["DOCKER_HOST"] + " " + env["DOCKER_CONTEXT"]
-	key := which
-	if which == " " { // two homes without docker's settings lead to one docker
+	if o.since == "" {
+		o.since = util.Now()
+	}
+	key := env["DOCKER_HOST"] // which docker answers: two homes without docker's settings lead to one
+	if key == "" {
 		settings := util.ReadMap(filepath.Join(util.OrStr(env["DOCKER_CONFIG"], filepath.Join(env["HOME"], ".docker")), "config.json"))
-		key = util.S(settings["currentContext"])
+		key = "context " + util.OrStr(env["DOCKER_CONTEXT"], util.S(settings["currentContext"]), "default")
 	}
 	r, asked := o.runs[key]
 	if !asked {
@@ -248,7 +251,7 @@ func (o *Outside) Guard(env map[string]string) string {
 		if !answered {
 			r.guardFiles["silent"] = ""
 		}
-		script := " ajx_at=prepare ajx_own='?' ajx_asked=" + util.ShellQuote(which) + "\n" + res.MustText("assets/docker-guard.sh")
+		script := " ajx_at=prepare ajx_own='?' ajx_since=" + util.ShellQuote(o.since) + "\n" + res.MustText("assets/docker-guard.sh")
 		r.guardFiles["docker"], r.guardFiles["docker-compose"] = script, script
 		if err := r.makeGuard(); err != nil && len(theirs) > 0 {
 			o.Say(fmt.Sprintf("WARNING ajx cannot stand before docker here, so a command that removes your own container or volume is not stopped: %v", err))
