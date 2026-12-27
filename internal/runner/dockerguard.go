@@ -66,8 +66,8 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 		r.guardFolder = filepath.Join(resolvePath(r.RunDir), guardName)
 	}
 	since := ""
-	if prepare := util.MapOr(util.Get(r.State, "stages", "prepare")); r.EnvironmentProfile != nil { // its commands cannot be given another docker: they name it themselves, and ajx asked the usual one
-		since = util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"]))
+	if prepare := util.MapOr(util.Get(r.State, "stages", "prepare")); r.EnvironmentProfile != nil && r.State["docker_seen"] == nil { // its commands cannot be given another docker: they name it themselves, and ajx asked the usual one, in vain
+		since = min(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"]), firstGuard), firstGuard) // of this run: its attempts can share a stack
 	}
 	list := ""
 	for _, line := range theirs {
@@ -147,6 +147,8 @@ func (r *Run) guardNow(ctx *plugin.Ctx) string {
 	}
 	return r.guardFolder
 }
+
+var firstGuard = util.Now() // no command of this process began before
 
 const guardName, dockerWaits = "docker-guard", 5 * time.Second
 

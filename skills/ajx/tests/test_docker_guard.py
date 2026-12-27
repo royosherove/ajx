@@ -58,7 +58,7 @@ class DockerGuardTest(unittest.TestCase):
     def test_a_variable_of_the_person_comes_as_it_was(self):
         script = (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8")
         names = {*re.findall(r"(?:^|[\s;(])(\w+)=", script, re.M), *re.findall(r"^ *for (\w+)", script, re.M)} - {"IFS", "AJX_DOCKER_BEEN", "AJX_DOCKER_ASKS", "COMPOSE_PROGRESS"}
-        self.assertEqual({name for name in names if not name.startswith("ajx_") and name not in ("label", "status", "dangling", "a", "b")}, set())
+        self.assertEqual({name for name in names if not name.startswith("ajx_") and name not in ("label", "status", "dangling", "since")}, set())
         self.put(self.real / "docker", '#!/bin/sh\necho "$group $file $me $a $n"\n')
         done, *_ = self.run_it("export group=payments file=f me=m a=a n=n; docker compose up -d")
         self.assertEqual(done.stdout, "payments f m a n\n", done.stderr)
@@ -88,7 +88,7 @@ class DockerGuardTest(unittest.TestCase):
         self.assertEqual((done.returncode, held, done.stderr), (1, "", "Cannot connect to the Docker daemon\n"))
         (self.state / "off").unlink()   # it is back: whose the things are is not known
         self.assertEqual(self.run_it("docker compose -p shop down -v")[1], "silent")
-        for since, want in (("2026-01-01T00:00:00Z", ""), ("2026-01-01T01:30:00+02:00", ""), ("2026-01-01T00:00:01Z", "container shop-db-1, volume shop_data"), ("2025-12-31T23:30:00-01:00", "container shop-db-1, volume shop_data")):
+        for since, want in (("2026-01-01T00:00:00Z", ""), ("2026-01-01T01:30:00+02:00", ""), ("2025-12-31T00:00:00Z", ""), ("2026-01-01T00:00:01Z", "container shop-db-1, volume shop_data"), ("2025-12-31T23:30:00-01:00", "container shop-db-1, volume shop_data")):
             with self.subTest(since=since):   # the age tells where a docker may be another one, or is on only now
                 self.assertEqual(self.run_it("docker -H unix:///x compose -p shop down -v", since=since)[1], want)
 

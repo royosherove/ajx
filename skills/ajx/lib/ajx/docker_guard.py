@@ -18,6 +18,7 @@ from . import compose_left, compose_name, environments, inputfiles, unrun_setup,
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "assets" / "docker-guard.sh"
 _NAME, _WAITS = "docker-guard", 5
+_BEGAN = util.now()   # no command of this process began before
 _CONTAINER = '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.CreatedAt}}'
 _VOLUME = '{{.Name}}\t{{index .Labels "com.docker.compose.project"}}\t{{.CreatedAt}}'
 
@@ -86,9 +87,10 @@ def stands(run, ctx, at):
     if not run.guard_folder:
         _drop(run)   # of an ajx that was killed
         run.guard_folder = run.run_dir.resolve() / _NAME
-    # the commands of a profile cannot be given another docker: they name it themselves, and ajx asked the usual one
-    prepare = run.environment_profile and run.state["stages"].get("prepare") or {}
-    since = prepare.get("started_at") or prepare.get("at") or ""
+    since = ""
+    if run.environment_profile and not run.state.get("docker_seen"):   # its commands cannot be given another docker: they name it themselves, and ajx asked the usual one, in vain
+        prepare = run.state["stages"].get("prepare") or {}
+        since = min(prepare.get("started_at") or prepare.get("at") or _BEGAN, _BEGAN)   # of this run: its attempts can share a stack
     script = f" ajx_at={at} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_since={shlex.quote(since)}\n" + _SCRIPT.read_text(encoding="utf-8")
     run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
                        **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
