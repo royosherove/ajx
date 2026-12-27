@@ -149,16 +149,17 @@ fi
 [ -s "$ajx_t/hit" ] || on "$@"
 if [ -e "$ajx_dir/silent" ]; then
   if [ "$ajx_since" ]; then # it can be another docker, or one that is on now: the age of each thing tells
-    ajx_found=$(sort -u "$ajx_t/hit" | while read -r ajx_a ajx_k; do
+    ajx_found=$(for ajx_a in container volume; do
       ajx_d=Created
-      [ "$ajx_a" = container ] || ajx_d=CreatedAt
-      ajx_d=$(ask $ajx_g "$ajx_a inspect -f '{{.$ajx_d}}' $(quoted "$ajx_k")" "$@" 2>/dev/null </dev/null) || continue
-      awk -v a="$ajx_d" -v b="$ajx_since" 'function n(t, p, o) {
+      [ $ajx_a = container ] || ajx_d=CreatedAt
+      ajx_ids=$(sed -n "s/^$ajx_a //p" "$ajx_t/hit" | sort -u | while read -r ajx_k; do printf '%s ' "$(quoted "$ajx_k")"; done)
+      [ ! "$ajx_ids" ] || ask $ajx_g "$ajx_a inspect -f '$ajx_a {{.Name}} {{.$ajx_d}}' $ajx_ids" "$@" 2>/dev/null </dev/null
+    done | awk -v since="$ajx_since" 'function n(t, p, o) { # seconds, in UTC
         split(t, p, /[^0-9]+/)
         if (match(t, /[+-][0-9][0-9]:?[0-9][0-9]$/)) { o = substr(t, RSTART); sub(/:/, "", o); o = (o ~ /^-/ ? -1 : 1) * (substr(o, 2, 2) * 60 + substr(o, 4, 2)) }
-        return (((p[1] * 372 + p[2] * 31 + p[3]) * 24 + p[4]) * 60 + p[5] - o) * 60 + p[6]
-      } BEGIN { exit !(n(a) < n(b)) }' </dev/null && echo "$ajx_a $ajx_k"
-    done | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+        if (p[2] < 3) { p[1]--; p[2] += 12 }
+        return (((365 * p[1] + int(p[1] / 4) - int(p[1] / 100) + int(p[1] / 400) + int((153 * p[2] - 457) / 5) + p[3]) * 24 + p[4]) * 60 + p[5] - o) * 60 + p[6]
+      } n($3) < n(since) { sub("/", "", $2); print $1, $2 }' | tr '\n' ',' | sed 's/,$//; s/,/, /g')
     [ "$ajx_found" ] || on "$@"
     no "it would remove or stop what was there before: $ajx_found. If that is meant, do it yourself" "$ajx_found"
   fi
