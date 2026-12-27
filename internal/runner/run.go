@@ -276,6 +276,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		delete(stages, "teardown")
 		state["setup_started"], state["preflight_made"], r.olderOwes = true, true, true
 	}
+	util.NoteOlderCut(state, r.RunDir)
 	r.settlePlace()
 	if util.Truthy(sp["_cleanup_only"]) && util.Truthy(state["paths"]) {
 		r.cellGone = !hasCell(sp, util.S(cell["id"]))

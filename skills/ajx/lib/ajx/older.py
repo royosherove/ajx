@@ -124,7 +124,16 @@ def note(state, run_dir, live=False):
         state["worker_cleanup"] = {"status": "unconfirmed", "confirmed": False, "reason": reason}
         if state.get("teardown"):
             state["teardown"] = {"status": "skipped", "reason": "worker termination is unconfirmed"}
+    note_cut(state, run_dir)
     return reason
+
+
+def note_cut(state, run_dir):
+    """Give a [[teardown]] that a signal cut under v1.2.3 the result that this ajx records then: that one marked the stage
+    only. Beside a worker that may still run nothing is added: what is said of it comes first."""
+    if _dict(_dict(state.get("stages")).get("teardown")).get("status") == "interrupted" and not state.get("teardown") \
+            and _dict(read(Path(run_dir).parent.parent / "matrix-plan.json").get("task_inputs")).get("teardown") and not worker(state, run_dir):
+        state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
 
 
 def key_known(state, key):
