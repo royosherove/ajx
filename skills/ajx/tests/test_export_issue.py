@@ -107,8 +107,8 @@ LONG_LOG = "\n".join(["I replaced changeme with Welcome@123, not dragon22.", "Ou
                       *("  " + "  ".join(f"lib{name}{n}" for name in ("font", "x", "gtk", "ssl")) for n in range(10, 15)),
                       "RUN bundle config gems.x.dev app:shop-dev-2024! && bundle install", "```"])
 LONG_LOG_TOLD = """Still in ASK-001-issue.md are 23 words, and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post. The most likely first:
-  line 1: dragon22
   line 1: Welcome@123
+  line 1: dragon22
   line 10: app:shop-dev-2024!
   lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10
 All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post."""
@@ -503,10 +503,10 @@ class AskIssueTest(unittest.TestCase):
         """The list is shared with the Go CLI's TestTheLogOfAnInstallPushesNoWordOut."""
         left = export_issue.issue_left
         got = left.words_left(LONG_LOG)
-        self.assertEqual([item["word"] for item in got[:3]], ["dragon22", "Welcome@123", "app:shop-dev-2024!"])
+        self.assertEqual([item["word"] for item in got[:3]], ["Welcome@123", "dragon22", "app:shop-dev-2024!"])
         self.assertEqual({item.get("crowd", 0) for item in got[3:]}, {1})
         self.assertEqual(left.told(got, "ASK-001-issue.md"), LONG_LOG_TOLD)
-        self.assertEqual(left.whole(got, "ASK-001-issue.md").split("\n")[2:6], ["line 1: dragon22", "line 1: Welcome@123", "line 10: app:shop-dev-2024!", "line 5: libfont10"])
+        self.assertEqual(left.whole(got, "ASK-001-issue.md").split("\n")[2:6], ["line 1: Welcome@123", "line 1: dragon22", "line 10: app:shop-dev-2024!", "line 5: libfont10"])
 
     def test_the_whole_list_is_written_beside_a_text_with_many_words(self):
         with tempfile.TemporaryDirectory() as tmp:

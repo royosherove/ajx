@@ -39,13 +39,14 @@ var (
 	leftStringRe = regexp.MustCompile("[^\"'`]+")
 	stringWordRe = regexp.MustCompile("[^ \t\n\"'`]+")
 	signedAsRe   = regexp.MustCompile("=|:-?")
-	leftPieceRe  = regexp.MustCompile(`[^(){}<>|=\[\]\\/&?]+`) // Welcome@123 and Welcome:123 are still whole here
-	leftPartRe   = regexp.MustCompile(`[^,;(){}<>|=\[\]\\/:&?@]+`)
-	joinedRe     = regexp.MustCompile(`[,;(){}<>|=\[\]\\/:&?]`)
-	anIDRe       = whole(idText)
-	leftIDRe     = regexp.MustCompile(`(?:` + idName + `)\z`)
-	namedIDRe    = whole("(?:[a-z_./@-]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
-	namedRe      = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|0[xXob][0-9A-Fa-f]{1,16}` +
+	// A word is read in ever smaller parts: Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
+	leftPartRes = []*regexp.Regexp{partRe(""), partRe(",;"), partRe(",;:@")}
+	joinedRe    = regexp.MustCompile(`[,;(){}<>|=\[\]\\/:&?]`)
+	anIDRe      = whole(idText)
+	leftIDRe    = regexp.MustCompile(`(?:` + idName + `)\z`)
+	idInRe      = regexp.MustCompile(`(?:` + idName + `)` + idText)
+	namedIDRe   = whole("(?:[a-z_./@-]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
+	namedRe     = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}` +
 		`|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}` +
 		`|` + plainName + `(?:[-_./]` + plainName + `)*`)
 	fileRe     = whole(`[A-Za-z0-9_./@+-]*[.][a-z]{1,5}[0-9]?(?:(?::[0-9]+)+(?::[a-z]*)?)?`)
@@ -63,7 +64,8 @@ var (
 	withSignRe   = whole(`[A-Z][a-z]{3,}[:;,][0-9]{2,4}`)     // Welcome:123
 	signWithinRe = regexp.MustCompile(`[A-Za-z0-9][!#$%^&*~?+]+[A-Za-z0-9]`)
 	leftFenceRe  = regexp.MustCompile("^`{3,}")
-	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]*[0-9][A-Za-z0-9_.+~-]*|[a-z_.+~-]+`)
+	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
+	packageRe    = whole(`[a-z][a-z.+]*[0-9-][a-z0-9.+-]*(?::[a-z0-9]+)?`)
 	boldSigns    = []string{"**", "~~"}
 )
 
@@ -155,22 +157,43 @@ type leftWord struct {
 	crowd int // 0: none
 }
 
-// crowdKind is where a word stands and what kind of word it is; alike is what
-// its line looks like when each word is taken for any other.
+// crowdKind is one kind of word in one column of lines that look the same.
 type crowdKind struct {
 	block         int
-	alike         string
+	looks         string
+	column        int
 	up, odd, anID bool
 }
 
-func lineLooks(line string) string {
-	var out []string
-	for _, token := range strings.Split(alikeRe.ReplaceAllString(line, "a"), " ") {
-		if !slices.Contains(out, token) {
-			out = append(out, token)
+func partRe(more string) *regexp.Regexp {
+	return regexp.MustCompile(`[^(){}<>|=\[\]\\/&?` + more + `]*[^(){}<>|=\[\]\\/&?@` + more + `]`)
+}
+
+// lineLooks is what the line looks like when each word with a digit is taken
+// for any other, and where these words begin.
+func lineLooks(line string) (string, []int) {
+	names, words := 0, 0
+	for _, word := range strings.Split(line, " ") {
+		if word != "" {
+			words++
+		}
+		if packageRe.MatchString(word) {
+			names++
 		}
 	}
-	return strings.Join(out, " ")
+	if names >= 4 && names*2 >= words {
+		return "a list of packages", nil
+	}
+	var out strings.Builder
+	var starts []int
+	last := 0
+	for _, m := range alikeRe.FindAllStringIndex(line, -1) {
+		if strings.ContainsAny(line[m[0]:m[1]], "0123456789") {
+			out.WriteString(line[last:m[0]] + "0")
+			last, starts = m[1], append(starts, m[0])
+		}
+	}
+	return out.String() + line[last:], starts
 }
 
 // wordsLeft lists them with their lines, the most likely first.
@@ -190,7 +213,7 @@ func wordsLeft(text string) (found []leftWord) {
 			last = line
 		}
 		line = leftMarkerRe.ReplaceAllStringFunc(line, asBlanks)
-		alike, looked := "", false
+		looks, starts := "", []int(nil)
 		look := func(start, end, least int) bool {
 			for start < end && oneOf(line, start, leftOpen) {
 				start++
@@ -217,15 +240,28 @@ func wordsLeft(text string) (found []leftWord) {
 			if !output {
 				score += 3
 			}
+			up, odd := upperCaseRe.MatchString(word), strings.ContainsAny(word, "!@#$%^&*?")
+			if odd {
+				score += 2
+			}
+			if up {
+				score++
+			}
 			found[k].score = max(found[k].score, score)
 			if n := int64(i + 1); !slices.Contains(found[k].lines, any(n)) {
 				found[k].lines = append(found[k].lines, n)
 				told++
 			}
-			if !looked {
-				alike, looked = lineLooks(line), true
+			if looks == "" {
+				looks, starts = lineLooks(line)
 			}
-			kind := crowdKind{block, alike, upperCaseRe.MatchString(word), strings.ContainsAny(word, oddSigns), anIDRe.MatchString(word)}
+			column := 0
+			for _, at := range starts {
+				if at < start {
+					column++
+				}
+			}
+			kind := crowdKind{block, looks, column, up, odd, anIDRe.MatchString(word)}
 			if inCrowd[kind] == nil {
 				inCrowd[kind], crowds = map[string]bool{}, append(crowds, kind)
 			}
@@ -234,6 +270,15 @@ func wordsLeft(text string) (found []leftWord) {
 				found[k].kinds = append(found[k].kinds, kind)
 			}
 			return true
+		}
+		var parts func(start, end, size int)
+		parts = func(start, end, size int) {
+			for _, p := range leftPartRes[size].FindAllStringIndex(line[start:end], -1) {
+				from, to := start+p[0], start+p[1]
+				if last := size == len(leftPartRes)-1; (!last && utf8.RuneCountInString(line[from:to]) > mostShown || !look(from, to, 1)) && !last {
+					parts(from, to, size+1)
+				}
+			}
 		}
 		for _, w := range leftWordRe.FindAllStringIndex(line, -1) {
 			word, count, least := line[w[0]:w[1]], told, 1
@@ -249,20 +294,11 @@ func wordsLeft(text string) (found []leftWord) {
 				continue
 			}
 			for _, s := range leftStringRe.FindAllStringIndex(word, -1) {
-				if utf8.RuneCountInString(word[s[0]:s[1]]) <= mostShown && look(w[0]+s[0], w[0]+s[1], least) {
-					continue
-				}
-				for _, q := range leftPieceRe.FindAllStringIndex(word[s[0]:s[1]], -1) {
-					start, piece := w[0]+s[0]+q[0], word[s[0]+q[0]:s[0]+q[1]]
-					if utf8.RuneCountInString(piece) <= mostShown && look(start, start+len(piece), 1) {
-						continue
-					}
-					for _, p := range leftPartRe.FindAllStringIndex(piece, -1) {
-						look(start+p[0], start+p[1], 1)
-					}
+				if utf8.RuneCountInString(word[s[0]:s[1]]) > mostShown || !look(w[0]+s[0], w[0]+s[1], least) {
+					parts(w[0]+s[0], w[0]+s[1], 0)
 				}
 			}
-			if told == count && quotedInRe.MatchString(word) && !strings.Contains(word, `":`) {
+			if told == count && quotedInRe.MatchString(word) && !idInRe.MatchString(lowerASCII(word)) {
 				look(w[0], w[1], 3)
 			}
 		}
@@ -292,10 +328,10 @@ func leftItems(text string) []any {
 	return items
 }
 
-func leftLine(item M) string {
+func leftLine(item M, most int) string {
 	var at []string
 	for k, n := range util.List(item["lines"]) {
-		if k == mostLines {
+		if k == most {
 			at = append(at, "...")
 			break
 		}
@@ -321,7 +357,7 @@ func LeftLines(left []any, name string) string {
 	if len(left) <= mostTold {
 		lines := []string{"Still in " + name + ", and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post:"}
 		for _, item := range left {
-			lines = append(lines, "  "+leftLine(item.(M))+shortWord(item.(M)))
+			lines = append(lines, "  "+leftLine(item.(M), mostLines)+shortWord(item.(M)))
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -331,7 +367,7 @@ func LeftLines(left []any, name string) string {
 		alone = len(left)
 	}
 	for _, item := range left[:min(alone, mostTold)] {
-		lines = append(lines, "  "+leftLine(item.(M))+shortWord(item.(M)))
+		lines = append(lines, "  "+leftLine(item.(M), mostLines)+shortWord(item.(M)))
 	}
 	if alone > mostTold {
 		lines = append(lines, fmt.Sprintf("  and %d more like these", alone-mostTold))
@@ -361,7 +397,7 @@ func leftFile(name string) string { return strings.Replace(name, "-issue.md", "-
 func allLeft(left []any, name string) string {
 	out := "Words in " + name + " that AJX cannot tell from a secret, the most likely first. Do not post this file.\n\n"
 	for _, item := range left {
-		out += leftLine(item.(M)) + item.(M)["word"].(string) + "\n"
+		out += leftLine(item.(M), -1) + item.(M)["word"].(string) + "\n"
 	}
 	return out
 }

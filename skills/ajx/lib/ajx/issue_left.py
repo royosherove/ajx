@@ -14,18 +14,19 @@ from .issue_names import _MARKER, _runs, lower
 _WORD = re.compile("[^ \t\u2502\u2551\u2192]+")
 _STRING = re.compile("[^\"'`]+")
 _STRING_OR_WORD, _SIGNED = re.compile("[^ \t\n\"'`]+"), re.compile("=|:-?")
-_PIECE = re.compile("[^(){}<>|=\\[\\]\\\\/&?]+")   # Welcome@123 and Welcome:123 are still whole here
-_PART = re.compile("[^,;(){}<>|=\\[\\]\\\\/:&?@]+")
+# A word is read in ever smaller parts: Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
+_PARTS = tuple(re.compile("[^(){}<>|=\\[\\]\\\\/&?" + more + "]*[^(){}<>|=\\[\\]\\\\/&?@" + more + "]") for more in ("", ",;", ",;:@"))
 _JOINED = re.compile("[,;(){}<>|=\\[\\]\\\\/:&?]")
 _OPEN, _CLOSE = "([{<\"'`_", ",;:.)]}>\"'`_"
 _ODD = "!@#$%^&*~?+"
 _ID = "(?:[0-9a-f]{7,}|[0-9A-F]{7,}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"
 _ID_NAME = "(?:^|[^a-z])(?:(?:sha[0-9]*|md5|digest|commit|tree|rev|revision)[\"'`]?[:= -]{1,3}|(?:etag|id|(?:trace|span|request|build|image|job|run)(?:[_-]?id)?)[\"'`]?[ ]?[:=-][ ]?)[\"'`(<]?|/[A-Za-z0-9_./-]+@"
 _AN_ID, _ID_BEFORE = re.compile(_ID), re.compile("(?:" + _ID_NAME + ")\\Z")
+_ID_IN = re.compile("(?:" + _ID_NAME + ")" + _ID)
 _NAMED_ID = re.compile("(?:[a-z_./@-]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
 _PLAIN = "(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)"
 _NAMED = re.compile(
-    "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|0[xXob][0-9A-Fa-f]{1,16}"
+    "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[<>=~^v]*[0-9]+(?:[.][0-9]+)+(?:[-+.][A-Za-z0-9.+-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
     "|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}"
     "|" + _PLAIN + "(?:[-_./]" + _PLAIN + ")*")
 _PRODUCT = re.compile("[*]?u?int[0-9]+s?|float[0-9]+|(?:id_)?(?:linux|win|arm|amd|node|python|base|rsa|aes|oauth|fips|edwards|curve|macos|(?:ssh-)?ed|x|sha)[-_]?[0-9]+(?:[.][0-9]+)?(?:-(?:arm|x|amd)[0-9]+|[-_]64|-(?:cbc|ctr|gcm))?|ask-[0-9]{3}|#[0-9a-f]{6}", re.I)
@@ -34,7 +35,8 @@ _CALL = re.compile("[A-Za-z_.0-9]*[A-Za-z_]{3}[0-9]*[(\\[{]")
 _QUOTED_IN, _SLASHED, _BASE64 = re.compile("[^\"'`][\"'`]+[^\"'`,;:)\\]}]"), re.compile("[A-Za-z0-9+/]{16,}"), re.compile("[A-Za-z0-9+/]{14,}={1,2}")
 _NOT_ASCII = re.compile("[^\x00-\x7f]")
 MOST_TOLD, _MOST_SHOWN, _MOST_LINES, _CROWD, _EXAMPLES = 20, 80, 5, 6, 3
-_FENCE, _ALIKE = re.compile("`{3,}"), re.compile("[A-Za-z0-9_.+~-]*[0-9][A-Za-z0-9_.+~-]*|[a-z_.+~-]+")
+_FENCE, _ALIKE = re.compile("`{3,}"), re.compile("[A-Za-z0-9_.+~-]+")
+_PACKAGE, _DIGIT_IN = re.compile("[a-z][a-z.+]*[0-9-][a-z0-9.+-]*(?::[a-z0-9]+)?"), re.compile("[0-9]")
 _MARKED = re.compile(_MARKER.pattern + "|^removed>")   # one that was broken over two lines
 _BOLD = ("**", "~~")
 # Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
@@ -92,6 +94,14 @@ def made_in(value):
     return out
 
 
+def _looks(line):
+    """(what the line looks like when each word with a digit is taken for any other, where these words begin)"""
+    words = [word for word in line.split(" ") if word]
+    if 4 <= (names := sum(bool(_PACKAGE.fullmatch(word)) for word in words)) and names * 2 >= len(words):
+        return "a list of packages", []
+    return _ALIKE.sub(lambda m: "0" if _DIGIT_IN.search(m.group()) else m.group(), line), [m.start() for m in _ALIKE.finditer(line) if _DIGIT_IN.search(m.group())]
+
+
 def words_left(text):
     """[{"lines": [N, ...], "word": W}] for the text, the most likely first; "crowd": K for the words of one crowd."""
     found, crowds, fence, block, output, last = {}, {}, "", 0, False, ""
@@ -103,9 +113,10 @@ def words_left(text):
             fence, block, output = _FENCE.match(line).group(), block + 1, last == "Output:"
         last = line or last
         line = _MARKED.sub(lambda m: " " * len(m.group()), line)
-        low, alike = lower(line), []
+        low, looks = lower(line), None
 
         def look(start, end, least=1):
+            nonlocal looks
             while start < end and line[start] in _OPEN:
                 start += 1
             while end > start and line[end - 1] in _CLOSE:
@@ -116,15 +127,20 @@ def words_left(text):
             score = _made(word, low[max(0, start - 60):start])
             if score >= least:
                 item = found.setdefault(word, [0, [], set()])
-                item[0] = max(item[0], score + 3 * (not output))
+                up, odd = lower(word) != word, any(c in "!@#$%^&*?" for c in word)
+                item[0] = max(item[0], score + 3 * (not output) + 2 * odd + up)
                 if number not in item[1]:
                     item[1].append(number)
-                if not alike:   # what the line looks like when each word is taken for any other
-                    alike.append(" ".join(dict.fromkeys(_ALIKE.sub("a", line).split(" "))))
-                crowd = (block, alike[0], lower(word) != word, any(c in _ODD for c in word), bool(_AN_ID.fullmatch(word)))
+                looks = looks or _looks(line)
+                crowd = (block, looks[0], sum(at < start for at in looks[1]), up, odd, bool(_AN_ID.fullmatch(word)))   # one kind of word in one column
                 item[2].add(crowd)
                 crowds.setdefault(crowd, {})[word] = 1
             return score >= least
+
+        def parts(start, end, size=0):
+            for part in _PARTS[size].finditer(line, start, end):
+                if (size < 2 and len(part.group()) > _MOST_SHOWN or not look(*part.span())) and size < 2:
+                    parts(*part.span(), size + 1)
         for word in _WORD.finditer(line):
             text, count = word.group(), sum(len(item[1]) for item in found.values())
             least = 9 if "://" in text else 3 if text.count("/") > 1 else 1   # of an address the parts, of a path mostly too
@@ -133,14 +149,9 @@ def words_left(text):
             if _NAMED_ID.fullmatch(lower(text.strip(_OPEN + _CLOSE))):
                 continue
             for string in _STRING.finditer(line, *word.span()):
-                if len(string.group()) <= _MOST_SHOWN and look(*string.span(), least):
-                    continue
-                for piece in _PIECE.finditer(line, *string.span()):
-                    if len(piece.group()) <= _MOST_SHOWN and look(*piece.span()):
-                        continue
-                    for part in _PART.finditer(line, *piece.span()):
-                        look(*part.span())
-            if sum(len(item[1]) for item in found.values()) == count and _QUOTED_IN.search(text) and '":' not in text:
+                if len(string.group()) > _MOST_SHOWN or not look(*string.span(), least):
+                    parts(*string.span())
+            if sum(len(item[1]) for item in found.values()) == count and _QUOTED_IN.search(text) and not _ID_IN.search(lower(text)):
                 look(*word.span(), 3)
     big = [crowd for crowd, words in crowds.items() if len(words) >= _CROWD]
     out = []
@@ -150,9 +161,8 @@ def words_left(text):
     return [item for _, _, item in sorted(out, key=lambda item: item[:2])]
 
 
-def _line(item):
-    more = ", ..." if len(item["lines"]) > _MOST_LINES else ""
-    return f"line {', '.join(map(str, item['lines'][:_MOST_LINES]))}{more}: "
+def _line(item, most=_MOST_LINES):
+    return f"line {', '.join(map(str, item['lines'][:most]))}{', ...' if len(item['lines']) > most else ''}: "
 
 
 def _short(word):
@@ -185,4 +195,4 @@ def file_name(name):
 
 def whole(left, name):
     """The list for a file beside the text."""
-    return f"Words in {name} that AJX cannot tell from a secret, the most likely first. Do not post this file.\n\n" + "".join(_line(item) + item["word"] + "\n" for item in left)
+    return f"Words in {name} that AJX cannot tell from a secret, the most likely first. Do not post this file.\n\n" + "".join(_line(item, len(item["lines"])) + item["word"] + "\n" for item in left)

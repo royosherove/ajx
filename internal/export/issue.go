@@ -1006,8 +1006,8 @@ func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, er
 	if err := makeDest(runDir, dest); err != nil {
 		return nil, err
 	}
-	for i, name := range names {
-		target := filepath.Join(dest, name.(string))
+	for i := len(names) - 1; i >= 0; i-- { // the text last: with it comes the word to read it
+		target := filepath.Join(dest, names[i].(string))
 		if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 { // never write through a link into another file
 			if err := os.Remove(target); err != nil {
 				return nil, err

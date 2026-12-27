@@ -962,8 +962,8 @@ func TestTheLogOfAnInstallPushesNoWordOut(t *testing.T) {
 	}
 	text += "RUN bundle config gems.x.dev app:shop-dev-2024! && bundle install\n```"
 	want := `Still in ASK-001-issue.md are 23 words, and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post. The most likely first:
-  line 1: dragon22
   line 1: Welcome@123
+  line 1: dragon22
   line 10: app:shop-dev-2024!
   lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10
 All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post.`
@@ -972,7 +972,7 @@ All 23 words are in ASK-001-words.txt, in the same folder. Look there too before
 		t.Errorf("got\n%s", got)
 	}
 	if all := allLeft(left, "ASK-001-issue.md"); !strings.HasPrefix(all, "Words in ASK-001-issue.md that ") ||
-		!strings.Contains(all, "\n\nline 1: dragon22\nline 1: Welcome@123\nline 10: app:shop-dev-2024!\nline 5: libfont10\n") || strings.Count(all, "\n") != 25 {
+		!strings.Contains(all, "\n\nline 1: Welcome@123\nline 1: dragon22\nline 10: app:shop-dev-2024!\nline 5: libfont10\n") || strings.Count(all, "\n") != 25 {
 		t.Errorf("the whole list:\n%s", all)
 	}
 }

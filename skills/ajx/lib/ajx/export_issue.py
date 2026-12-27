@@ -1163,7 +1163,7 @@ def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
         if os.path.lexists(file) and not force:
             raise ExportError(f"{file} exists; pass --force to overwrite it")
     make_dest(Path(run_dir), dest)
-    for file, content in files.items():
+    for file, content in reversed(files.items()):   # the text last: with it comes the word to read it
         if file.is_symlink():   # never write through a link into another file
             file.unlink()
         file.write_text(content, encoding="utf-8")
