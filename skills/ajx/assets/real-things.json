@@ -23,7 +23,7 @@
   "names": "(?im)(?:^|[ \\t\"'{,;(])(?:\\w*(?:database|db|catalog)\\w*|(?:\\w*(?:pg|postgres|sql|maria|mongo)\\w*_)?name)(?:[\"'][ \\t]*,|[\"']?[ \\t]*(?::[ \\t]*\\w+[ \\t]*=|=>|[:=]))[ \\t]*((?:[\\w.]+\\((?:[^()\\n]*\\(){0,3}[^()\\n]*\\)|<%(?:[^<\\n]|<[^%\\n])*?%>|[\"'`]?[^\\s\"'`,;})]+)(?:[ \\t]*(?:\\|\\||\\?\\?)[ \\t]*[\"'`]?[^\\s\"'`,;})]+)?)",
   "idle_line": "(?im)^[^\\n]*\\bport[\"']?[ \\t]*[:=][ \\t]*[\"']?\\d+[\"']?,?[ \\t\\r]*$",
   "secret_value": "(?i)(?:pass|pwd|secret|token|key)\\w*[\"'`]?[ \\t]*(?:=>|[:=])[ \\t]*[\"'`]?[^\\s\"'`,;]*",
-  "not_name": "(?i)^\\W*(?:export\\s+)?\\w*(?:host|port|user(?:name)?|pass(?:word)?|pwd?|ur[li]|dsn|driver|engine|connection|pool|ssl|type|client|secret|key|token|adapter|dialect|timeout|_log|logging)s?[\"'`]?\\s*[=:,]",
+  "not_name": "(?i)^\\W*(?:export\\s+)?\\w*(?:host|port|user(?:name)?|(?:pass(?:word|wd)?|pwd?)(?:_(?:dev(?:elopment)?|test(?:ing)?|prod(?:uction)?|stag(?:e|ing)|local|old|new|[0-9]+))?|ur[li]|dsn|driver|engine|connection|pool|ssl|type|client|secret|key|token|adapter|dialect|timeout|_log|logging)s?[\"'`]?\\s*[=:,]",
   "ports": "(?im)(?:^|[ \\t\"'{,;(])\\w*port[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"'`]?\\d+",
   "env_name": "(?m)^[ \\t]*(?:export[ \\t]+)?\\w*(?:PGDATABASE|PGSERVICE|DB_NAME|DB_DATABASE|DATABASE_NAME)[ \\t]*=[ \\t]*[\"\\']?\\w[^\\n]*",
   "env_host": "(?m)^[ \\t]*(?:export[ \\t]+)?\\w*(?:PG|DB|DATABASE|POSTGRES|MYSQL)\\w*HOST\\w*[ \\t]*=[ \\t]*[\"\\']?\\w",
