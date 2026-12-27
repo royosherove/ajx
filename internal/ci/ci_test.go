@@ -670,7 +670,9 @@ run = "true"
 // a made-up secret in every field that takes a text.
 func TestNoTextOfTheTrialStandsInTheNewLines(t *testing.T) {
 	const x = "never-shown"
-	t.Setenv("CURSOR_API_KEY", x)
+	for _, name := range []string{"CURSOR_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Setenv(name, x)
+	}
 	box := "environment = \"box\"\nauth = \"box\"\n[auth.box]\ntype = \"env\"\nenv = { BOX_KEY = \"" + x + "\" }\n[environments.box]\nbackend = \"container\"\nimage = \"sha256:" + strings.Repeat("c", 64) + "\"\n"
 	for i, c := range []struct{ trial, tables, cell, printed string }{
 		{printed: "WARNING task prompt still holds the placeholder text from ajx init: replace the <...> lines in " + x},
@@ -687,6 +689,7 @@ func TestNoTextOfTheTrialStandsInTheNewLines(t *testing.T) {
 		{tables: "[[verify]]\nrun = \"[[ " + x + " ]]\"\n"},
 		{tables: "[[verify]]\nrun = \"echo " + x + "\"\n"},
 		{tables: "[[setup]]\nrun = \"TOKEN=a\\\\\\\\ " + x + " make " + x + "; true\"\n"},
+		{cell: "[[cells]]\nid = \"" + x + "-2\"\nharness = \"claude-code\"\nauth = \"" + x + "\"\n[auth." + x + "]\ntype = \"anthropic-api\"\n"},
 	} {
 		dir := t.TempDir()
 		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("- "+x+"\n"), 0o644)

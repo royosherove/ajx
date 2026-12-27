@@ -357,7 +357,7 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.CheckFixture(sp, runner.MatrixOpts{}); err != nil {
 		return s.refuseOutput(err)
 	}
-	if err := runner.CheckStart(sp, runner.MatrixOpts{OnlyCells: o.Cells}); err != nil {
+	if err := runner.CheckStart(sp, runner.MatrixOpts{OnlyCells: o.Cells, DryRun: true}); err != nil {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	if s.lock == nil {
@@ -593,6 +593,7 @@ var kinds = [][2]string{
 	{"which /bin/sh may not support", "a command of the trial uses syntax that /bin/sh may not know"},
 	{" always passes", "a check always passes, so it says nothing about the work"},
 	{" counts as done when ", "a setup, preflight or teardown counts as done though a part of it failed"},
+	{builtin.TokenFirst, "a token in the shell can pay before the key that the trial names"},
 	{"", "a setting of the trial can make the verdict wrong or move the bill"},
 }
 

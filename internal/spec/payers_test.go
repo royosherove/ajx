@@ -21,12 +21,13 @@ func TestPayers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		Order map[string][][]string
-		Types map[string]string
-		Cases []struct {
+		Order        map[string][][]string
+		Types        map[string]string
+		Cases, Empty []struct {
 			Name, Harness, Auth, Cell, More string
 			Shell, Kept, Reporter           []string
 			Files                           map[string]string
+			Missing                         []string // of "empty"
 		}
 	}
 	if err := json.Unmarshal(data, &fixture); err != nil {
@@ -35,7 +36,7 @@ func TestPayers(t *testing.T) {
 	if !reflect.DeepEqual(plugin.Payers, fixture.Order) || !reflect.DeepEqual(plugin.PayerOf, fixture.Types) {
 		t.Fatal("the table is not that of the Python CLI")
 	}
-	for _, c := range fixture.Cases {
+	for i, c := range append(fixture.Cases, fixture.Empty...) {
 		t.Run(c.Name, func(t *testing.T) {
 			home := t.TempDir()
 			for _, orders := range plugin.Payers {
@@ -47,6 +48,7 @@ func TestPayers(t *testing.T) {
 				}
 			}
 			t.Setenv("HOME", home)
+			t.Setenv("MY_KEY", "")
 			for _, name := range c.Shell {
 				t.Setenv(name, "made-up")
 			}
@@ -78,6 +80,12 @@ func TestPayers(t *testing.T) {
 			sp, err := Load(filepath.Join(home, "trial.toml"), LoadOpts{})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if i >= len(fixture.Cases) { // the credential that the trial names is empty
+				if got := MissingKeys(sp, util.Maps(sp["cells"])[0], nil); strings.Join(got, "\n") != strings.Join(c.Missing, "\n") {
+					t.Errorf("missing %q, want %q", got, c.Missing)
+				}
+				return
 			}
 			for _, cell := range []M{util.Maps(sp["cells"])[0], reporterCell(sp)} {
 				auth, err := AuthFor(sp, cell, "")
