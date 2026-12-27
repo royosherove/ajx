@@ -117,7 +117,7 @@ def warning(spec, env, texts):
     chosen, says = {*env, "COMPOSE_PROJECT_NAME", "AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}, []
     setup, commands = setup_before(spec, _USES_STACK, _RENAMES_STACK), "\n".join(cmd.get("run") or "" for stage in ("preflight", "setup", "verify", "teardown") for cmd in spec[stage])
     stacks, things, scripts, runs = {}, [], set(), {}
-    for path, text in texts:
+    for path, text in sorted(texts, key=lambda one: one[0].count("/")):   # the project's own before those of examples and tests
         if _STACK.search(path):
             own = supabase_id(text)
             if own and not (settled(setup, path, own) or own in [f"env({name})" for name in chosen]):

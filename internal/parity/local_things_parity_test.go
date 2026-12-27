@@ -14,6 +14,7 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 	const both = "(container shop-db, volume shop_data), so"
 	for _, c := range []struct{ file, text, more, told string }{
 		{config, "# project_id = \"old\"\nproject_id = \"shop\"\n[db]\nport = 1\n", "", stack}, {"web/" + config, "project_id=\"shop\"\n", "", "(web/supabase/config.toml), so"},
+		{"a/b/c/" + config, "project_id=\"shop\"\n", "", "(a/b/c/supabase/config.toml), so"}, {"a/b/c/d/e/f/g/h/supabase/config.json", "{\"project_id\": \"shop\"}", "", "/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" a/b/c/d/e/f/g/h/supabase/config.json'"},
 		{config, "project_id = \"shop\"\n", "", `sed -i.bak "/project_id/s/\"shop\"/\"ajx-$AJX_RUN_TOKEN\"/" supabase/config.toml`},
 		{config, "project_id = 'shop'\n", "", `\"<its project_id>\"`}, {config, "# project_id = \"shop\"\n[remotes.x]\nproject_id = \"y\"\n", "", ""},
 		{"supabase/config.jsonc", "{\n  // \"project_id\": \"old\",\n  \"auth\": {\"x\": {\"project_id\": \"no\"}},\n  \"project_id\": \"shop\"\n}\n", "", `\"shop\"`},
@@ -66,6 +67,15 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 			}
 		}
 		diff(t, c.file, said[0], said[1])
+	}
+	// The project's own config is named first, with its cure, before those of examples.
+	dir := printedTrial(t, "true", "true", "true", "")
+	put(t, dir+"fixture/a/b/c/"+config, "project_id = \"x\"\n")
+	put(t, dir+"fixture/"+config, "project_id = \"shop\"\n")
+	for _, which := range []string{"py", "go"} {
+		if r := runCLI(t, which, dir, "validate", dir+"trial.toml"); !strings.Contains(r.stdout+r.stderr, "(supabase/config.toml, a/b/c/supabase/config.toml), so") || !strings.Contains(r.stdout+r.stderr, `s/\"shop\"/`) {
+			t.Errorf("%s: %s", which, r.stderr)
+		}
 	}
 	// The files of a project work on each other's: all are named, and the cure in one of them is not enough.
 	const cured = "${AJX_RUN_TOKEN:+$AJX_RUN_TOKEN-}"
@@ -132,7 +142,7 @@ func TestParityLocalThingsOfThePerson(t *testing.T) {
 		diff(t, c.more, said[0], said[1])
 	}
 	// One line, with that of a compose volume, in each command that comes before a start.
-	dir := printedTrial(t, "true", "true", "true", "")
+	dir = printedTrial(t, "true", "true", "true", "")
 	put(t, dir+"fixture/compose.yml", "services:\n  web:\n    image: x\nvolumes:\n  data:\n    name: shop_pgdata\n")
 	put(t, dir+"fixture/"+config, "project_id = \"shop\"\n")
 	put(t, dir+"fixture/db.sh", start)

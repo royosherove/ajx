@@ -58,7 +58,7 @@ class PathMap:
 
     def below(self, path):
         """What follows the starting files' folder in path, None for a path that is not in it."""
-        if not os.path.isabs(path):
+        if not os.path.isabs(path) or "\0" in path:
             return None
         clean = _clean(path)
         # As it is written, then by way of the links in it, and of the last part too.
