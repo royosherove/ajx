@@ -21,7 +21,7 @@ import (
 // that git leaves it out. The same texts and rules as skills/ajx/lib/ajx/util.py.
 const (
 	ignoreMark = "# ajx made this file"
-	ignoreAll  = ignoreMark + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n" +
+	IgnoreAll  = ignoreMark + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n" +
 		"# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n"
 	ignoreAgent = ignoreMark + ": git leaves out the agent's own folders here, which can hold a sign-in.\n"
 )
@@ -71,7 +71,7 @@ func (o OwnFolder) Make(folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString(ignoreAll)
+	_, err = f.WriteString(IgnoreAll)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

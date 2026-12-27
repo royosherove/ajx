@@ -1,6 +1,7 @@
 """The credential that a trial names is the one that the agent uses. fixtures/payers.json holds the one table of who takes which
 credential first, and the cases; the Go CLI's test reads the same file."""
 
+import contextlib
 import json
 import os
 import sys
@@ -37,23 +38,33 @@ class PayersTest(unittest.TestCase):
         self.assertEqual(payers.PAYERS, FIXTURE["order"])
         self.assertEqual(payers.PAYER_OF, FIXTURE["types"])
 
+    @contextlib.contextmanager
+    def loaded(self, case):
+        """The trial of a case, in a shell that has nothing but what the case names."""
+        names = {name for orders in payers.PAYERS.values() for order in orders for rank in order for name in rank.split("|")} | {"MY_KEY"}
+        with self.subTest(case["name"]), tempfile.TemporaryDirectory(prefix="ajx-payers-") as temp, mock.patch.dict(os.environ):
+            for name in names:
+                os.environ.pop(name, None)
+            home = Path(temp).resolve()
+            os.environ.update({name: "made-up" for name in case["shell"]}, HOME=str(home))
+            for name, text in {"task.md": "x\n", "trial.toml": trial(case, home), **case.get("files", {})}.items():
+                (home / name).parent.mkdir(parents=True, exist_ok=True)
+                (home / name).write_text(text, encoding="utf-8")
+            yield specmod.load(home / "trial.toml")
+
     def test_what_each_sign_in_keeps_from_its_agent(self):
-        names = {name for orders in payers.PAYERS.values() for order in orders for rank in order for name in rank.split("|")}
         for case in FIXTURE["cases"]:
-            with self.subTest(case["name"]), tempfile.TemporaryDirectory(prefix="ajx-payers-") as temp, mock.patch.dict(os.environ):
-                for name in names:
-                    os.environ.pop(name, None)
-                home = Path(temp).resolve()
-                os.environ.update({name: "made-up" for name in case["shell"]}, HOME=str(home))
-                for name, text in {"task.md": "x\n", "trial.toml": trial(case, home), **case["files"]}.items():
-                    (home / name).parent.mkdir(parents=True, exist_ok=True)
-                    (home / name).write_text(text, encoding="utf-8")
-                spec = specmod.load(home / "trial.toml")
+            with self.loaded(case) as spec:
                 cell = spec["cells"][0]
                 for cell, want in ((cell, case["kept"]), ({**spec["reporter"], "id": "reporter"}, case["reporter"])):
                     auth = specmod.auth_for(spec, cell)
                     env = auth.env() if cell["id"] == "reporter" else specmod.worker_env(spec, cell, auth)
                     self.assertEqual(payers.kept(auth, withheld(auth, spec, cell, env, {}, cell.get("runner"))), want, cell["id"])
+
+    def test_a_named_credential_that_is_empty(self):
+        for case in FIXTURE["empty"]:
+            with self.loaded(case) as spec:
+                self.assertEqual(specmod.missing_keys(spec, spec["cells"][0]), case["missing"])
 
 
 if __name__ == "__main__":

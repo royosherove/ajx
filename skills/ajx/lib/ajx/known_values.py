@@ -486,8 +486,8 @@ def _places(text, part):
         yield at
 
 
-def _words(text, short, quoted=()):
-    """Where a short value stands as a word of its own. `quoted`: those that _spelled looks for.
+def _words(text, short, quoted=(), start=0, end=0):
+    """Where a short value stands as a word of its own. `quoted`: those that _spelled looks for. `start`, `end`: as there.
 
     shortcut: a value under 8 characters goes only where it is a word of its own, and one under 4 only after
     "=" and when it is not a number: hiding "1" everywhere would leave nothing to read. Upgrade if short secrets
@@ -499,7 +499,7 @@ def _words(text, short, quoted=()):
         for at in _places(text, value):
             if _is_word(text, at, at + len(value), before):
                 yield at, at + len(value)
-    for at, end in _spelled_in(text, quoted, each=True) if quoted else ():
+    for at, end in _spelled_in(text, quoted, start, end, each=True) if quoted else ():
         while at and text[at - 1] == "\\" and "\\" in text[at:end]:   # bash's \a\b
             at -= 1
         if _is_word(text, at, end, _BEFORE):
@@ -767,12 +767,13 @@ def hide(text, start=False, end=False, line=False):
         *_through(text, _offsets(text), whole), *_through(text, _line_ends(text), whole)])
     if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
         text = _without(text, _spelled_in(text, found))
-    text = _hidden(text, lambda text: [*_words(text, tiny, short_quoted), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
+    text = _hidden(text, lambda text: [*_words(text, tiny, short_quoted, *(() if line else (start, end))), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
     _codes_read.cache_clear()   # it can hold a secret, and much
     return text
 
 
 _A_CODE_GOES_ON = 0, 1   # any: no sign fits
+_SCHEME = re.compile(rb"[a-z][a-z0-9+]{1,18}://")
 
 
 def _cut(told, needles, code, least):
@@ -792,7 +793,9 @@ def _cut(told, needles, code, least):
                 after, there = text[len(part):][:1], _part(back, size)
                 there = back[:len(back) - len(back[len(there):].lstrip(_SIGNS))]   # with the signs before it
                 # Behind a quote that is not the value's own it was not cut.
-                if len(part) < len(text) and (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and after and after[0] & code[0] != code[1] and (after.isalnum() or after in (b"-", b"_", b"."))) and _has_signs(there, part):
+                if (scheme := _SCHEME.match(text)) and len(part) <= scheme.end() or size < LONG and at and bare[at - 1:].isalpha():
+                    pass   # `postgres`: no secret yet; `host` in localhost
+                elif len(part) < len(text) and (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and after and after[0] & code[0] != code[1] and (after.isalnum() or after in (b"-", b"_", b"."))) and _has_signs(there, part):
                     most = size
             at = bare.find(first, at + 1)
     return most if most >= least else 0
@@ -836,14 +839,20 @@ def _cut_end(told, needles, least, whole):
     return [(min(firsts), whole, None)] if firsts else []
 
 
+_PLAIN_PART = re.compile("[A-Za-z]?[a-z]+[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+")
+
+
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
-    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
+    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped. A command
+    that was stopped, or a part of it that died, can end inside a value: no exit code tells, so the end always counts as cut.
+    But grep ends such a line too: behind a line end only a last word counts that no name (`shop-app1`) is."""
     cut = max(len(text) - keep, 0)
     size = len(text.encode("utf-8", "replace"))
     # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
     said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text, start=size >= 4 * keep or not cut and size >= keep) if b > cut]
-    return hide(_without(text[cut:], said), start=size >= keep)
+    last = re.findall("[A-Za-z0-9]+", (text[-200:].split() or [""])[-1])
+    return hide(_without(text[cut:], said), start=size >= keep, end=not text.endswith("\n") or not all(map(_PLAIN_PART.fullmatch, last)))
 
 
 def hide_cut(text):

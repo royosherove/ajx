@@ -240,7 +240,7 @@ func (c Call) KeyElsewhere() (why, note string) {
 		}
 	}
 	why, note = c.keyElsewhere()
-	return why, util.OrStr(util.OrStr(c.payerChanges(), note), c.onlyLogin())
+	return why, util.OrStr(util.OrStr(c.payerChanges(), note), util.OrStr(c.onlyLogin(), c.tokenFirst()))
 }
 
 // LoginAlone stands in what onlyLogin says.
@@ -254,6 +254,20 @@ func (c Call) onlyLogin() string {
 		return ""
 	}
 	return "auth " + c.Auth.Base().Profile + LoginAlone + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
+}
+
+const TokenFirst = "ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY" // stands in what tokenFirst says
+
+func (c Call) tokenFirst() string { // the type is for both, the shell has both, and the trial names neither
+	if c.Auth == nil || c.Auth.Name() != "anthropic-api" || c.Boxed || !c.claude && !c.starts("claude") {
+		return ""
+	}
+	for _, name := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		if strings.TrimSpace(c.Env[name]) != "" || strings.TrimSpace(os.Getenv(name)) == "" || util.Dropped(name, c.Drop) || util.Contains(util.Strings(c.Auth.Base().Conf["required_env"]), name) {
+			return ""
+		}
+	}
+	return "auth " + c.Auth.Base().Profile + ": " + TokenFirst + ", because Claude Code takes the token first. To pay with the key, " + plugin.PayWith(c.Auth, "ANTHROPIC_API_KEY")
 }
 
 func (c Call) keyElsewhere() (why, note string) {
@@ -532,6 +546,64 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 		return "", nil, nil, false
 	}
 	return setting, names, keys, own
+}
+
+// How a text of the trial or of a config.toml names a variable, and a header that
+// carries a secret.
+var (
+	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
+	headersFrom = regexp.MustCompile(`\benv_http_headers(["']*[\s\v]*=[\s\v]*\{[^}]*|["']*[\s\v]*\][^\[]*|\.[^=\n]*=["'\s\v]*\w+)`)
+	headerFrom  = regexp.MustCompile(`([\w-]+)["']*[\s\v]*=["'\s\v]*([A-Za-z_]\w*)`)
+	keyHeader   = regexp.MustCompile(`(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$`)
+	handsOver   = regexp.MustCompile(`[\s\v"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\v"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)`)
+	jsonEscape  = regexp.MustCompile(`\\.`)
+)
+
+// NamedIn are the variables from which Codex takes a key (keys): in the
+// config.toml of the person, or in an option that the trial has; and those that
+// can hold a secret or not: for its other headers, and what a runner or a
+// command of the trial hands over by name.
+func NamedIn(sp M) (keys, others []string) {
+	holders := append([]M{sp, util.MapOr(sp["reporter"])}, util.Maps(sp["cells"])...)
+	trial := util.Compact(sp["runner"])
+	for _, name := range []string{"reporter", "auth", "adapters", "environments", "cells"} {
+		trial += "\n" + util.Compact(sp[name])
+		for _, one := range util.Map(sp[name]) {
+			holders = append(holders, util.MapOr(one))
+		}
+	}
+	trial = jsonEscape.ReplaceAllString(trial, " ") // a quote or a line end in a text: a blank
+	homes, text := []string{util.OwnCodexHome()}, trial
+	for _, one := range holders {
+		if home, err := util.CodexHome(one["codex_home"], util.MapOr(one["env"])["CODEX_HOME"]); err == nil && home != "" {
+			homes = append(homes, home)
+		}
+	}
+	for _, home := range util.Uniq(homes) {
+		files, _ := os.ReadDir(home)
+		for _, file := range files { // with the profiles, which are files beside it in newer versions
+			if strings.HasSuffix(file.Name(), "config.toml") {
+				own, _ := ownSettings(filepath.Join(home, file.Name()))
+				text += "\n" + own
+			}
+		}
+	}
+	for _, m := range keyFrom.FindAllStringSubmatch(text, -1) {
+		keys = append(keys, m[1])
+	}
+	for _, m := range handsOver.FindAllStringSubmatch(trial, -1) {
+		others = append(others, strings.Split(m[1], ",")...)
+	}
+	for _, found := range headersFrom.FindAllStringSubmatch(text, -1) {
+		for _, m := range headerFrom.FindAllStringSubmatch(found[1], -1) {
+			if keyHeader.MatchString(m[1]) || util.TypedSecret(m[2]) {
+				keys = append(keys, m[2])
+			} else {
+				others = append(others, m[2])
+			}
+		}
+	}
+	return keys, others
 }
 
 var profileArg = regexp.MustCompile(`^(?:--profile(?:=|$)|-p=?)(.*)$`)

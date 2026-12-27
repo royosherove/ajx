@@ -11,9 +11,9 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// openaiProblems is what ask says of the auth type openai-api, of the worker's
-// profile and of the reporter's, for the stages that use it.
-func openaiProblems(sp, cell M, stages []string, ask func(*builtin.OpenAIAPI) string) (out []string) {
+// authProblems is what the worker's sign-in and the reporter's lack, for the
+// stages that use it: the key that it names (keys), or a setting of openai-api.
+func authProblems(sp, cell M, stages []string, keys bool) (out []string) {
 	reporter := util.Copy(util.MapOr(sp["reporter"]))
 	reporter["id"] = "reporter"
 	for _, of := range []struct {
@@ -24,8 +24,18 @@ func openaiProblems(sp, cell M, stages []string, ask func(*builtin.OpenAIAPI) st
 			continue
 		}
 		if made, err := AuthFor(sp, of.cell, ""); err == nil { // whoever needs it says the error
-			if auth, ok := made.(*builtin.OpenAIAPI); ok && ask(auth) != "" {
-				out = append(out, of.who+ask(auth))
+			why := ""
+			if auth, ok := made.(*builtin.OpenAIAPI); ok && keys {
+				why = auth.MissingKey(nil, auth.Unset())
+			} else if ok {
+				why = auth.Refusal()
+			} else if keys && of.who == "" {
+				why = plugin.EmptyCredential(made, WorkerEnv(sp, cell, made))
+			} else if keys {
+				why = plugin.EmptyCredential(made, made.Env())
+			}
+			if why != "" && !(keys && util.Contains(out, why)) { // a key: once for both
+				out = append(out, of.who+why)
 			}
 		}
 	}
@@ -33,9 +43,9 @@ func openaiProblems(sp, cell M, stages []string, ask func(*builtin.OpenAIAPI) st
 }
 
 // MissingKeys is what a start lacks and `ajx validate` does not ask for: the
-// key of the auth type openai-api.
+// key that a sign-in names.
 func MissingKeys(sp, cell M, stages []string) []string {
-	return openaiProblems(sp, cell, stages, func(auth *builtin.OpenAIAPI) string { return auth.MissingKey(nil, auth.Unset()) })
+	return authProblems(sp, cell, stages, true)
 }
 
 // callOf is the call of a cell's agent, or of the reporter.
@@ -119,7 +129,7 @@ func ReporterKeyProblem(sp M, stages []string) (why, note string) {
 func keyWarning(sp M, plan []PlanItem) (out []string) {
 	first, seen := "", map[string]bool{}
 	add := func(note string) {
-		if about, _, _ := strings.Cut(note, " Earlier calls"); strings.HasPrefix(note, builtin.PayerChanges) || strings.Contains(note, builtin.LoginAlone) {
+		if about, _, _ := strings.Cut(note, " Earlier calls"); strings.HasPrefix(note, builtin.PayerChanges) || strings.Contains(note, builtin.LoginAlone) || strings.Contains(note, builtin.TokenFirst) {
 			if !seen[about] {
 				out = append(out, note)
 			}
@@ -165,7 +175,7 @@ func SettingProblems(sp, cell M) []string {
 		}
 	}
 	out = append(out, util.Strings(sp["_misspelt_tables"])...)
-	out = append(out, openaiProblems(sp, cell, nil, (*builtin.OpenAIAPI).Refusal)...)
+	out = append(out, authProblems(sp, cell, nil, false)...)
 	if why, _ := keyProblem(sp, cell); why != "" {
 		out = append(out, why)
 	}
