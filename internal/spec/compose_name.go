@@ -337,7 +337,14 @@ func CleanupDeletes(sp M, workspace string) string {
 	if len(sure) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("If docker still runs a compose project that %s names, the cleanup deletes what is in it, also what you put there. ", sure[0][1])
+	var names, files []string
+	for _, name := range sure { // the first can be the one with the password
+		if !slices.Contains(names, name[0]) {
+			names, files = append(names, name[0]), append(files, name[1])
+		}
+	}
+	files = firstOnce(files)
+	return fmt.Sprintf("If docker still runs a compose project that is named in %s, the cleanup deletes what is in it, also what you put there. ", strings.Join(files[:min(3, len(files))], ", "))
 }
 
 // dockerSilent stands before the files that give the names when docker gave no answer about them in time.

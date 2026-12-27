@@ -119,9 +119,10 @@ class AsksFirstTest(unittest.TestCase):
             self.assertEqual([name for name, _ in compose_name._literal_names(text, "x")], ["shop"], text)
         with tempfile.TemporaryDirectory() as there:
             (Path(there) / "backup.sh").write_text("docker run --network compose -d mongo mongosh -u root -p tiger\n")
+            (Path(there) / "down.sh").write_text("docker compose -p shop down -v\n")
             spec = {"path": f"{there}/trial.toml", "trial": {"output_dir": f"{there}/out", "workspace_root": f"{there}/ws"}, "task": {}, "setup": [], "preflight": [], "verify": [], "teardown": [{"run": "sh backup.sh"}]}
             said = compose_name.cleanup_deletes(spec, there)
-        self.assertIn("a compose project that backup.sh names", said)
+        self.assertIn("a compose project that is named in backup.sh, down.sh, the", said)
         self.assertNotIn("tiger", said)
 
 

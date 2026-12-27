@@ -236,9 +236,8 @@ def _read_by_cleanup(spec, cell, workspace):
 def cleanup_deletes(spec, workspace):
     """That a cleanup in this workspace can delete a compose project that code or a script names, and where; "" for none. Not the name:
     docker is not asked here, so it can be another program's password."""
-    for file in _read_by_cleanup(spec, None, workspace)[0].values():
-        return f"If docker still runs a compose project that {file} names, the cleanup deletes what is in it, also what you put there. "
-    return ""
+    files = list(dict.fromkeys(_read_by_cleanup(spec, None, workspace)[0].values()))[:3]   # the first can be the one with the password
+    return f"If docker still runs a compose project that is named in {', '.join(files)}, the cleanup deletes what is in it, also what you put there. " if files else ""
 
 
 def not_the_attempts(spec, cell, workspace, since):

@@ -42,8 +42,11 @@ func TestAnotherProgramsPasswordIsNoComposeProject(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "backup.sh"), []byte("docker run --network compose -d mongo mongosh -u root -p tiger\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workspace, "down.sh"), []byte("docker compose -p shop down -v\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{}, "teardown": []any{M{"run": "sh backup.sh"}}}
-	if said := CleanupDeletes(sp, workspace); !strings.Contains(said, "a compose project that backup.sh names") || strings.Contains(said, "tiger") {
+	if said := CleanupDeletes(sp, workspace); !strings.Contains(said, "a compose project that is named in backup.sh, down.sh, the") || strings.Contains(said, "tiger") {
 		t.Errorf("%q", said)
 	}
 }
