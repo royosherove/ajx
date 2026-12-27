@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import unicodedata
 from contextlib import suppress
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from . import inputfiles, kept, known_values
 from . import spec as specmod
-from .owncopy import ask_git, small_text
+from .owncopy import small_text
 from .spec import _inside
 from .util import now
 
@@ -72,6 +73,11 @@ def look(spec, repos=False):
         for name in names:
             visit(f"{place}/{name}", rel + name, whole)
 
+    def whole_repo(place, name, kind):
+        for part in kept.REPO_PARTS[kind]:
+            if os.path.lexists(f"{place}/{part}"):
+                marks[f"{name}/{part}"] = "x"
+
     def git(place, name):
         """Of a repository only what can make git start a command, and whether it is whole: each commit changes the rest."""
         for part in ("info/attributes", "hooks"):
@@ -79,9 +85,7 @@ def look(spec, repos=False):
         for part in ("config", "config.worktree"):
             if os.path.isfile(f"{place}/{part}"):
                 marks[f"{name}/{part}"] = _git_config_state(small_text(f"{place}/{part}"))
-        for part in ("HEAD", "objects", "refs"):
-            if os.path.lexists(f"{place}/{part}"):
-                marks[f"{name}/{part}"] = "x"
+        whole_repo(place, name, ".git")
         for path, folders, _ in os.walk(f"{place}/modules"):   # submodules
             if os.path.isfile(f"{path}/config") or os.path.isfile(f"{path}/HEAD"):
                 folders.clear()
@@ -129,8 +133,12 @@ def look(spec, repos=False):
                 walk(path, name + "/", whole)
         elif not stat.S_ISDIR(info.st_mode):
             marks[name] = "o"
-        elif base == ".git":
-            git(path, name)
+        elif base in kept.REPO_PARTS:
+            if base == ".git":
+                git(path, name)
+            else:
+                whole_repo(path, name, base)
+                visit(f"{path}/hgrc", f"{name}/hgrc", True)
             files = found.repos[name] = {name: kept.state_of(info)}
             for at, below, names in os.walk(path) if repos else ():
                 for one in below + names:
@@ -138,9 +146,7 @@ def look(spec, repos=False):
                         info = os.lstat(f"{at}/{one}")
                         if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not one.endswith(".lock"):
                             files[name + at[len(path):] + "/" + one] = kept.state_of(info)
-        elif base == ".hg":
-            visit(f"{path}/hgrc", f"{name}/hgrc", True)
-        elif base not in (".svn", ".jj") and (whole or not leaves(path, name)):
+        elif whole or not leaves(path, name):
             marks[name] = kept.state_of(info)
             walk(path, name + "/", whole)
 
@@ -165,12 +171,6 @@ def _what_changed(was, now_is):
     """Only the attributes when size and time are as before: another mode, or someone put the time back."""
     a, b = was.split(" "), now_is.split(" ")
     return "attributes changed" if a[0] == b[0] == "d" or a[0] == b[0] == "f" and a[2:4] == b[2:4] else "changed"
-
-
-def _linked_only(was, now_is):
-    """Another name was made for the file, or taken away: package managers do it with every install (uv, pnpm)."""
-    a, b = was.split(" "), now_is.split(" ")
-    return len(a) == len(b) == 6 and a[:4] == b[:4] and (a[5] != "1" or b[5] != "1")
 
 
 def save(found, path):
@@ -217,13 +217,14 @@ def since(before, found):
             if any(_inside(name, place) for place in own):
                 continue   # another trial's workspace
             if found.marks[name] != before.marks[name]:
-                if _linked_only(before.marks[name], found.marks[name]):
+                if kept.linked_only(before.marks[name], found.marks[name]):
                     quiet += 1
+                    found.lost += [] if QUIET.search(name) else [name]   # or it was written over, and its time put back: the bytes tell
                 else:
                     say(name, _what_changed(before.marks[name], found.marks[name]))
                     found.lost += [] if QUIET.search(name) else [name]
             continue
-        if os.path.lexists(f"{found.folder}/{name}") or hidden(name):
+        if found.marks and os.path.lexists(f"{found.folder}/{name}") or hidden(name):   # no marks: another folder is in its place
             continue   # what the copy leaves out now, or cannot be seen
         if name not in under:
             say(name, "gone")
@@ -319,21 +320,26 @@ def lines(attempts):
         note(same[0][1], True) if len(same) > 1 else text, [one[1] for one in same]) for text, same in who.items()]
 
 
+def stopped_says(spec, runs, log):
+    """The summary that would tell what changed does not come."""
+    said = lines((run.run_id, run.state, False) for run in runs)
+    for line in said:
+        log(line)
+    if said:
+        gone = "" if os.path.exists(spec["path"]) else f" {spec['path']} is gone too: `ajx run` goes on only when it is back."
+        log(f"`ajx status {shlex.quote(str(spec['trial']['output_dir']))}` says this again.{gone}")
+
+
 def commits_gone(before, found):
     """The repositories that miss a commit which a branch, a tag or the stash named before. A branch that a person deletes
     keeps its commits until git cleans up."""
     gone = []
     for repo in sorted((name[:-5] for name, mark in found.marks.items() if name.endswith("/HEAD") and mark == "x"), key=os.fsencode):
+        if not {f"{repo}/objects", f"{repo}/refs"} <= set(found.marks):
+            continue   # it is told as a whole
         files = {name: state for part in before.repos.values() for name, state in part.items() if name.startswith(repo + "/") and state[0] == "f"}
-        if all(os.path.lexists(f"{found.folder}/{name}") for name in files):
-            continue
-        named = set()
-        for name, state in files.items():
-            if re.match(r"/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)\Z", name[len(repo):], re.S) and (name, state) in before.copies:
-                named |= set(re.findall("[0-9a-f]{40,64}", small_text(before.copies[name, state])))
-        named.discard("0" * 40)   # before the first stash there was none
-        said, why = ask_git(f"{found.folder}/{repo}", None, "\n".join(sorted(named)) + "\n", "--git-dir=.", "cat-file", "--batch-check") if named else ("", "")
-        if why or " missing" in said:
+        refs = [before.copies[name, state] for name, state in files.items() if kept.REFS.match(name[len(repo):]) and (name, state) in before.copies]
+        if not all(os.path.lexists(f"{found.folder}/{name}") for name in files) and kept.lacks_commits(f"{found.folder}/{repo}", refs):
             gone.append(repo)
     return gone
 
@@ -350,26 +356,28 @@ class Watch:
         if self.open or not self.run.spec["task"].get("fixture_dir"):
             return mark()
         was, why, stopped = state.get("project_folder"), "", self.path.exists()
-        older = not was and not stopped and any(self.run.status(stage) for stage in COMMAND_STAGES)
+        older = not was and not stopped and bool(state.get("paths")) and any(self.run.status(stage) for stage in COMMAND_STAGES)
         mark()   # the state is on disk before any other file
+        if stopped:   # an ajx that was: what changed until now is told apart, and the look is taken anew, with what the person did since
+            was = state.setdefault("project_folder", was or {"since": now(), "count": 0, "files": [], "not_looked": STOPPED})
+            if was.get("not_looked") == STOPPED:
+                was["paused"] = True
+            self.kept.open.add(self.run.run_id)
+            self.before, self.open = None, True
+            self.closes(bool(self.run.left_running()))
+            if self.path.exists():   # its worker still runs
+                self.open = True
+                return
         try:
-            if stopped:   # an ajx that was stopped
-                self.kept.open.add(self.run.run_id)
-                self.before = read(self.path)
-            else:
-                self.before = look(self.run.spec, True)
-                self.kept.keep(self.before, self.run.log, self.run.run_id)
-                save(self.before, self.path)
+            self.before = look(self.run.spec, True)
+            self.kept.keep(self.before, self.run.log, self.run.run_id)
+            save(self.before, self.path)
         except (OSError, ValueError, RecursionError) as exc:
             why = known_values.message(exc)
         except BaseException:
             self.kept.open.discard(self.run.run_id)
             raise
         self.open = True   # a stop until here came before any command
-        if stopped and was:
-            if was.get("not_looked") == STOPPED:
-                was["paused"] = True
-            return self.run.save()
         record = {"since": now(), "count": 0, "files": [], "not_looked": why or STOPPED}
         if was:   # an earlier command of the person ran a part of this attempt
             record["earlier"] = {key: was.get(key) for key in ("count", "files", "not_looked", "paused")} | {key: was[key] for key in ("kept", "no_copy", "stays") if key in was}
@@ -422,6 +430,8 @@ class Watch:
         names = list(dict.fromkeys([*(was.get("files") or []), *(_plain(name) for name in no_copy)]))
         more = max(0, (was.get("count") or 0) - len(was.get("files") or []))
         old = [folder for folder in record.pop("kept", []) if folder not in all_kept]   # of a look that was not the last one
+        if stays and not copies:   # and that came to its end
+            all_kept, old = all_kept + old, []
         paused = bool(record.get("paused") or earlier.get("paused"))
         record.update(count=count, files=files, quiet=quiet, until=now())
         for key, value in (("paused", paused), ("not_looked", why), ("kept", all_kept), ("stays", stays or earlier.get("stays")),

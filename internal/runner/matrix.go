@@ -815,6 +815,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))
 		}
 	}
+	if err != nil {
+		stoppedSays(sp, runs, log)
+	}
 	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
@@ -832,12 +835,14 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
 		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
 		ChangedSince: since.Since()}); err != nil {
+		stoppedSays(sp, runs, log)
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}
 		return meta, err
 	}
 	if ctx.Err() != nil {
+		stoppedSays(sp, runs, log)
 		return meta, &interruptError{}
 	}
 	return meta, nil

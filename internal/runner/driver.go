@@ -653,6 +653,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if err == nil && !r.interrupted() {
 			continue
 		}
+		if r.notBegun {
+			return r.State, &interruptError{}
+		}
 		if util.Interrupted(err) || r.interrupted() {
 			return r.State, r.handleInterrupt(stage, keepWorkspace)
 		}
@@ -776,10 +779,18 @@ var needRoom = []string{"prepare", "normalize", "narrate", "extract", "measure",
 // begin marks a stage as running.
 func (r *Run) begin(stage string) error {
 	r.beganHere = r.beganHere || stage == "prepare" || stage == "execute"
+	was := r.stages()[stage]
 	begins := func() error { return r.mark(stage, "running", nil) }
 	var err error
 	if slices.Contains(commandStages, stage) {
-		err = r.projectOpens(begins)
+		if err = r.projectOpens(begins); util.Interrupted(err) { // no command ran: as if the stage had never begun
+			if delete(r.stages(), stage); was != nil {
+				r.stages()[stage] = was
+			}
+			r.notBegun = true
+			_ = r.save() // else lastSave does it
+			r.Log(fmt.Sprintf("[%s] stopped while ajx kept a copy of your files, before any command of %s: the next `ajx run` begins it anew", r.RunID, stage))
+		}
 	} else {
 		r.projectCloses()
 		err = begins()

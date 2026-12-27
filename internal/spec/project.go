@@ -62,6 +62,13 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 			visit(filepath.Join(dir, e.Name()), rel+e.Name(), all)
 		}
 	}
+	whole := func(dir, name, kind string) {
+		for _, part := range repoParts[kind] {
+			if lexistsThere(dir + "/" + part) {
+				p.marks[name+"/"+part] = "x"
+			}
+		}
+	}
 	// git: of a repository only what can make git start a command, and whether it is whole: each commit changes the rest.
 	var git func(dir, name string)
 	git = func(dir, name string) {
@@ -73,11 +80,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 				p.marks[name+"/"+part] = gitConfigState(smallText(filepath.Join(dir, part)))
 			}
 		}
-		for _, part := range []string{"HEAD", "objects", "refs"} {
-			if _, err := os.Lstat(filepath.Join(dir, part)); err == nil {
-				p.marks[name+"/"+part] = "x"
-			}
-		}
+		whole(dir, name, ".git")
 		_ = filepath.WalkDir(filepath.Join(dir, "modules"), func(path string, d os.DirEntry, err error) error { // submodules
 			if err != nil || !d.IsDir() || !isFile(filepath.Join(path, "config")) && !isFile(filepath.Join(path, "HEAD")) {
 				return nil
@@ -115,8 +118,13 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 			}
 		case !mode.IsDir():
 			p.marks[name] = "o"
-		case base == ".git":
-			git(path, name)
+		case repoParts[base] != nil:
+			if base == ".git" {
+				git(path, name)
+			} else {
+				whole(path, name, base)
+				visit(path+"/hgrc", name+"/hgrc", true)
+			}
 			files := map[string]string{name: fileState(info)}
 			p.repos[name] = files
 			_ = filepath.WalkDir(path, func(at string, d os.DirEntry, err error) error {
@@ -131,9 +139,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 				}
 				return nil
 			})
-		case base == ".hg":
-			visit(filepath.Join(path, "hgrc"), name+"/hgrc", true)
-		case base == ".svn" || base == ".jj" || !all && p.leaves(path, name, leaveOut):
+		case !all && p.leaves(path, name, leaveOut):
 		default:
 			p.marks[name] = fileState(info)
 			walk(path, name+"/", all)
@@ -349,13 +355,14 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 			}
 			if is != was && linkedOnly(was, is) {
 				quiet++
+				p.lose(name) // or it was written over, and its time put back: the bytes tell
 			} else if is != was {
 				say(name, whatChanged(was, is))
 				p.lose(name)
 			}
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(p.Folder, name)); err == nil || hidden(name) {
+		if len(p.marks) > 0 && lexistsThere(filepath.Join(p.Folder, name)) || hidden(name) { // else another folder is in its place
 			continue // what the copy leaves out now, or cannot be seen
 		}
 		if !under[name] {

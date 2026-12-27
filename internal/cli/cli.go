@@ -43,6 +43,8 @@ Commands:
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
   run <trial.toml> [--cells a,b] [--runs a-r1,b-r2] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
+  put-back <folder>                bring back what is gone from the project's folder after an attempt; ajx status prints
+                                   the line; writes over nothing
   results <trial.toml|matrix-dir>  what to deliver: per run the verified outcome, cleanup, report state, top asks
   compare <before> <after>         after a product change: which asks are gone, still there or new, and the
                                    measured change; each side is a run folder or a trial; no model call
@@ -173,6 +175,9 @@ func BuildParser() *Parser {
 	s.Pos("trial", "")
 	s.IntOpt("--tail", "N", "after the table, the last N worker events of each run still executing (of every run when none is)", nil)
 	jsonFlag(s, "the run table")
+
+	s = on(sub.Add("put-back", "after an attempt: bring back what is gone from the project's folder; writes over nothing"), cmdPutBack)
+	s.Pos("folder", "the folder with the copies, as `ajx status` prints it")
 
 	s = on(sub.Add("results", "what to deliver, from saved files: per run the verified outcome, cleanup, report state and top asks"), cmdResults)
 	s.Pos("trial", "trial.toml, its directory or a matrix output directory")

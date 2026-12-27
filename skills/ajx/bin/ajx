@@ -10,6 +10,8 @@ Commands:
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
   run <trial.toml> [--cells a,b] [--runs a-r1,b-r2] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
+  put-back <folder>                bring back what is gone from the project's folder after an attempt; ajx status prints
+                                   the line; writes over nothing
   report <trial.toml> [--no-synthesis | --new-synthesis]   rebuild the report pages from saved files; calls the
                                    reporter model once (paid) only when two or more runs have asks and these
                                    changed since the kept synthesis, or with --new-synthesis
@@ -328,6 +330,16 @@ def cmd_docs(args):
     path = Path(__file__).resolve().parents[1] / DOCUMENTATION_TOPICS[args.topic]
     print(path.read_text(encoding="utf-8"), end="")
     return 0
+
+
+def cmd_put_back(args):
+    from ajx import kept as kept_files
+    said, problem = kept_files.put_back(args.folder)
+    if said:
+        print(said)
+    if problem:
+        print(f"ajx: error: {problem}", file=sys.stderr)
+    return (1 if said else 2) if problem else 0
 
 
 def cmd_plugins(args):
@@ -1491,6 +1503,8 @@ def cmd_status(args):
     # a trial folder (trial.toml and no runs/) is read as its trial file, as the Go CLI does
     if path.is_dir() and not (path / "runs").is_dir() and (path / "trial.toml").is_file():
         path = path / "trial.toml"
+    if not path.exists():
+        raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory")
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path
     # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
@@ -2328,6 +2342,8 @@ def main(argv=None):
     s.add_argument("--end-left-worker", action="store_true", help="start nothing: end the worker that a killed ajx left at work, "
                    "also when its reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker")
     s.set_defaults(fn=cmd_run)
+    s = sub.add_parser("put-back", help="after an attempt: bring back what is gone from the project's folder; writes over nothing")
+    s.add_argument("folder", help="the folder with the copies, as `ajx status` prints it"); s.set_defaults(fn=cmd_put_back)
     s = sub.add_parser("status"); s.add_argument("trial")
     s.add_argument("--tail", type=int, metavar="N",
                    help="after the table, the last N worker events of each run still executing (of every run when none is)")

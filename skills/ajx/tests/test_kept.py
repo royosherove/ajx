@@ -1,6 +1,7 @@
 """What an attempt changes or removes in the person's own folder can be put back, with the command that ajx prints. The
 cases are shared with the Go suite (internal/runner/kept_test.go)."""
 
+import functools
 import json
 import os
 import re
@@ -87,11 +88,19 @@ class KeptTests(unittest.TestCase):
         self.sh("mkdir -p p; echo 1 > p/a; chflags uchg p/a")
         self.addCleanup(self.sh, "chflags nouchg p/a")
         with open(self.root / "p/a", "rb") as handle:
-            store = mock.Mock(no_clone=set())
-            self.assertTrue(kept._Copy(store, None)._clone(handle.fileno(), os.fstat(handle.fileno()), f"{self.root}/p/a", f"{self.root}/b"))
+            self.assertEqual(kept._clone(handle.fileno(), f"{self.root}/p/a", f"{self.root}/b"), 0)
         os.unlink(self.root / "b")
 
+    def put_back(self, said):
+        """Types the commands that ajx printed, and gives what ajx says to that."""
+        command = re.search(r"over nothing: `(.*?)`\.", said, re.S)[1]
+        return self.sh(f"ajx() {{ '{sys.executable}' '{HERE.parent / 'bin/ajx'}' \"$@\"; }}; {command}").stdout
+
     def test_each_loss_comes_back_with_the_printed_command(self):
+        def words(short):
+            def said(one):
+                return functools.reduce(lambda text, part: text.replace("%", part, 1), one[2].split("|"), SHARED["sentences"][one[1]])
+            return re.sub(r"<(\w+) ([^>]*)>", said, short)
         for case in SHARED["cases"]:
             with self.subTest(case["name"]):
                 self.begin()
@@ -103,13 +112,13 @@ class KeptTests(unittest.TestCase):
                 record = self.states()["a-r1"]["project_folder"]
                 said = kept.words([record])
                 folder = (record.get("kept") or [""])[0]
-                expect = case["words"] and re.escape(case["words"].replace("@", str(self.root)).replace("K", folder)).replace(r"\*", ".+")
+                expect = case["words"] and re.escape(words(case["words"]).replace("@", str(self.root)).replace("K", folder)).replace(r"\*", ".+")
                 self.assertRegex(said, f"^{expect}$" if expect else "^$")
-                if command := re.search(r"back: `(.*?)`\.", said, re.S):
-                    if said.count("`") == 2:
+                if command := re.search(r"over nothing: `(.*?)`\.", said, re.S):
+                    if "`" not in command[1]:
                         self.assertIn(f"<code>{report_ui.esc(command[1])}</code>.", report_ui.project_notice(record))
-                    self.sh(command[1])
-                    self.assertNotIn("To put it back", kept.words([record]))
+                    self.put_back(said)
+                    self.assertNotIn("put-back", kept.words([record]))
                 now = tree(self.root, *names)
                 differ = [name for name in sorted(set(before) | set(now)) if before.get(name) != now.get(name)]
                 if case["still"] is not None:   # else git writes there
@@ -138,36 +147,67 @@ class KeptTests(unittest.TestCase):
                 self.assertFalse([line for line in found if line.startswith(str(self.ws)) and "/ajx/kept/" in line], found)
                 self.assertEqual(self.sh("grep -rl hunter-7 trial/ajx-reports || true").stdout, "")
 
-    def test_an_older_attempts_copy_counts_and_all_goes_when_it_is_back(self):
+    def test_the_command_takes_no_work_away_when_it_is_typed_again(self):
+        commit = "git -C p -c user.name=a -c user.email=a@example.com commit --allow-empty -qm"
+        self.sh("echo good > p/a; echo b > p/b; cd p; git init -q .")
+        self.trial("echo bad > p/a; rm p/b")
+        self.run_all()
+        one, = self.lines()
+        self.put_back(one)
+        self.sh(f"echo work > p/a; {commit} x")
+        first = self.lines
+        self.trial("rm -rf p/a p/.git p/b", extra='output_dir = "other"')
+        self.run_all()
+        two, = self.lines()
+        self.assertIn("is gone now: .git, a, b. ", two)
+        self.assertRegex(one, r"for you to decide: a\. What stood there before lies .*`")
+        self.put_back(two)
+        self.assertEqual(self.sh("cat p/a p/b; git -C p log --format=%s").stdout, "work\nb\nx\n")
+        self.sh(f"echo more > p/a; echo mine > p/b; {commit} y; git -C p pack-refs --all")
+        before = tree(self.root, "p")
+        for said in (one, two):
+            self.assertIn("Nothing to bring back", self.put_back(said))
+            self.assertEqual(tree(self.root, "p"), before)
+        said, = first()
+        self.assertNotIn("put-back", said)
+        self.assertIn("for you to decide: a, b. ", said)   # git only packed what was brought back
+        self.trial("true", extra='output_dir = "third"')
+        self.run_all()
+        self.assertEqual(len([run for store in self.stores() for run in (store / "runs").iterdir()]), 2)
+
+    def test_two_attempts_are_each_told_with_their_place(self):
         self.sh("echo good > p/a; echo b > p/b")
-        self.trial("test -e second && rm p/b; echo bad >> p/a; touch second", attempts=2)
+        self.trial("test -e second && rm p/a p/b; test -e second || echo bad > p/a; touch second", attempts=2)
         self.run_all()
         one, two = self.lines()
-        self.assertIn("(1 file)", one)
-        self.assertRegex(two, r"\(1 file\).*A later attempt found other content there than the first one\. .*: \S+/p/a\.$")   # it can be the damage
-        self.sh(re.search("back: `(.*?)`", one)[1])
-        self.assertEqual((self.root / "p/a").read_text(), "good\n")
-        self.assertNotIn("A later attempt", self.lines()[1])
-        self.sh(re.search("back: `(.*?)`", self.lines()[1])[1])
-        self.assertEqual(self.sh("cat p/a p/b").stdout, "good\nb\n")
-        self.assertNotIn("back", " ".join(self.lines()))
-        (self.root / "p/a").write_text("new work")   # a day later
-        self.assertNotIn("back", " ".join(self.lines()))
-        self.sh("echo mine > p/b")
-        self.trial("echo bad > p/a; echo bad > p/b", extra='output_dir = "other"')   # its copy of both is the person's work since
-        self.run_all()
-        line, = self.lines()
-        self.sh(re.search("back: `(.*?)`", line)[1])
-        self.assertEqual(self.sh("cat p/a p/b").stdout, "new workmine\n")
+        self.assertIn("is gone now: a, b. ", two)
+        self.put_back(two)
+        self.assertEqual(self.sh("cat p/a p/b").stdout, "bad\nb\n")   # what stood there last
+        said, = self.lines()[:1]
+        where = re.search("under the same names in `(.*?)`", said)[1]
+        self.assertEqual(self.sh(f"cat {where}/a").stdout, "good\n")
 
-    def test_an_own_edit_is_named_when_a_tool_puts_the_older_content_there(self):
-        self.sh("echo good > p/a")
-        self.trial("test -e second && cp good p/a; test -e second || { cp p/a good; echo bad > p/a; }; touch second")
-        self.run_all()
-        self.sh("echo mine > p/a")
-        self.trial("cp good p/a", extra='output_dir = "other"')   # git checkout, for one
-        self.run_all()
-        self.assertRegex(self.lines()[0], r"In case that was your own edit, it lies in .*: \S+/p/a\.$")
+    def test_the_files_of_a_database_are_of_one_moment(self):
+        self.sh("printf 'SQLite format 3\\000' | tee p/a.db p/b > p/a.db-wal; printf '1\\000' | tee p/a.db-wal > p/a.db-shm; rm p/b")
+        self.trial("true")
+        clone, busy = kept._clone, [2]
+
+        def written(fd, source, target):
+            code = clone(fd, source, target)
+            if source.endswith("a.db-wal") and busy[0]:   # the server goes on between the first file and the last
+                busy[0] -= 1
+                self.sh("echo more >> p/a.db; echo more >> p/a.db-wal")
+            return code
+        with mock.patch.object(kept, "_clone", written):
+            store, look = kept.store(self.out), project_files.look(self.spec, True)
+            store.keep(look, self.said.append)
+            self.assertEqual((self.said, len(store.have)), ([], 3))
+            for name in ("a.db", "a.db-wal"):
+                self.assertEqual(Path(store.have[name, look.marks[name]]).read_text(), (self.root / "p" / name).read_text())
+            kept._stores.clear()
+            busy[0] = 99
+            kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)
+        self.assertEqual(self.said, ["NOTE ajx keeps no copy of 1 MB of your folder: a.db. Back it up if a command of the trial could change it."])
 
     def test_a_stop_while_the_copies_go_leaves_none_that_counts(self):
         self.sh("echo a > p/a; echo b > p/b")
@@ -183,21 +223,20 @@ class KeptTests(unittest.TestCase):
         kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)
         self.assertEqual((path.exists(), self.said), (False, []))
 
-    def test_several_attempts_that_change_other_files_have_one_command(self):
+    def test_several_attempts_with_other_changes_have_one_line(self):
         self.sh("echo a > p/a; echo b > p/b; echo c > p/c")
-        self.trial("echo x >> n; case $(wc -l < n | tr -d ' ') in 1) echo z1 > p/a;; 2) echo z2 > p/a; echo z2 > p/b;; 3) echo z3 > p/a; rm p/c;; esac", attempts=3)
+        self.trial("echo x >> n; case $(wc -l < n | tr -d ' ') in 1) rm p/a;; 2) echo z2 > p/a; rm p/b;; 3) echo z3 > p/a; rm p/c;; esac", attempts=3)
         self.run_all()
         line, = self.lines()
-        self.assertIn("(3 files)", line)
-        self.sh(re.search("back: `(.*?)`", line)[1])
-        self.assertEqual(self.sh("cat p/a p/b p/c").stdout, "a\nb\nc\n")
-        self.assertEqual([line.count("back") for line in self.lines()], [0])
+        self.assertRegex(line, r"is gone now: c, b\. .* && ajx put-back .* for you to decide: a\. .* in `\S+/0`, `\S+/0` \(the newest first\)\. ")
+        self.put_back(line)
+        self.assertEqual(self.sh("cat p/a p/b p/c").stdout, "z3\nb\nc\n")
 
     def test_reports_that_go_take_no_copy_with_them(self):
         self.sh("echo a > p/a")
-        self.trial(f"echo bad > p/a; rm -rf trial/ajx-reports")   # git clean, for one
+        self.trial("rm -rf p/a trial/ajx-reports")   # git clean, for one
         self.run_all(["prepare", "execute"])
-        self.assertIn("(1 file)", self.lines()[0])
+        self.assertIn("is gone now: a. ", self.lines()[0])
         self.begin()   # killed in the worker, and the reports are moved away
         self.sh("echo a > p/a")
         self.trial("true")
@@ -209,13 +248,50 @@ class KeptTests(unittest.TestCase):
         note, = [line for line in self.said if line.startswith("NOTE an earlier run of this trial ended")]
         self.assertEqual(self.sh(f"cat {re.search('lie in `(.*?)`', note)[1]}/a").stdout, "a\n")
 
-    def test_a_stop_in_the_copy_leaves_no_word(self):
+    def test_after_a_stop_in_the_copy_the_attempt_begins_anew(self):
         self.sh("echo a > p/a")
-        self.trial("true")
+        self.trial("echo worked > seen")
+        with open(self.root / "trial/trial.toml", "a") as handle:
+            handle.write(f'[[setup]]\nrun = "echo setup >> {self.root}/seen-setup"\n[[teardown]]\nrun = "echo no > {self.root}/seen-teardown"\n')
+        self.spec = specmod.load(str(self.root / "trial/trial.toml"))
         with mock.patch.object(kept, "stop_requested", return_value=True), self.assertRaises(KeyboardInterrupt):
             self.run_all()
+        self.assertEqual(self.states()["a-r1"]["stages"], {})
+        self.assertIn("before any command of prepare: the next `ajx run` begins it anew", self.said[-1])
+        self.assertEqual(self.sh("ls").stdout.split(), ["p", "state", "trial", "work.sh"])
         self.run_all()
-        self.assertEqual((self.lines(), self.stores()), ([], []))
+        self.assertEqual((self.lines(), self.stores(), self.sh("cat seen-setup seen seen-teardown").stdout), ([], [], "setup\nworked\nno\n"))
+
+    def test_a_stop_tells_the_loss_of_each_attempt_at_once(self):
+        self.sh("echo a > p/a")
+        self.trial("rm p/a trial/trial.toml", attempts=2)
+        run = runner.Run.stage_prepare
+
+        def stopped(this):
+            if this.run_id == "a-r2":
+                raise KeyboardInterrupt
+            run(this)
+        with mock.patch.object(runner.Run, "stage_prepare", stopped), self.assertRaises(KeyboardInterrupt):
+            self.run_all()
+        said, again = self.said[-2:]
+        self.assertRegex(said, "^a-r1: .* is gone now: a. ")
+        self.assertEqual(again, f"`ajx status {self.out}` says this again. {self.root}/trial/trial.toml is gone too: `ajx run` goes on only when it is back.")
+
+    def test_work_since_a_kill_is_what_comes_back(self):
+        self.sh("echo a > p/a")
+        self.trial("true", extra="")
+        with open(self.root / "trial/trial.toml", "a") as handle:
+            handle.write(f'[[teardown]]\nrun = "rm -r {self.root}/p/a {self.root}/p/new"\n')
+        self.spec = specmod.load(str(self.root / "trial/trial.toml"))
+        with mock.patch.object(project_files.Watch, "closes"):   # a kill: nobody looks again
+            self.run_all(["prepare", "execute"])
+        kept._stores.clear()
+        self.sh("echo work > p/a; echo work > p/new")
+        self.clean_up()
+        self.assertRegex(self.lines()[0], r"a \(gone\)\. .* is gone now: a, new\. ")
+        self.put_back(self.lines()[0])
+        self.assertEqual(self.sh("cat p/a p/new").stdout, "work\nwork\n")
+        self.assertRegex(self.lines()[0], r"for you to decide: a\. ")
 
     def test_a_killed_ajx_loses_no_copy(self):
         self.sh("echo a > p/a")
@@ -230,11 +306,11 @@ class KeptTests(unittest.TestCase):
         store, = self.stores()
         (store / "all-0123abcd/f").mkdir(parents=True)   # a half one: no marks
         (store / "runs/a-r1-0123abcd.tmp").mkdir()
-        (self.root / "p/a").write_text("bad")
+        (self.root / "p/a").unlink()
         kept._stores.clear()   # another process
         self.assertRegex(self.lines()[0], "When it is finished or cleaned up, ajx names what changed")
         self.clean_up()
-        self.sh(re.search("back: `(.*?)`", self.lines()[0])[1])
+        self.put_back(self.lines()[0])
         self.assertEqual((self.root / "p/a").read_text(), "a\n")
         self.assertEqual([path.name for path in store.iterdir() if path.name.startswith("all-")], [])
         self.assertEqual(len(list((store / "runs").iterdir())), 1)
@@ -268,11 +344,12 @@ class KeptTests(unittest.TestCase):
             other._begin(print)
             other.have["a", "f"] = str(self.root / "mine/x")
             os.makedirs(f"{other.dir}/runs/a-r1-0123abcd")
-            os.utime(f"{other.dir}/runs/a-r1-0123abcd", (time.time() - days * 86400,) * 2)
-        os.utime(kept_run, (time.time() - 1000 * 86400,) * 2)   # its reports are there
+            for gone_since in (Path(f"{other.dir}/runs/a-r1-0123abcd/gone"), kept_run / "gone"):   # the reports of the second are there
+                gone_since.touch()
+                os.utime(gone_since, (time.time() - days * 86400,) * 2)
         kept._stores.clear()
         kept.store(self.out)._begin(print)
-        self.assertTrue(kept_run.is_dir())
+        self.assertTrue(kept_run.is_dir() and not (kept_run / "gone").exists())   # its days have not begun
         self.assertFalse(os.path.exists(kept.Store(gone["out"] / "old").dir))
         self.assertTrue(os.path.exists(kept.Store(gone["out"] / "new").dir + "/runs/a-r1-0123abcd"))
         self.assertEqual((self.root / "mine/x").read_text(), "1\n")
@@ -285,7 +362,7 @@ class KeptTests(unittest.TestCase):
             self.run_all()
         notes = [line for line in self.said if line.startswith("NOTE ajx keeps")]
         self.assertEqual(notes, ["NOTE ajx keeps no copy of 5 MB of your folder: big, .git. Back them up if a command of the trial could change them."])
-        self.assertRegex(self.lines()[0], r"\(1 file\).*ajx has no earlier copy of big\.$")
+        self.assertRegex(self.lines()[0], r"decide: small\. .*ajx has no earlier copy of big\.$")
         self.begin()
         self.sh("echo a > p/a; ln -s /nowhere state")
         (self.root / "state").unlink()

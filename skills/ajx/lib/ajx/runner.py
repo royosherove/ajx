@@ -1811,6 +1811,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    not_begun = False   # a stop came before the first command of the stage
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -2118,7 +2119,17 @@ class Run(held_sign_in.Holder):
         self.began_here = self.began_here or stage in ("prepare", "execute")
         try:
             if stage in project_files.COMMAND_STAGES:
-                self.project.opens(lambda: self.mark(stage, "running"))
+                was = self.state["stages"].get(stage)
+                try:
+                    self.project.opens(lambda: self.mark(stage, "running"))
+                except KeyboardInterrupt:   # no command ran: as if the stage had never begun
+                    self.not_begun = True
+                    self.state["stages"].pop(stage, None)
+                    self.state["stages"].update({stage: was} if was else {})
+                    with suppress(OSError):   # _last_save tries again
+                        self.save()
+                    self.log(f"[{self.run_id}] stopped while ajx kept a copy of your files, before any command of {stage}: the next `ajx run` begins it anew")
+                    raise
             else:
                 self._project_closes()
                 self.mark(stage, "running")
@@ -2133,7 +2144,10 @@ class Run(held_sign_in.Holder):
                 raise
 
     def _project_closes(self):
-        self.project.closes(bool(left_running(self.state, self.run_dir)))
+        self.project.closes(bool(self.left_running()))
+
+    def left_running(self):
+        return left_running(self.state, self.run_dir)
 
     def _mark_anyway(self, stage, status, **extra):
         """Mark how a stage ended. A record that cannot be written must not end what is still owed:
@@ -5012,7 +5026,8 @@ class Run(held_sign_in.Holder):
                     break
             except BaseException as exc:
                 self._gate.open = False
-                self._answer_stop(exc, stage, keep_workspace)
+                if not self.not_begun:
+                    self._answer_stop(exc, stage, keep_workspace)
                 raise
         if self.waits:
             self.log(self.waits)
@@ -5731,6 +5746,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for run in runs:
                 if left := left_running(run.state, run.run_dir):
                     log(f"[{run.run_id}] {left}")
+            project_files.stopped_says(spec, runs, log)
             raise
         finally:
             kept.store(out).finish()
@@ -5744,8 +5760,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     pass
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                             changed_since=since.since())
+        try:
+            render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
+                                 changed_since=since.since())
+        except BaseException:
+            project_files.stopped_says(spec, runs, log)
+            raise
     finally:
         release_lock(lock)
     return meta

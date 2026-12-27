@@ -116,6 +116,12 @@ func TestOnlyWhatIsAjxsOwnGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	folders := map[string]string{}
+	long := time.Now().Add(-1000 * 24 * time.Hour)
+	seen := k.dir + "/runs/a-r1-0123abcd"
+	if err := errors.Join(os.MkdirAll(root+"/out/runs/a-r1", 0o755), os.MkdirAll(seen+"/0", 0o700),
+		os.WriteFile(seen+"/0/gone", nil, 0o600), util.WriteJSON(seen+"/to", []any{1, "", []any{encoded(root + "/p")}}), os.WriteFile(seen+"/gone", nil, 0o600), os.Chtimes(seen, long, long), os.Chtimes(seen+"/gone", long, long)); err != nil {
+		t.Fatal(err)
+	}
 	for name, days := range map[string]int{"old": 91, "new": 89} {
 		other := newKept(root + "/gone/" + name)
 		if err := other.begin(func(string) {}); err != nil {
@@ -124,7 +130,7 @@ func TestOnlyWhatIsAjxsOwnGoes(t *testing.T) {
 		folders[name] = other.dir + "/runs/a-r1-0123abcd"
 		_ = os.Mkdir(folders[name], 0o700)
 		at := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-		if err := errors.Join(os.Chtimes(folders[name], at, at), os.Symlink(root+"/mine", other.dir+"/all-0123abcd")); err != nil {
+		if err := errors.Join(os.WriteFile(folders[name]+"/gone", nil, 0o600), os.Chtimes(folders[name]+"/gone", at, at), os.Symlink(root+"/mine", other.dir+"/all-0123abcd")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,6 +140,10 @@ func TestOnlyWhatIsAjxsOwnGoes(t *testing.T) {
 	if isDir(folders["old"]) || !isDir(folders["new"]) || !isFile(root+"/mine/x") || !isFile(root+"/state/ajx/kept/notes/x") || !isFile(root+"/state/ajx/kept/0123456789ab/x") {
 		t.Error("wrong ones went")
 	}
+	if !isDir(seen) || isFile(seen+"/gone") {
+		t.Error("its 90 days begin when the reports are gone")
+	}
+	k.DropRun(seen)
 	if st, _ := os.Stat(root + "/state/ajx/kept"); st.Mode().Perm() != 0o700 {
 		t.Error(st.Mode())
 	}
@@ -179,5 +189,36 @@ func TestAStopWhileTheCopiesGoLeavesNoneThatCounts(t *testing.T) {
 	}
 	if isDir(half) || len(next.have) != 2 {
 		t.Error(next.have)
+	}
+}
+
+func TestTheFilesOfADatabaseAreOfOneMoment(t *testing.T) {
+	cloned, busy := cloneFile, 2
+	defer func() { cloneFile = cloned }()
+	root, k, look := keptProject(t, map[string]string{"a.db": "SQLite format 3\x00", "a.db-wal": "1\x00", "a.db-shm": "1\x00"})
+	cloneFile = func(in *os.File, source, target string) error {
+		err := cloned(in, source, target)
+		if strings.HasSuffix(source, "a.db-wal") && busy > 0 { // the server goes on between the first file and the last
+			busy--
+			for _, name := range []string{"a.db", "a.db-wal"} {
+				text, _ := os.ReadFile(root + "/p/" + name)
+				_ = os.WriteFile(root+"/p/"+name, append(text, '+'), 0o644)
+			}
+		}
+		return err
+	}
+	said, before := "", look()
+	if err := k.Keep(before, "a", func(line string) { said += line }, notStopped); err != nil || said != "" || len(k.have) != 3 {
+		t.Fatal(err, said, k.have)
+	}
+	for _, name := range []string{"a.db", "a.db-wal"} {
+		if !keptSame(k.have[[2]string{name, before.marks[name]}], root+"/p/"+name) {
+			t.Error(name)
+		}
+	}
+	busy = 99
+	if err := newKept(root+"/out").Keep(look(), "a", func(line string) { said += line }, notStopped); err != nil ||
+		said != "NOTE ajx keeps no copy of 1 MB of your folder: a.db. Back it up if a command of the trial could change it." {
+		t.Error(err, said)
 	}
 }

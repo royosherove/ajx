@@ -339,13 +339,21 @@ What the agent printed, or wrote into a file of its own, is not found this way.
 
 A tool in the workspace can still find your project by its full path and write there. ajx
 keeps your files as they were before the first command of an attempt. When one is changed or
-gone afterwards, `run`, `status` and the report name it, with a `cp` command that puts it back.
-ajx never does that by itself: you may have changed the file yourself.
+gone afterwards, `run`, `status` and the report name it and say what to do:
+
+| What happened | What ajx says |
+|---|---|
+| it is gone, and nothing stands in its place | `ajx put-back <folder>`, with the folder written out. It makes again what is gone and never writes over anything, also when you type it twice or later |
+| it is changed, or something else stands there now | where its earlier version lies. You decide which one to keep |
+| it is a database (SQLite, DuckDB, LevelDB), or a new file whose name begins like the database's own, such as `app.db-wal`, came beside it | which files to move away and which to copy back, before anything opens it. They belong together |
+
+A repository (`.git`, `.hg`, `.svn`, `.jj`) is one thing: it comes back whole when it is gone, else you decide.
+ajx does nothing of this by itself: you may have changed the file yourself.
 
 - The copies lie in `~/.local/state/ajx/kept` (`$XDG_STATE_HOME/ajx/kept` when that is set to a
   full path), never in the reports. Only you can read them. They can hold secrets, such as `.env`.
 - Without a loss they are gone when `ajx run` ends. Else only what was changed or removed stays:
-  until it is back and a new attempt starts, or until the reports are gone and 90 days have passed.
+  until the same bytes stand in your folder again when a new `ajx run` starts, or until the reports are gone and 90 days have passed.
   When ajx could not look to the end, all copies stay, and it says where they lie. To remove them at once,
   delete that folder while no `ajx run` is at work.
 - On APFS, xfs and btrfs they take almost no room. Elsewhere ajx copies up to 2 GB, small files

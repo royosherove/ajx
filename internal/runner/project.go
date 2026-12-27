@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,27 +32,33 @@ func (r *Run) projectOpens(mark func() error) error {
 		return mark()
 	}
 	was, stopped, store := util.Map(r.State["project_folder"]), exists(path), spec.KeptFor(r.OutDir)
-	older := was == nil && !stopped && slices.ContainsFunc(commandStages, func(s string) bool { return r.Status(s) != "" })
+	older := was == nil && !stopped && r.State["paths"] != nil && slices.ContainsFunc(commandStages, func(s string) bool { return r.Status(s) != "" })
 	if err := mark(); err != nil { // the state is on disk before any other file
 		return err
 	}
-	var err error
-	if stopped { // an ajx that was stopped
+	if stopped { // an ajx that was: what changed until now is told apart, and the look is taken anew, with what the person did since
+		if was == nil {
+			was = M{"since": util.Now(), "count": int64(0), "files": []any{}, "not_looked": stoppedBefore}
+			r.State["project_folder"] = was
+		}
+		if was["not_looked"] == stoppedBefore {
+			was["paused"] = true
+		}
 		store.Opens(r.RunID)
-		r.projectBefore, err = spec.ReadProjectFiles(path)
-	} else if r.projectBefore, err = spec.LookAtProject(r.Spec, true); err == nil {
+		r.projectBefore, r.projectOpen = nil, true
+		if r.projectCloses(); exists(path) { // its worker still runs
+			r.projectOpen = true
+			return nil
+		}
+	}
+	var err error
+	if r.projectBefore, err = spec.LookAtProject(r.Spec, true); err == nil {
 		if err := store.Keep(r.projectBefore, r.RunID, r.Log, r.interrupted); err != nil {
 			return err // a stop, before any command
 		}
 		err = r.projectBefore.Save(path)
 	}
 	r.projectOpen = true
-	if stopped && was != nil {
-		if was["not_looked"] == stoppedBefore {
-			was["paused"] = true
-		}
-		return r.save()
-	}
 	record := M{"since": util.Now(), "count": int64(0), "files": []any{}, "not_looked": stoppedBefore}
 	if err != nil {
 		record["not_looked"] = pyMessage(err)
@@ -144,6 +151,8 @@ func (r *Run) projectCloses() {
 	old, was, all := util.Strings(record["kept"]), util.MapOr(earlier["no_copy"]), util.Strings(earlier["kept"])
 	if copies != "" {
 		all = append(all, copies)
+	} else if stays != "" {
+		all = append(all, slices.DeleteFunc(old, func(folder string) bool { return slices.Contains(all, folder) })...) // of a look that came to its end
 	}
 	names := util.Strings(was["files"])
 	more := max(0, util.Int(was["count"], 0)-len(names))
@@ -180,6 +189,25 @@ func (r *Run) projectCloses() {
 		} else if before != nil && !exists(path) {
 			_ = before.Save(path) // a command of the trial removed it
 		}
+	}
+}
+
+// stoppedSays: the summary that would tell what changed does not come.
+func stoppedSays(sp M, runs []*Run, log func(string)) {
+	ids, states := make([]string, len(runs)), make([]M, len(runs))
+	for i, run := range runs {
+		ids[i], states[i] = run.RunID, run.State
+	}
+	lines := ProjectLines(ids, states, make([]bool, len(runs)))
+	for _, line := range lines {
+		log(line)
+	}
+	if len(lines) > 0 {
+		again, trial := fmt.Sprintf("`ajx status %s` says this again.", util.ShellQuote(util.S(util.Get(sp, "trial", "output_dir")))), util.S(sp["path"])
+		if !exists(trial) {
+			again += fmt.Sprintf(" %s is gone too: `ajx run` goes on only when it is back.", trial)
+		}
+		log(again)
 	}
 }
 
