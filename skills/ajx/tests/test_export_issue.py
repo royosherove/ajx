@@ -103,6 +103,17 @@ def _prose_is_ours(case, text):
             case.assertNotIn(bad, bare, line)
 
 
+LONG_LOG = "\n".join(["I replaced changeme with Welcome@123, not dragon22.", "Output:", "", "```text",
+                      *("  " + "  ".join(f"lib{name}{n}" for name in ("font", "x", "gtk", "ssl")) for n in range(10, 15)),
+                      "RUN bundle config gems.x.dev app:shop-dev-2024! && bundle install", "```"])
+LONG_LOG_TOLD = """Still in ASK-001-issue.md are 23 words, and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post. The most likely first:
+  line 1: Welcome@123
+  line 1: dragon22
+  line 10: app:shop-dev-2024!
+  lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10, libssl10, libfont11
+All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post."""
+
+
 class AskIssueTest(unittest.TestCase):
     def test_bundled_example_stays_readable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -483,9 +494,43 @@ class AskIssueTest(unittest.TestCase):
         twice = export_issue.issue_left.words_left("Falcon2019!\nx\nit was **Falcon2019!**.")
         self.assertEqual(export_issue.issue_left.told(twice, "x.md").split("\n")[1:], ["  line 1, 3: Falcon2019!"])
         self.assertEqual(export_issue.issue_left.told(export_issue.issue_left.words_left("x" + "aB3" * 40), "x.md")[-85:], ": x" + ("aB3" * 40)[:79] + "...")
-        many = export_issue.issue_left.words_left("\n".join(f"q{n}w{n}e{n}r{n} and Falcon{n}" for n in range(10, 32)) + "\nx" + "aB3" * 40)
-        told = export_issue.issue_left.told(many, "x.md").split("\n")
-        self.assertEqual((told[1], told[2], told[-1], len(told)), ("  line 1: Falcon10", "  line 2: Falcon11", "  and 25 more: read all of the text", 22))
+        many = export_issue.issue_left.words_left("\n".join(f"q{n}w{n}e{n}r{n} and Falcon{n} {'X' * n}" for n in range(10, 32)))
+        told = export_issue.issue_left.told(many, "ASK-001-issue.md").split("\n")
+        self.assertEqual((told[1], told[2], told[21]), ("  line 1: Falcon10", "  line 2: Falcon11", "  and 24 more like these"))
+        self.assertEqual((told[22], len(told)), ("All 44 words are in ASK-001-words.txt, in the same folder. Look there too before you post.", 23))
+
+    def test_the_log_of_an_install_pushes_no_word_out(self):
+        """The list is shared with the Go CLI's TestTheLogOfAnInstallPushesNoWordOut."""
+        left = export_issue.issue_left
+        got = left.words_left(LONG_LOG)
+        self.assertEqual([item["word"] for item in got[:3]], ["Welcome@123", "dragon22", "app:shop-dev-2024!"])
+        self.assertEqual({item.get("crowd", 0) for item in got[3:]}, {1})
+        self.assertEqual(left.told(got, "ASK-001-issue.md"), LONG_LOG_TOLD)
+        self.assertEqual(left.whole(got, "ASK-001-issue.md").split("\n")[2:6], ["line 1: Welcome@123", "line 1: dragon22", "line 10: app:shop-dev-2024!", "line 5: libfont10"])
+        # The one that is unlike the others of its crowd comes first.
+        got = left.words_left("x\n" + "\n".join(f"web{n} = {'dragon22' if n == 30 else f'webnode{n}'}" for n in range(10, 40)))
+        self.assertEqual((got[0]["word"], got[0].get("crowd")), ("dragon22", 1))
+        # A log that somebody pasted is not typed by hand.
+        got = left.words_left("```text\n" + "\n".join(f"{n}ae{n}bb8f010b8e {'X' * n}" for n in range(10, 22)) + "\n```\nOutput:\n\n```text\nas dragon22\n```")
+        self.assertEqual(got[0]["word"], "dragon22")
+
+    def test_the_whole_list_is_written_beside_a_text_with_many_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir, dest = Path(tmp) / "x-r1", Path(tmp) / "share"
+            run_dir.mkdir()
+            def export(words, force):
+                (run_dir / "asks.json").write_text(json.dumps({"asks": [{"id": "ASK-001", "title": "x", "how_observed": words}]}), encoding="utf-8")
+                return export_issue.export_ask_issue(run_dir, dest, "ASK-001", home=tmp, force=force)["files"]
+            self.assertEqual(export("It took Welcome@123.", False), ["ASK-001-issue.md"])
+            many = " ".join(f"Falcon{n}" for n in range(10, 32))
+            self.assertEqual(export(many, True), ["ASK-001-issue.md", "ASK-001-words.txt"])
+            self.assertIn(": Falcon31\n", (dest / "ASK-001-words.txt").read_text(encoding="utf-8"))
+            (dest / "ASK-001-issue.md").unlink()
+            with self.assertRaisesRegex(export_issue.ExportError, "ASK-001-words.txt exists; pass --force"):
+                export(many, False)
+            self.assertFalse((dest / "ASK-001-issue.md").exists())
+            export("It took Welcome@123.", True)   # the list of the export before does not stay
+            self.assertNotIn("Falcon", (dest / "ASK-001-words.txt").read_text(encoding="utf-8"))
 
     def test_the_middle_of_a_very_long_text_is_left_out_before_the_mask(self):
         got = export_issue.shorten("a b" * 30000)
