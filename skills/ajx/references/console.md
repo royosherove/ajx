@@ -221,8 +221,9 @@ attempt to jump to its card. The matrix overview (`index.html`) compares them in
 
 Pressing Start approves one exact plan: the bytes of `trial.toml`, the task prompt, the starting
 files and the trial's own `plugins/`. The page shows the plan ID. Before launching, the console
-runs `ajx validate` and `ajx doctor`, unless both already passed for this exact plan, and it
-starts only if both pass. Any later change to those files voids the approval.
+runs `ajx validate` and `ajx doctor`, and it starts only if both pass. When both already passed for this
+exact plan, only `ajx validate` runs again: your own stack or a git hooks path can have come up since. If its
+warnings are the same as before, `ajx doctor` is not repeated. Any later change to those files voids the approval.
 
 The starting files are the files a run copies into a workspace, the content behind a link included. When
 the trial lives inside its own fixture, the reports, workspaces and console state AJX writes there are
@@ -325,7 +326,8 @@ filesystem boundary; see [configuration inheritance](briefing.md#configuration-i
 The same box comes on any trial when the check finds that an attempt can change something of yours outside its
 workspace: your own local database, a Docker volume with a fixed name, a hook or a program of your own project. The first press on
 Start, Resume, Run again or Restart then starts no attempt. The page shows the line and how to avoid it, and starts
-when you accept it. AJX asks once for a plan. It asks again when the plan changes or when such a line is new.
+when you accept it. AJX asks once for a plan. It asks again when the plan changes or when such a line is new: each
+start looks again, also when the last check found nothing.
 `ajx run` in a terminal prints these lines and does not ask.
 
 When doctor could not check everything (`NOT CHECKED` lines, for example a sign-in that only
