@@ -900,6 +900,7 @@ var (
 	noSecretRe   = whole(`[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?(?:/.*)?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&"' -]*>|\[[A-Za-z0-9_.,|*&"' -]*\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}` +
 		`|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\?[.][a-z]+)?` +
 		`|[A-Za-z]:\\.*|(?:/[a-z0-9_.-]+){2,}/?|(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+[.][a-z]{2,5}(?::[0-9]+)*`) // $NAME, -flag=x, f(x), Vec<u8>, a[0].b, x1.config, a path
+	firstPartRe   = regexp.MustCompile("^[^,;|&<>()\\[\\]{}\"'`\\\\\u2192]+")
 	anAddressRe   = regexp.MustCompile(`^(?:[A-Za-z]:\\|[^:]*:(?://|[0-9]{1,5}(?:/|$)))`) // C:\x, https://x, host:80/x
 	hostAndPortRe = whole(`[a-z0-9_./-]+:[0-9]{1,5}(?:/.*)?`)
 	callRe        = regexp.MustCompile(`^[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\[{]`)
@@ -1001,6 +1002,8 @@ func unescaped(text string) string {
 	})
 }
 
+const edgeSigns = ".,:;!?*~()[]{}<>\"'`"
+
 // standsAlone: a secret by its own look, so that hiding it wherever it stands
 // takes no everyday word with it.
 func standsAlone(word string, isQuoted bool) bool {
@@ -1010,7 +1013,7 @@ func standsAlone(word string, isQuoted bool) bool {
 	if strings.ContainsAny(word, " \t") {
 		return isQuoted && slices.ContainsFunc(noBlanksRe.FindAllString(word, -1), func(part string) bool { return !strings.Contains(part, "/") && standsAlone(part, true) })
 	}
-	core := strings.Trim(word, ".,:;!?*~()[]{}<>\"'`")
+	core := strings.Trim(word, edgeSigns)
 	if shuffled(core) && !(len(core) > 2 && core[1:3] == `:\`) { // C:\ begins a path
 		return true
 	}
@@ -1122,9 +1125,21 @@ func wholeValues(text string, start, end int) (out []string) {
 				user = 0
 			}
 			for _, value := range []string{word, word[user:]} {
-				for _, value := range []string{value, percentRe.ReplaceAllStringFunc(value, func(m string) string { return fromHex(m[1:]) }), strings.Trim(value, ".!?*~`")} {
-					if !slices.Contains(out, value) && standsAlone(value, r.quoted) {
-						out = append(out, value)
+				forms := []string{value, percentRe.ReplaceAllStringFunc(value, func(m string) string { return fromHex(m[1:]) }), strings.Trim(value, ".!?*~`")}
+				if !r.quoted { // ["value"], <value>, value,port=5: the signs round it can be its own or not
+					core := value
+					if oneOf(value, 0, edgeSigns) {
+						core = strings.Trim(value, edgeSigns)
+					}
+					first := firstPartRe.FindString(core)
+					if oneOf(core, len(first), "(") { // f2(x) is code
+						first = ""
+					}
+					forms = append(forms, core, first)
+				}
+				for _, form := range forms {
+					if !slices.Contains(out, form) && standsAlone(form, r.quoted) {
+						out = append(out, form)
 					}
 				}
 			}

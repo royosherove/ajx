@@ -626,6 +626,8 @@ _SIGNS = "!#$%^&*~+?=@;|\\<>()[]{}`\"'"
 _NO_SECRET = re.compile("[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?(?:/.*)?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/\"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&\"' -]*>|\\[[A-Za-z0-9_.,|*&\"' -]*\\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}"
                         "|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\\\?[.][a-z]+)?|[A-Za-z]:\\\\.*|(?:/[a-z0-9_.-]+){2,}/?|(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+[.][a-z]{2,5}(?::[0-9]+)*")
 _HOST_AND_PORT = re.compile("[a-z0-9_./-]+:[0-9]{1,5}(?:/.*)?")
+_FIRST_PART = re.compile("[^,;|&<>()\\[\\]{}\"'`\\\\\u2192]+")
+_EDGES = ".,:;!?*~()[]{}<>\"'`"
 _AN_ADDRESS = re.compile("[A-Za-z]:\\\\|[^:]*:(?://|[0-9]{1,5}(?:/|\\Z))")   # C:\\x, https://x, host:80/x
 _CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
@@ -691,7 +693,7 @@ def _stands_alone(word, quoted):
         return False
     if " " in word or "\t" in word:
         return quoted and any("/" not in part and _stands_alone(part, True) for part in _BLANKS.findall(word))
-    core = word.strip(".,:;!?*~()[]{}<>\"'`")
+    core = word.strip(_EDGES)
     if _shuffled(core) and core[1:3] != ":\\":   # C:\\ begins a path
         return True
     if len(core) < 4 or _NO_SECRET.fullmatch(core) or _NO_SECRET.fullmatch(word) or (not quoted and _HOST_AND_PORT.fullmatch(core)):
@@ -767,9 +769,14 @@ def whole_values(text, start, end):
             user = _USER_PART.match(word)
             user = None if _AN_ADDRESS.match(word) else user
             for value in (word, word[user.end():] if user else ""):
-                for value in (value, _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value), value.strip(".!?*~`")):
-                    if value not in out and _stands_alone(value, quoted):
-                        out.append(value)
+                forms = [value, _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value), value.strip(".!?*~`")]
+                if not quoted:   # ["value"], <value>, value,port=5: the signs round it can be its own or not
+                    core = value.strip(_EDGES) if value[:1] in _EDGES else value
+                    first = _FIRST_PART.match(core)
+                    forms += [core, first.group() if first and core[first.end():first.end() + 1] != "(" else ""]   # f2(x) is code
+                for form in forms:
+                    if form not in out and _stands_alone(form, quoted):
+                        out.append(form)
             word = _unescaped(word)
     return out
 
