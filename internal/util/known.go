@@ -646,17 +646,27 @@ var humps = regexp.MustCompile(`^[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0
 // namesIn: is each word of a value that text[a:b] touches one that a name can
 // have: newCheckoutFlow, e2e, test? cut: where an output begins in it, or -1;
 // newCheckoutFlow is no name when that is inside one of its words, and e2e is none.
+// Else e2e is one beside a plain word of 4 letters.
 func namesIn(text string, a, b, cut int) bool {
+	short, long := false, false
 	for _, m := range alnums.FindAllStringIndex(text, -1) {
 		word := text[m[0]:m[1]]
-		if m[1] <= a || m[0] >= b || plainPart.MatchString(word) || cut < 0 && len(word) < 4 {
+		if m[1] <= a || m[0] >= b {
+			continue
+		}
+		if plainPart.MatchString(word) {
+			long = long || len(word) >= 4 && lettersOnly.MatchString(word)
+			continue
+		}
+		if cut < 0 && len(word) < 4 {
+			short = true
 			continue
 		}
 		if !humps.MatchString(word) || cut > m[0] && cut < m[1] && (text[cut] < 'A' || text[cut] > 'Z') {
 			return false
 		}
 	}
-	return true
+	return long || !short
 }
 
 // begun: can an output that begins with the last size bytes of a value have been

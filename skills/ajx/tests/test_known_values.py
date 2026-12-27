@@ -187,6 +187,10 @@ class KnownValuesTest(unittest.TestCase):
             self.assertEqual(known_values.hide_tail(text, 8000), text)
         for text in ("rrect-horse-battery x\n", "attery7 x\n", "test x\n", "-k3y x\n"):
             self.assertEqual(known_values.hide_tail(text, 8000), "<redacted> x\n", text)
+        for name, value in (("SIGNS", "TP}ry?-wKD" + "%J/Ns}1nCT"), ("THREES", "29d-jRd-" + "x7q-Lw2")):   # short words alone are no name
+            known_values.note(name + "_PASSWORD", value)
+        for text in ("with TP}ry?-wKdone\n", "with 29d-jRd-x7done\n"):
+            self.assertEqual(known_values.hide_tail(text, 8000), "with <redacted>done\n", text)
 
     def test_a_value_cut_at_the_end_keeps_three_characters_at_most(self):
         for value in ("shop-Zq7made1Up9", "Zq7mad3", "Zq7m!", "Zq7m'a$de1Up9", "my-secret-pw"):

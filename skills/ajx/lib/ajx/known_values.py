@@ -322,9 +322,14 @@ _HUMPS = re.compile(b"[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}")
 
 def _names_in(text, a, b, cut=None):
     """Is each word of a value that text[a:b] touches one that a name can have: newCheckoutFlow, e2e, test? `cut`: where an output begins in it; newCheckoutFlow
-    is no name when that is inside one of its words, and e2e is none."""
-    return all(_PLAIN_BYTES.fullmatch(m[0]) or cut is None and len(m[0]) < 4 or _HUMPS.fullmatch(m[0]) and (cut is None or not m.start() < cut < m.end() or text[cut:cut + 1].isupper())
-               for m in re.finditer(b"[A-Za-z0-9]+", text) if m.end() > a and m.start() < b)
+    is no name when that is inside one of its words, and e2e is none. Else e2e is one beside a plain word of 4 letters."""
+    words = [m for m in re.finditer(b"[A-Za-z0-9]+", text) if m.end() > a and m.start() < b]
+    odd = [m for m in words if not _PLAIN_BYTES.fullmatch(m[0])]
+    if cut is None and any(len(m[0]) < 4 for m in odd):
+        if not any(m not in odd and len(m[0]) >= 4 and m[0].isalpha() for m in words):
+            return False
+        odd = [m for m in odd if len(m[0]) >= 4]
+    return all(_HUMPS.fullmatch(m[0]) and (cut is None or not m.start() < cut < m.end() or text[cut:cut + 1].isupper()) for m in odd)
 
 
 def _begun(value, text, size):

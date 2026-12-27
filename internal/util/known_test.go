@@ -142,6 +142,13 @@ func TestAnOutputThatBeginsInsideAValueKeepsThreeCharactersAtMost(t *testing.T) 
 			t.Errorf("%q: %q", text, got)
 		}
 	}
+	NoteSecret("SIGNS_PASSWORD", "TP}ry?-wKD"+"%J/Ns}1nCT", 1)
+	NoteSecret("THREES_PASSWORD", "29d-jRd-"+"x7q-Lw2", 1)
+	for _, text := range []string{"with TP}ry?-wKdone\n", "with 29d-jRd-x7done\n"} { // short words alone are no name
+		if got := HideTail(text, 8000); got != "with <redacted>done\n" {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
 }
 
 func TestHideTailOfACurlTraceCutInsideAValue(t *testing.T) {
