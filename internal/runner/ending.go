@@ -46,6 +46,7 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 			if !util.Truthy(state["setup_started"]) && util.S(util.Get(state, "stages", "execute", "status")) == "" {
 				continue // not started: there is nothing to clean up
 			}
+			util.NoteOlderCut(state, filepath.Dir(path))
 			switch util.S(util.Get(state, "stages", "teardown", "status")) {
 			case "done", "error":
 				if _, bad := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]; bad {

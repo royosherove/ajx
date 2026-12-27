@@ -1432,7 +1432,7 @@ class SettingsAndErrorsTest(DemoCase):
     def test_readiness_warnings_on_an_account_task_need_acceptance(self):
         plan = console.plan_sha(self.trial, console.load(self.trial)[0])
         console._write_private(console.state_dir(self.trial) / "readiness.json", {
-            "status": "ready", "plan": plan, "checked_at": now(), "steps": [], "problems": [],
+            "status": "ready", "plan": plan, "checked_at": now(), "steps": [{"name": "validate"}], "problems": [],
             "warnings": ["an aws command without --profile acts in the model's account"], "needs_ack": True, "asks": [], "shell": console._shell_id()})
         with self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
             console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go", on_launch=self.capture)
@@ -1507,6 +1507,40 @@ class SettingsAndErrorsTest(DemoCase):
             said[:] = [*map(str, range(12)), line]
             result = console.check(self.trial)
             self.assertEqual((len(result["warnings"]), result["warnings"][0], result["needs_ack"]), (12, line, True))
+
+    def test_a_start_asks_by_what_is_true_now_and_not_by_an_old_check(self):
+        """A stack, a hook or a server of the person's comes up while plan and shell stay the same: each start looks anew,
+        and repeats doctor only when validate says something else than before."""
+        line = "docker has containers or volumes now of a compose project that your code names: shop"
+        said, ran = [], []
+
+        def cli(args, *_, **__):
+            ran.append(args[0])
+            now = [f"WARNING {w}" for w in said] if args[0] == "validate" else []
+            return {"exit_code": 0, "output": "\n".join(now), "asks": said[:] if now else []}
+
+        def go(what, says, accept, refused, steps):
+            said[:], ran[:] = says, []
+            with self.subTest(what), mock.patch.object(console, "launch", return_value=(None, {})) as launch:
+                try:
+                    console.start(self.trial, actor="user", via="console", plan=self.plan(), accept_warnings=accept)
+                    self.assertFalse(refused)
+                except console.ConsoleError as exc:
+                    self.assertTrue(refused and line in str(exc), exc)
+                self.assertEqual((launch.called, ran), (not refused, ["validate", "doctor"][:steps]))
+                self.assertEqual(console.readiness(self.trial, self.plan())["status"], "ready")
+
+        with mock.patch.object(console, "_run_cli", cli):
+            go("the first start checks all", [], False, False, 2)
+            go("nothing changed", [], False, False, 1)
+            go("the stack came up", [line], False, True, 2)
+            go("it is still up", [line], False, True, 1)
+            go("the person said yes", [line], True, False, 1)
+            go("the yes holds", [line], False, False, 1)
+            go("the stack is gone", [], False, False, 2)
+            go("it is back, and was accepted", [line], False, False, 2)
+            go("a second one", [line, line + ", too"], True, True, 2)
+            go("both are gone, nobody is asked", [], False, False, 2)
 
     def test_icons_and_meanings_come_with_the_snapshot(self):
         vocab = console.snapshot(self.trial)["vocabulary"]
