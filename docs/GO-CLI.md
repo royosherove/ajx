@@ -796,7 +796,8 @@ is below 100%. The CLI exit and `ci-result.json` hold the policy decision.
 
 A Markdown view of the result, written in the output folder after
 `ci-result.json`: the verdict first, then the reasons, the checks per attempt,
-time and cost, the top asks, and where the files are. Check names, ask titles
+time and cost, the top asks, and where the files are. "Cleanup confirmed for N of M"
+counts the attempts that were made, not the runs planned, and is left out when none was. Check names, ask titles
 and messages are cut to one line and escaped, so reported text cannot add
 links, HTML, images, issue or commit references or `@mentions`. The escaping
 puts invisible characters into such text: copy commands, paths and numbers

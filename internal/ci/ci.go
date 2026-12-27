@@ -691,8 +691,9 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	if _, err := os.Stat(stPath); err != nil {
 		r.Outcome = "missing"
 		r.Cleanup = "not run"
-		_, dirErr := os.Stat(dir)
-		r.CleanupOK = os.IsNotExist(dirErr)
+		// no folder, or an empty one: it never started (runner.stateMissing goes by the same rule)
+		files, dirErr := os.ReadDir(dir)
+		r.CleanupOK = os.IsNotExist(dirErr) || dirErr == nil && len(files) == 0
 		return r
 	}
 	st := util.ReadMap(stPath)

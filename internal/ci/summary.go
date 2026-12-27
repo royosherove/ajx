@@ -118,7 +118,7 @@ func seconds(v any) string {
 }
 
 // CleanupText says for how many attempts the cleanup is confirmed, or "" when no attempt was made. A
-// planned run that never started is not counted; one that left a folder without a record is.
+// planned run that never started is not counted; one that left files without a record is.
 func CleanupText(result util.M) string {
 	attempts := 0
 	for _, r := range util.Maps(result["runs"]) {

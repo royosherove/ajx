@@ -759,33 +759,42 @@ func TestJUnitConfirmsNoCleanupWithoutAnAttempt(t *testing.T) {
 }
 
 // TestOnlyAnAttemptHasACleanupToConfirm: a planned run that never started is not in the count of cleanups.
-// One that left a folder without a record can owe a cleanup, so it is.
+// One that left files without a record can owe a cleanup, so it is.
 func TestOnlyAnAttemptHasACleanupToConfirm(t *testing.T) {
 	trial := writeTrial(t, 1, oneCheck)
 	good := attempt{outcome: "succeeded", teardown: "ok"}
 	for _, c := range []struct {
 		name      string
 		attempts  map[string]attempt
+		empty     string // the planned run that has only an empty folder: ajx makes them all before the first worker
 		unrecord  string // the attempt whose record is lost
 		confirmed int
 		said      string // in ci-summary.md; "" = nothing about cleanups
 	}{
-		{"both ran", map[string]attempt{"a-r1": good, "b-r1": good}, "", 2, "cleanup confirmed for 2 of 2"},
-		{"one never started", map[string]attempt{"a-r1": good}, "", 1, "cleanup confirmed for 1 of 1"},
-		{"none started", nil, "", 0, ""},
-		{"one lost its record", map[string]attempt{"a-r1": good, "b-r1": good}, "b-r1", 1, "cleanup confirmed for 1 of 2"},
+		{"both ran", map[string]attempt{"a-r1": good, "b-r1": good}, "", "", 2, "cleanup confirmed for 2 of 2"},
+		{"one never started", map[string]attempt{"a-r1": good}, "", "", 1, "cleanup confirmed for 1 of 1"},
+		{"one stopped before it started", map[string]attempt{"a-r1": good}, "b-r1", "", 1, "cleanup confirmed for 1 of 1"},
+		{"none started", nil, "", "", 0, ""},
+		{"one lost its record", map[string]attempt{"a-r1": good, "b-r1": good}, "", "b-r1", 1, "cleanup confirmed for 1 of 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			record := fakeRun(c.attempts, nil)
 			_, res, _ := evaluate(t, Options{Trial: trial}, hooks(0, func(ctx context.Context, sp util.M, o runner.MatrixOpts, lock *runner.MatrixLock) (util.M, error) {
 				doc, err := record(ctx, sp, o, lock)
+				runs := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs")
+				if c.empty != "" {
+					os.MkdirAll(filepath.Join(runs, c.empty), 0o755)
+				}
 				if c.unrecord != "" {
-					os.Remove(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", c.unrecord, "state.json"))
+					os.Remove(filepath.Join(runs, c.unrecord, "state.json"))
 				}
 				return doc, err
 			}))
 			if n := util.Int(util.Get(res, "coverage", "cleanup_confirmed"), -1); n != c.confirmed {
 				t.Errorf("cleanup_confirmed is %d, not %d: %v", n, c.confirmed, res["coverage"])
+			}
+			if owed := strings.Contains(codes(res), "cleanup_not_confirmed"); owed != (c.unrecord != "") {
+				t.Errorf("a cleanup is owed: %v, %s", owed, codes(res))
 			}
 			md := SummaryMarkdown(res)
 			if c.said == "" && strings.Contains(md, "cleanup confirmed for") || !strings.Contains(md, c.said) {
