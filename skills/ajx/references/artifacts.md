@@ -350,8 +350,8 @@ ajx never does that by itself: you may have changed the file yourself.
   delete that folder while no `ajx run` is at work.
 - On APFS, xfs and btrfs they take almost no room. Elsewhere ajx copies up to 2 GB, small files
   first, and says before the first command what it keeps no copy of.
-- Not kept: caches, an installed `node_modules`, the packages of a virtual environment, folders
-  with a `CACHEDIR.TAG`, files outside the project that no link in it leads to.
+- Not kept: caches, what editors leave (`.DS_Store`, `a~`, Vim's `4913`), an installed
+  `node_modules`, the packages of a virtual environment, folders with a `CACHEDIR.TAG`, files outside the project that no link in it leads to.
 
 ## Git and the output folder
 

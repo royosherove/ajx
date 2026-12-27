@@ -634,7 +634,13 @@ func (c *keptCopy) put(name string, link bool) (state string, fits bool, err err
 	if util.Interrupted(err) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EROFS) {
 		return "", true, err
 	}
-	return "", fits || err != nil, nil // gone, closed to this person, or written all the time
+	if !fits && err == nil {
+		return "", false, nil
+	}
+	if st, err := os.Lstat(source); err == nil { // not gone: closed to this person, or written all the time
+		c.left = append(c.left, sized{size: st.Size(), name: name})
+	}
+	return "", true, nil
 }
 
 // once copies a file one time; no state when it was written meanwhile.
@@ -697,18 +703,29 @@ func (c *keptCopy) bytes(in *os.File, target string) error {
 	return err
 }
 
+// takeAttributes sets only what differs: a clone of APFS has most of it, and each call costs there.
 func takeAttributes(path string, st fs.FileInfo) error {
-	mode := uint32(st.Mode().Perm())
+	mine, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	mode, differs := uint32(st.Mode().Perm()), true
 	if want, ok := st.Sys().(*syscall.Stat_t); ok {
 		mode = uint32(want.Mode) & 0o7777
-		if mine, err := os.Lstat(path); err == nil {
-			if own, ok := mine.Sys().(*syscall.Stat_t); ok && (own.Uid != want.Uid || own.Gid != want.Gid) {
-				_ = os.Chown(path, int(want.Uid), int(want.Gid))
+		if own, ok := mine.Sys().(*syscall.Stat_t); ok {
+			differs = uint32(own.Mode)&0o7777 != mode
+			if own.Uid != want.Uid || own.Gid != want.Gid {
+				_, differs = os.Chown(path, int(want.Uid), int(want.Gid)), true
 			}
 		}
 	}
-	if err := syscall.Chmod(path, mode); err != nil {
-		return err
+	if differs {
+		if err := syscall.Chmod(path, mode); err != nil {
+			return err
+		}
+	}
+	if mine.ModTime().Equal(st.ModTime()) {
+		return nil
 	}
 	return os.Chtimes(path, time.Time{}, st.ModTime())
 }

@@ -298,6 +298,18 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.root / "elsewhere"), [])
         self.assertIn("ajx has no earlier copy of a.", self.lines()[0])
 
+    def test_a_file_that_is_written_all_the_time_is_said(self):
+        self.sh("echo a > p/a; echo b > p/b")
+        self.trial("true")
+
+        def written(_, fd, info, source, target):
+            if source.endswith("/a"):
+                self.sh("echo more >> p/a")
+            return False
+        with mock.patch.object(kept._Copy, "_clone", written):
+            kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)
+        self.assertEqual(self.said, ["NOTE ajx keeps no copy of 1 MB of your folder: a. Back it up if a command of the trial could change it."])
+
     def test_wider_rights_are_taken_away_and_a_slow_copy_says_so_once(self):
         self.sh("echo a > p/a; echo b > p/b; mkdir -p state/ajx/kept; chmod 755 state/ajx/kept")
         self.trial("true", attempts=2)

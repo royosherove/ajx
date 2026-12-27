@@ -52,6 +52,26 @@ func TestWhatIsTooLargeIsSaid(t *testing.T) {
 	}
 }
 
+func TestAFileThatIsWrittenAllTheTimeIsSaid(t *testing.T) {
+	cloned := cloneFile
+	defer func() { cloneFile = cloned }()
+	cloneFile = func(_ *os.File, source, _ string) error {
+		if filepath.Base(source) == "a" {
+			text, _ := os.ReadFile(source)
+			_ = os.WriteFile(source, append(text, "more"...), 0o600)
+		}
+		return errors.New("not this time")
+	}
+	_, k, look := keptProject(t, map[string]string{"a": "1", "b": "2"})
+	said := ""
+	if err := k.Keep(look(), "a", func(line string) { said += line }, notStopped); err != nil {
+		t.Fatal(err)
+	}
+	if want := "NOTE ajx keeps no copy of 1 MB of your folder: a. Back it up if a command of the trial could change it."; said != want {
+		t.Errorf("%q", said)
+	}
+}
+
 func TestAStopAndAFullDiskLeaveNoHalfCopy(t *testing.T) {
 	_, k, look := keptProject(t, map[string]string{"a": "1", "b": "2"})
 	calls := 0

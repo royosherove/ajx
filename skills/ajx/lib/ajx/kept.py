@@ -406,7 +406,9 @@ class _Copy:
                 os.unlink(target)
             if exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EROFS):
                 raise
-        return "", True   # gone, closed to this person, or written all the time
+        with suppress(OSError):   # not gone: closed to this person, or written all the time
+            self.left.append((os.lstat(source).st_size, name))
+        return "", True
 
     def _clone(self, fd, info, source, target):
         """Lets the file system share the bytes, where it can."""
@@ -442,12 +444,16 @@ class _Copy:
 
 
 def _attributes(path, info):
+    """Only what differs: a clone of APFS has most of it, and each call costs there."""
     mine = os.lstat(path)
-    if (info.st_uid, info.st_gid) != (mine.st_uid, mine.st_gid):
+    other = (info.st_uid, info.st_gid) != (mine.st_uid, mine.st_gid)
+    if other:
         with suppress(OSError):
             os.chown(path, info.st_uid, info.st_gid)
-    os.chmod(path, info.st_mode & 0o7777)
-    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    if other or stat.S_IMODE(info.st_mode) != stat.S_IMODE(mine.st_mode):
+        os.chmod(path, stat.S_IMODE(info.st_mode))
+    if info.st_mtime_ns != mine.st_mtime_ns:
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
 class _Lost:
