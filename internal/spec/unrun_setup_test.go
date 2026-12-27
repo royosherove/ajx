@@ -53,7 +53,9 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			}
 			for _, commit := range []map[string]string{c.Older, c.Head} {
 				for name, text := range commit {
-					put(filepath.Join(project, name), text)
+					if put(filepath.Join(project, name), text); text == "@GONE@" { // it is out of git from here on
+						must(os.Remove(filepath.Join(project, name)))
+					}
 				}
 				if commit == nil {
 					continue
@@ -86,12 +88,15 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 				teardown = append(teardown[:i], M{"run": run})
 			}
 			trial, cell := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": teardown}, M{"harness": "claude-code"}
-			leads := Leads(trial, cell, workspace, "salt")
-			for _, run := range c.Done {
+			leads := LeadsFrom(project)
+			leads["files"] = Leads(trial, cell, nil, leads, workspace, "salt")
+			for i, run := range c.Done {
 				cmd := exec.Command("/bin/sh", "-c", run)
 				cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
 				_ = cmd.Run()
-				LeadsAfter(trial, cell, leads, run, project, workspace, "salt")
+				LeadsAfter(trial, cell, leads, workspace, "salt")
+				leads["ended"] = i == len(c.Setup)-1
+				leads["files"] = Leads(trial, cell, leads["files"].([]any), leads, workspace, "salt")
 			}
 			later := func(name, text string) { // the worker's, or git's, after the setup
 				put(filepath.Join(workspace, name), text)
@@ -107,8 +112,11 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 					later(name, *text)
 				}
 			}
+			if leads["ended"] == false {
+				leads["files"] = Leads(trial, cell, leads["files"].([]any), leads, workspace, "salt")
+			}
 			live := []string{}
-			undone := StillLeads(trial, cell, leads, project, workspace, "salt")
+			undone := StillLeads(trial, cell, leads, workspace, "salt")
 			for _, one := range undone {
 				live = append(live, util.S(one["file"]))
 			}
@@ -118,16 +126,16 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			for _, one := range undone { // it holds until the person says that it may stay
 				path := filepath.Join(workspace, util.S(one["file"]))
 				must(os.Chtimes(path, time.Now(), time.Now().Add(time.Minute)))
-				if len(StillLeads(trial, cell, leads, project, workspace, "salt")) == 0 {
+				if len(StillLeads(trial, cell, leads, workspace, "salt")) == 0 {
 					t.Error("writing the file again ended it")
 				}
 				must(exec.Command("sh", "-c", Stays+` "$0"`, path).Run())
 			}
-			if again := StillLeads(trial, cell, leads, project, workspace, "salt"); len(again) > 0 {
+			if again := StillLeads(trial, cell, leads, workspace, "salt"); len(again) > 0 {
 				t.Errorf("after a touch: %v", again)
 			}
-			if c.Step != nil && StepFor(undone, workspace, "t0k") != fill(*c.Step) {
-				t.Errorf("%q", StepFor(undone, workspace, "t0k"))
+			if c.Step != nil && StepFor(undone, workspace) != fill(*c.Step) {
+				t.Errorf("%q", StepFor(undone, workspace))
 			}
 		})
 	}

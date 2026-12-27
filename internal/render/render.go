@@ -128,6 +128,14 @@ func Held(state M) (why, step string) {
 	return util.S(held["why"]), util.S(held["step"])
 }
 
+// AfterStep stands behind a line whose command cleans up, when a step comes before it.
+func AfterStep(state M) string {
+	if why, _ := Held(state); why != "" {
+		return ", after the first step that the line about its cleanup names"
+	}
+	return ""
+}
+
 // Steps: the way on for this cleanup is more than its command.
 func Steps(state M) bool {
 	why, _ := Held(state)
