@@ -864,7 +864,7 @@ class _WaysBack:
             if model := next((at for rel in other if rel.endswith(".pt") for at in [os.path.dirname(os.path.dirname(rel))] if os.path.isfile(f"{self.fixture}/{at}/args.yaml")), ""):
                 cure += f". A YOLO training that goes on from the weights in {model} writes in the workspace with save_dir={_shell_path(model)} in its command"
         if any(rel.endswith(".metadata.json") for rel in files):
-            cure += ". The *.avro files of an Iceberg table have the path too, packed: to change it in the other files is not enough, and what then removes old data of the table deletes yours. Remove the table in the copy and load it again"
+            cure += ". The *.avro files of an Iceberg table have the path too, packed, so a changed path in the other files is not enough. Remove the table in the copy and load it again"
         self.found.append(StartingFile(files[0], asks.first(
             f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             f"change or delete files there. Right work can then fail, and broken work can pass. {cure}")))

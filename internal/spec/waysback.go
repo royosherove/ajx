@@ -1523,7 +1523,7 @@ func (b *waysBack) sayNames() {
 		cure += ". A YOLO training that goes on from the weights in " + model + " writes in the workspace with save_dir=" + shellPath(model) + " in its command"
 	}
 	if slices.ContainsFunc(files, func(file string) bool { return strings.HasSuffix(file, ".metadata.json") }) {
-		cure += ". The *.avro files of an Iceberg table have the path too, packed: to change it in the other files is not enough, and what then removes old data of the table deletes yours. Remove the table in the copy and load it again"
+		cure += ". The *.avro files of an Iceberg table have the path too, packed, so a changed path in the other files is not enough. Remove the table in the copy and load it again"
 	}
 	b.found = append(b.found, StartingFile{File: files[0], Text: util.AsksFirst(fmt.Sprintf("starting files: %s%s%s %s, and so does each copy: what uses that path works "+
 		"in your folder, not in the workspace, and may change or delete files there. Right work can then fail, and broken work can pass. %s", someOf(named), who, place, how, cure))})
