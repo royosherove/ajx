@@ -41,14 +41,19 @@ func While[T any](ctx context.Context, look func() T) (T, error) {
 }
 
 // CopyBytes writes all of in to out, by parts, so that a stop ends it. A small file is written and not shared with the other one, as
-// the disk could do it: ajx reads the copy next, and shared files come from the disk one by one.
+// the disk could do it: ajx reads the copy next, and shared files come from the disk one by one. No more than size is taken: a file that a
+// program writes to all the time has no end.
 func CopyBytes(ctx context.Context, out, in *os.File, size int64) error {
+	if size == 0 {
+		size = 1 << 20 // those of /proc say 0
+	}
 	if size < 1<<16 {
-		_, err := io.Copy(struct{ io.Writer }{out}, struct{ io.Reader }{in})
+		_, err := io.Copy(struct{ io.Writer }{out}, io.LimitReader(in, size))
 		return err
 	}
 	for ctx == nil || ctx.Err() == nil {
-		if _, err := io.CopyN(out, in, 64<<20); err == io.EOF {
+		n, err := io.CopyN(out, in, min(size, 64<<20))
+		if size -= n; err == io.EOF || err == nil && size == 0 {
 			return nil
 		} else if err != nil {
 			return err

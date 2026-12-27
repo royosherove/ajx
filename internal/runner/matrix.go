@@ -780,7 +780,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log("WARNING " + w)
 		}
 		if !o.DryRun {
-			for _, n := range spec.CheckPlaceNotes(sp, starts) {
+			notes := spec.CheckPlaceNotes(sp, starts)
+			if len(starts) > 0 {
+				notes = append(notes, spec.LeftOutNotes(sp)...)
+			}
+			for _, n := range notes {
 				log("NOTE " + n)
 			}
 			ids, states := make([]string, len(runs)), make([]M, len(runs))

@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import ownvars
+from . import kept, ownvars, util
 from .spec import _inside, bazel_link, fixture_leaves_out, mill_output
 from .util import same_process
 
@@ -252,7 +252,7 @@ class _OwnCopy:
         if not text.startswith("gitdir:"):
             return
         gitdir = _resolve_from(src, text[len("gitdir:"):].strip())
-        if not os.path.isdir(gitdir):
+        if not kept.is_repo(gitdir):   # `gitdir: /` would bring the whole disk
             # Broken for the person too. Written in full: seen from the workspace a relative path may lead to
             # another repository.
             _rewrite(file, f"gitdir: {gitdir}\n")
@@ -929,7 +929,7 @@ def _copy_into(src, dst, leave_out):
     def copy(source, target):
         if os.path.lexists(target):
             os.remove(target)  # the shared HEAD, when the worktree's own follows
-        return shutil.copy2(source, target)
+        return util.copy_file(source, target)
     shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignore, copy_function=copy)
 
 

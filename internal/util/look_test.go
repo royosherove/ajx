@@ -39,4 +39,16 @@ func TestAStopEndsALookAndACopy(t *testing.T) {
 		in.Close()
 		out.Close()
 	}
+	for _, size := range []int64{10, 1<<16 + 10} { // it grew since
+		in, _ := os.Open(from)
+		out, _ := os.Create(to)
+		if err := CopyBytes(context.Background(), out, in, size); err != nil {
+			t.Error(err)
+		}
+		if st, _ := os.Stat(to); st.Size() != size {
+			t.Errorf("%d: %d", size, st.Size())
+		}
+		in.Close()
+		out.Close()
+	}
 }
