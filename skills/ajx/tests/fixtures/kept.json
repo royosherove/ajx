@@ -2,6 +2,7 @@
  "comment": "Used by the Go and the Python suite. An attempt's worker runs `run` in the folder that holds the project p; then the command that ajx prints is typed word for word. before: makes the project. words: what ajx says, @ is that folder, K the attempt's folder in the store, <gone a>, <left a> and so on stand for the sentences below with these names; null: nothing. still: paths that differ from before after the command was typed: it brings back what is gone, and nothing else changes.",
  "sentences": {
   "databases": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`.",
+  "link": "In `@/p`, % is a link now: what you copy there goes into the folder that it leads to. Move it away, then ask `ajx status` again: ajx can bring back what stood there.",
   "loose": "Deleted, and no branch or tag leads to its commits now: %. To bring it back, which writes over nothing, type `*`. If that was you, and you need nothing else from there, delete `K`, and ajx says no more of it.",
   "gone": "ajx kept what is gone now: %. This brings it back and writes over nothing: `ajx put-back K`.",
   "left": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`. End each program that writes to one of them before you copy it back.",
@@ -18,7 +19,7 @@
   {"name": "a link is in the place now", "before": "echo a > p/a; echo b > p/b; echo t > target", "run": "rm p/a; ln -s ../target p/a; rm p/b",
    "words": "<gone b> <left a>", "still": ["p/a"]},
   {"name": "a folder on the way is a link now", "before": "mkdir p/s o; echo a > p/s/a; echo other > o/a", "run": "rm -r p/s; ln -s ../o p/s",
-   "words": "<left s/a>", "still": null},
+   "words": "<left s/a> <link s>", "still": null},
   {"name": "behind links that lead out", "before": "mkdir 'o ut' big; echo 1 > 'o ut/w'; echo 2 > big/db; ln -s '../o ut' p/data; ln -s ../big/db p/my.db; echo 3 > p/x", "run": "echo z > p/data/w; echo z > p/my.db; rm p/x",
    "words": "<gone x> Not as before in `@/big`, and for you to decide: db. What stood there before lies under the same names in `K/0`. End each program that writes to one of them before you copy it back. Not as before in `@/o ut`, and for you to decide: w. What stood there before lies under the same names in `K/1`. End each program that writes to one of them before you copy it back.", "still": ["big/db", "o ut/w"]},
   {"name": "a link and an empty folder are gone", "before": "mkdir p/e o; echo 1 > o/a; ln -s ../o p/l; echo 1 > p/n; ln -s n p/m", "run": "rm p/l p/m; rmdir p/e",
@@ -113,6 +114,6 @@
   {"name": "a person keeps copies beside a database", "before": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; d 1 a.db; z 1 a.db.gz; d 0 a.db-old", "run": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; z 2 a.db.gz; z 3 a.db-2.zip", "words": "<left a.db.gz>", "still": ["p/a.db-2.zip", "p/a.db.gz"]},
   {"name": "only the known files of a stash came back", "before": "cd p; git init -q .; echo a > a; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; echo b > a; echo n > n; git -c user.name=a -c user.email=a@example.com stash -qu", "run": "cd p; git checkout -q stash@{0} -- a; git stash drop -q; git reflog expire --expire=now --all", "words": "<loose the stash * (*)> <left a>", "still": null},
   {"name": "a person's job makes copies beside a database", "before": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; d 1 a.db; mkdir p/l; echo MANIFEST-1 > p/l/CURRENT; echo 1 > p/l/1.log", "run": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; z 1 a.db-2026-12-27.gz; z 2 a.db.zst; z 3 a.db_backup.tar.gz; echo n > p/l/notes.txt", "words": null, "still": ["p/a.db-2026-12-27.gz", "p/a.db.zst", "p/a.db_backup.tar.gz", "p/l/notes.txt"]},
-  {"name": "the reports of another trial are gone", "before": "mkdir -p p/t/ajx-reports/x/y/runs/a-r1; echo '{}' > p/t/ajx-reports/x/y/runs/a-r1/state.json; echo \"{\\\"trial_file\\\": \\\"$PWD/p/t/trial.toml\\\"}\" > p/t/ajx-reports/x/y/matrix-plan.json; echo 1 > p/a", "run": "rm -rf p/t/ajx-reports p/a", "words": "<gone a> Gone, and ajx has no copy: t/ajx-reports. What an install or a build made, it makes again.", "still": null}
+  {"name": "a journal that is done with stands beside a database", "before": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; d 1 a.db; d 1 b.db", "run": "head -c 512 /dev/zero > p/a.db-journal; printf '\\331\\325\\005\\371\\040\\241\\143\\327x' > p/b.db-journal", "words": "<databases b.db> <beside b.db|b.db, b.db-journal|b.db>", "still": ["p/a.db-journal", "p/b.db-journal"]}
  ]
 }

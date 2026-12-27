@@ -1117,13 +1117,16 @@ func databasesIn(marks map[string]string, head func(name string) string) map[str
 			continue
 		}
 		if base := besideIt.ReplaceAllString(name, ""); base != name && strings.HasPrefix(marks[base], "f ") && isDatabase(head(base)) {
-			if own := head(name); own == "" || strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
+			if own := head(name); own == "" || strings.HasPrefix(own, hotJournal) || !strings.HasSuffix(name, "-journal") && strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
 				of[name], of[base] = base, base
 			}
 		}
 	}
 	return of
 }
+
+// hotJournal begins a journal of SQLite; one that it is done with, it keeps with zeros there.
+const hotJournal = "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
 
 func isDatabase(head string) bool {
 	return strings.HasPrefix(head, "SQLite format 3\x00") || len(head) > 12 && head[8:12] == "DUCK"
@@ -1859,6 +1862,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 			}
 		}
 	}
+	links := map[[2]string]bool{}                                             // that stand in the place of a folder: root and name
 	loose, looseAt, looseIn := map[string]*keptUnit{}, []string{}, []string{} // commits that nothing leads to
 	taken, lefts, earlier := map[string]keptUnit{}, map[string][]copied{}, map[string][]copied{}
 	const isLeft, isEarlier = 1, 2
@@ -1914,6 +1918,11 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				}
 				taken[place], gone, from = unit, append(gone, name), append(from, "ajx put-back "+util.ShellQuote(folder))
 				continue
+			}
+			for at := filepath.Dir(place); len(at) > len(unit.root); at = filepath.Dir(at) {
+				if _, err := os.Readlink(at); err == nil {
+					links[[2]string{unit.root, ProjectName(at[len(unit.root)+1:])}] = true
+				}
 			}
 			one := copied{name: name, top: "`" + unit.top + "`"}
 			if unit.kind == "b" && slices.ContainsFunc(slices.Collect(maps.Keys(away)), func(part string) bool {
@@ -2032,6 +2041,10 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		names, places := named(earlier[root])
 		said = append(said, fmt.Sprintf("In `%s`, now as before an earlier attempt: %s. If you put that back, there is nothing more to do for it. If not: what a later attempt found there lies under the same names in %s.",
 			root, firstFive(names, 0), strings.Join(places, ", ")))
+	}
+	for _, link := range slices.SortedFunc(maps.Keys(links), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
+		said = append(said, fmt.Sprintf("In `%s`, %s is a link now: what you copy there goes into the folder that it leads to. Move it away, then ask `ajx status` again: ajx can bring back what stood there.",
+			link[0], link[1]))
 	}
 	said = append(said, torn...)
 	leave := func(folder string) {
