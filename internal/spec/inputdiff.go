@@ -105,6 +105,11 @@ func (s inputSide) startsOf(side SettingsSide) map[string]inputMark {
 			}
 		}
 	}
+	for key, end := range s.during { // from then on its digests are of another key
+		if end := util.List(end); len(end) == 2 && end[1] == lostKey && (strings.HasPrefix(key, "fixture/") || strings.HasPrefix(key, s.under)) {
+			files[s.startName(key)] = inputMark{lostKey, key}
+		}
+	}
 	return files
 }
 
@@ -486,6 +491,8 @@ func (b inputSide) compare(a inputSide, before, after map[string]inputMark) Inpu
 		switch {
 		case then && there && secret && (!sameKey || was.key != is.key || was.mark == "keyed" || is.mark == "keyed"):
 			d.Unsure = append(d.Unsure, name+" (digests made with another key)")
+		case was.mark == lostKey || is.mark == lostKey:
+			d.Unsure = append(d.Unsure, name+" (not compared when its key was lost)")
 		case was.mark == "other" || is.mark == "other":
 			d.Unsure = append(d.Unsure, name+" (not the same for all attempts of one side)")
 		case was.mark == "unreadable" || is.mark == "unreadable":

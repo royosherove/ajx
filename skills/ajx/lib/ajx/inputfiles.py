@@ -76,7 +76,7 @@ class InputCheck:
                 return None
             for name in {**was, **files}:
                 path = os.path.join(base if label == "trial" else fixture, name)
-                if not specmod._inside(path, fixture) or name not in was and _other_trial(path):   # the record leaves another trial's file out
+                if not specmod._inside(path, fixture) or name not in was and _other_trial(path) and not _only_starting(path, base, fixture):   # the record leaves another trial's file out
                     continue
                 mark = files.get(name)
                 if mark is not None and _secret_file(name):

@@ -837,6 +837,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		"it began after a change":     {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": "ccc 3"}), start, ""},
 		"a file had gone as it began": {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": nil}), start, ""},
 		"it did not note its files":   {began(t, side(after, "fixture", base, nil, nil), nil), "", start},
+		"the key of a file was lost":  {side(after, "fixture", base, nil, util.M{"trial/fixture/in.txt": []any{"", "key lost"}}), "", start},
 		"changed after it began":      {side(after, "fixture", base, nil, util.M{"trial/fixture/in.txt": []any{"ccc 3", "changed"}}), "", ""},
 		"too many files":              {side(after, "fixture", nil, nil, nil), "", check + "+" + start},
 		"an older ajx":                {filepath.Join(out, "runs", "revised-codex-r1"), "", check + "+" + start},

@@ -992,7 +992,7 @@ func (c *InputCheck) StartedFrom(sp M) M {
 		}
 		for name := range names {
 			path := filepath.Join(root, filepath.FromSlash(name))
-			if _, recorded := was[name]; !inside(path, fixture) || !recorded && otherTrial(path) { // the record leaves another trial's file out
+			if _, recorded := was[name]; !inside(path, fixture) || !recorded && otherTrial(path) && !onlyStarting(path, base, fixture) { // the record leaves another trial's file out
 				continue
 			}
 			mark := now[name]
