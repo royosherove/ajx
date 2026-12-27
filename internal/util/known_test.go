@@ -299,7 +299,8 @@ func TestACommandThatIsStoppedInsideAValueKeepsNothingOfIt(t *testing.T) {
 	forgetSecrets(t)
 	NoteSecret("DB_PASSWORD", "shop-Zq7made1Up9", 1)
 	const piece = "printf 'it is shop-Zq7made'; printf 'it is shop-Zq7made' >&2; "
-	for command, code := range map[string]any{piece + "exec sleep 60": nil, piece + "kill -9 $$": int64(-9), "(" + piece + "kill -9 $$) | cat; true": int64(0)} {
+	// A shell of its own in the last: ($$) is the outer one, which can end before cat starts.
+	for command, code := range map[string]any{piece + "exec sleep 60": nil, piece + "kill -9 $$": int64(-9), "sh -c " + ShellQuote(piece+"kill -9 $$") + " | cat; true": int64(0)} {
 		res := RunShell(nil, command, t.TempDir(), time.Second, ShellOpts{})
 		if out := S(res["stdout"]) + S(res["stderr"]); strings.Contains(out, "shop") || !strings.HasPrefix(out, "it is <redacted>") || code == nil && res["timed_out"] != true {
 			t.Errorf("%s: %v", command, res)
