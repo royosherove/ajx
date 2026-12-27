@@ -811,6 +811,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	spec.KeptFor(out).Finish()
 	for _, run := range runs {
+		if setups := util.MapOr(run.State["setups"]); util.Interrupted(err) && run.heldBack != nil && util.Int(setups["ended"], 0) < util.Int(setups["of"], 0) {
+			log(fmt.Sprintf("[%s] what its [[setup]] commands had started can still be there, for no [[teardown]] command ran. %s", run.RunID, CleanupAgain(run.State, run.RunDir)))
+		}
 		if left := LeftRunning(run.State, run.RunDir); left != "" && err != nil { // else the status after the run says it
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))
 		}

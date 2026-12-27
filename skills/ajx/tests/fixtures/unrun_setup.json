@@ -1,5 +1,5 @@
 {
- "about": "What asks before a [[teardown]], and what does not. cases: files are the project and the workspace at the start, setup is run there (all end well), workspace is what the worker or git made of it afterwards (null: gone), asks what ajx then says. head: the last commit in the project, older: the one before, @GONE@: out of git by then. beside: how the line before the start begins when a teardown runs with the project's own settings, after: the same after the setups. own: whether each command of the teardown can only reach the attempt's own things.",
+ "about": "What asks before a [[teardown]], and what does not. cases: files are the project and the workspace at the start, setup is run there (all end well), workspace is what the worker or git made of it afterwards (null: gone), asks what ajx then says. head: the last commit in the project, older: the one before, @GONE@: out of git by then. beside: how the line before the start begins when a teardown runs with the project's own settings, after: the same after the setups. own: whether each command of the teardown can only reach the attempt's own things; network: it runs in a container of ajx with that one.",
  "cases": [
   {"name": "a setup that ended well had removed it: the new one is the attempt's own", "files": {".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"}, "setup": ["rm -rf .terraform", "mkdir .terraform && printf '%s' '{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}' > .terraform/terraform.tfstate"], "asks": []},
   {"name": "a note that a setup looked for elsewhere, and ended well: said before the start", "files": {".pids": "@PID@\n@PID@\n", "web/a": ""}, "setup": ["cd web\nrm -f .pids"], "asks": []},
@@ -142,7 +142,10 @@
   {"teardown": ["rm -rf /srv/shop"], "own": false},
   {"teardown": ["rm -rf build && ./reset.sh"], "own": false},
   {"teardown": ["docker compose down | ./reset.sh"], "own": false},
-  {"teardown": ["rm -f $(./reset.sh)"], "own": false}
+  {"teardown": ["rm -f $(./reset.sh)"], "own": false},
+  {"teardown": ["make reset"], "network": "none", "own": true},
+  {"teardown": ["make reset"], "network": "bridge", "own": false},
+  {"teardown": ["make reset"], "network": "none", "location": "host", "own": false}
  ],
  "beside": [
   {"name": "no setup", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "env": {}, "says": "[[teardown]] `make reset` runs with your project's own .env: if"},

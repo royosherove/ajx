@@ -19,7 +19,7 @@ type leftCase struct {
 	Workspace                 map[string]*string
 	Own, Git                  bool
 	Env                       map[string]any
-	Says                      string
+	Says, Network, Location   string
 }
 
 // What asks before a [[teardown]] though every [[setup]] ended well, and which commands never ask. The Python CLI has the same cases.
@@ -98,9 +98,13 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 		workspace, teardown := t.TempDir(), []any{}
 		put(t, workspace, c.Files)
 		for _, run := range c.Teardown {
-			teardown = append(teardown, M{"run": run})
+			teardown = append(teardown, M{"run": run, "location": c.Location})
 		}
-		if got := OnlyItsOwn(M{"teardown": teardown}, M{"harness": "claude-code"}, workspace); got != c.Own {
+		sp := M{"teardown": teardown}
+		if c.Network != "" {
+			sp["trial"], sp["environments"] = M{"environment": "box"}, M{"box": M{"backend": "container", "network": c.Network}}
+		}
+		if got := OnlyItsOwn(sp, M{"harness": "claude-code"}, workspace); got != c.Own {
 			t.Errorf("%q %v: %v", c.Teardown, c.Files, got)
 		}
 	}

@@ -688,7 +688,12 @@ func OnlyItsOwn(sp, cell M, workspace string) bool {
 	fixed := slices.ContainsFunc(ComposeIn(workspace), func(file string) bool {
 		return namedVolume.MatchString(smallText(filepath.Join(workspace, filepath.Base(file))))
 	}) || strings.Contains(smallText(filepath.Join(workspace, ".env")), "COMPOSE_FILE")
+	box := EnvironmentFor(sp, cell)
+	closed := box["backend"] == "container" && box["network"] == "none" // what runs in it reaches the workspace and copies, nothing else
 	for _, cmd := range util.Maps(sp["teardown"]) {
+		if closed && cmd["location"] != "host" {
+			continue
+		}
 		for _, part := range commandEnds.Split(quietEnd.ReplaceAllString(util.S(cmd["run"]), ""), -1) {
 			part = strings.Join(strings.Fields(quietEnd.ReplaceAllString(part, "")), " ")
 			if part != "" && (!realThings().OwnOnly.MatchString(part) || strings.HasPrefix(part, "docker") && strings.Contains(part, "compose") && (named || !StartsHere(sp, cell) || withVolumes.MatchString(part) && (fixed || strings.Contains(part, " -f ")))) {

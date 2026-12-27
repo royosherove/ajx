@@ -335,8 +335,10 @@ def only_its_own(spec, cell, workspace):
     ajx, or as a thing in the folder. `down -v` deletes a volume with a name of its own too."""
     fixed = any(re.search(r"""(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:""", small_text(file)) for file in root_inside.compose_in(str(workspace))) or "COMPOSE_FILE" in small_text(os.path.join(workspace, ".env"))
     ours = compose_name.NAME not in (spec.get("env") or {}) and root_inside.starts_here(spec, specmod.environment_for(spec, cell))
+    box = specmod.environment_for(spec, cell) or {}
+    closed = box.get("backend") == "container" and box.get("network") == "none"   # what runs in it reaches the workspace and copies, nothing else
     for cmd in spec.get("teardown") or ():
-        for part in re.split(r"&&|;|\n", re.sub(_QUIET, "", cmd["run"])):
+        for part in () if closed and cmd.get("location") != "host" else re.split(r"&&|;|\n", re.sub(_QUIET, "", cmd["run"])):
             part = " ".join(part.split())
             if part and (not _has(LIST["own_only"], part) or part.startswith("docker") and "compose" in part and (not ours or _has(r" (?:-v|--volumes)\b", part) and (fixed or " -f " in part))):
                 return False

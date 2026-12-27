@@ -53,7 +53,9 @@ class UnrunSetupTests(unittest.TestCase):
         for case in SHARED["own"]:
             with self.subTest(case["teardown"]), tempfile.TemporaryDirectory() as tmp:
                 put(Path(tmp), case.get("files", {}))
-                spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "teardown": [{"run": run} for run in case["teardown"]]}
+                spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}, "teardown": [{"run": run, "location": case.get("location", "environment")} for run in case["teardown"]]}
+                if "network" in case:
+                    spec["trial"]["environment"], spec["environments"] = "box", {"box": {"backend": "container", "network": case["network"]}}
                 self.assertEqual(unrun_setup.only_its_own(spec, {"id": "a", "harness": "sh1"}, tmp), case["own"])
 
     def test_a_teardown_that_runs_with_the_projects_own_settings(self):
