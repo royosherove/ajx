@@ -14,7 +14,8 @@ import (
 )
 
 // A [[setup]] can take out of the workspace what leads to the person's own servers or data. An attempt that ended before
-// that setup is cleaned up all the same, and its [[teardown]] would then work on the person's. (Python: unrun_setup.py.)
+// that setup is cleaned up all the same, git can bring such a file back later, and a setup can have changed another one: its
+// [[teardown]] would then work on the person's. (Python: unrun_setup.py.)
 
 // Undone is a file in the workspace that still leads to the person's own things, though Setup, a command of the trial, changes
 // that. Remove: by removing it.
@@ -25,8 +26,8 @@ type Undone struct {
 }
 
 // StillLeads are such files in the workspace now. since: when the attempt began, zero when that is not known. done: the
-// commands of [[setup]] that ended well.
-func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (out []Undone) {
+// commands of [[setup]] that ended well. ended: when all had, zero when not; then a live server counts, and what git brought back.
+func StillLeads(sp, cell M, workspace string, since, ended time.Time, done []string) (out []Undone) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	setup := slices.DeleteFunc(slices.Clone(util.Maps(sp["setup"])), func(cmd M) bool { return !canCure.MatchString(util.S(cmd["run"])) })
 	if fixture == "" || len(setup) == 0 {
@@ -36,18 +37,20 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 	for _, cmd := range setup {
 		text += util.S(cmd["run"]) + "\n"
 	}
-	named := func(rel string) bool { return strings.Contains(text, rel) || removedBy(text, rel) } // links in a ring make very many ways
+	named := func(rel string) bool { return strings.Contains(text, rel) || removedBy(text, rel) } // else the whole workspace is read, and links in a ring make very many ways
 	list, set := realThings(), map[string]string{}
 	if auth, err := AuthFor(sp, cell, ""); err == nil {
 		set = WorkerEnv(sp, cell, auth)
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, inner: named, leaveOut: func(string) bool { return false }}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, inner: named}
+	b.leaveOut = func(path string) bool { rel, _ := filepath.Rel(b.root, path); return !named(filepath.ToSlash(rel)) }
 	working, its := workingIn(b.fixture), workingIn(b.root)
 	maps.DeleteFunc(working, func(pid, _ int) bool { return its[pid] != 0 })
+	made := func(path string) bool { return !ended.IsZero() && !b.cameBack(path, ended) }
 	b.seen = func(path, rel string) {
 		yours := filepath.Join(b.fixture, rel)
 		if stackFile.MatchString(rel) {
-			if own := supabaseID(smallText(path)); own != "" && own == supabaseID(smallText(yours)) && !strings.HasPrefix(own, "env(") {
+			if own := supabaseID(smallText(path)); own != "" && own == supabaseID(smallText(yours)) && !strings.HasPrefix(own, "env(") && !stopsOwnStack(sp) && (ended.IsZero() || b.cameBack(path, ended)) {
 				if i := slices.IndexFunc(setup, func(cmd M) bool { return stackSettled(util.S(cmd["run"]), rel, own) }); i >= 0 {
 					out = append(out, Undone{File: rel, Setup: setup[i]})
 				}
@@ -61,15 +64,16 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 		run := util.S(setup[i]["run"])
 		remove := removedIn(besideCd(run), rel) || !settledIn(besideCd(run), rel) // else it writes an override
 		text, theirs := smallText(path), smallText(yours)
-		if remove && besideCd(run) == run && slices.Contains(done, run) && (text == "" || text != theirs) {
+		if ended.IsZero() && remove && besideCd(run) == run && slices.Contains(done, run) && (text == "" || text != theirs) {
 			return // it was gone: what is there now is the attempt's own, or git brought it back
 		}
 		// The copy keeps the time of a file, and the person can have changed theirs since.
-		copied := text != "" && (text == theirs || wroteAt(path).Before(since) && !wroteAt(yours).Before(since))
+		copied := !ended.IsZero() || text != "" && (text == theirs || wroteAt(path).Before(since) && !wroteAt(yours).Before(since))
 		still := func(part string) bool { // also when an earlier [[setup]] changed the file elsewhere
 			return copied || holdsPart(theirs, part)
 		}
-		leads := serversIn(path, rel, working) > 0
+		server := serversIn(path, rel, working) > 0
+		leads := server
 		if !list.Skip.MatchString(rel) {
 			for _, f := range list.Files {
 				part := f.Holds.FindString(text)
@@ -93,12 +97,39 @@ func StillLeads(sp, cell M, workspace string, since time.Time, done []string) (o
 			place := b.artifacts(store + smallText(path+"-wal"))
 			leads = place != "" && place == b.artifacts(bigDatabase(yours)+smallText(yours+"-wal"))
 		}
-		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Dir(yours))) {
+		if leads && (remove || !hasOverride(filepath.Dir(path), filepath.Dir(yours), made)) && (ended.IsZero() || server || !remove || b.cameBack(path, ended)) {
 			out = append(out, Undone{rel, setup[i], remove})
 		}
 	}
 	b.look(b.root)
 	return out
+}
+
+// cameBack: the file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
+// stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between).
+func (b *waysBack) cameBack(path string, ended time.Time) bool {
+	data, err := os.ReadFile(path)
+	rel, _ := filepath.Rel(b.root, Resolve(path))
+	ask := func(input string, args ...string) string {
+		said, _ := askGit(b.fixture, time.Now().Add(20*time.Second), input, args...)
+		return strings.TrimSpace(said)
+	}
+	if err != nil || !wroteAt(path).After(ended) {
+		return false
+	}
+	tracked := ask("", "--literal-pathspecs", "ls-files", "-s", "--", rel)
+	yours, _ := os.ReadFile(filepath.Join(b.fixture, rel))
+	return tracked != "" && string(yours) == string(data) ||
+		slices.ContainsFunc([]string{string(data), strings.ReplaceAll(string(data), "\r\n", "\n")}, func(text string) bool {
+			id := ask(text, "hash-object", "--stdin")
+			return id != "" && (strings.Contains(tracked, id) ||
+				ask("", "--literal-pathspecs", "log", "--all", "--reflog", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", "--find-object="+id, "--", rel) != "")
+		})
+}
+
+// stopsOwnStack: each [[teardown]] only stops the Supabase stack with the attempt's own name.
+func stopsOwnStack(sp M) bool {
+	return !slices.ContainsFunc(util.Maps(sp["teardown"]), func(cmd M) bool { return !stopsOwn.MatchString(util.S(cmd["run"])) })
 }
 
 func wroteAt(path string) time.Time {
@@ -128,12 +159,13 @@ func leadsElsewhere(name, value string) bool {
 	return false
 }
 
-// hasOverride: a file in dir gives Terraform another backend, not the one that it gives in the person's folder theirs.
-func hasOverride(dir, theirs string) bool {
+// hasOverride: a file in dir gives Terraform another backend, not the one that it gives in the person's folder theirs, or a setup made it so.
+func hasOverride(dir, theirs string, made func(path string) bool) bool {
 	entries, _ := os.ReadDir(dir)
 	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
 		text := smallText(filepath.Join(dir, e.Name()))
-		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) && !holdsPart(smallText(filepath.Join(theirs, e.Name())), saysBackend.FindString(text))
+		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(text) &&
+			(!holdsPart(smallText(filepath.Join(theirs, e.Name())), saysBackend.FindString(text)) || made(filepath.Join(dir, e.Name())))
 	})
 }
 
@@ -144,8 +176,9 @@ func holdsPart(text, part string) bool {
 }
 
 var (
-	canCure      = regexp.MustCompile(`\brm\b|-delete|backend|project_id`) // else the whole workspace is read for nothing
-	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`)              // each new Terraform state has its own
+	canCure      = regexp.MustCompile(`\brm\b|-delete|backend|project_id`)
+	stopsOwn     = regexp.MustCompile("^\\s*supabase stop(?: --no-backup)? --project-id[ =][\"']?[\\w-]*\\$(?:AJX_RUN_TOKEN(?:-[\\w-]*)?|\\{AJX_RUN_TOKEN\\}[\\w-]*)[\"']?(?: --no-backup)?(?: \\|\\| true)?\\s*$")
+	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
 	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*\bbackend\b[^{\n]*\{?`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)
