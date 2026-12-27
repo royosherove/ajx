@@ -1161,9 +1161,8 @@ func (r *Run) stagePrepare() error {
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
-		if leads["ended"] = i == len(util.Maps(r.Spec["setup"]))-1; leads["ended"] != true { // what it made can lead there too, until the next one changes that
-			leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
-		}
+		leads["ended"] = i == len(util.Maps(r.Spec["setup"]))-1
+		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken) // what it made can lead there too
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -2024,6 +2023,7 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 		plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(r.RunDir)), "matrix-plan.json"))
 		setups := append(slices.Clone(util.List(r.Spec["setup"])), util.List(util.Get(plan, "task_inputs", "setup"))...)
 		leads = spec.LeadsFrom(util.S(util.Get(r.Spec, "task", "fixture_dir")))
+		leads["older"] = true
 		at := util.S(leads["from"])
 		if leads["ended"] = len(setups) == 0 || r.done("prepare"); !isDir(at) {
 			at = ctx.Workspace

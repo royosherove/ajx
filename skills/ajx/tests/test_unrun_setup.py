@@ -30,6 +30,8 @@ class UnrunSetupTests(unittest.TestCase):
                         for name, text in commit.items():
                             (project / name).parent.mkdir(parents=True, exist_ok=True)
                             (project / name).write_text(text)
+                            if text == "@GONE@":   # it is out of git from here on
+                                (project / name).unlink()
                         subprocess.run(["sh", "-c", "git init -q && git add -A && git -c user.name=a -c user.email=a commit -qm a"], cwd=project, check=True)
                     def put(folder, name, text):
                         if text is None:
@@ -57,8 +59,7 @@ class UnrunSetupTests(unittest.TestCase):
                         subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
                         unrun_setup.leads_after(spec, cell, noted, str(workspace), "salt")
                         noted["ended"] = i == len(case["setup"])
-                        if not noted["ended"]:
-                            noted["files"] = unrun_setup.leads(spec, cell, noted["files"], noted, str(workspace), "salt")
+                        noted["files"] = unrun_setup.leads(spec, cell, noted["files"], noted, str(workspace), "salt")
                     for name in case.get("back", []):
                         put(workspace, name, case["files"][name])
                         os.utime(workspace / name, (time.time(), time.time() + 1))   # the worker is later than the setup

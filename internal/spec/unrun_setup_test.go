@@ -53,7 +53,9 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 			}
 			for _, commit := range []map[string]string{c.Older, c.Head} {
 				for name, text := range commit {
-					put(filepath.Join(project, name), text)
+					if put(filepath.Join(project, name), text); text == "@GONE@" { // it is out of git from here on
+						must(os.Remove(filepath.Join(project, name)))
+					}
 				}
 				if commit == nil {
 					continue
@@ -93,9 +95,8 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 				cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
 				_ = cmd.Run()
 				LeadsAfter(trial, cell, leads, workspace, "salt")
-				if leads["ended"] = i == len(c.Setup)-1; leads["ended"] == false {
-					leads["files"] = Leads(trial, cell, leads["files"].([]any), leads, workspace, "salt")
-				}
+				leads["ended"] = i == len(c.Setup)-1
+				leads["files"] = Leads(trial, cell, leads["files"].([]any), leads, workspace, "salt")
 			}
 			later := func(name, text string) { // the worker's, or git's, after the setup
 				put(filepath.Join(workspace, name), text)

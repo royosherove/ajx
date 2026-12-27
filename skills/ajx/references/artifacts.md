@@ -474,10 +474,10 @@ doctor names the folder, which can hold copies of your starting files, and print
 
   | When | No `[[teardown]]` command starts |
   |---|---|
-  | not every `[[setup]]` ended well | while one of these still stands in its file, however your `[[setup]]` is written, and also when none was to change it: then it is one question. The same for a file that a `[[setup]]` had just made, such as `.env` from `.env.example` |
+  | not every `[[setup]]` ended well | while one of these still stands in a file of the workspace, its own or another, however your `[[setup]]` is written, and also when none was to change it: then it is one question. The same for a file that a `[[setup]]` had just made, such as `.env` from `.env.example` |
   | every `[[setup]]` ended well | when something that one of them had taken out is back |
 
-  What the attempt itself put in place does not count, nor a name with the run token in it. A teardown that can only reach the attempt's own things runs in any case: `supabase stop --project-id ajx-$AJX_RUN_TOKEN`, `docker compose down` under ajx's project name, `docker rm` and `dropdb` with the run token in each name, `rm -rf` of names in the folder. Not seen: an address that code puts together from pieces or that stands only in your shell or outside the workspace, and a `.env.test`, which counts as made to be lost.
+  An address that is new and was put in the place of another does not count, nor a name with the run token in it. A teardown that can only reach the attempt's own things runs in any case: `supabase stop --project-id ajx-$AJX_RUN_TOKEN`, `docker compose down` under ajx's project name (with `-v` only when no volume has a `name:` of its own), `docker rm` and `dropdb` with the run token in each name, `rm -rf` of names in the folder. Not seen: an address that code puts together from pieces or that stands only in your shell or outside the workspace, a cloud project that only an id names (Firebase, Convex, D1), and a `.env.test`, which counts as made to be lost.
 
   `ajx status`, `results`, the end of the run and the page name the file and what to do before you repeat the cleanup. A file that may stay as it is gets a date for that, `touch -t 0102030405 <file>`: the line has it ready to type. The record is in the attempt's own `state.json` (`leads`: names and short marks, no values), so an edit, a new name or a removal of the trial or of your project after a stop changes nothing. Write the `[[setup]]` that takes such things out first and as one of its own: then a later one that fails leaves nothing to ask.
 

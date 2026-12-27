@@ -2462,8 +2462,7 @@ class Run(held_sign_in.Holder):
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
                     unrun_setup.leads_after(self.spec, self.cell, noted, str(ctx["workspace"]), ctx["run_token"] or "")
                     noted["ended"] = i == len(self.spec["setup"])
-                    if not noted["ended"]:   # what it made can lead there too, until the next one changes that
-                        noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")
+                    noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -3539,7 +3538,7 @@ class Run(held_sign_in.Holder):
             plan = (read_json(self.out_dir / "matrix-plan.json", None) or {}).get("task_inputs") or {}
             setups = [*self.spec["setup"], *(plan.get("setup") or [])]
             noted = unrun_setup.leads_from(self.spec["task"].get("fixture_dir") or "")
-            noted["ended"] = not setups or self.done("prepare")
+            noted["older"], noted["ended"] = True, not setups or self.done("prepare")
             if setups:
                 noted["files"] = unrun_setup.leads(self.spec, self.cell, [], noted, noted["from"] if os.path.isdir(noted["from"]) else workspace, token)
             stage = self.state["stages"].get("prepare", {})
