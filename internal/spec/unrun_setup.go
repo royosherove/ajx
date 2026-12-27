@@ -265,12 +265,21 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 		case furtherDown(was, new, old, samples(), linesOf):
 			what = "gives a name of a [[setup]] another value further down"
 		case code:
-			// `git checkout` and one more edit: the old text is back and the setup's is out. One of the two alone can be right work.
-			before := []any{}
+			// `git checkout` and one more edit: a line of a setup's is out, and the one that it changed only a text in is back.
+			before, own, there, swapped := M{}, util.MapOr(was["framed"]), util.MapOr(new["framed"]), map[any]bool{}
 			for _, state := range had {
-				before = append(before, util.List(state["quoted"])...)
+				maps.Copy(before, util.MapOr(state["framed"]))
 			}
-			if len(without(texts, new["quoted"])) < len(texts) && (util.Int(was["token"], 0) > 0 || len(without(without(was["quoted"], before), new["quoted"])) > 0) {
+			for line, frame := range own {
+				if before[line] == nil && there[line] == nil {
+					swapped[frame] = true
+				}
+			}
+			back := false
+			for line, frame := range before {
+				back = back || swapped[frame] && there[line] != nil && own[line] == nil
+			}
+			if back || util.Int(was["token"], 0) > 0 && len(without(texts, new["quoted"])) < len(texts) {
 				what = "has a text again that a [[setup]] had taken out"
 			}
 		case !quiet:
@@ -389,22 +398,46 @@ func ownSettings(sp M, plan []PlanItem) []string {
 }
 
 // OwnNotes is the calm line for a [[teardown]] that can reach more than the attempt's own, where ownSettings has no file to name:
-// validate, doctor and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change, and is not said when one uses
-// the run token.
+// validate, doctor and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change.
 func OwnNotes(sp M, plan []PlanItem) []string {
-	fixture, run := util.S(util.Get(sp, "task", "fixture_dir")), ""
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	for _, item := range plan {
-		if fixture != "" && run == "" && StartsHere(sp, item.Cell) {
-			run = reaches(sp, item.Cell, fixture)
+		if fixture == "" {
+			break
+		}
+		if said := ownNote(sp, item.Cell, fixture, len(util.Maps(sp["setup"])) > 0); said != "" {
+			if len(ownSettings(sp, plan)) > 0 {
+				break
+			}
+			return []string{said}
 		}
 	}
-	if run == "" || strings.Contains(setupTexts(sp), "AJX_RUN_TOKEN") || len(ownSettings(sp, plan)) > 0 {
-		return nil
-	}
-	return []string{ownNote(run, len(util.Maps(sp["setup"])) > 0)}
+	return nil
 }
 
-func ownNote(run string, changed bool) string {
+// ownNote is "" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env]
+// leads somewhere.
+func ownNote(sp, cell M, folder string, changed bool) string {
+	const token = "AJX_RUN_TOKEN"
+	for name, value := range trialEnv(sp, cell) {
+		if strings.Contains(value, token) || len(places(name+"="+value)) > 0 {
+			return ""
+		}
+	}
+	if strings.Contains(setupTexts(sp), token) || !StartsHere(sp, cell) {
+		return ""
+	}
+	loose, teardown := maps.Clone(sp), []any{}
+	for _, cmd := range util.Maps(sp["teardown"]) {
+		if !strings.Contains(util.S(cmd["run"]), token) {
+			teardown = append(teardown, cmd)
+		}
+	}
+	loose["teardown"] = teardown
+	run := reaches(loose, cell, folder)
+	if run == "" {
+		return ""
+	}
 	unless, short := "", []rune(strings.Join(strings.Fields(run), " "))
 	if changed {
 		unless = ", unless a [[setup]] changes them"
@@ -412,6 +445,8 @@ func ownNote(run string, changed bool) string {
 	return fmt.Sprintf("The cleanup `%s` works with your project's own settings%s. What they lead to (a database, a server) is not a copy.",
 		string(short[:min(80, len(short))]), unless)
 }
+
+var toldHere sync.Map // where no mark can be written
 
 // FirstTold: a run says the calm line for the first time for this trial, with these commands. The mark lies beside the console's own.
 func FirstTold(sp M) bool {
@@ -425,9 +460,12 @@ func FirstTold(sp M) bool {
 		texts = append(texts, text)
 	}
 	key := SettingsKey(path, true) // a command can hold a password
-	dir := filepath.Join(filepath.Dir(path), consoleState, "seen")
-	_ = os.Mkdir(dir, 0o755)
-	f, err := os.OpenFile(filepath.Join(dir, "own-settings."+KeyedDigest(key, strings.Join(texts, "\x01"))[:16]), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	mark := filepath.Join(filepath.Dir(path), consoleState, "seen", "own-settings."+KeyedDigest(key, strings.Join(texts, "\x01"))[:16])
+	if _, told := toldHere.LoadOrStore(mark, true); told {
+		return false
+	}
+	_ = os.Mkdir(filepath.Dir(mark), 0o755)
+	f, err := os.OpenFile(mark, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		f.Close()
 	}
@@ -477,8 +515,17 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) (said, n
 	if len(util.Maps(sp["setup"])) > 0 { // without one it was told before the start
 		said = ownSettingsLine(run, files, nil)
 	}
-	if said == "" && fixture != "" && len(ownSettings(sp, []PlanItem{{Cell: cell, Rep: 1}})) == 0 {
-		note = ownNote(run, len(left.was) > 0)
+	if said == "" && fixture != "" {
+		note = ownNote(sp, cell, workspace, len(left.was) > 0)
+	}
+	if note != "" {
+		plan := []PlanItem{{Cell: cell, Rep: 1}}
+		for _, one := range util.Maps(sp["cells"]) {
+			plan = append(plan, PlanItem{Cell: one, Rep: 1})
+		}
+		if len(ownSettings(sp, plan)) > 0 {
+			note = ""
+		}
 	}
 	return said, note
 }
@@ -736,7 +783,13 @@ func told(token, salt, rel string, data []byte) M {
 		record["token"] = strings.Count(text, token)
 	}
 	if realThings().Code.MatchString(rel) {
-		record["quoted"] = marks(inQuotes.FindAllString(text, -1))
+		framed := M{} // each line with a text in quotes, beside the same line without its texts
+		for _, line := range strings.Split(text, "\n") {
+			if inQuotes.MatchString(line) {
+				framed[mark(line)] = mark(inQuotes.ReplaceAllLiteralString(line, "\x00"))
+			}
+		}
+		record["quoted"], record["framed"] = marks(inQuotes.FindAllString(text, -1)), framed
 	} else if !quietFile(rel) {
 		record["words"] = marks(slices.DeleteFunc(someWord.FindAllString(text, -1), func(word string) bool { return !strings.ContainsFunc(word, unicode.IsLetter) }))
 	}

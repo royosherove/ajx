@@ -93,7 +93,7 @@ class UnrunSetupTests(unittest.TestCase):
                 for folder in (project, workspace):
                     folder.mkdir()
                     put(folder, case["files"])
-                spec = {"path": f"{tmp}/trial.toml", "task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
+                spec = {"path": f"{tmp}/trial.toml", "task": {"fixture_dir": str(project)}, "env": case.get("env", {}), "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
                         "setup": [{"run": run} for run in case["setup"]], "teardown": [{"run": run} for run in case.get("teardown", ["make reset"])]}
                 cell = {"id": "a", "harness": "sh1"}
                 self.assertEqual("".join(unrun_setup.own_notes(spec, [(cell, 1)])), case["before"])

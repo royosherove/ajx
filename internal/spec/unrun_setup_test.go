@@ -208,7 +208,7 @@ func TestTheCalmLineWhereNoFileIsNamed(t *testing.T) {
 			teardown = append(teardown, M{"run": run})
 		}
 		cell := M{"id": "a", "harness": "claude-code"}
-		sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{"fixture_dir": project}, "setup": setup, "teardown": teardown}
+		sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{"fixture_dir": project}, "env": M(c.Env), "setup": setup, "teardown": teardown}
 		if said := strings.Join(OwnNotes(sp, []PlanItem{{Cell: cell, Rep: 1}}), ""); said != c.Before {
 			t.Errorf("%s, before: %q", c.Name, said)
 		}
