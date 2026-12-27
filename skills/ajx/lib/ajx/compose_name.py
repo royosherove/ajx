@@ -289,7 +289,7 @@ def ask_docker_for(spec, sure, words=None, within=2, since=0):
         name, _, folder = labels.partition(" ")
         made, where = _seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z"), os.path.realpath(folder)
         # a compose file of the trial gives its own folder, not the workspace, and `docker run` none
-        beside = not folder or not specmod._inside(where, fixture) or specmod._inside(where, trial) and specmod._inside(trial, fixture)
+        beside = not folder or not spec["task"].get("fixture_dir") or not specmod._inside(where, fixture) or specmod._inside(where, trial) and specmod._inside(trial, fixture) and trial != fixture
         if _IN_ATTEMPT.search(folder) or beside and made is not None and ran(made, False):
             ours.add(name)
         else:

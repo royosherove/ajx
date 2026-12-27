@@ -400,7 +400,7 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 		name, folder, _ := strings.Cut(part[0], " ")
 		made, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(part[1]), "", "", "")[:3], " "))
 		// a compose file of the trial gives its own folder, not the workspace, and `docker run` none
-		beside := folder == "" || !inside(Resolve(folder), fixture) || inside(Resolve(folder), trial) && inside(trial, fixture)
+		beside := folder == "" || util.S(util.Get(sp, "task", "fixture_dir")) == "" || !inside(Resolve(folder), fixture) || inside(Resolve(folder), trial) && inside(trial, fixture) && trial != fixture
 		if inAttempt.MatchString(folder) || beside && err == nil && ran(made, false) {
 			ours[name] = name != ""
 		} else {

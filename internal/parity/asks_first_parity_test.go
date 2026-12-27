@@ -215,6 +215,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 		{"in [env]", "tasks.py", "", "docker rm -f $SHOP_DB || true; echo ran >> HERE/saw", theirs, "", "container shop-db-1 ([env])"},
 		{"in a setup command", "tasks.py", "", "echo ran >> HERE/saw; docker ps -aq --filter name=nothing | xargs true", theirs, "", "container shop-db-1 (a setup command)"},
 		{"only root may ask", "reset.sh", "sudo docker ps; true\n" + script, "sh reset.sh", "broken off denied", "", "silent"},
+		{"no fixture_dir", "reset.sh", script, "echo docker compose -p shop down -v >> HERE/saw; true $PWD", "shop HERE/infra\tworked +0000 UTC\tshop-db-1\n", "", ""},
 		{"docker is off, and sudo is used", "reset.sh", "sudo docker ps; true\n" + script, "sh reset.sh", "broken off", "", ""},
 		{"in the project, while the attempt ran", "reset.sh", script, "sh reset.sh", "shop HERE/fixture\tworked +0000 UTC\tshop-db-1\n", "", "compose project shop (reset.sh)"},
 		{"in .env, since", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", theirs, "", "compose project shop (.env)"},
@@ -222,6 +223,9 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 		{"in a compose file", "compose.yaml", "name: shop\nservices:\n  db:\n    image: pg\n", "sh reset.sh", theirs, "", "compose project shop (compose.yaml)"},
 	} {
 		dir := printedTrial(t, "date -u +%Y-%m-%dT%H:%M:%SZ > HERE/bin/worked", "true", c.teardown, map[string]string{"in [env]": "[env]\nSHOP_DB = \"shop-db-1\"\n", "in a setup command": "[[setup]]\nrun = \"echo shop-db-1\"\n"}[c.name])
+		if c.name == "no fixture_dir" { // the run starts in dir: that is no project
+			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "fixture_dir = \"fixture\"\n", "", 1))
+		}
 		bin := dir + "bin/"
 		put(t, dir+"fixture/reset.sh", strings.ReplaceAll(plain, "HERE/", dir))
 		put(t, dir+"fixture/"+c.file, strings.ReplaceAll(c.text, "HERE/", dir))
