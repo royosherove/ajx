@@ -534,53 +534,59 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 	return setting, names, keys, own
 }
 
-var handsOver = regexp.MustCompile(`(?m)^(?:--env[=\n]|--preserve-env=|-[A-Za-z]*e[=\n]?)([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)$`)
+// How a text of the trial or of a config.toml names a variable; in JSON a quote
+// has a backslash.
+var (
+	keyFrom     = regexp.MustCompile(`\b(?:env_key|bearer_token_env_var)[\\"']*[\s\v]*=[\s\v]*[\\"']*([A-Za-z_]\w*)`)
+	headersFrom = regexp.MustCompile(`\benv_http_headers([\\"']*[\s\v]*=[\s\v]*\{[^}]*|[\\"']*[\s\v]*\][^\[]*|\.[^=\n]*=[\\"'\s\v]*\w+)`)
+	headerFrom  = regexp.MustCompile(`([\w-]+)[\\"']*[\s\v]*=[\s\v]*[\\"']*([A-Za-z_]\w*)`)
+	handsOver   = regexp.MustCompile(`[\s\v"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\v"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)`)
+)
 
-// NamedIn are the variables from which a model provider of Codex takes its key or
-// a header (keys): in the config.toml of the person, or in an option that the
-// trial has; and those that a runner or a command of the trial hands over by name.
-func NamedIn(sp M) (keys, handed []string) {
-	holders, homes, args := append([]M{sp, util.MapOr(sp["reporter"])}, util.Maps(sp["cells"])...), []string{util.OwnCodexHome()}, [][]string{nil}
-	var words []string
-	for _, runner := range holders {
-		words = append(words, plugin.RunnerWords(util.MapOr(runner["runner"]))...)
-	}
-	for _, conf := range util.MapOr(sp["auth"]) {
-		holders = append(holders, util.MapOr(conf))
-		for _, text := range util.Strings(util.MapOr(conf)["config"]) {
-			args = append(args, []string{"-c", text})
+// NamedIn are the variables from which Codex takes a key (keys): in the
+// config.toml of the person, or in an option that the trial has; and those that
+// can hold a secret or not: for its other headers, and what a runner or a
+// command of the trial hands over by name.
+func NamedIn(sp M) (keys, others []string) {
+	holders := append([]M{sp, util.MapOr(sp["reporter"])}, util.Maps(sp["cells"])...)
+	trial := util.Compact(sp["runner"])
+	for _, name := range []string{"reporter", "auth", "adapters", "environments", "cells"} {
+		trial += "\n" + util.Compact(sp[name])
+		for _, one := range util.Map(sp[name]) {
+			holders = append(holders, util.MapOr(one))
 		}
 	}
+	homes, text := []string{util.OwnCodexHome()}, trial
 	for _, one := range holders {
-		args = append(args, util.Strings(one["args"]))
 		if home, err := util.CodexHome(one["codex_home"], util.MapOr(one["env"])["CODEX_HOME"]); err == nil && home != "" {
 			homes = append(homes, home)
 		}
 	}
-	for _, conf := range util.MapOr(sp["adapters"]) {
-		execute := util.Strings(util.MapOr(conf)["execute"])
-		args, words = append(args, execute), append(words, execute...)
-	}
 	for _, home := range util.Uniq(homes) {
-		var own M
-		text, _ := ownSettings(filepath.Join(home, "config.toml"))
-		_, _ = toml.Decode(util.TOMLText(text), &own)
-		for _, options := range args {
-			for _, def := range util.MapOr(codexArgs(own, options, home)["model_providers"]) {
-				names := []any{util.MapOr(def)["env_key"]}
-				for _, name := range util.MapOr(util.MapOr(def)["env_http_headers"]) {
-					names = append(names, name)
-				}
-				for _, name := range names {
-					keys = append(keys, strings.TrimSpace(util.S(name)))
-				}
+		files, _ := os.ReadDir(home)
+		for _, file := range files { // with the profiles, which are files beside it in newer versions
+			if strings.HasSuffix(file.Name(), "config.toml") {
+				own, _ := ownSettings(filepath.Join(home, file.Name()))
+				text += "\n" + own
 			}
 		}
 	}
-	for _, m := range handsOver.FindAllStringSubmatch(strings.Join(words, "\n"), -1) {
-		handed = append(handed, strings.Split(m[1], ",")...)
+	for _, m := range keyFrom.FindAllStringSubmatch(text, -1) {
+		keys = append(keys, m[1])
 	}
-	return keys, handed
+	for _, m := range handsOver.FindAllStringSubmatch(trial, -1) {
+		others = append(others, strings.Split(m[1], ",")...)
+	}
+	for _, found := range headersFrom.FindAllStringSubmatch(text, -1) {
+		for _, m := range headerFrom.FindAllStringSubmatch(found[1], -1) {
+			if util.NamesASecret(m[1] + " " + m[2]) {
+				keys = append(keys, m[2])
+			} else {
+				others = append(others, m[2])
+			}
+		}
+	}
+	return keys, others
 }
 
 var profileArg = regexp.MustCompile(`^(?:--profile(?:=|$)|-p=?)(.*)$`)

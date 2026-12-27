@@ -1591,12 +1591,11 @@ func saidIn(text string, start bool) []span {
 func WithoutSaid(text string) string { return without(text, saidIn(text, false)) }
 
 // Hide is text without the noted values and without what said finds.
-func Hide(text string) string { return hide(text, false, 0, false) }
+func Hide(text string) string { return hide(text, false, false, false) }
 
-// hide: start: the text can begin inside a value, and that part goes too; end:
-// it can end inside one, and so many characters are enough (0: it cannot);
-// line: it can be one line of a value that has several.
-func hide(text string, start bool, end int, line bool) string {
+// hide: start, end: the text can begin, or end, inside a value, and that part
+// goes too; line: it can be one line of a value that has several.
+func hide(text string, start, end, line bool) string {
 	if text == "" {
 		return text
 	}
@@ -1613,28 +1612,24 @@ func hide(text string, start bool, end int, line bool) string {
 	if start {
 		from = 4
 	}
-	if end > 0 {
-		to = min(end, 7)
+	if end {
+		to = 4
 	}
 	text = hidden(text, func(text string) []span {
 		spans := coded(text, lists.probes, lists.short4, lists.quoted, from, to, 2)
 		if len(lists.keys) > 0 {
 			spans = append(spans, pieces(text, lists.keys)...)
 		}
-		whole := func(text string) []span { return spelled(text, lists.plain, least[start], end) }
-		spans = append(spans, spelled(text, values, least[start], end)...)
+		whole := func(text string) []span { return spelled(text, lists.plain, least[start], least[end]) }
+		spans = append(spans, spelled(text, values, least[start], least[end])...)
 		spans = append(spans, through(text, offsets(text), whole)...)
 		return append(spans, through(text, lineEnds(text), whole)...)
 	})
 	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
 		text = without(text, spelled(text, values, 0, 0))
 	}
-	from, to = least[start], end
-	if line {
-		from, to = 0, 0
-	}
 	return hidden(text, func(text string) []span {
-		return append(words(text, lists.short, lists.shortQuoted, from, to), through(text, offsets(text), func(text string) []span { return words(text, lists.short, nil, 0, 0) })...)
+		return append(words(text, lists.short, lists.shortQuoted, least[start && !line], least[end && !line]), through(text, offsets(text), func(text string) []span { return words(text, lists.short, nil, 0, 0) })...)
 	})
 }
 
@@ -1772,12 +1767,17 @@ func cutEnd(told string, values []needle, least, only, whole int) int {
 	return first
 }
 
+var (
+	endWord   = regexp.MustCompile(`([A-Za-z0-9]{4,})[\s\v]*$`)
+	plainLast = regexp.MustCompile(`^([A-Za-z]?[a-z]+|[A-Z]+|[0-9]+)$`)
+)
+
 // HideTail is Hide for the last keep characters of an output that is stored
 // only from some point on: the value that was cut there is gone too. The cut
 // comes first, so that what is hidden cannot bring back what was dropped. A
 // command that was stopped, or a part of it that died, can end inside a value:
-// no exit code tells, so the end always counts as cut. grep ends such a line, as
-// it ends all: there it takes more to tell it from a whole last line.
+// no exit code tells, so the end always counts as cut. But grep ends such a line
+// too: behind a line end only a last word that is no plain one counts.
 func HideTail(text string, keep int) string {
 	kept := Tail(text, keep)
 	cut := len(text) - len(kept)
@@ -1789,20 +1789,18 @@ func HideTail(text string, keep int) string {
 			spans = append(spans, span{max(s[0]-cut, 0), s[1] - cut})
 		}
 	}
-	end := 4
-	if strings.HasSuffix(text, "\n") {
-		end = LongSecret
-	}
+	last := endWord.FindStringSubmatch(text[max(len(text)-200, 0):])
+	end := !strings.HasSuffix(text, "\n") || last != nil && !plainLast.MatchString(last[1])
 	return hide(without(kept, spans), len(text) >= keep, end, false)
 }
 
 // HideCut is Hide for a text that can end inside a value: the part of the value
 // that is there goes too.
-func HideCut(text string) string { return hide(text, false, 4, false) }
+func HideCut(text string) string { return hide(text, false, true, false) }
 
 // HideLine is Hide for one line of an output, or a piece of a long one: it can
 // begin and end inside a value, or be one line of a value that has several.
-func HideLine(line string) string { return hide(line, true, 4, true) }
+func HideLine(line string) string { return hide(line, true, true, true) }
 
 // HideAll is Hide for every text in a JSON-like value.
 func HideAll(value any) any {

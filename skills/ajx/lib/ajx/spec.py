@@ -621,12 +621,10 @@ def note_secrets(spec):
     from .builtin.own_address import NO_CALLERS_KEY, named_in   # it imports this module
     known = [*NO_CALLERS_KEY, *(n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
              for n in (*cls.required_env, *cls.model_env))]
-    keys, handed = named_in(spec)
-    known += handed
-    for name in keys:
-        known_values.note(name, os.environ.get(name))
+    keys, others = named_in(spec)
     for name, value in os.environ.items():
-        if env_name_matches(name, known) and (known_values.names_a_secret(name) or known_values.typed_value_is_secret(name, value)):
+        if (name in keys or env_name_matches(name, known) and known_values.names_a_secret(name)
+                or (name in others or env_name_matches(name, known)) and known_values.typed_value_is_secret(name, value)):
             known_values.note(name, value, known_values.LONG)
         if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)

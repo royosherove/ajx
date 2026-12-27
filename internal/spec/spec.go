@@ -1585,13 +1585,10 @@ func NoteSecrets(spec M) {
 			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
 		}
 	}
-	keys, handed := builtin.NamedIn(spec)
-	for _, name := range keys {
-		util.NoteSecret(name, os.Getenv(name), 1)
-	}
-	known = append(known, handed...)
+	keys, others := builtin.NamedIn(spec)
 	for name, value := range util.Environ() {
-		if cloudauth.Matches(name, known) && (util.NamesASecret(name) || util.TypedValueIsSecret(name, value)) {
+		knows := cloudauth.Matches(name, known)
+		if util.Contains(keys, name) || knows && util.NamesASecret(name) || (knows || util.Contains(others, name)) && util.TypedValueIsSecret(name, value) {
 			util.NoteSecret(name, value, util.LongSecret)
 		}
 		if util.Contains([]string{"http_proxy", "https_proxy", "ftp_proxy", "all_proxy"}, strings.ToLower(name)) {

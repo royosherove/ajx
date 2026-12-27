@@ -10,7 +10,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from .. import payers
+from .. import known_values, payers
 from ..base import withheld, withheld_from
 from ..util import codex_home, env_name_matches, own_codex_home, read_json
 
@@ -140,28 +140,29 @@ def _codex_setting(conf):
     return (setting, names, keys, own) if _elsewhere(address, _OPENAI_ITSELF) else ("", [], [], False)
 
 
-_HANDS_OVER = re.compile(r"(?m)^(?:--env[=\n]|--preserve-env=|-[A-Za-z]*e[=\n]?)([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)$", re.ASCII)
+# How a text of the trial or of a config.toml names a variable; in JSON a quote has a backslash.
+_KEY_FROM = re.compile(r"\b(?:env_key|bearer_token_env_var)[\\\"']*\s*=\s*[\\\"']*([A-Za-z_]\w*)", re.ASCII)
+_HEADERS_FROM = re.compile(r"\benv_http_headers([\\\"']*\s*=\s*\{[^}]*|[\\\"']*\s*\][^\[]*|\.[^=\n]*=[\\\"'\s]*\w+)", re.ASCII)
+_HEADER_FROM = re.compile(r"([\w-]+)[\\\"']*\s*=\s*[\\\"']*([A-Za-z_]\w*)", re.ASCII)
+_HANDS_OVER = re.compile(r"[\s\"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)", re.ASCII)
 
 
 def named_in(spec):
-    """(the variables from which a model provider of Codex takes its key or a header: in the config.toml of the person, or in an
-    option that the trial has; those that a runner or a command of the trial hands over by name)"""
-    profiles, cells = [_table(one) for one in _table(spec.get("auth")).values()], [spec, spec["reporter"], *spec["cells"]]
-    homes, keys, handed = {own_codex_home()}, [], []
-    for one in (*profiles, *cells):
+    """(the variables from which Codex takes a key: in the config.toml of the person, or in an option that the trial has; those that
+    can hold a secret or not: for its other headers, and what a runner or a command of the trial hands over by name)"""
+    parts = [spec.get(name) or {} for name in ("reporter", "runner", "auth", "adapters", "environments", "cells")]
+    texts, homes = [json.dumps(parts, default=str)], {own_codex_home()}
+    for one in map(_table, (spec, parts[0], *(one for part in parts[2:5] for one in part.values()), *parts[5])):
         with contextlib.suppress(ValueError):   # whoever needs it says so
             homes.add(codex_home(one.get("codex_home"), _table(one.get("env")).get("CODEX_HOME")) or own_codex_home())
-    words = [_strings(_table(one).get("execute")) for one in _table(spec.get("adapters")).values()]
-    for args in ([], *words, *(_strings(one.get("args")) for one in (*profiles, *cells)), *(["-c", text] for one in profiles for text in _strings(one.get("config")))):
-        for home in homes:
-            conf = _codex_args(_toml(_own_settings(os.path.join(home, "config.toml"))[0]) or {}, args, home)
-            for provider in map(_table, _table(conf.get("model_providers")).values()):
-                keys += [_text(provider.get("env_key")), *map(_text, _table(provider.get("env_http_headers")).values())]
-    for runner in (_table(one.get("runner")) for one in cells):
-        words += [_strings(runner.get("prefix")), _strings(runner.get("args"))]
-    for names in _HANDS_OVER.findall("\n".join(word for one in words for word in one)):
-        handed += names.split(",")
-    return keys, handed
+    for home in homes:
+        with contextlib.suppress(OSError):   # with the profiles, which are files beside it in newer versions
+            texts += [_own_settings(os.path.join(home, name))[0] for name in os.listdir(home) if name.endswith("config.toml")]
+    keys, others = _KEY_FROM.findall("\n".join(texts)), ",".join(_HANDS_OVER.findall(texts[0])).split(",")
+    for found in _HEADERS_FROM.findall("\n".join(texts)):
+        for header, name in _HEADER_FROM.findall(found):
+            (keys if known_values.names_a_secret(f"{header} {name}") else others).append(name)
+    return keys, others
 
 
 def _toml(text):

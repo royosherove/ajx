@@ -66,7 +66,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	t.Setenv("CODEX_HOME", t.TempDir())
 	other := t.TempDir()
 	provider := func(home, key, name string) {
-		text := "[model_providers.p]\nbase_url = \"https://p.example.test/v1\"\nenv_key = \"" + key + "\"\nenv_http_headers = { X-Team = \"" + key + "_HEADER\" }\n"
+		text := "[model_providers.p]\nbase_url = \"https://p.example.test/v1\"\nenv_key = \"" + key + "\"\nenv_http_headers = { X-Team = \"" + key + "_HEADER\", X-User = \"WHO\", }\nand a line that is no TOML\n"
 		if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -74,11 +74,13 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 	provider(os.Getenv("CODEX_HOME"), "OWN", "config.toml")
 	provider(os.Getenv("CODEX_HOME"), "OWN_WORK", "work.config.toml")
 	provider(other, "OTHER", "config.toml")
-	hidden := strings.Fields("OWN OWN_HEADER OWN_WORK OTHER OTHER_HEADER BY_CONFIG BY_HEADER BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN")
+	hidden := strings.Fields("OWN OWN_HEADER OWN_WORK OTHER OTHER_HEADER BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN")
 	for _, name := range append(hidden, "NOBODY_TOKEN") {
 		t.Setenv(name, "Made7Up"+name)
 	}
 	t.Setenv("E_FLAGS", "-mod=vendor")
+	t.Setenv("WHO", "ec2-user")
+	t.Setenv("BY_PLACEHOLDER", "ollama")
 	address := "https://bob:canary-Gate7way@127.0.0.1:9/a"
 	for _, name := range strings.Fields("ANTHROPIC_BASE_URL OPENAI_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL GATEWAY") {
 		t.Setenv(name, strings.Replace(address, "canary", name, 1))
@@ -89,7 +91,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 		"runner":   M{"type": "docker", "args": list("-e", "E_TOKEN", "--env", "ENV_TOKEN", "-eJOINED_TOKEN", "-e", "E_FLAGS", "--env=GATEWAY")},
 		"adapters": M{"mine": M{"execute": list("codex", "-c", `model_providers.q.env_key="BY_COMMAND"`)}},
 		"auth": M{"k": M{"type": "codex-provider", "provider": "q", "args": list("--profile", "work", "-c", "model_providers.q.env_key=BY_ARGS"),
-			"config": list(`model_providers.q.env_key="BY_CONFIG"`, `model_providers.q.env_http_headers={ "X-Key" = "BY_HEADER" }`)}},
+			"config": list(`model_providers.q.env_key="BY_CONFIG"`, `model_providers.q.env_http_headers={ "X-Key" = "BY_HEADER" }`, `model_providers.o.env_key="BY_PLACEHOLDER"`, `model_providers.q.env_http_headers.X-Key="BY_DOT"`)}},
 		"cells": list(M{"id": "a", "harness": "codex", "args": list("--config=model_providers.q.env_key='BY_CELL'"), "env": M{"CODEX_HOME": other}},
 			M{"id": "b", "harness": "codex", "runner": M{"type": "wrapper", "prefix": list("sudo", "--preserve-env=PATH,KEPT_TOKEN", "docker", "exec", "-e", "CELL_TOKEN", "box")}})})
 	for _, name := range hidden {
@@ -102,7 +104,7 @@ func TestEachVariableThatTheTrialOrCodexNamesIsHiddenWhenTheShellHasIt(t *testin
 			t.Errorf("%s: %q", name, got)
 		}
 	}
-	for _, text := range []string{"it is -mod=vendor", "it is Made7UpNOBODY_TOKEN", "at https://plain.example.test/bedrock"} {
+	for _, text := range []string{"it is -mod=vendor", "/home/ec2-user/app", "ollama serve", "it is Made7UpNOBODY_TOKEN", "at https://plain.example.test/bedrock"} {
 		if got := util.Hide(text); got != text {
 			t.Errorf("%q: %q", text, got)
 		}

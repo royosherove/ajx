@@ -241,12 +241,13 @@ func TestHideTailOfAValueCutAtTheEnd(t *testing.T) {
 			}
 		}
 	}
-	for _, text := range []string{"web\npostgres", "it is my-sec\n", "scheme=\"post\"", "it was sho"} {
+	for _, text := range []string{"web\npostgres", "it is my-secret\n", "scheme=\"post\"", "it was sho"} {
 		if got := HideTail(text, 8000); got != text {
 			t.Errorf("%q: %q", text, got)
 		}
 	}
-	if got := HideTail("it is my-secret\n", 8000); got != "it is <redacted>\n" { // grep ended the line
+	NoteSecret("API_KEY", "shop-Zq7made1Up9", 1)
+	if got := HideTail("it is shop-Zq7m\n", 8000); got != "it is <redacted>\n" { // grep ended the line
 		t.Error(got)
 	}
 }

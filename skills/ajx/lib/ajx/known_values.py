@@ -751,19 +751,19 @@ def without_said(text):
     return _without(text, _said_in(text))
 
 
-def hide(text, start=False, end=0, line=False):
-    """`text` without the noted values and without what _said finds. `start`: it can begin inside a value: that part goes too. `end`: it can end inside one, and so many characters are enough (0: it cannot). `line`: it can be one
+def hide(text, start=False, end=False, line=False):
+    """`text` without the noted values and without what _said finds. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
     line of a value that has several."""
     if not isinstance(text, str) or not text:
         return text
-    start, text = start and 4, without_said(text)
+    start, end, text = start and 4, end and 4, without_said(text)
     if not _values:
         return text
     found, short, tiny, short_quoted, lines, probes, plain_short, keys, plain, quoted = _compiled()
     found = found + lines if line else found
     whole = lambda text: _spelled_in(text, plain, start, end)  # noqa: E731
     text = _hidden(text, lambda text: [
-        *_coded(text, probes, plain_short, quoted, (start or 7, min(end or 7, 7))), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
+        *_coded(text, probes, plain_short, quoted, (start or 7, end or 7)), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
         *_through(text, _offsets(text), whole), *_through(text, _line_ends(text), whole)])
     if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
         text = _without(text, _spelled_in(text, found))
@@ -839,27 +839,32 @@ def _cut_end(told, needles, least, whole):
     return [(min(firsts), whole, None)] if firsts else []
 
 
+_LAST_WORD = re.compile(r"([A-Za-z0-9]{4,})\s*\Z")
+_PLAIN_LAST = re.compile("[A-Za-z]?[a-z]+|[A-Z]+|[0-9]+")
+
+
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped. A command
     that was stopped, or a part of it that died, can end inside a value: no exit code tells, so the end always counts as cut.
-    grep ends such a line, as it ends all: there it takes more to tell it from a whole last line."""
+    But grep ends such a line too: behind a line end only a last word that is no plain one counts."""
     cut = max(len(text) - keep, 0)
     size = len(text.encode("utf-8", "replace"))
     # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
     said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text, start=size >= 4 * keep or not cut and size >= keep) if b > cut]
-    return hide(_without(text[cut:], said), start=size >= keep, end=LONG if text.endswith("\n") else 4)
+    last = _LAST_WORD.search(text[-200:])
+    return hide(_without(text[cut:], said), start=size >= keep, end=not text.endswith("\n") or bool(last and not _PLAIN_LAST.fullmatch(last[1])))
 
 
 def hide_cut(text):
     """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
-    return hide(text, end=4)
+    return hide(text, end=True)
 
 
 def hide_line(line):
     """`hide` for one line of an output, or a piece of a long one: it can begin and end inside a value, or be one
     line of a value that has several."""
-    return hide(line, start=True, end=4, line=True)
+    return hide(line, start=True, end=True, line=True)
 
 
 def hide_all(value):

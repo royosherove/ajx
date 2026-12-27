@@ -174,9 +174,10 @@ class KnownValuesTest(unittest.TestCase):
             for n in range(1, len(value)):
                 self.assertEqual(known_values.hide_tail("it was " + value[:n], 8000), "it was " + (value[:n] if n < 4 else "<redacted>"), value)
                 self.assertEqual(known_values.hide_tail("connecting to postgres://app:" + value[:n], 8000), "connecting to <redacted>", value)
-        for text in ("web\npostgres", "it is my-sec\n", 'scheme="post"', "it was sho"):
+        for text in ("web\npostgres", "it is my-secret\n", 'scheme="post"', "it was sho"):
             self.assertEqual(known_values.hide_tail(text, 8000), text)
-        self.assertEqual(known_values.hide_tail("it is my-secret\n", 8000), "it is <redacted>\n")   # grep ended the line
+        known_values.note("API_KEY", "shop-Zq7made1Up9")
+        self.assertEqual(known_values.hide_tail("it is shop-Zq7m\n", 8000), "it is <redacted>\n")   # grep ended the line
 
     def test_a_command_that_is_stopped_inside_a_value_keeps_nothing_of_it(self):
         known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")
@@ -188,23 +189,23 @@ class KnownValuesTest(unittest.TestCase):
     def test_each_variable_that_the_trial_or_codex_names_is_hidden_when_the_shell_has_it(self):
         own, other = (Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(2))
         for home, key, name in ((own, "OWN", "config.toml"), (own, "OWN_WORK", "work.config.toml"), (other, "OTHER", "config.toml")):
-            (home / name).write_text(f'[model_providers.p]\nbase_url = "https://p.example.test/v1"\nenv_key = "{key}"\nenv_http_headers = {{ X-Team = "{key}_HEADER" }}\n')
-        hidden = "OWN OWN_HEADER OWN_WORK OTHER OTHER_HEADER BY_CONFIG BY_HEADER BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN".split()
+            (home / name).write_text(f'[model_providers.p]\nbase_url = "https://p.example.test/v1"\nenv_key = "{key}"\nenv_http_headers = {{ X-Team = "{key}_HEADER", X-User = "WHO", }}\nand a line that is no TOML\n')
+        hidden = "OWN OWN_HEADER OWN_WORK OTHER OTHER_HEADER BY_CONFIG BY_HEADER BY_DOT BY_ARGS BY_CELL BY_COMMAND E_TOKEN ENV_TOKEN JOINED_TOKEN KEPT_TOKEN CELL_TOKEN".split()
         gates = {name: f"https://bob:{name}-Gate7way@127.0.0.1:9/a" for name in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "GATEWAY")}
-        env = {"CODEX_HOME": str(own), "ANTHROPIC_BEDROCK_BASE_URL": "https://plain.example.test/bedrock", **gates, "E_FLAGS": "-mod=vendor", **{n: "Made7Up" + n for n in (*hidden, "NOBODY_TOKEN")}}
+        env = {"CODEX_HOME": str(own), "ANTHROPIC_BEDROCK_BASE_URL": "https://plain.example.test/bedrock", **gates, "E_FLAGS": "-mod=vendor", "WHO": "ec2-user", "BY_PLACEHOLDER": "ollama", **{n: "Made7Up" + n for n in (*hidden, "NOBODY_TOKEN")}}
         with mock.patch.dict(os.environ, env):
             specmod.note_secrets({
                 "env": {}, "reporter": {"harness": "console-demo"}, "adapters": {"mine": {"execute": ["codex", "-c", 'model_providers.q.env_key="BY_COMMAND"']}},
                 "runner": {"type": "docker", "args": ["-e", "E_TOKEN", "--env", "ENV_TOKEN", "-eJOINED_TOKEN", "-e", "E_FLAGS", "--env=GATEWAY"]},
                 "auth": {"k": {"type": "codex-provider", "provider": "q", "args": ["--profile", "work", "-c", "model_providers.q.env_key=BY_ARGS"],
-                               "config": ['model_providers.q.env_key="BY_CONFIG"', 'model_providers.q.env_http_headers={ "X-Key" = "BY_HEADER" }']}},
+                               "config": ['model_providers.q.env_key="BY_CONFIG"', 'model_providers.q.env_http_headers={ "X-Key" = "BY_HEADER" }', 'model_providers.o.env_key="BY_PLACEHOLDER"', 'model_providers.q.env_http_headers.X-Key="BY_DOT"']}},
                 "cells": [{"id": "a", "harness": "codex", "args": ["--config=model_providers.q.env_key='BY_CELL'"], "env": {"CODEX_HOME": str(other)}},
                           {"id": "b", "harness": "codex", "runner": {"type": "wrapper", "prefix": ["sudo", "--preserve-env=PATH,KEPT_TOKEN", "docker", "exec", "-e", "CELL_TOKEN", "box"]}}]})
         for name in hidden:
             self.assertEqual(known_values.hide("it is Made7Up" + name), "it is <redacted>", name)
         for name, address in gates.items():
             self.assertEqual(known_values.hide(f"401 at {address}, password {name}-Gate7way"), "401 at <redacted>, password <redacted>")
-        for text in ("it is -mod=vendor", "it is Made7UpNOBODY_TOKEN", "at https://plain.example.test/bedrock"):
+        for text in ("it is -mod=vendor", "/home/ec2-user/app", "ollama serve", "it is Made7UpNOBODY_TOKEN", "at https://plain.example.test/bedrock"):
             self.assertEqual(known_values.hide(text), text)
 
     def test_a_curl_trace_cut_inside_a_value_keeps_nothing_of_it(self):
