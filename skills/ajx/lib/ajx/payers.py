@@ -191,7 +191,7 @@ def may_be_missing(auth, env, name):
     def given(one):
         value = own.get(one, "")
         if one not in own and one in (auth.conf.get("required_env") or ()):
-            value = env.get(one) or os.environ.get(one)
+            value = env.get(one) if one in env or env_name_matches(one, auth.unset()) else os.environ.get(one)   # blanked by [env], the cell or unset
         return not _is_switch(one) and _filled(value)
     for order in () if _is_switch(name) else PAYERS.get(agent_of(auth), ()):
         at = next((i for i, rank in enumerate(order) if name in rank.split("|")), None)

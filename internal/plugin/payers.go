@@ -241,7 +241,11 @@ func mayBeMissing(auth Auth, env map[string]string, name string) bool {
 	given := func(name string) bool {
 		value, here := own[name]
 		if !here && util.Contains(required, name) {
-			value = util.OrStr(env[name], os.Getenv(name))
+			if of, blanked := env[name]; blanked || util.Dropped(name, auth.Unset()) { // by [env], the cell or unset
+				value = of
+			} else {
+				value = os.Getenv(name)
+			}
 		}
 		return !isSwitch(name) && value != nil && strings.TrimSpace(Resolve(value)) != ""
 	}
