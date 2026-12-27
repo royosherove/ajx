@@ -1253,6 +1253,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "SHOP_TOKEN"
    ]
   },
   {
@@ -1330,6 +1333,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1343,6 +1349,9 @@
    ],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1356,6 +1365,9 @@
    ],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1369,6 +1381,9 @@
    ],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1380,6 +1395,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1393,6 +1411,9 @@
    ],
    "missing": [
     "auth a has no value for MY_PROFILE, so its calls could use another account, address or setting: set MY_PROFILE, or take AWS_PROFILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_PROFILE"
    ]
   },
   {
@@ -1406,6 +1427,9 @@
    ],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_REGION out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1419,6 +1443,9 @@
    ],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_FOUNDRY_API_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1443,6 +1470,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GH_TOKEN out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1535,6 +1565,9 @@
    ],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1555,6 +1588,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_CONFIG_FILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1566,6 +1602,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1599,6 +1638,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_HOME out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1610,6 +1652,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_HOME out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1672,6 +1717,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for CODEX_HOME, so its calls could use another account, address or setting: set CODEX_HOME, or take CODEX_HOME out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "CODEX_HOME"
    ]
   },
   {
@@ -1705,6 +1753,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CLAUDE_CONFIG_DIR out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1727,6 +1778,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_BASE_URL out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1738,6 +1792,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1749,6 +1806,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CLAUDE_CODE_USE_BEDROCK out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1760,6 +1820,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_CUSTOM_HEADERS, ANTHROPIC_MODEL out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1780,6 +1843,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take MYAGENT_KEY, args out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -1866,6 +1932,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "SHOP_TOKEN"
    ]
   },
   {
@@ -1908,6 +1977,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "SHOP_TOKEN"
    ]
   },
   {
@@ -1941,6 +2013,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take SHOP_TOKEN out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -2007,6 +2082,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -2018,6 +2096,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -2029,6 +2110,10 @@
    "shell": [],
    "missing": [
     "auth a has no value for AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, so its calls could use another account, address or setting: set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY"
    ]
   },
   {
@@ -2042,6 +2127,9 @@
    ],
    "missing": [
     "auth a has no value for AWS_SECRET_ACCESS_KEY, so its calls could use another account, address or setting: set AWS_SECRET_ACCESS_KEY, or take AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "AWS_SECRET_ACCESS_KEY"
    ]
   },
   {
@@ -2053,6 +2141,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GOOGLE_APPLICATION_CREDENTIALS out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -2064,6 +2155,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -2075,6 +2169,9 @@
    "shell": [],
    "missing": [
     "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GH_TOKEN out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
    ]
   },
   {
@@ -2119,6 +2216,51 @@
    "shell": [
     "GH_TOKEN"
    ],
+   "missing": []
+  },
+  {
+   "name": "side-by-side-names-do-not-stand-in-for-each-other",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={AWS_CONFIG_FILE=\"${MY_KEY}\",AWS_SHARED_CREDENTIALS_FILE=\"/x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_CONFIG_FILE out of [auth.a]"
+   ],
+   "holds_cleanup": [
+    "MY_KEY"
+   ]
+  },
+  {
+   "name": "required-key-that-the-table-blanks",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"\"}\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "named-token-missing-and-a-key-for-the-task-in-env",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "[env]\nANTHROPIC_API_KEY=\"k\"\n",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_AUTH_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "first-of-two-missing",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_AUTH_TOKEN=\"${MY_KEY}\",ANTHROPIC_API_KEY=\"k\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
    "missing": []
   }
  ]

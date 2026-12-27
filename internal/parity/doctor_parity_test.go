@@ -521,7 +521,7 @@ func doctorCases() []doctorCase {
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in where the worker runs. Not on this machine (no codex login"},
 		{check: "plain step", way: "a key that only the worker's place can have", cells: behind(`["ssh", "h"]`, "") +
 			strings.Replace(strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1), "auth = \"mine\"\n", "", 1),
-			task: plainSetup, bins: ok, want: "NOT FULLY CHECKED", code: 4, says: "NOT CHECKED c: variable AJX_NOT_SET where the worker runs. It has no value on this machine. "},
+			task: plainSetup, bins: ok, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: variable AJX_NOT_SET where the worker runs. It has no value on this machine. "},
 		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: docker + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
 			bins: with("docker", dockerIn), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
 		{check: "copied sign-in", way: "only the worker's place has the program that asks it", cells: docker +

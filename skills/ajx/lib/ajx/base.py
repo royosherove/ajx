@@ -535,9 +535,10 @@ class Auth:
     def missing(self, env):
         """The required variables that have no value. The profile can name some with any type of sign-in. Only type "env"
         hands those on to an explicit environment: with another one it is the caller's environment that must have them."""
+        excused = [v for v in self.conf.get("required_env") or () if payers.may_be_missing(self, env, v)]
         named = [v for v in self.conf.get("required_env") or () if v not in self.required_env and not os.environ.get(v)]
-        both = self.plugin_name == "anthropic-api" and env.get("ANTHROPIC_AUTH_TOKEN")   # that type is for both
-        return [payers.missing_var(v) for v in (*self.required_env, *named) if not env.get(v) and not (both and v in self.required_env)]
+        both = self.plugin_name == "anthropic-api" and (env.get("ANTHROPIC_AUTH_TOKEN") or "").strip()   # that type is for both
+        return [payers.missing_var(v) for v in (*self.required_env, *named) if not env.get(v) and v not in excused and not (both and v in self.required_env)]
 
     def problems(self, env=None):
         """Check credentials, optionally against an explicit worker environment only."""
@@ -545,7 +546,7 @@ class Auth:
         env = {**os.environ, **self.env()} if env is None else env
         out = self.missing(env)
         for key, raw in (self.conf.get("env") or {}).items():
-            if explicit and key not in env or key == "AWS_SESSION_TOKEN":   # a lasting key has none
+            if explicit and key not in env or payers.may_be_missing(self, env, key):
                 continue
             for ref in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", str(raw)):
                 if not os.environ.get(ref):

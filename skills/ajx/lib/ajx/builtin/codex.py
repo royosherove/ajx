@@ -211,7 +211,7 @@ class CodexChatGPT(Auth):
         # A CODEX_HOME in some env can be there for its settings alone, but not one that is not there. ajx does not know a folder
         # that only the attempt has.
         home = str(((spec.get("auth") or {}).get(self.profile) or {}).get("codex_home") or "")
-        if not home and self.sign_in_source() and not self.sign_in_source().parent.exists():
+        if not home and self.sign_in_source() and not os.path.exists(self.sign_in_source().parent):
             home = str((self.conf.get("env") or {}).get("CODEX_HOME") or "").replace("${", "")
         named, copied = home and "{" not in _ENV_REF.sub("", home), state.get("sign_in_copied")
         if not self.sign_in_source():   # a plugin's own
