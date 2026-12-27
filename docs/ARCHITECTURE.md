@@ -46,8 +46,11 @@ key beside a name or behind `Bearer`, or has letters and digits that look random
 without an address, and small letters and digits that look like a commit or an identifier (but for the address of a webhook). So is what
 your shell has for a sign-in that AJX knows (`ANTHROPIC_API_KEY`, `CODEX_ACCESS_TOKEN`, `AWS_SESSION_TOKEN` and the like) or for an address that it
 knows, when a secret is in it (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`), and, from 8 characters on, for a variable that is only named: by the `env_key` or an `env_http_headers`
-of a Codex provider, in the trial or in the `config.toml` of your Codex, and by `-e NAME`, `--env NAME` or `--preserve-env=NAME` of a runner or an
-`[adapters.*]` command. The last three, and a header when neither its name nor the variable says that it is a secret, count by the rule for `[env]` above (6 characters).
+of a Codex provider or the `bearer_token_env_var` of an MCP server, in the trial, in the `config.toml` of your Codex or in the project's `.codex/config.toml`, and by `-e NAME`, `--env NAME` or `--preserve-env=NAME` of a runner or an
+`[adapters.*]` command. The last three, what `env_vars` of an MCP server names there, and a header when neither its name nor the variable says that it is a secret, count by the rule for `[env]` above (6 characters).
+So does the `env` of Claude Code's settings (yours, the project's `.claude/settings.json` and `settings.local.json`, the managed ones). There, and for `env_vars`, a word of up to 8 small letters
+or a number stays readable beside a name such as `TOKEN` or `KEY` (`ANTHROPIC_AUTH_TOKEN=lmstudio`, `MAX_MCP_OUTPUT_TOKENS=100000`). AJX reads these files before the first command,
+and the project's again before each later command, since setup can bring the project (what one setup command both brings and prints is shown). It does not look for names or values in other settings files, such as `.mcp.json`.
 
 The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
 or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,
