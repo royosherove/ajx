@@ -5689,6 +5689,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = run._other_values()
             if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
+            elif recovery and not run._changed and (missing := payers.commands_miss(run.auth, specmod.worker_env(run.spec, run.cell, run.auth))):
+                run._changed = f"its sign-in has no value here for {', '.join(missing)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else []):

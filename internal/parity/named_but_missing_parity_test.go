@@ -50,6 +50,8 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 					for _, one := range more {
 						if stages, ok := strings.CutPrefix(one, "STAGES="); ok {
 							argv = append(argv, "--stages", stages)
+						} else if arg, ok := strings.CutPrefix(one, "ARG="); ok {
+							argv = append(argv, arg)
 						}
 					}
 					cmd := exec.Command(argv[0], argv[1:]...)
@@ -142,6 +144,24 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				}
 				if _, out, _ = ajx("run", set); !strings.Contains(out, "succeeded") {
 					t.Errorf("no verdict\n%s", out)
+				}
+
+				if name != "CODEX_HOME" { // its checks do not wait, so they come before the cleanup
+					return
+				}
+				// Cleaned up by hand: nothing waits, and no check judges what is left.
+				_ = os.RemoveAll(at("ajx-reports"))
+				if code, out, _ := ajx("run", set, "STAGES=prepare,execute"); code != 0 {
+					t.Fatalf("exit %d\n%s", code, out)
+				}
+				_ = os.Remove(at("down"))
+				if code, out, _ := ajx("run", "ARG=--runs", "ARG=c-r1", "STAGES=teardown,render", "ARG=--cleaned-by-hand"); code != 0 {
+					t.Errorf("by hand: exit %d\n%s", code, out)
+				}
+				_, out, _ = ajx("status")
+				_, later, _ := ajx("run", set)
+				if _, err := os.Stat(at("down")); err == nil || strings.Contains(out+later, "WAITS") || strings.Contains(later, "succeeded") || strings.Contains(later, "failed\n") {
+					t.Errorf("after a cleanup by hand\n%s\n%s", out, later)
 				}
 			})
 		}
