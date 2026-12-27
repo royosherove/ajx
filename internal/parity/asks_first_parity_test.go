@@ -175,7 +175,7 @@ func TestParityComposeNameInCode(t *testing.T) {
 		put(t, dir+"fixture/tasks.py", py)
 		put(t, bin+"slow", "")
 		began := time.Now()
-		if said := marked(t, which, dir, true, path); len(said) != 1 || !strings.Contains(said[0], "docker did not answer in two seconds") || !strings.Contains(said[0], "shop (tasks.py)") || time.Since(began) > 12*time.Second {
+		if said := marked(t, which, dir, true, path); len(said) != 1 || !strings.Contains(said[0], "docker did not answer in two seconds") || !strings.Contains(said[0], "is there: look at tasks.py. ") || strings.Contains(said[0], "shop") || time.Since(began) > 12*time.Second {
 			t.Errorf("%s with a silent docker: %q after %s", which, said, time.Since(began))
 		}
 		_ = os.Rename(bin+"docker", bin+"kept")
