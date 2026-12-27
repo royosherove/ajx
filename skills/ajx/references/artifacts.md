@@ -352,8 +352,9 @@ ajx does nothing of this by itself: you may have changed the file yourself.
 
 The console shows it first in the attempt's card on Live and Results and at the top of Plan. A run in a fresh output
 folder gets your project as it is then, so `run`, `status`, `results` and the console go on saying it there,
-until the earlier version stood in its place again (your later edits do not count) or you delete the folder with the copies that they name.
-When ajx is killed before it could look, the next `ajx run` of the trial looks first.
+until all is back or you delete the folder with the copies that they name.
+`ajx put-back` removes that folder itself when all in it is back.
+When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first.
 
 - The copies lie in `~/.local/state/ajx/kept` (`$XDG_STATE_HOME/ajx/kept` when that is set to a
   full path), never in the reports. Only you can read them. They can hold secrets, such as `.env`.
