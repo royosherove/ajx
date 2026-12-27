@@ -36,11 +36,11 @@ func otherAjx(trial string) (found []M) {
 		if pid == 0 || info["ajx"] == ajx.Version {
 			continue
 		}
-		if answer := pingIdentity(info, 2*time.Second); answer != nil {
+		if answer := pingIdentity(info, time.Second/2); answer != nil {
 			if p, _ := intOf(answer["pid"]); p == pid && sameTrial(util.S(answer["trial"]), trial) {
 				found = append(found, info)
 			}
-		} else if proven, _ := isThisConsole(pid, info, trial); proven && servesOther(pid, info, trial) == "" {
+		} else if served, kind := servedBy(pid); kind == 1 && sameTrial(served, trial) {
 			found = append(found, info) // busy or stopped with Ctrl-Z
 		}
 	}

@@ -3834,11 +3834,13 @@ def _other_ajx(trial):
         pid = _live_pid(info)
         if pid is None or info.get("ajx") == __version__:
             continue
-        answer = _ping_identity(info)
+        answer = _ping_identity(info, 0.5)
         if answer is not None:
             if _pid_of(answer) == pid and _same_trial(str(answer.get("trial") or ""), trial):
                 found.append(info)
-        elif _is_this_console(pid, info, trial)[0] and not _serves_other(pid, info, trial):
+            continue
+        served, kind = _served_by(pid)
+        if kind is True and _same_trial(served, trial):
             found.append(info)   # busy or stopped with Ctrl-Z
     return found
 
