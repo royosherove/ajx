@@ -20,7 +20,7 @@ jobs:
           cache: false
       - name: The Python tests of the changed parts
         run: |
-          for t in unrun_setup real_things waysback asks_first status_unstarted older_ajx own_copy; do
+          for t in unrun_setup real_things waysback asks_first status_unstarted older_ajx fixture_copy; do
             echo "== $t"; python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || bad=1
           done
           test -z "$bad"
