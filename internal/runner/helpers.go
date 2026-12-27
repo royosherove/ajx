@@ -126,8 +126,8 @@ func firstLine(text string, n int) string {
 
 // copyTree is shutil.copytree(src, dst, dirs_exist_ok=True, ignore=...):
 // symlinks are followed (their targets copied), file modes and times
-// preserved. A folder or link that leaveOut names is not copied.
-func copyTree(src, dst string, leaveOut func(path string) bool) error {
+// preserved. A folder or link that leaveOut names is not copied. A stop ends it.
+func copyTree(ctx context.Context, src, dst string, leaveOut func(path string) bool) error {
 	st, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -143,6 +143,9 @@ func copyTree(src, dst string, leaveOut func(path string) bool) error {
 		return err
 	}
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return util.ErrInterrupted
+		}
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if spec.GitLock(s) {
 			continue
@@ -155,12 +158,12 @@ func copyTree(src, dst string, leaveOut func(path string) bool) error {
 			return err
 		}
 		if info.IsDir() {
-			if err := copyTree(s, d, leaveOut); err != nil {
+			if err := copyTree(ctx, s, d, leaveOut); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := copyFile(s, d, info); err != nil {
+		if err := copyFile(ctx, s, d, info); err != nil {
 			return err
 		}
 	}
@@ -170,7 +173,7 @@ func copyTree(src, dst string, leaveOut func(path string) bool) error {
 }
 
 // copyFile is shutil.copy2 (content, mode, times).
-func copyFile(src, dst string, info os.FileInfo) error {
+func copyFile(ctx context.Context, src, dst string, info os.FileInfo) error {
 	if info == nil {
 		var err error
 		if info, err = os.Stat(src); err != nil {
@@ -193,7 +196,7 @@ func copyFile(src, dst string, info os.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if err := util.CopyBytes(ctx, out, in, info.Size()); err != nil {
 		out.Close()
 		return err
 	}
@@ -226,7 +229,7 @@ func copyTreeLinks(src, dst string) error {
 		if !st.Mode().IsRegular() {
 			return runtimeErr("%s is a special file and cannot be copied", src)
 		}
-		return copyFile(src, dst, st)
+		return copyFile(nil, src, dst, st)
 	}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return err

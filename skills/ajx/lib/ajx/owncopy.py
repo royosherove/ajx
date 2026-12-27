@@ -670,6 +670,8 @@ def servers_in(path, rel, working):
         return 0
     text, at = small_text(path), datetime.datetime.fromtimestamp(int(os.path.getmtime(path)), datetime.timezone.utc).isoformat()
     numbers = list(re.finditer("[0-9]+", text))
+    if not any(int(m[0][:19]) in working for m in numbers):   # most files: the rest is slow
+        return 0
     first, sure, every = 0, False, True
     for m in numbers:
         if re.match(r"[\w.]", text[:m.start()][-1:], re.A) or re.match(r"\.?\w|-", text[m.end():m.end() + 2], re.A):
