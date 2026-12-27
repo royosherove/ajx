@@ -187,6 +187,7 @@
   "so this counts what changed in the pause too": "a result",
   "ajx could not see whether your project's folder changed": "a result",
   "The next `ajx run` of this trial looks, and names what changed and how to put it back": "a result",
+  "Delete that folder when you go on with your work: else ajx tells what you change there as not as before": "a result",
   "so ajx removed none of its copies: your files as they were before lie in": "a result",
   "was switched off for this check on your machine": "a result",
   "can reach your network and the internet": "the page",
