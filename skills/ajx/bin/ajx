@@ -1302,13 +1302,13 @@ def cmd_validate(args):
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
     unfilled = sorted({f"{why}. `ajx run` starts nothing here until then" for cell, _ in plan for why in specmod.missing_keys(spec, cell)})
-    for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
+    for warning in util.say_when_slow()(_trial_warnings)(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
         print(f"WARNING {warning}")
     for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
-        ws = envcheck.scratch_workspace(spec, tmp)
+        ws = util.say_when_slow()(envcheck.scratch_workspace)(spec, tmp)
         for cell in (c for c in spec["cells"] if c["id"] in wanted):
             if specmod.environment_for(spec, cell):
                 print(f"PROFILE {cell['id']}: configuration validated; actual environment checks run during prepare")

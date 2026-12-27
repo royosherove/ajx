@@ -4,15 +4,27 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/royosherove/ajx/internal/util"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestAPasswordIsNoNameOfADatabase(t *testing.T) { // a mark of it could be guessed
+	list := realThings()
+	for name, want := range map[string]bool{"DB_PASSWD": false, "MYSQL_DB_PASSWD": false, "DB_PASSWORD_DEV": false, "DB_PASS_2": false, "DB_PWD": false, "DB_NAME": true, "PASSPORT_DB": true, "DB_NAME_DEV": true} {
+		m := list.Names.FindString(name + "=shop\n")
+		if got := m != "" && !list.NotName.MatchString(m); got != want {
+			t.Error(name, got)
+		}
+	}
+}
 
 // Which files of the workspace still lead to the person's own things though a [[setup]] changes that.
 func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
@@ -138,5 +150,52 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 				t.Errorf("%q", StepFor(undone, workspace))
 			}
 		})
+	}
+}
+
+// The Python suite has the same forms. Before, each address looked at the whole line again: minutes for a third of it.
+func TestAMegabyteOnOneLineTakesSeconds(t *testing.T) {
+	const size, head = 1 << 20, "https://x.io database host "
+	many := func(form string, each int) string {
+		var text strings.Builder
+		for i := range size / each {
+			text.WriteString(strings.ReplaceAll(form, "#", strconv.Itoa(i)))
+		}
+		return text.String()
+	}
+	root := t.TempDir()
+	l := &leading{b: waysBack{fixture: root, root: root}, salt: "salt"}
+	for name, text := range map[string]string{
+		"addresses.json": many(`"https://img#.shop.io/#",`, 32),
+		"databases.json": "postgres" + many(`{"host":"h#.shop.io","name":"db#"},`, 44),
+		"values.env":     many("DB_X#_HOST=h#.shop.io DB_NAME#=n# ", 48),
+		".env":           many("DB_NAME=a# DB_HOST=h#.io PORT=#\n", 40),
+		"engines.py":     many("'ENGINE': 'django.db.backends.mysql', ", 38),
+		"quotes.js":      head + strings.Repeat(`"`, size), "word.js": head + strings.Repeat("a", size), "keys.js": head + strings.Repeat("passkey", size/7),
+	} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(text[:min(len(text), size-1)]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		l.marks(path, name, true)
+		l.text(path)
+		if took := time.Since(began); took > 30*time.Second {
+			t.Errorf("%s: %s", name, took)
+		}
+	}
+}
+
+func TestTheFasterFormFindsTheSameHosts(t *testing.T) {
+	pick := rand.New(rand.NewSource(5))
+	parts := []string{"host", "HOST", "name", "server", "s", "source", "addr", "ess", "contact", "-", "points", "node", "broker", ":", "=", ",", "=>", "||", " ", `"`, "'", "(", ")", "f(", "localhost", "127.0.0.1", "db", ".", "shop.io", "/var/run/x", "\\\\SQL", "(local)", "1"}
+	for range 20000 {
+		line := ""
+		for range pick.Intn(25) {
+			line += parts[pick.Intn(len(parts))]
+		}
+		if got, want := hostsIn(line, lower(line)), realThings().StoreHost.FindAllStringSubmatchIndex(line, -1); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: %v, not %v", line, got, want)
+		}
 	}
 }

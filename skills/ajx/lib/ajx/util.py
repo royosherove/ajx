@@ -31,6 +31,26 @@ SKILL_ROOT = Path(__file__).resolve().parents[2]
 FINGERPRINT_PARTS = ("SKILL.md", "bin", "lib", "prompts", "schemas", "references", "assets")
 
 
+@contextmanager
+def say_when_slow(seconds=3):
+    """Around a look at the files: says once in this process what takes so long. (Go: util.SayWhenSlow.)"""
+    def say():
+        if not _said:
+            _said.append(True)
+            with suppress(OSError, ValueError):   # nobody reads it any more
+                print("ajx is still reading the starting files; many or large files take a while", file=sys.stderr, flush=True)
+    timer = threading.Timer(seconds, say)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
+_said = []
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
