@@ -1208,7 +1208,7 @@ func TestStopTakesAParallelRunAndSignalsItOnce(t *testing.T) {
 func TestReadinessWarningsOnAnAccountTaskNeedAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
 	plan := planSha(d.trial, d.spec())
-	writePrivate(readinessPath(d.trial), M{"status": "ready", "plan": plan, "checked_at": util.Now(), "steps": []any{},
+	writePrivate(readinessPath(d.trial), M{"status": "ready", "plan": plan, "checked_at": util.Now(), "steps": []any{M{"name": "validate"}},
 		"problems": []any{}, "warnings": []any{"an aws command without --profile acts in the model's account"}, "needs_ack": true, "asks": []any{}, "shell": shellID()})
 	var cmds []*exec.Cmd
 	capture := func(cmd *exec.Cmd, entry M) { cmds = append(cmds, cmd) }
