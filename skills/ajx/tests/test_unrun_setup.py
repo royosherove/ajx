@@ -58,50 +58,26 @@ class UnrunSetupTests(unittest.TestCase):
                     spec["trial"]["environment"], spec["environments"] = "box", {"box": {"backend": "container", "network": case["network"]}}
                 self.assertEqual(unrun_setup.only_its_own(spec, {"id": "a", "harness": "sh1"}, tmp), case["own"])
 
-    def test_a_teardown_that_runs_with_the_projects_own_settings(self):
-        for case in SHARED["beside"]:
+    def test_what_is_told_of_the_projects_own_settings(self):
+        for case in SHARED["told"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
-                put(Path(tmp), case["files"])
+                project, workspace = Path(tmp) / "proj", Path(tmp) / "ws"
+                for folder in (project, workspace):
+                    folder.mkdir()
+                    put(folder, case["files"])
                 if case.get("git"):
-                    subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
-                spec = {"task": {"fixture_dir": tmp}, "env": case["env"], "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
-                        **{key: [{"run": run} for run in case.get(key, default)] for key, default in (("setup", ()), ("teardown", ["make reset"]))}}
-                said = unrun_setup.own_settings(spec, [({"id": "a", "harness": "sh1"}, 1)])
-                self.assertEqual(len(said), bool(case["says"]), said)
-                self.assertTrue(not said or said[0].startswith(case["says"]) and "shop" not in said[0], said)
-
-    def test_the_same_after_the_setups(self):
-        for case in SHARED["after"]:
-            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
-                project, workspace = Path(tmp) / "proj", Path(tmp) / "ws"
-                for folder in (project, workspace):
-                    folder.mkdir()
-                    put(folder, case["files"])
-                left = unrun_setup.Left(str(workspace), str(project), "t0k", "salt")
-                for run in case["setup"]:
-                    subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
-                    left.after()
-                spec = {"task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
-                        "setup": [{"run": run} for run in case["setup"]], "teardown": [{"run": "make reset"}]}
-                said, _ = unrun_setup.own_settings_left(spec, {"id": "a", "harness": "sh1"}, left, str(workspace), str(project))
-                self.assertTrue(said.startswith(case["says"]) and bool(said) == bool(case["says"]), said)
-
-    def test_the_calm_line_where_no_file_is_named(self):
-        for case in SHARED["notes"]:
-            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
-                project, workspace = Path(tmp) / "proj", Path(tmp) / "ws"
-                for folder in (project, workspace):
-                    folder.mkdir()
-                    put(folder, case["files"])
+                    subprocess.run(["git", "init", "-q"], cwd=project, check=True)
                 spec = {"path": f"{tmp}/trial.toml", "task": {"fixture_dir": str(project)}, "env": case.get("env", {}), "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
-                        "setup": [{"run": run} for run in case["setup"]], "teardown": [{"run": run} for run in case.get("teardown", ["make reset"])]}
+                        **{key: [{"run": run} for run in case.get(key, default)] for key, default in (("setup", ()), ("teardown", ["make reset"]))}}
                 cell = {"id": "a", "harness": "sh1"}
-                self.assertEqual("".join(unrun_setup.own_notes(spec, [(cell, 1)])), case["before"])
+                self.assertEqual("".join(unrun_setup.own_settings(spec, [(cell, 1)])), case["warns"])
+                self.assertEqual("".join(unrun_setup.own_notes(spec, [(cell, 1)])), case["note"])
                 left = unrun_setup.Left(str(workspace), str(project), "t0k", "salt")
-                for run in case["setup"]:
+                for run in case.get("setup", ()):
                     subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
                     left.after()
-                self.assertEqual(unrun_setup.own_settings_left(spec, cell, left, str(workspace), str(project))[1], case["after"])
+                self.assertEqual(unrun_setup.own_settings_left(spec, cell, left, str(workspace), str(project)), case["late"])
+                self.assertEqual(unrun_setup.still_own(json.loads(json.dumps(left.record()))["files"], str(workspace), str(project)), case["still_own"])
                 self.assertEqual([unrun_setup.first_told(spec) for _ in range(2)], [True, False])
                 spec["teardown"][0]["run"] += " now"
                 self.assertEqual([unrun_setup.first_told(spec) for _ in range(2)], [True, False])
