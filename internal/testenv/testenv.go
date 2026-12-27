@@ -105,6 +105,7 @@ func Guard() func(code int) int {
 	}
 	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	_ = os.Setenv(guardEnv, dir)
+	_ = os.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state")) // what ajx keeps of a project (spec/kept.go)
 	return func(code int) int {
 		reached := AgentCalls(dir)
 		_ = os.RemoveAll(dir)

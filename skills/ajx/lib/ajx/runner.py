@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import project_files
+from . import kept, project_files
 from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
@@ -5726,6 +5726,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     log(f"[{run.run_id}] {left}")
             raise
         finally:
+            kept.store(out).finish()
             end_owed_check_servers()
             since = inputs_since(spec, skills=not recovery)
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict

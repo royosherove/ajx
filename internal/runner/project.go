@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,7 +22,7 @@ const maxProjectNames = 100
 // commandStages are those whose commands can change the project.
 var commandStages = []string{"prepare", "execute", "verify", "teardown"}
 
-const stoppedBefore = "it was stopped before it looked again"
+const stoppedBefore = spec.StoppedBeforeLook
 
 // projectOpens is the first look, mark what begins the stage meanwhile. Nothing that goes wrong here stops an attempt: it is said.
 func (r *Run) projectOpens(mark func() error) error {
@@ -31,35 +30,46 @@ func (r *Run) projectOpens(mark func() error) error {
 	if r.projectOpen || util.S(util.Get(r.Spec, "task", "fixture_dir")) == "" {
 		return mark()
 	}
-	r.projectOpen = true
-	was := util.Map(r.State["project_folder"])
-	if exists(path) { // an ajx that was stopped
-		if was != nil && was["not_looked"] == stoppedBefore {
-			was["paused"] = true
-		}
-		return mark()
-	}
-	record := M{"since": util.Now(), "count": int64(0), "files": []any{}, "not_looked": stoppedBefore}
-	if was != nil { // an earlier command of the person ran a part of this attempt
-		record["earlier"] = M{"count": was["count"], "files": was["files"], "not_looked": was["not_looked"], "paused": was["paused"]}
-		record["since"], record["count"], record["files"] = was["since"], was["count"], was["files"]
-	}
-	if was == nil && slices.ContainsFunc(commandStages, func(s string) bool { return r.Status(s) != "" }) {
-		record["earlier"] = M{"not_looked": "an older ajx ran a part of it"}
-	}
-	r.State["project_folder"] = record
+	was, stopped, store := util.Map(r.State["project_folder"]), exists(path), spec.KeptFor(r.OutDir)
+	older := was == nil && !stopped && slices.ContainsFunc(commandStages, func(s string) bool { return r.Status(s) != "" })
 	if err := mark(); err != nil { // the state is on disk before any other file
 		return err
 	}
-	now, err := spec.LookAtProject(r.Spec)
-	if err == nil {
-		err = now.Save(path)
+	var err error
+	if stopped { // an ajx that was stopped
+		store.Opens(r.RunID)
+		r.projectBefore, err = spec.ReadProjectFiles(path)
+	} else if r.projectBefore, err = spec.LookAtProject(r.Spec, true); err == nil {
+		if err := store.Keep(r.projectBefore, r.RunID, r.Log, r.interrupted); err != nil {
+			return err // a stop, before any command
+		}
+		err = r.projectBefore.Save(path)
 	}
-	if err != nil {
-		record["not_looked"] = pyMessage(err)
+	r.projectOpen = true
+	if stopped && was != nil {
+		if was["not_looked"] == stoppedBefore {
+			was["paused"] = true
+		}
 		return r.save()
 	}
-	return nil
+	record := M{"since": util.Now(), "count": int64(0), "files": []any{}, "not_looked": stoppedBefore}
+	if err != nil {
+		record["not_looked"] = pyMessage(err)
+	}
+	if was != nil { // an earlier command of the person ran a part of this attempt
+		record["earlier"] = M{"count": was["count"], "files": was["files"], "not_looked": was["not_looked"], "paused": was["paused"]}
+		record["since"], record["count"], record["files"] = was["since"], was["count"], was["files"]
+		for _, key := range []string{"kept", "no_copy", "stays"} {
+			if was[key] != nil {
+				record[key], util.Map(record["earlier"])[key] = was[key], was[key]
+			}
+		}
+	}
+	if older {
+		record["earlier"] = M{"not_looked": "an older ajx ran a part of it"}
+	}
+	r.State["project_folder"] = record
+	return r.save()
 }
 
 // projectCloses is the second look.
@@ -69,27 +79,44 @@ func (r *Run) projectCloses() {
 		return
 	}
 	r.projectOpen = false
-	if !exists(path) {
+	before, store := r.projectBefore, spec.KeptFor(r.OutDir)
+	if before == nil && !exists(path) {
 		_ = r.save() // the first look failed, and the record says why
 		return
 	}
-	var files, unread []string
-	quiet := 0
-	before, err := spec.ReadProjectFiles(path)
-	if err == nil && before.Folder != spec.Resolve(util.S(util.Get(r.Spec, "task", "fixture_dir"))) {
-		err = spec.Errorf("the first look was at %s", before.Folder)
+	var files, unread, noCopy []string
+	var now *spec.ProjectFiles
+	var err error
+	copies, why, stays, quiet := "", "", "", 0
+	if before == nil {
+		before, err = spec.ReadProjectFiles(path)
 	}
 	if err == nil {
-		var now *spec.ProjectFiles
-		if now, err = spec.LookAtProject(r.Spec); err == nil {
-			files, quiet, unread = now.Since(before)
+		if spec.Resolve(before.Folder) != before.Folder || !isDir(before.Folder) { // a link is in its place, or nothing
+			why, now = before.Folder+" is not there", spec.ProjectGone(before.Folder)
+		} else if before.Folder != spec.Resolve(util.S(util.Get(r.Spec, "task", "fixture_dir"))) {
+			err = spec.Errorf("the first look was at %s", before.Folder)
+		} else {
+			now, err = spec.LookAtProject(r.Spec, false)
 		}
 	}
-	why := ""
+	if err == nil {
+		files, quiet, unread = now.Since(before)
+		if len(unread) > 0 {
+			why = "ajx may not read " + spec.InputList(unread)
+			if before.ReadSome(unread) {
+				stays = why
+			}
+		}
+		var full error
+		if copies, noCopy, full = store.Lost(before, now, r.RunID); full != nil { // the disk, for one
+			stays = spec.KeptWhy(full)
+		}
+	}
 	if err != nil {
-		why = pyMessage(err)
-	} else if len(unread) > 0 {
-		why = "ajx may not read " + spec.InputList(unread)
+		why, stays = pyMessage(err), pyMessage(err)
+	} else if gone := store.CommitsGone(before, now); len(gone) > 0 {
+		stays = "Commits are gone from " + spec.InputList(gone)
 	}
 	left := LeftRunning(r.State, r.RunDir) != ""
 	if left {
@@ -114,8 +141,45 @@ func (r *Run) projectCloses() {
 	if !left {
 		delete(record, "earlier")
 	}
-	if err := r.save(); err == nil && !left { // on record first
-		_ = os.Remove(path)
+	old, was, all := util.Strings(record["kept"]), util.MapOr(earlier["no_copy"]), util.Strings(earlier["kept"])
+	if copies != "" {
+		all = append(all, copies)
+	}
+	names := util.Strings(was["files"])
+	more := max(0, util.Int(was["count"], 0)-len(names))
+	for _, name := range noCopy {
+		names = append(names, spec.ProjectName(name))
+	}
+	names = util.Uniq(names)
+	delete(record, "kept")
+	delete(record, "no_copy")
+	delete(record, "stays")
+	if earlier["stays"] != nil {
+		record["stays"] = earlier["stays"]
+	}
+	if stays != "" && !left {
+		if in := store.Hold(); in != "" {
+			record["stays"] = M{"why": stays, "in": in}
+		}
+	}
+	if len(all) > 0 {
+		record["kept"] = anyList(all)
+	}
+	if len(names) > 0 {
+		record["no_copy"] = M{"count": int64(len(names) + more), "files": anyList(names[:min(maxProjectNames, len(names))])}
+	}
+	if err := r.save(); err == nil { // on record first
+		for _, folder := range old { // of a look that was not the last one
+			if !slices.Contains(all, folder) {
+				store.DropRun(folder)
+			}
+		}
+		if !left {
+			_ = os.Remove(path)
+			store.Closes(r.RunID)
+		} else if before != nil && !exists(path) {
+			_ = before.Save(path) // a command of the trial removed it
+		}
 	}
 }
 
@@ -130,7 +194,7 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 			record = util.Copy(record)
 			delete(record, "not_looked")
 		}
-		if note := spec.ProjectNote(record, false); note != "" {
+		if note := spec.ProjectNote(record, false); note != "" || spec.KeptWords(record) != "" {
 			if who[note] == nil {
 				order = append(order, note)
 			}
@@ -149,7 +213,7 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 		}
 		if len(changed) > 2 {
 			files := spec.JoinProjectChanges(lists...)
-			lines = append(lines, spec.InputList(changed)+": "+spec.ProjectNote(M{"count": int64(len(files) + more), "files": anyList(files)}, true))
+			lines = append(lines, spec.InputList(changed)+": "+spec.ProjectNote(M{"count": int64(len(files) + more), "files": anyList(files)}, true)+keptWords(states, ids, changed))
 			order = slices.DeleteFunc(order, func(note string) bool {
 				return strings.HasPrefix(note, "Your project") && !strings.Contains(note, "ajx could not see")
 			})
@@ -164,7 +228,17 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 				}
 			}
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s", spec.InputList(same), note))
+		lines = append(lines, spec.InputList(same)+": "+strings.TrimSpace(note+keptWords(states, ids, same)))
 	}
 	return lines
+}
+
+func keptWords(states []M, ids, of []string) string {
+	var records []any
+	for i, state := range states {
+		if slices.Contains(of, ids[i]) {
+			records = append(records, state["project_folder"])
+		}
+	}
+	return strings.TrimRight(" "+spec.KeptWords(records...), " ")
 }

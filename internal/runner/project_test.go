@@ -48,7 +48,7 @@ func TestEachPartOfAnAttemptSpeaksOfItsOwnTime(t *testing.T) {
 func TestAFirstLookThatAStoppedAjxLeftCounts(t *testing.T) {
 	root, run := projectAttempt(t, "true", "true")
 	_, r := run("prepare", "execute")
-	look, err := spec.LookAtProject(r.Spec)
+	look, err := spec.LookAtProject(r.Spec, true)
 	if err == nil {
 		err = look.Save(filepath.Join(r.RunDir, projectFile))
 	}

@@ -338,17 +338,7 @@ func renameOwnTree(from, to string) error {
 	return nil
 }
 
-// removeOwnTree removes a tree ajx itself put in the run folder, read-only
-// folders included (a copy keeps the modes of what it copied).
-func removeOwnTree(path string) error {
-	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	return os.RemoveAll(path)
-}
+var removeOwnTree = util.RemoveOwnTree
 
 // treeCovers reports whether every name under old is also under src as the
 // same kind of thing (file, folder, link), so that putting src in old's place

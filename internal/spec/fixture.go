@@ -158,6 +158,9 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 	if dst != "" {
 		own = append(own, Resolve(dst))
 	}
+	if copies := KeptHome(); copies != "" && !inside(fixture, copies) { // what ajx keeps of the person's files
+		own = append(own, copies)
+	}
 	leftOut = func(real string) bool {
 		for _, dir := range own {
 			if inside(real, dir) {

@@ -11,7 +11,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import asks, closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
+from . import asks, closed_folder, erroroutput, kept, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, empty_credential, signs_in
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
@@ -1681,6 +1681,8 @@ def _fixture_rule(spec, fixture, dst=None):
     shared = [d for d in (workspaces, temp) if not _inside(d, fixture)]
     if dst:
         own.append(str(Path(dst).resolve()))
+    if (copies := kept.home()) and not _inside(fixture, copies):   # what ajx keeps of the person's files
+        own.append(copies)
 
     from .owncopy import tracked   # it imports this module
 

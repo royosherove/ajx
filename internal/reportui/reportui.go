@@ -828,7 +828,7 @@ const (
 
 // projectNotice says what changed in the person's own folder during the attempt, or that ajx could not look.
 func projectNotice(record any) string {
-	note := spec.ProjectNote(record, false)
+	note := strings.TrimSpace(spec.ProjectNote(record, false) + " " + spec.KeptWords(record))
 	if note == "" {
 		return ""
 	}
