@@ -190,6 +190,40 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	}
 }
 
+// Debug information and the name of a source file say nothing, that of a script does. A pickle of Python 3.12 has a path in parts.
+func TestACompiledProgramThatNamesTheFolderIsNamed(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler")
+	}
+	root := Resolve(t.TempDir())
+	write := func(name, text string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755), os.WriteFile(filepath.Join(root, name), []byte(text), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
+	sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+	write("proj/pathlib.pkl", "\x80\x04\x8c\x07pathlib\x8c\x09PosixPath("+strings.ReplaceAll(root[1:]+"/proj", "/", "\x94\x8c\x04")+"\x94")
+	for _, c := range []struct{ flags, setup, says string }{
+		{"", "", ""}, {`-DDATA='"'$PWD'/run.py"'`, "", `run = "rm -f t.o test": the tool then makes that anew`}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o test", ""}, {`-DDATA='"'$PWD'/golden/a.txt"'`, "rm -f t.o", "test names"},
+	} {
+		cmd := exec.Command("sh", "-c", `cc -g `+c.flags+` -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM`)
+		cmd.Dir = root + "/proj"
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		sp["setup"] = []any{M{"run": c.setup}}
+		found := StartingFileWarnings(sp)
+		if len(found) == 1 && c.says == "" && strings.Contains(found[0], "starting files: pathlib.pkl names "+root+"/proj in full") {
+			continue
+		}
+		if len(found) != 1 || c.says == "" || !strings.Contains(strings.Replace(found[0], "pathlib.pkl and test name", "test names", 1), c.says) {
+			t.Errorf("%+v: %q", c, found)
+		}
+	}
+}
+
 // One that git tracks stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out.
 func TestAGradleCacheThatGitTracksIsNamed(t *testing.T) {
 	root := Resolve(t.TempDir())
