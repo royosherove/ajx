@@ -45,7 +45,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import kept, project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
@@ -1817,6 +1817,8 @@ class Run(held_sign_in.Holder):
     cleaned_by_hand = False  # see run_matrix
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
+    guard_folder = guard_files = docker_known = None   # see docker_guard.py
+    docker_hangs, docker_waits = False, 2
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -2312,11 +2314,13 @@ class Run(held_sign_in.Holder):
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
+        docker_guard.before(self)
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
 
     # ------------------------------------------------------------------ stages
 
+    @docker_guard.stage
     def stage_prepare(self):
         if self.spec.get("_cleanup_only"):
             raise specmod.SpecError("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -2457,6 +2461,7 @@ class Run(held_sign_in.Holder):
         if values := self._shell_values(ctx, True):
             self.state["shell_values"] = values
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
+        docker_guard.stands(self, ctx, "prepare")
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             self.state["commands_started"] = True
             self.save()
@@ -2481,6 +2486,7 @@ class Run(held_sign_in.Holder):
                         self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
+                    docker_guard.after(self)
                     setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
@@ -2798,6 +2804,7 @@ class Run(held_sign_in.Holder):
         with first_place.for_checks(self), first_place.noted(self), git_checks.GitLog() as git_log:
             self._ask_checks(git_log)
 
+    @docker_guard.stage
     def _ask_checks(self, git_log):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
@@ -2805,6 +2812,7 @@ class Run(held_sign_in.Holder):
         if compose_left.older(self, ctx) and not self.state.get("own_compose_worker"):   # what the worker of an older ajx started has the other name
             ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
+        docker_guard.stands(self, ctx, "verify")
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
             try:
                 env = self.runner.host_env(ctx, ctx["check_env"], ctx.get("unset_env") or ())
@@ -2850,6 +2858,7 @@ class Run(held_sign_in.Holder):
                 git_log.read()
                 try:
                     specmod.note_workspace(self.spec, ctx["workspace"])
+                    docker_guard.before(self)
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
@@ -2859,6 +2868,7 @@ class Run(held_sign_in.Holder):
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
+                docker_guard.after(self)
                 res = dict(res)
                 note = "; ".join(filter(None, (said := self._judge(check, res, before, ctx), own_server.note(self, check, res, own, said), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
@@ -3593,6 +3603,15 @@ class Run(held_sign_in.Holder):
                           "or": f"If the teardown may use it as it is, type `{touch}` in place of the first step"}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
+    def _held_docker(self, names):
+        """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
+        if names == "silent":
+            return {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
+        own = self.state.get("compose_project")
+        remove = " and ".join("`docker " + each.replace("container ", "rm -f ").replace("volume ", "volume rm ") + "`" for each in names.split(", "))
+        return {"why": f"a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: {names}",
+                "step": "Look at it with `docker ps -a` and `docker volume ls`", "own": f"`docker compose -p {own} down -v`" if own else "", "or": f"remove it with {remove}"}
+
     def _others_stack(self, ctx):
         """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
         and that this attempt may not have made. The person can have started it since."""
@@ -3603,10 +3622,9 @@ class Run(held_sign_in.Holder):
         found, silent = compose_name.not_the_attempts(self.spec, self.cell, ctx["workspace"], began)
         if not found and not silent:
             return ""
-        self.held_back = {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"} if silent else {
+        self.held_back = self._held_docker("silent" if silent else "") | ({} if silent else {
             "why": f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}",
-            "step": f"Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}",
-            "or": "When a command fails there because it is gone, add --cleaned-by-hand. If it is yours, leave it there"}
+            "or": f"remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}"})
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
     def _teardown_commands(self, ctx, results):
@@ -3619,6 +3637,8 @@ class Run(held_sign_in.Holder):
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
             stays = self._protect(ctx) or self._others_stack(ctx)
+            if not stays:
+                docker_guard.stands(self, ctx, "teardown")
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3631,6 +3651,9 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": why, "location": cmd["location"]}
                     else:
                         res = self._command(cmd, ctx)
+                        if names := docker_guard.held(self):   # also when the command hid it
+                            res = {**res, "exit_code": res["exit_code"] or 1}
+                            self.held_back = {**self._held_docker(names), "part": True}
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
@@ -3774,6 +3797,7 @@ class Run(held_sign_in.Holder):
         return bool(self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error"
                     and not self.state.get("setup_started") and not (self.run_dir / "preflight.json").exists())   # by an older ajx since
 
+    @docker_guard.stage
     def _clean_up_now(self, ctx):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
@@ -3927,7 +3951,7 @@ class Run(held_sign_in.Holder):
                      f"run <trial> --runs {self.run_id} --stages {retry}`"
                      + render.teardown_owed(self.state))
         elif held := render.held(self.state)[0]:
-            self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {held}. {again()}{render.teardown_owed(self.state)}")
+            self.log(f"[{self.run_id}] WARNING {'no [[teardown]] command was started: ' if render.not_begun(self.state) else ''}{held}. {again()}{render.teardown_owed(self.state)}")
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json{render.follows(', then ', again())}"
@@ -4812,6 +4836,7 @@ class Run(held_sign_in.Holder):
         return self.state.get("journey_provenance") not in (None, "", JOURNEY_UNAVAILABLE) \
             and (self.run_dir / "journey.md").is_file()
 
+    @docker_guard.attempt
     def go(self, stages=None, keep_workspace=False):
         """A stop is raised where it lands while the gate is open. Who catches it closes the gate with the first
         statement, a plain assignment: Python runs no signal handler between the two. While ajx answers the
