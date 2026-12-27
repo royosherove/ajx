@@ -40,7 +40,7 @@ func TestParityLinesThatAskFirst(t *testing.T) {
 	if !slices.Equal(py, gov) {
 		t.Errorf("Python %q\nGo     %q", py, gov)
 	}
-	for _, words := range []string{"works on your own data", "empties your own local", "`mlflow gc` deletes them", "may change it there", "real things outside it", "a stop script that reads it"} {
+	for _, words := range []string{"works on your own data", "empties your own local", "`mlflow gc` deletes them", "may change or delete files there", "real things outside it", "a stop script that reads it"} {
 		if !strings.Contains(strings.Join(gov, "\n"), words) {
 			t.Errorf("no line says %q: %q", words, gov)
 		}

@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import urllib.parse
 from dataclasses import dataclass
 
@@ -52,7 +53,7 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|"
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.hypothesis|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|"
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # A folder that a tool makes anew, and so is target beside a MADE_BY. A folder that is only called cache can hold source.
 KNOWN_CACHE = re.compile(r"(?:^|/)(?:\.(?:cp|parcel-|sass-|babel-|webpack-|rpt2_|phpunit\.|php-cs-fixer\.)cache|(?:var|bootstrap|framework)/cache|target)\Z", re.A)
@@ -64,8 +65,21 @@ _ONLY_LOOKS = re.compile(r"(?:command -v|which|test|\[)[ \t][^\x60(]*|[\w./-]+ -
 KEEPS_IT = (".gitignore", ".gitkeep", ".keep")   # so that git has the empty folder
 # Databases of tools that only read a path in them.
 QUIET_STORES = re.compile(r"(?:^|/)(?:\.coverage(?:\.[^/]*)?|\.testmondata|\.(?:dvc|vs|vscode)/.*)\Z", re.A)
+COVERAGE_DATA = re.compile(r"(?:^|/)\.coverage(?:\.[^/]+)?\Z", re.A)   # .coverage.<machine>.<process>.<random>
 # A cache of Gradle outside the project that keeps the full paths of the project.
 GRADLE_PLACE = re.compile(r"^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir[ \t]*[=:][ \t]*(/.*?)[ \t\r]*$", re.M)
+# Binary files that nobody works with a path from: pictures, documents, packed files, records to look at, what a debugger reads.
+QUIET_BINARIES = re.compile(
+    r"\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|psd|heic|mp[34]|mov|wav|webm|avi|mkv|ogg|flac|ttf|otf|woff2?|eot|pdf|docx?|xlsx?|pptx?|od[tsp]|zip|t?gz|bz2|xz|zst|7z|rar|tar|jar|war|whl|egg|gem|nupkg|deb|rpm|dmg|iso"
+    r"|pyc|pyo|elc|class|beam|hprof|heapsnapshot|trace|sw[op]|pdb|dwo|dwp|gcno|gcda|dll|exe|wasm|wandb|doctree)\Z|-(?:wal|shm|journal)\Z|(?:^|/)(?:labels\.cache|(?:\.?doctrees|\.gradle|\.kotlin)/.*|events\.out\.tfevents\.[^/]*|perf\.data[^/]*|core(?:\.\d+)?)\Z", re.I | re.A)
+# The name of a source file: assert() and the traces of an error have it in what they build or keep. shortcut: a test that finds its data beside its __FILE__ is not seen.
+COMPILED_FROM = rb"[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu|nim|cr|ad[bs]|pas|odin"
+SOURCE_NAME, COMPILED_NAME = (re.compile(rb"/[^\x00-\x20\x7f\"'`:;,()<>]*?\.(?:" + kinds + rb")(?:[^\w.-]|\Z)", re.A) for kinds in (
+    COMPILED_FROM + rb"|pyi?|java|kts?|scala|clj|rb|php|exs?|[eh]rl|cs|fs|vb|jl|lua|[cm]?jsx?|[cm]?tsx?|vue|svelte", COMPILED_FROM))   # a program can start the script that it names
+CONTROL = re.compile(r"[\x00-\x08\x0e-\x1a]")   # of a small binary file with no zero in it
+JOURNAL = re.compile(r"(?:^|/)\d{6}\.log\Z", re.A)   # of a database of the kind of LevelDB, not a log for people
+NEXTFLOW = re.compile(r"((?:.*/)?(?:\.nextflow(?=/)|[^/]+(?=/[0-9a-f]{2}/[0-9a-f]{30}/\.command\.)))", re.A)
+NEXTFLOW_MAKES = re.compile("[0-9a-f]{2}|stage-.*|tmp|collect-file|conda|singularity")
 SQLITE = "SQLite format 3\0"   # what such a database begins with
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
@@ -103,6 +117,7 @@ def starting_files(spec, texts=True):
     look.say_names()
     look.say_running()
     if texts:
+        look.say_coverage()
         look.old_build(spec)
         look.pythons(spec)
     return look.found
@@ -171,6 +186,9 @@ class _WaysBack:
                         for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"), person.replace("%", "%25").replace(" ", "%20"))}
         self.caches = {}   # see cache_of
         self.room = 256 << 20   # how many bytes of large files are still looked into
+        self.keys = {max(re.findall("[A-Za-z0-9]*", os.path.basename(person)), key=len) for person in (self.fixture, self.typed)}   # each way to write the folder has it
+        self.binary = {}    # of the files that name the person's folder, the binary ones, and what to remove in the workspace: see way_out
+        self.counted = []   # the data that coverage.py left
         self.seen = lambda path, rel: None  # gets each file, for real_things
         self.inner = None   # with copied: also what a link in the workspace leads to in it, by the link's name, where this says so
 
@@ -390,8 +408,10 @@ class _WaysBack:
     def names(self, path, rel, own=""):
         """A file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing."""
         self.seen(path, rel)
+        if self.texts and COVERAGE_DATA.search(rel) and not PAST_FILES.search(rel):
+            self.counted.append(rel)
         source = SOURCE_FILES.search(rel) and not self.links
-        if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
+        if not source and (not self.texts or PAST_FILES.search(JOURNAL.sub("/", rel))) or rel in self.told or any(f.file == rel for f in self.found):
             return
         helper = helper_of(path)
         if server_of(path) and not in_git(path) or (helper or rel.endswith("/kernel.json") and kernel_env(small_text(path))) and not tracked(path):
@@ -415,9 +435,9 @@ class _WaysBack:
             return
         if not self.notebook and (rel.endswith(".ipynb") and ".ipynb_checkpoints/" not in rel or re.search(r"\.(?:q?md|Rmd|py)\Z", rel) and TEXT_NOTEBOOK.match(text)):
             self.notebook = rel
-        if not text or "\0" in text:
-            if self.texts and not own and self.cache_of(rel)[1]:   # nobody can write another path into it
-                self.holds(rel, os.fsencode(text) or self.head(path), True)
+        if not text or "\0" in text or CONTROL.search(text) and any(key in text for key in self.keys):
+            if self.texts and not own:   # nobody can write another path into it
+                self.binaries(path, rel, text)
             return
         for name, person in () if source else self.spelled.items():
             text = text.replace(name, person)
@@ -427,7 +447,7 @@ class _WaysBack:
             if person == "/" or person not in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
-            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
+            for m in re.finditer(r"(?:^|[^\w./-]|:///?|\\[nrt]|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
                 if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
                         or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel):
                     continue
@@ -519,6 +539,89 @@ class _WaysBack:
                 break
         return True
 
+    def binaries(self, path, rel, text):
+        """A binary or a large file. Of a compiled one only what its program works with counts: debug information names the folder in each."""
+        cache, had = bool(self.cache_of(rel)[1]), len(self.naming)
+        if not os.path.isfile(path) or not cache and (QUIET_BINARIES.search(rel) or QUIET_STORES.search(rel) or text and not any(key in text for key in self.keys)):
+            return
+        room = self.room
+        if text:   # a small file
+            self.room = 32 << 20
+        parts = None if cache else self.compiled(path)
+        self.room = room if text else self.room
+        data = os.fsencode(text) or self.head(path) if parts is None else b"\0".join(parts)
+        if (parts is None or not self.built) and (parts is not None and b".gcda\0" in data or not self.tool_made(path, rel, text)):   # built: that build is named, and nothing starts with it
+            odd = text and "\0" not in text   # a text with an odd character: what it names, it can start
+            self.holds(rel, data, True, COMPILED_NAME if parts is not None else None if cache or odd else SOURCE_NAME)
+        if len(self.naming) > had:
+            self.binary[rel] = self.way_out(rel, data, parts is not None)
+
+    def compiled(self, path):
+        """What a compiled program, library or object of this machine has in memory when it runs, None for another file.
+        shortcut: 64 bits, as all machines have that ajx runs on; what else is compiled says nothing."""
+        try:
+            with open(path, "rb") as handle:
+                return self.loaded(handle, 0, os.path.getsize(path), True)
+        except (OSError, struct.error, ValueError):
+            return []
+
+    def loaded(self, handle, start, size, alone):
+        def read(at, length):
+            handle.seek(start + at)
+            data = handle.read(max(0, min(length, size - at, self.room)))
+            self.room -= len(data)
+            return data
+        head, out = read(0, 64), []
+        if alone and head.startswith(b"!<arch>\n"):
+            at = 8
+            while re.fullmatch(rb"[0-9]+ *`\n", (member := read(at, 60))[48:]):
+                length, name = int(member[48:58]), int(member[3:16]) if member.startswith(b"#1/") else 0   # on a Mac the name stands before the file
+                out += self.loaded(handle, start + at + 60 + name, length - name, False) or []
+                at += 60 + length + length % 2
+            return out
+        if head.startswith(b"\x7fELF"):
+            if head[4:6] != b"\2\1" or head[16] == 4:   # 4: what a crash left
+                return out
+            table, each, count, names = *struct.unpack_from("<Q", head, 40), *struct.unpack_from("<HHH", head, 58)
+            sections = [struct.unpack_from("<IIQQQQ", read(table + each * i, each)) for i in range(count)]
+            called = read(*sections[names][4:6]) if names < count else b""
+            return [read(at, length) for name, kind, flags, _, at, length in sections if flags & 6 == 2 and kind != 8 and not called.startswith((b".gopclntab\0", b".stab"), name)]   # 2: it is in memory, 4: as code; 8: it is empty
+        if head.startswith(b"\xcf\xfa\xed\xfe"):   # on a Mac
+            count, length = struct.unpack_from("<II", head, 16)
+            commands, at = read(32, length), 0
+            for _ in range(count):
+                kind, length = struct.unpack_from("<II", commands, at)
+                if kind == 0x19:
+                    for i in range(struct.unpack_from("<I", commands, at + 64)[0]):
+                        name, segment, _, size_, place = struct.unpack_from("<16s16sQQI", commands, at + 72 + 80 * i)
+                        if place and not segment.startswith(b"__DWARF") and not name.startswith(b"__gopclntab"):
+                            out.append(read(place, size_))
+                at += max(length, 8)
+            return [commands, *out]   # the commands name the folders of its libraries
+        return None
+
+    def way_out(self, rel, data, compiled):
+        """The first [[setup]] that takes a binary file out of the way, "" when only a person can tell."""
+        if compiled:
+            return f"rm -f {_shell_path(rel)}"
+        elif b"ducklake_" in data and os.path.isdir(f"{self.fixture}/{rel}.files") and not self.tracks(f"{rel}.files"):
+            return f"rm -rf {_shell_path(rel)} {_shell_path(rel + '.files')}"
+        elif os.path.basename(rel) == "registry.db" and any(os.path.isfile(os.path.normpath(f"{self.fixture}/{rel}/{at}/feature_store.yaml")) for at in ("..", "../..", "../../..")):
+            return f"rm -f {_shell_path(rel)}"
+        return ""
+
+    def way(self, rel):
+        """The first [[setup]] that takes a file that names the person's folder out of the way, "" for none, and what goes with it."""
+        folder, remove = self.cache_of(rel)
+        if folder:
+            return remove, folder
+        if m := NEXTFLOW.match(rel):
+            if m[1] not in self.caches:
+                own = m[1].endswith(".nextflow") or all(map(NEXTFLOW_MAKES.fullmatch, os.listdir(f"{self.fixture}/{m[1]}")))   # with -w it can be any folder
+                self.caches[m[1]] = f"rm -rf {_shell_path(m[1])}" if own and not self.tracks(m[1]) else ""
+            return self.caches[m[1]], m[1]
+        return self.binary.get(rel, ""), rel
+
     def cache_of(self, rel):
         """The outermost folder on the way to the file that a tool makes anew, "" for none, and the command that empties it, "" when git, that of
         a repository inside the project too, tracks more in it than what keeps the folder."""
@@ -535,25 +638,34 @@ class _WaysBack:
         return top, self.caches.get(top, "")
 
     def head(self, path):
-        """What a large file begins with. shortcut: what stands after its first 32 MB, or after 256 MB of all such
-        files, is not seen, and not said: a line about each large cache would tell nothing."""
+        """The first and the last 16 MB of a large file. shortcut: what stands between them, or after 256 MB of all such
+        files, is not seen, and not said: a line about each large file would tell nothing."""
         try:
             with open(path if os.path.isfile(path) else os.devnull, "rb") as handle:
-                data = handle.read(min(self.room, 32 << 20))
+                data = handle.read(min(self.room, 16 << 20))
+                handle.seek(max(len(data), os.path.getsize(path) - (16 << 20)))
+                data += handle.read(min(self.room - len(data), 16 << 20))
         except OSError:
             return b""
         self.room -= len(data)
         return data
 
-    def holds(self, rel, data, strict):
+    def holds(self, rel, data, strict, sources=None):
         """A file with this data names the person's folder. strict: a longer path that ends so (com/app is not /app) is another one,
-        but one byte can be the length of the path; SQLite puts two texts together with nothing between."""
+        but one byte can be the length of the path; SQLite puts two texts together with nothing between. sources: such a name of a source file says nothing."""
         for name, person in self.spelled.items():
             name, at = os.fsencode(name), -1
             while (at := data.find(name, at + 1)) >= 0:
-                if not re.match(rb"[\w.-]", data[at + len(name):at + len(name) + 1]) and not (strict and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at])):
-                    self.naming.append((rel, person))
-                    return
+                after = data[at + len(name):at + len(name) + 1000]
+                longer = re.match(rb"[\w.-]+(/?)", after)   # app2/x is another folder; in app and a letter that can be the next thing in the file
+                if longer and (longer[1] or os.path.lexists(os.fsencode(person) + longer[0])) or sources and (sources.match(after) or data[max(0, at - 2):at] in (b"-I", b"-L")) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
+                    continue
+                self.naming.append((rel, person))
+                return
+        for person in self.spelled.values() if b"pathlib" in data else ():   # a pickle has a Path in parts. shortcut: a part that stands there a second time is only a number then
+            if re.search(rb"[\s\S]{1,9}".join(map(re.escape, os.fsencode(person)[1:].split(b"/"))) + rb"(?:[^\w.-]|q|\Z)", data) and person.count("/") > 2:
+                self.naming.append((rel, person))
+                return
 
     def derby(self, folder, rel):
         """This database of Derby is the metastore of Spark or Hive, not one of a program. It has the full path of each table, in binary files."""
@@ -650,26 +762,71 @@ class _WaysBack:
     def say_names(self):
         """Says it once for all the files that name the person's folder."""
         self.naming.sort(key=lambda n: os.fsencode(n[0]))
-        asked = {}
+        if self.binary and self.tracks(*sorted(self.binary, key=os.fsencode)[:1000]):
+            self.binary = dict.fromkeys(self.binary, "")   # git would count that as work
+        gone = {}
         for rel, _ in self.naming if self.setup else ():
-            folder = self.cache_of(rel)[0]
-            asked[rel] = folder if folder and self.cured(folder) else rel
-        gone = {thing: self.gone("-rf", thing) for thing in dict.fromkeys(asked.values())}
-        self.naming = [n for n in self.naming if not gone.get(asked.get(n[0]))]
+            thing = self.way(rel)[1]
+            for part in (thing, rel):
+                if part not in gone and not gone.get(thing):
+                    gone[part] = self.gone("-rf", part)
+        self.naming = [n for n in self.naming if not gone.get(self.way(n[0])[1]) and not gone.get(n[0])]
         if not self.naming:
             return
         files = [rel for rel, _ in self.naming]
-        who = f"{files[0]} names {self.naming[0][1]}"
-        if len(files) > 1:
-            who = f"{_some_of(files)} name {self.fixture}"
-        caches = [remove for rel in files if (remove := self.cache_of(rel)[1])]
-        cure = f"Add a first [[setup]] of its own with run = {self.first(' && '.join(sorted(set(caches), key=os.fsencode)))}: the tool then makes that anew (build again what a check takes from there)" if caches else ""
-        if len(caches) < len(files):
-            cure += ". For the other files: write" if caches else "Write"
-            cure += " the path as seen from the project, change it in the copy with [[setup]] (this line then stays), or remove there what a tool makes anew"
+        named = list(dict.fromkeys(self.way(rel)[1] if NEXTFLOW.match(rel) else rel for rel in files))
+        who = f"{_some_of(named)} name{'s' * (len(named) < 2)} {self.naming[0][1] if len(files) < 2 else self.fixture}"
+        files_only = [rel for rel in files if self.way(rel)[0].startswith("rm -f ")]
+        if len(files_only) > 40:   # nobody would type so many
+            self.binary |= dict.fromkeys(files_only, "")
+        ways = [way for rel in files if (way := self.way(rel)[0])]
+        cure = f"Add a first [[setup]] of its own with run = {self.first(_one_command(ways))}: the tool then makes that anew (build or load again what the task needs of it)" if ways else ""
+        if len(ways) < len(files):
+            other = [rel for rel in files if not self.way(rel)[0]]
+            cure += ". For the other files: " if ways else ""
+            word = "let a first [[setup]] of its own remove there what can be made anew, and make again what the task needs of it" if all(rel in self.binary for rel in other) else \
+                "write the path as seen from the project, change it in the copy with [[setup]] (this line then stays), or remove there what a tool makes anew"
+            cure += word if ways else word[0].upper() + word[1:]
+            if model := next((at for rel in other if rel.endswith(".pt") for at in [os.path.dirname(os.path.dirname(rel))] if os.path.isfile(f"{self.fixture}/{at}/args.yaml")), ""):
+                cure += f". A YOLO training that goes on from the weights in {model} writes in the workspace with save_dir={_shell_path(model)} in its command"
         self.found.append(StartingFile(files[0], asks.first(
             f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
-            f"change it there. Right work can then fail, and broken work can pass. {cure}")))
+            f"change or delete files there. Right work can then fail, and broken work can pass. {cure}")))
+
+    def say_coverage(self):
+        """coverage.py adds what it left before to what it measures: with parallel = true or -p at `coverage combine`, else with -a."""
+        runs = self.setup + "".join(f"{command.get('run') or ''}\n" for command in self.spec.get("verify") or [])
+        texts, erase = [re.sub(r"(?m)^[ \t]*#.*$", "", runs.replace("\\\n", " "))], r"\bcoverage[ \t]+erase\b"
+        for at in dict.fromkeys(["", *map(os.path.dirname, self.counted)]):
+            for i, name in enumerate(("Makefile", "justfile", "noxfile.py", ".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini")):
+                text = small_text(os.path.join(self.fixture, at, name)).replace("\\\n", " ")
+                if i < 3:   # each task by itself
+                    texts += re.findall(r"(?m)^\S[^\n]*(?:\n+[ \t][^\n]*)*", text, re.A)
+                else:   # tox runs its environments one after the other
+                    texts.append("coverage erase\n" * bool(re.search(erase, text)) + text)
+        every, files, remove = "\n".join(texts), [], {}
+        parallel, combines = re.search(r"(?mi)^[ \t]*parallel[ \t]*=[ \t]*(?:true|1|yes|on)\b", every), r"\bcoverage[ \t]+combine\b|--cov-append\b"
+
+        def first(text, cure):
+            """Before it measures."""
+            at, start = re.search(cure, text), re.search(r"\bcoverage[ \t]+(?:run|combine)\b|--cov\b", text)
+            return at and (not start or at.start() < start.start())
+        for rel in self.counted:
+            own, folder = os.path.basename(rel) == ".coverage", rel[:-len(os.path.basename(rel))]
+            how = r"--cov-append\b|\bcoverage[ \t]+(?:run|combine)[ \t](?:[^\n;&|]*[ \t])?(?:-a|--append)\b" if own else combines
+            there = r"(?:\./)?" + re.escape(folder) + r"\.coverage"
+            gone = r"(?m)(?:^|[;&|(])[ \t]*rm[ \t](?:[^\n;&|]*[ \t])?(?:[\"']" + there + r"[\"']|" + there + ")" + (r"(?:\*|[\s;&|)]|$)" if own else r"\.?\*")
+            alone = not own and parallel and "--cov" not in every and not re.search(combines, every)   # pytest-cov erases it first
+            adds = alone or any(re.search(how, text) and not ((own or parallel) and first(text, erase)) for text in texts)
+            if adds and not ((own or parallel) and first(texts[0], erase)) and not first(OTHER_FOLDER.sub("", texts[0]), gone):
+                files.append(rel)
+                remove[_shell_path(folder + ".coverage") + ".*" * (not own)] = None
+        if not files:
+            return
+        remove = "rm -f " + " ".join(remove)
+        self.found.append(StartingFile(files[0], (
+            f"starting files: your own test runs left {_some_of(files)}, and coverage.py adds that to what it measures in the workspace: "
+            f"right work can miss the bar, and code without a test can pass it. Add a [[setup]] with run = {json.dumps(remove, ensure_ascii=False)} (`coverage erase` does the same where your settings say parallel = true)")))
 
     def environment(self, folder, rel):
         """A Python environment whose editable install leads out of the starting files. One that leads into them,
@@ -1007,6 +1164,12 @@ def _database_head(path):
             return head + handle.read(8 << 20) if head == SQLITE.encode() else b""
     except OSError:
         return b""
+
+
+def _one_command(ways):
+    """Those that remove files as one, after the others."""
+    files = [way.removeprefix("rm -f ") for way in ways if way.startswith("rm -f ")]
+    return " && ".join(sorted({way for way in ways if not way.startswith("rm -f ")}, key=os.fsencode) + ["rm -f " + " ".join(files)] * bool(files))
 
 
 def _shell_path(rel):

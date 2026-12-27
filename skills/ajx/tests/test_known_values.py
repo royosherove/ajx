@@ -7,6 +7,7 @@ import html
 import http.server
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -220,7 +221,7 @@ class KnownValuesTest(unittest.TestCase):
     def test_a_command_that_is_stopped_inside_a_value_keeps_nothing_of_it(self):
         known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")
         piece = "printf 'it is shop-Zq7made'; printf 'it is shop-Zq7made' >&2; "
-        for command, code in ((piece + "exec sleep 60", None), (piece + "kill -9 $$", -9), (f"({piece}kill -9 $$) | cat; true", 0)):
+        for command, code in ((piece + "exec sleep 60", None), (piece + "kill -9 $$", -9), (f"sh -c {shlex.quote(piece + 'kill -9 $$')} | cat; true", 0)):   # a shell of its own: ($$) is the outer one, which can end before cat starts
             res = util.run_shell(command, tempfile.gettempdir(), timeout=1)
             self.assertEqual((res["stdout"], res["stderr"][:16], res["timed_out"]), ("it is <redacted>", "it is <redacted>", code is None), command)
 

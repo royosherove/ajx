@@ -104,6 +104,21 @@ class WaysBackTests(unittest.TestCase):
                     self.assertEqual(back, "")
                 self.doCleanups()
 
+    @unittest.skipUnless(shutil.which("cc"), "no C compiler")
+    def test_a_compiled_program_that_names_the_folder_is_named(self):
+        """Debug information and the name of a source file say nothing, that of a script does. A pickle of Python 3.12 has a path in parts."""
+        self.write("proj/t.c", "#ifndef DATA\n#define DATA __FILE__\n#endif\nextern const char *at; const char *at = DATA; int main(void) { return !at; }\n")
+        (self.root / "proj/pathlib.pkl").write_bytes(b"\x80\x04\x8c\x07pathlib\x8c\x09PosixPath(" + os.fsencode(self.root / "proj")[1:].replace(b"/", b"\x94\x8c\x04") + b"\x94")
+        script, data = """-DDATA='"'$PWD'/run.py"'""", """-DDATA='"'$PWD'/golden/a.txt"'"""
+        for flags, setup, says in (("", "", "pathlib.pkl names"), (script, "", 'run = "rm -f t.o test": the tool then makes that anew'), (data, "rm -f t.o test", "pathlib.pkl names"), (data, "rm -f t.o", "pathlib.pkl and test name")):
+            with self.subTest(setup=setup, flags=flags):
+                subprocess.run(["sh", "-c", f'cc -g {flags} -c "$PWD/t.c" -o t.o && cc -g t.o -o test && rm -rf test.dSYM'], cwd=self.root / "proj", check=True)
+                spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [{"run": setup}], "verify": [],
+                        "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
+                found = waysback.starting_file_warnings(spec)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(says, found[0])
+
     def test_a_gradle_cache_that_git_tracks_is_named(self):
         """It stays in the copy, for git there would call it deleted. Taken out of git as ajx says, it is left out."""
         self.write("proj/a b/.gradle/configuration-cache/x/work.bin", "x")
