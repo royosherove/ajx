@@ -278,6 +278,11 @@ func TestAFreshOutputFolderSaysWhatIsStillGone(t *testing.T) {
 		t.Fatal(part)
 	}
 	k.putBack(ProjectLine(part))
+	k.sh("rm p/a") // a run that was at work meanwhile
+	if said := ProjectLine(earlierPart(sp)); !strings.Contains(said, "is gone now: a. ") {
+		t.Error(said)
+	}
+	k.putBack(ProjectLine(part))
 	if said := ProjectLine(earlierPart(sp)); strings.Contains(said, "put-back") || !strings.Contains(said, "for you to decide: b. ") {
 		t.Error(said)
 	}
@@ -300,6 +305,31 @@ func TestAFreshOutputFolderSaysWhatIsStillGone(t *testing.T) {
 	if part := earlierPart(sp); part != nil {
 		t.Error("the person said that it is well", part)
 	}
+}
+
+func TestCopiesWithoutAReportAndBehindANewLink(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("mkdir p/d; echo a > p/d/a")
+	path := k.trial("cp -r p/d cache; rm -r p/d; ln -s ../cache p/d", 1)
+	k.run(path, false, allStages...)
+	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "d/a") {
+		t.Error("it is seen through the link, but is not in its place", said)
+	}
+	sp := loadSpec(t, path)
+	out := k.root + "/trial/killed"
+	look, err := spec.LookAtProject(sp, true)
+	if err == nil {
+		err = spec.KeptFor(out).Keep(look, "", func(string) {}, func() bool { return false })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range NotBack(sp, nil, nil, false) {
+		if strings.Contains(ProjectLine(part), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in `") {
+			return
+		}
+	}
+	t.Error(NotBack(sp, nil, nil, false))
 }
 
 // Two attempts each write other content to one file, and the person puts back what stood there first.
@@ -417,11 +447,11 @@ func TestTheCommandTakesNoWorkAwayWhenItIsTypedAgain(t *testing.T) {
 			t.Error(answer)
 		}
 	}
-	if said := strings.Join(k.lines(), "\n"); strings.Contains(said, "put-back") || strings.Count(said, "What stood there before lies") != 1 { // of the second attempt all came back: later work is no loss
+	if said := strings.Join(k.lines(), "\n"); strings.Contains(said, "put-back") || strings.Count(said, "What stood there before lies") != 2 {
 		t.Error(said)
 	}
 	other("third", "true")
-	if runs, _ := filepath.Glob(k.root + "/state/ajx/kept/*/runs/*"); len(runs) != 1 {
+	if runs, _ := filepath.Glob(k.root + "/state/ajx/kept/*/runs/*"); len(runs) != 2 {
 		t.Error("a copy that is not in the project went", runs)
 	}
 }

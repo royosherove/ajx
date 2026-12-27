@@ -70,3 +70,26 @@ func LooksOwed(project string) (paths []string) {
 	})
 	return paths
 }
+
+// Orphan are copies of a project that no report tells of: an ajx was killed, and then the reports were removed.
+type Orphan struct {
+	Store, Out string
+	Places     []string // where the copies lie
+}
+
+// Orphans of this project.
+func Orphans(project string) (found []Orphan) {
+	eachStore(func(store, out string) {
+		one := Orphan{Store: store, Out: out}
+		for _, name := range allsIn(store) {
+			head, _, err := readRecords(store + "/" + name + "/marks")
+			if of, ok := storedPath(head, 1); err == nil && ok && of == Resolve(project) {
+				one.Places = append(one.Places, "`"+store+"/"+name+"/f`")
+			}
+		}
+		if len(one.Places) > 0 && !isDir(out+"/runs") {
+			found = append(found, one)
+		}
+	})
+	return found
+}

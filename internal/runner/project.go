@@ -261,6 +261,12 @@ func NotBack(sp M, ids []string, states []M, live bool) []M {
 			parts = append(parts, partOf(earlierAttempts([]string{filepath.Base(filepath.Dir(path)) + " in " + out}), spec.ProjectNote(record, false), spec.Now{}, nil, true, true))
 		}
 	}
+	for _, one := range spec.Orphans(project) {
+		if LockError(one.Out) == nil {
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
+				spec.Now{Left: []string{one.Store}}, nil, true, true))
+		}
+	}
 	return parts
 }
 

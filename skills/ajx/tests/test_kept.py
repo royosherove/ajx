@@ -170,10 +170,10 @@ class KeptTests(unittest.TestCase):
             self.assertEqual(tree(self.root, "p"), before)
         said, = first()
         self.assertNotIn("put-back", said)
-        self.assertNotIn("for you to decide", said)   # all of it came back: later work is no loss   # git only packed what was brought back
+        self.assertIn("for you to decide: a, b. ", said)   # git only packed what was brought back
         self.trial("true", extra='output_dir = "third"')
         self.run_all()
-        self.assertEqual(len([run for store in self.stores() for run in (store / "runs").iterdir()]), 1)
+        self.assertEqual(len([run for store in self.stores() for run in (store / "runs").iterdir()]), 2)
 
     def earlier(self, *states):
         return "".join(project_files.line(part) for part in project_files.not_back(self.spec, [("a-r1", state, False) for state in states]) if part["earlier"])
@@ -186,6 +186,9 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(self.sh("git init -q state; git -C state add -A; git -C state ls-files; rm -r state/.git").stdout, "")   # the home can be a repository
         said = self.earlier()
         self.assertRegex(said, "^An earlier attempt on this project, a-r1 in .*is gone now: a[.] .*for you to decide: b[.] .*delete `.*`, and ajx says no more of this[.]$")
+        self.put_back(said)
+        self.sh("rm p/a")   # a run that was at work meanwhile
+        self.assertIn("is gone now: a. ", self.earlier())
         self.put_back(said)
         self.assertRegex(self.earlier(), "for you to decide: b[.] ")
         self.assertNotIn("put-back", self.earlier())
@@ -242,6 +245,17 @@ class KeptTests(unittest.TestCase):
             runner.run_matrix(self.spec, log=self.said.append)
         self.assertIn("is gone now: a. ", self.lines()[0])
         self.assertNotIn("could not see", self.lines()[0])
+
+    def test_copies_without_a_report_and_behind_a_new_link(self):
+        self.sh("mkdir p/d; echo a > p/d/a")
+        self.trial("cp -r p/d cache; rm -r p/d; ln -s ../cache p/d")
+        self.run_all()
+        self.assertIn("d/a", self.earlier() + self.lines()[0])   # it is seen through the link, but is not in its place
+        self.trial("true", extra='output_dir = "other"')
+        kept.store(self.out).keep(project_files.look(self.spec, True), self.said.append)   # killed, and then the reports went
+        self.sh("rm -rf trial/other trial/ajx-reports")
+        self.trial("true", extra='output_dir = "fresh"')
+        self.assertRegex(self.earlier(), "ajx was stopped before it looked again, and the reports are gone[.] Your files as they were before lie in `.*/all-.*/f`[.] When your folder")
 
     def test_two_attempts_are_each_told_with_their_place(self):
         self.sh("echo good > p/a; echo b > p/b")
@@ -381,7 +395,7 @@ class KeptTests(unittest.TestCase):
         self.put_back(self.lines()[0])
         self.assertEqual((self.root / "p/a").read_text(), "a\n")
         self.assertEqual([path.name for path in store.iterdir() if path.name.startswith("all-")], [])
-        self.assertFalse((store / "runs").exists() and list((store / "runs").iterdir()))   # all of it came back
+        self.assertEqual(len(list((store / "runs").iterdir())), 1)
 
     def test_a_full_disk_when_the_attempt_ends_keeps_all(self):
         self.sh("echo a > p/a")

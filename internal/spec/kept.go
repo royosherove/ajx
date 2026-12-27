@@ -1151,6 +1151,9 @@ func headOf(path string) string {
 // isBack: at the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
+	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
+		return false
+	}
 	switch u.kind {
 	case "r":
 		packed, refs := false, []string{}
@@ -1325,9 +1328,6 @@ func bring(from, to string) error {
 func PutBack(folder string) (said string, err error) {
 	units, real := map[string]keptUnit(nil), Resolve(folder)
 	if filepath.Dir(filepath.Dir(filepath.Dir(real))) == KeptHome() {
-		if keptName.MatchString(filepath.Base(real)) && !lexistsThere(real) {
-			return "Nothing to bring back: ajx keeps nothing there any more.", nil
-		}
 		units, err = readKept(real)
 	}
 	if units == nil || err != nil {
@@ -1349,10 +1349,11 @@ func PutBack(folder string) (said string, err error) {
 	if len(back)+len(failed) > 0 {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
-	said = strings.Join(append([]string{said}, NotBack([]string{real}).Lines...), "\n")
-	if !slices.ContainsFunc(util.SortedKeys(units), func(place string) bool { return !units[place].isBack(place, true) }) {
-		dropKept(real) // all is back, byte for byte: what the person changes there from now on is no loss
+	now := NotBack([]string{real})
+	if len(now.Left) == 0 { // the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
+		now.Lines = []string{"All is back. The copies stay in `" + real + "`. Delete that folder when you go on with your work: else ajx tells what you change there as not as before."}
 	}
+	said = strings.Join(append([]string{said}, now.Lines...), "\n")
 	if len(failed) > 0 {
 		err = errors.New("not brought back: " + firstFive(failed, 0))
 	}

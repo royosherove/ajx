@@ -219,10 +219,10 @@
   function ownFilesBox(part, where, first) {
     if (!part || !(part.kept || part.unseen)) return null;
     return h("div", { class: "errbox own-files", "data-key": `own-files-${where}` },
-      h("b", { text: part.earlier ? "Files of yours are still not as they were" : part.kept ? `${first ? "First: your" : "Your"} own files changed during ${part.who}` : `Did ${part.who} change your own files? AJX does not know yet` }),
+      h("b", { text: part.earlier && part.kept ? "Files of yours are still not as they were" : part.kept ? `${first ? "First: your" : "Your"} own files changed during ${part.who}` : `Did ${part.earlier ? "an earlier attempt" : part.who} change your own files? AJX does not know yet` }),
       part.earlier ? h("p", { text: `It happened during ${part.who[0].toLowerCase()}${part.who.slice(1)}.` }) : null,
       part.kept ? part.things.map((text, i) => [spokenWords(text, i ? "" : part.command), !i && part.command ? h("p", { class: "small", text: "Paste it into a terminal on the computer that runs AJX." }) : null]) : spokenWords(part.note),
-      part.kept && (part.note || part.end) ? h("details", { "data-key": `own-files-more-${where}` }, h("summary", { text: "Was it you, or is it fine like this?" }), spokenWords(`${part.note} ${part.end}`)) : null);
+      part.end ? h("details", { "data-key": `own-files-more-${where}` }, h("summary", { text: "Was it you, or is it fine like this?" }), spokenWords(part.kept ? `${part.note} ${part.end}` : part.end)) : null);
   }
 
   // A restart or a fresh folder left an attempt whose cleanup is not confirmed. No tab looks at that folder any more, so

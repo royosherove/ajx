@@ -343,6 +343,11 @@ def not_back(spec, attempts):
             record = _record(json.loads((path.parent / "state.json").read_text()))
             if record.get("not_looked") == STOPPED:
                 said.append(_part(_earlier([f"{path.parent.name} in {out}"]), note(record), kept.Now(), [], True, True))
+    for store, out, places in kept.orphans(project):
+        if not runner.at_work(out):
+            now = kept.Now()
+            now.left = [store]
+            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
     return said
 
 

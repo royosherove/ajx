@@ -695,6 +695,8 @@ class _Unit:
     def is_back(self, place, strict=False):
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
+        if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
+            return False
         if self.kind == "r":
             packed, refs = False, []
             for path in (path for at, folders, files in os.walk(self.kept) for path in (at, *(f"{at}/{name}" for name in files))):
@@ -849,8 +851,6 @@ def put_back(folder):
     from .project_files import _plain
     real, units = os.path.realpath(folder), None
     if os.path.dirname(os.path.dirname(os.path.dirname(real))) == home():
-        if _NAME.fullmatch(os.path.basename(real)) and not os.path.lexists(real):
-            return "Nothing to bring back: ajx keeps nothing there any more.", ""
         with suppress(OSError, ValueError, TypeError, IndexError, KeyError):
             units = _read(real)
     if units is None:
@@ -865,10 +865,10 @@ def put_back(folder):
                 if not os.path.lexists(place):   # else something came there meanwhile
                     failed.append(f"{_plain(place)} ({exc.strerror or exc})")
     said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
-    said = "\n".join([said, *not_back([real]).lines])
-    if all(unit.is_back(place, True) for place, unit in units.items()):
-        _drop(real)   # all is back, byte for byte: what the person changes there from now on is no loss
-    return said, f"not brought back: {_some(failed)}" if failed else ""
+    now = not_back([real])
+    if not now.left:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
+        now.lines = [f"All is back. The copies stay in `{real}`. Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
+    return "\n".join([said, *now.lines]), f"not brought back: {_some(failed)}" if failed else ""
 
 
 class Now:
@@ -998,3 +998,18 @@ def of_project(project):
                     found.append((str(at), folder, out))
     found = sorted(sorted(found, key=lambda one: os.fsencode(one[1])), key=lambda one: one[0], reverse=True)
     return {folder: out for _, folder, out in found}
+
+
+def orphans(project):
+    """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
+    [(the store, the output folder, where the copies lie)]"""
+    found = []
+    for place, out in _outputs():
+        if not os.path.isdir(f"{out}/runs"):
+            of = []
+            for name in sorted(_alls(place)):
+                with suppress(OSError, ValueError, TypeError, IndexError):
+                    if os.fsdecode(base64.b64decode(read_records(f"{place}/{name}/marks")[0][1])) == os.path.realpath(project):
+                        of.append(f"`{place}/{name}/f`")
+            found += [(place, out, of)] if of else []
+    return found
