@@ -33,7 +33,7 @@ var realThings = sync.OnceValue(func() (list struct {
 
 var (
 	terraformFile = regexp.MustCompile(`\.(?:tf|tofu)(?:\.json)?$`)
-	otherFolder   = regexp.MustCompile(`\b(?:cd|pushd)\b`)
+	otherFolder   = regexp.MustCompile("(?m)^(?:.*[\\s;&|()\\\\\"'`])?(?:cd|pushd)(?:[ \\t;&|)<>\\\\$].*)?$") // a command, not a name: ci-cd/a
 	otherPlace    = regexp.MustCompile(`\b(?:ssh|sudo|su|doas|docker|podman)\b`)
 )
 

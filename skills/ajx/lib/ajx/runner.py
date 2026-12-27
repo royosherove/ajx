@@ -1810,6 +1810,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    held_back = False  # see _protect
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -3517,17 +3518,24 @@ class Run(held_sign_in.Holder):
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
     def _protect(self, ctx):
-        """Why no [[teardown]] command may run, "" when they may: the attempt ended before a [[setup]] that takes the way to the
-        person's own things out of the workspace, and it still leads there. ajx runs no [[setup]] in a cleanup."""
-        if self.done("prepare"):
-            return ""
+        """Why no [[teardown]] command may run, "" when they may: a [[setup]] was to take the way to the person's own things
+        out of the workspace, and it still leads there: the attempt ended before that, or git brought the file back. ajx runs no [[setup]] in a cleanup."""
         done = [rec.get("cmd") for rec in read_json(self.run_dir / "setup.json", None) or () if rec.get("exit_code") == 0]
         began = self.state["stages"].get("prepare", {}).get("started_at")
-        undone = unrun_setup.still_leads(self.spec, self.cell, str(ctx["workspace"]), util.parse_ts(began).timestamp() if began else 0, done)
+        ended = 0
+        if self.done("prepare"):
+            try:
+                ended = os.stat(self.run_dir / "setup.json").st_mtime_ns   # written as the last one ended
+            except OSError:
+                return ""
+        undone = unrun_setup.still_leads(self.spec, self.cell, str(ctx["workspace"]), util.parse_ts(began).timestamp() if began else 0, ended, done)
         if not undone:
             return ""
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
-        stays = (f"{undone[0][0]} in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. "
+        self.held_back = True
+        why = ("though a [[setup]] was to change that: the worker or git can have brought it back, or that command changed another file" if self.done("prepare")
+               else "for the attempt ended before its [[setup]] had changed that")
+        stays = (f"{undone[0][0]} in the workspace still leads to your own servers or data, {why}. "
                  f"{unrun_setup.step_for(undone, str(ctx['workspace']), ctx['run_token'] or '')}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. "
                  "Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
         self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
@@ -3803,6 +3811,8 @@ class Run(held_sign_in.Holder):
                 summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
                 self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
         if summary["status"] != "ok":
+            if self.held_back:
+                summary["held_back"] = True   # its way on is in the workspace: that stays
             summary.update(ended_well=self._ended_well_once(), each_ended_well=bool(self.spec["teardown"]) and not self._not_ended_well())
         self.state["teardown"] = summary
 
@@ -4344,10 +4354,12 @@ class Run(held_sign_in.Holder):
             def goes(path):
                 return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
             names = [*names, *(path for path in copies if not goes(path))]
-            waits = self._still_needed() if names else []
+            waits = self._still_needed() if names or (self.state.get("teardown") or {}).get("held_back") else []
             if waits:
                 self.state["workspace_waits"] = waits
                 self.save()
+                if not names:
+                    raise RuntimeError(f"the workspace stays at {workspace} until its teardown ended well")
                 if render.teardown_gone(self.state):
                     raise RuntimeError(
                         f"{' and '.join(waits)} did not finish well, and the container is gone, so it cannot be repeated. The workspace stays at "

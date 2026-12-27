@@ -933,10 +933,14 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			names = append(names, path)
 		}
 	}
-	if waits := r.stillNeeded(); err == nil && len(names) > 0 && len(waits) > 0 {
+	back := util.Get(r.State, "teardown", "held_back") == true
+	if waits := r.stillNeeded(); err == nil && (len(names) > 0 || back) && len(waits) > 0 {
 		r.State["workspace_waits"] = anyList(waits)
 		if err := r.save(); err != nil {
 			return false, err
+		}
+		if len(names) == 0 {
+			return false, runtimeErr("the workspace stays at %s until its teardown ended well", workspace)
 		}
 		if render.TeardownGone(r.State) {
 			return false, runtimeErr("%s did not finish well, and the container is gone, so it cannot be repeated. The workspace stays at %s, with the files "+
