@@ -157,6 +157,28 @@ def named_but_missing(auth, env):
     return "; ".join(out)
 
 
+# Keys that nothing but the agent signs in with: without one, a check or a cleanup acts in no other account.
+_PAYS_ONLY = {"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_AUTH_TOKEN": "claude-code", "CLAUDE_CODE_OAUTH_TOKEN": "claude-code",
+              "CODEX_API_KEY": "codex", "CODEX_ACCESS_TOKEN": "codex", "OPENAI_API_KEY": "codex", "COPILOT_GITHUB_TOKEN": "copilot-cli",
+              "CURSOR_API_KEY": "cursor-agent", "GEMINI_API_KEY": "gemini-cli", "KIRO_API_KEY": "kiro-cli"}
+
+
+def commands_miss(auth, env):
+    """The variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home reach the agent
+    alone, and _PAYS_ONLY pays it alone."""
+    conf = getattr(auth, "conf", None)
+    if not isinstance(conf, dict):
+        return []
+    own, missing = conf.get("env") if isinstance(conf.get("env"), dict) else {}, []
+    for name in (*sorted(own), *(conf.get("required_env") or ())):
+        named = refs(own.get(name))
+        if not named and name not in own and not _elsewhere(auth, name) and not str(env.get(name) or "").strip():
+            named = [name]
+        if (name, agent_of(auth)) not in _PAYS_ONLY.items() and not may_be_missing(auth, env, name):
+            missing += [ref for ref in named if not os.environ.get(ref, "").strip()]
+    return sorted(set(missing))
+
+
 def may_be_missing(auth, env, name):
     """The only names that a sign-in can go without: a lasting AWS key has no session token, codex_home counts before CODEX_HOME,
     and of two credentials of one agent the one that it takes first, when the table gives the next one too. The other way round the
@@ -169,7 +191,7 @@ def may_be_missing(auth, env, name):
     def given(one):
         value = own.get(one, "")
         if one not in own and one in (auth.conf.get("required_env") or ()):
-            value = env.get(one) or os.environ.get(one)
+            value = env.get(one) if one in env or env_name_matches(one, auth.unset()) else os.environ.get(one)   # blanked by [env], the cell or unset
         return not _is_switch(one) and _filled(value)
     for order in () if _is_switch(name) else PAYERS.get(agent_of(auth), ()):
         at = next((i for i, rank in enumerate(order) if name in rank.split("|")), None)

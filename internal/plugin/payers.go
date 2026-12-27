@@ -203,6 +203,36 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 	return strings.Join(out, "; ")
 }
 
+// paysOnly are keys that nothing but the agent signs in with: without one, a check or a cleanup acts in no other account.
+var paysOnly = map[string]string{"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_AUTH_TOKEN": "claude-code", "CLAUDE_CODE_OAUTH_TOKEN": "claude-code",
+	"CODEX_API_KEY": "codex", "CODEX_ACCESS_TOKEN": "codex", "OPENAI_API_KEY": "codex", "COPILOT_GITHUB_TOKEN": "copilot-cli",
+	"CURSOR_API_KEY": "cursor-agent", "GEMINI_API_KEY": "gemini-cli", "KIRO_API_KEY": "kiro-cli"}
+
+// CommandsMiss are the variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home
+// reach the agent alone, and paysOnly pays it alone.
+func CommandsMiss(auth Auth, env map[string]string) (missing []string) {
+	if auth == nil {
+		return nil
+	}
+	b, own := auth.Base(), util.Map(auth.Base().Conf["env"])
+	for _, name := range append(util.SortedKeys(own), util.Strings(b.Conf["required_env"])...) {
+		refs := EnvRefs(util.S(own[name]))
+		if _, given := own[name]; !given && !b.elsewhere(name) && strings.TrimSpace(env[name]) == "" {
+			refs = []string{name}
+		}
+		if agent := AgentOf(auth); agent != "" && paysOnly[name] == agent || mayBeMissing(auth, env, name) {
+			continue
+		}
+		for _, ref := range refs {
+			if strings.TrimSpace(os.Getenv(ref)) == "" {
+				missing = append(missing, ref)
+			}
+		}
+	}
+	slices.Sort(missing)
+	return util.Uniq(missing)
+}
+
 // mayBeMissing are the only names that a sign-in can go without: a lasting AWS key has no session token, codex_home counts before
 // CODEX_HOME, and of two credentials of one agent the one that it takes first, when the table gives the next one too. The other way
 // round the agent would not use the missing one: it is there for the task.
@@ -212,7 +242,11 @@ func mayBeMissing(auth Auth, env map[string]string, name string) bool {
 	given := func(name string) bool {
 		value, here := own[name]
 		if !here && util.Contains(required, name) {
-			value = util.OrStr(env[name], os.Getenv(name))
+			if of, blanked := env[name]; blanked || util.Dropped(name, auth.Unset()) { // by [env], the cell or unset
+				value = of
+			} else {
+				value = os.Getenv(name)
+			}
 		}
 		return !isSwitch(name) && value != nil && strings.TrimSpace(Resolve(value)) != ""
 	}
