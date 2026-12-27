@@ -133,10 +133,7 @@ def changed(left, workspace, fixture, token, salt):
                  for name, line in was.get("last", {}).items()):
             out[rel] = "gives a name of a [[setup]] another value further down"
         elif code:
-            # `git checkout` and one more edit: a line of a setup's is out, and the one that it changed only a text in is back.
-            before, own, there = {line: frame for state in had for line, frame in state.get("framed", {}).items()}, was.get("framed", {}), new["framed"]
-            swapped = {frame for line, frame in own.items() if line not in before and line not in there}
-            if was.get("token") and texts & set(new["quoted"]) or any(frame in swapped and line in there and line not in own for line, frame in before.items()):
+            if was.get("token") and texts & set(new["quoted"]) or any(_swapped_back(state.get("framed", {}), was.get("framed", {}), new["framed"]) for state in had):
                 out[rel] = "has a text again that a [[setup]] had taken out"
         elif not quiet:
             fresh, lost = {mark: name for mark, name in its.items() if mark not in mine}, set(mine) - set(its)
@@ -158,6 +155,14 @@ def changed(left, workspace, fixture, token, salt):
         if rel in out and not was and built(rel):
             del out[rel]
     return [f"{rel} {what}" for rel, what in out.items()]
+
+
+def _swapped_back(before, own, there):
+    """`git checkout` and one more edit in source code: a line of a setup's is out, and the one in which it had changed only a text is back.
+    Only when the setups took out no line in another way: what is written anew in place of a stub has some line of the old file."""
+    out, put = {line: frame for line, frame in before.items() if line not in own}, {line: frame for line, frame in own.items() if line not in before}
+    gone = {frame for line, frame in put.items() if line not in there}
+    return len(out) <= len(put) and set(out.values()) <= set(put.values()) and any(line in there and frame in gone for line, frame in out.items())
 
 
 def own_settings(spec, plan):
@@ -188,9 +193,10 @@ def own_notes(spec, plan):
 
 
 def _own_note(spec, cell, folder, changed):
-    """"" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env] leads somewhere."""
+    """"" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env] has an address that is no web page's."""
     env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
-    apart = any("AJX_RUN_TOKEN" in text for text in (*map(str, env.values()), *(one.get("run") or "" for one in spec["setup"]))) or any(_places(f"{name}={value}") for name, value in env.items())
+    apart = any("AJX_RUN_TOKEN" in text for text in (*map(str, env.values()), *(one.get("run") or "" for one in spec["setup"]))) or any(
+        _ADDRESS.match(place) or "://" not in place and _HERE.search(place) for name, value in env.items() for place in _places(f"{name}={value}"))
     cmd = "" if apart or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) else _reaches(
         {**spec, "teardown": [one for one in spec.get("teardown") or () if "AJX_RUN_TOKEN" not in one["run"]]}, cell, folder)
     return cmd and (f"The cleanup `{' '.join(cmd.split())[:80]}` works with your project's own settings{', unless a [[setup]] changes them' if changed else ''}. "
@@ -363,7 +369,7 @@ def _mark(salt, data):
 
 def _told(token, salt, rel, data):
     """What the record has of a file at one moment: how often it has the token, each line that gives a name a value (all lines where none
-    does) with its name, the last one of each name, the texts in quotes of source code and each line with one beside the same line without
+    does) with its name, the last one of each name, the texts in quotes of source code and each line beside the same line without
     its texts, the words of other files. No comments."""
     text = "" if b"\0" in data else data.decode("utf-8", "surrogateescape")
     code, body = _has(LIST["code"], rel), _COMMENT.sub("", text)
@@ -375,7 +381,7 @@ def _told(token, salt, rel, data):
     def named(line):
         return mark(line), mark(next(part for part in re.split("[=:{]", f"{line.removeprefix('export ')}\0") if part))
     return {"id": _mark(salt, data), "token": body.count(token) if token else 0, "settings": bool(found), "quoted": sorted({mark(m) for m in _QUOTED.findall(body)}) if code else [],
-            "framed": {mark(line): mark(_QUOTED.sub("\0", line)) for line in body.split("\n") if _QUOTED.search(line)} if code else {},
+            "framed": {mark(line): mark(_QUOTED.sub("\0", line)) for line in body.split("\n") if line.strip()} if code else {},
             "set": dict(named(line) for line in found or body.split("\n") if line.strip()),
             "last": {name: line for line, name in (named(line) for line in found if line[0] not in " \t")},   # what stands deeper is of a block
             "words": [] if _quiet(rel) else sorted({mark(word) for word in set(re.findall(r"[\w-]{3,}", body, re.A)) if re.search("[A-Za-z]", word)})}

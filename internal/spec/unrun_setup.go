@@ -265,20 +265,9 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 		case furtherDown(was, new, old, samples(), linesOf):
 			what = "gives a name of a [[setup]] another value further down"
 		case code:
-			// `git checkout` and one more edit: a line of a setup's is out, and the one that it changed only a text in is back.
-			before, own, there, swapped := M{}, util.MapOr(was["framed"]), util.MapOr(new["framed"]), map[any]bool{}
-			for _, state := range had {
-				maps.Copy(before, util.MapOr(state["framed"]))
-			}
-			for line, frame := range own {
-				if before[line] == nil && there[line] == nil {
-					swapped[frame] = true
-				}
-			}
-			back := false
-			for line, frame := range before {
-				back = back || swapped[frame] && there[line] != nil && own[line] == nil
-			}
+			back := slices.ContainsFunc(had, func(state M) bool {
+				return swappedBack(util.MapOr(state["framed"]), util.MapOr(was["framed"]), util.MapOr(new["framed"]))
+			})
 			if back || util.Int(was["token"], 0) > 0 && len(without(texts, new["quoted"])) < len(texts) {
 				what = "has a text again that a [[setup]] had taken out"
 			}
@@ -294,6 +283,29 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 		}
 	}
 	return out
+}
+
+// swappedBack: `git checkout` and one more edit in source code: a line of a setup's is out, and the one in which it had changed only a
+// text is back. Only when the setups took out no line in another way: what is written anew in place of a stub has some line of the old file.
+func swappedBack(before, own, there M) bool {
+	out, put, gone := 0, map[any]bool{}, map[any]bool{}
+	for line, frame := range own {
+		if before[line] == nil {
+			out--
+			put[frame] = true
+			gone[frame] = gone[frame] || there[line] == nil
+		}
+	}
+	back := false
+	for line, frame := range before {
+		if own[line] == nil {
+			if out++; !put[frame] {
+				return false
+			}
+			back = back || there[line] != nil && gone[frame]
+		}
+	}
+	return back && out <= 0
 }
 
 // furtherDown: a line of a setup's stands there still, but it is not the last one of its name any more.
@@ -416,11 +428,11 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 }
 
 // ownNote is "" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env]
-// leads somewhere.
+// has an address that is no web page's.
 func ownNote(sp, cell M, folder string, changed bool) string {
 	const token = "AJX_RUN_TOKEN"
 	for name, value := range trialEnv(sp, cell) {
-		if strings.Contains(value, token) || len(places(name+"="+value)) > 0 {
+		if strings.Contains(value, token) || slices.ContainsFunc(places(name+"="+value), noPage) {
 			return ""
 		}
 	}
@@ -783,9 +795,9 @@ func told(token, salt, rel string, data []byte) M {
 		record["token"] = strings.Count(text, token)
 	}
 	if realThings().Code.MatchString(rel) {
-		framed := M{} // each line with a text in quotes, beside the same line without its texts
+		framed := M{} // each line, beside the same line without its texts
 		for _, line := range strings.Split(text, "\n") {
-			if inQuotes.MatchString(line) {
+			if strings.TrimSpace(line) != "" {
 				framed[mark(line)] = mark(inQuotes.ReplaceAllLiteralString(line, "\x00"))
 			}
 		}
