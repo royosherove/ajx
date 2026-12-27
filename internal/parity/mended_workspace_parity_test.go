@@ -65,6 +65,7 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 		"by hand":               {act: mend, then: [][]string{append(cleanup[:4:4], "--cleaned-by-hand")}, aside: ".env .git/mine dist/note"},
 		"in an environment":     {more: inEnvironment, act: mend, then: [][]string{{"--runs", "a-r1", "--stages", "teardown,release,render,archive"}}, aside: ".env .git/mine dist/note"},
 		"plain runs between":    {act: mend, then: [][]string{{}, cleanup}, aside: ".env .git/mine dist/note"},
+		"their own .gitignore":  {act: "theirs", then: [][]string{cleanup}, aside: ".env .gitignore"},
 		"a new file only":       {act: "local.env", then: [][]string{cleanup}, aside: "local.env"},
 		"untouched":             {then: [][]string{cleanup}},
 		"looked at":             {act: ".git/index", then: [][]string{cleanup}},
@@ -100,6 +101,9 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 				put(t, home+"/.env", "KEY=mine\n")
 				put(t, home+"/.git/mine", "a commit\n")
 				put(t, home+"/dist/note", "mine\n")
+			case "theirs":
+				put(t, home+"/.env", "KEY=mine\n")
+				put(t, home+"/.gitignore", ".gitignore\n.env\ndist/\n")
 			case "closed":
 				put(t, home+"/dist/ro/note", "mine\n")
 				if err := errors.Join(os.Chmod(home+"/dist/ro", 0o555), os.Chmod(home+"/dist", 0o555)); err != nil {
@@ -126,6 +130,11 @@ func TestParityWhatThePersonChangedInAWaitingWorkspaceIsNotDeleted(t *testing.T)
 				last = runCLI(t, order[1], dir, append([]string{"run", "trial.toml", "--no-synthesis"}, step...)...)
 			}
 			got := filesBelow(home + "-changed")
+			if made := strings.Replace(got+" ", ".gitignore ", "", 1); c.aside != "" && c.act != "theirs" && (made == got+" " || !util.IgnoreMarked(home+"-changed")) {
+				t.Errorf("%s %v: git takes the files in %q", name, order, got)
+			} else if c.act != "theirs" {
+				got = strings.TrimSpace(made)
+			}
 			if c.act != "older" && c.act != "killed" { // the whole folder goes, with what lay beside the change
 				got = strings.TrimSpace(strings.NewReplacer(".git/HEAD ", "", "dist/b ", "").Replace(got))
 			}

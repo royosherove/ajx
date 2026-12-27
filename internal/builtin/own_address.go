@@ -534,6 +534,55 @@ func codexSendsElsewhere(conf M) (setting string, names, keys []string, own bool
 	return setting, names, keys, own
 }
 
+var handsOver = regexp.MustCompile(`(?m)^(?:--env[=\n]|--preserve-env=|-[A-Za-z]*e[=\n]?)([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)$`)
+
+// NamedIn are the variables from which a model provider of Codex takes its key or
+// a header (keys): in the config.toml of the person, or in an option that the
+// trial has; and those that a runner or a command of the trial hands over by name.
+func NamedIn(sp M) (keys, handed []string) {
+	holders, homes, args := append([]M{sp, util.MapOr(sp["reporter"])}, util.Maps(sp["cells"])...), []string{util.OwnCodexHome()}, [][]string{nil}
+	var words []string
+	for _, runner := range holders {
+		words = append(words, plugin.RunnerWords(util.MapOr(runner["runner"]))...)
+	}
+	for _, conf := range util.MapOr(sp["auth"]) {
+		holders = append(holders, util.MapOr(conf))
+		for _, text := range util.Strings(util.MapOr(conf)["config"]) {
+			args = append(args, []string{"-c", text})
+		}
+	}
+	for _, one := range holders {
+		args = append(args, util.Strings(one["args"]))
+		if home, err := util.CodexHome(one["codex_home"], util.MapOr(one["env"])["CODEX_HOME"]); err == nil && home != "" {
+			homes = append(homes, home)
+		}
+	}
+	for _, conf := range util.MapOr(sp["adapters"]) {
+		execute := util.Strings(util.MapOr(conf)["execute"])
+		args, words = append(args, execute), append(words, execute...)
+	}
+	for _, home := range util.Uniq(homes) {
+		var own M
+		text, _ := ownSettings(filepath.Join(home, "config.toml"))
+		_, _ = toml.Decode(util.TOMLText(text), &own)
+		for _, options := range args {
+			for _, def := range util.MapOr(codexArgs(own, options, home)["model_providers"]) {
+				names := []any{util.MapOr(def)["env_key"]}
+				for _, name := range util.MapOr(util.MapOr(def)["env_http_headers"]) {
+					names = append(names, name)
+				}
+				for _, name := range names {
+					keys = append(keys, strings.TrimSpace(util.S(name)))
+				}
+			}
+		}
+	}
+	for _, m := range handsOver.FindAllStringSubmatch(strings.Join(words, "\n"), -1) {
+		handed = append(handed, strings.Split(m[1], ",")...)
+	}
+	return keys, handed
+}
+
 var profileArg = regexp.MustCompile(`^(?:--profile(?:=|$)|-p=?)(.*)$`)
 
 // codexArgs is conf with what the options of a command line set over it. A profile

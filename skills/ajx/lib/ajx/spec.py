@@ -616,13 +616,17 @@ def _note_proxy(name, address):
 
 def note_secrets(spec):
     """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
-    what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
-    and this command may not need that cell."""
-    from .builtin.own_address import NO_CALLERS_KEY   # it imports this module
+    what the caller's shell has for the sign-ins and the addresses that ajx knows, or that the trial names. A plugin's env() is not
+    asked: it can sign in, and this command may not need that cell."""
+    from .builtin.own_address import NO_CALLERS_KEY, named_in   # it imports this module
     known = [*NO_CALLERS_KEY, *(n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
              for n in (*cls.required_env, *cls.model_env))]
+    keys, handed = named_in(spec)
+    known += handed
+    for name in keys:
+        known_values.note(name, os.environ.get(name))
     for name, value in os.environ.items():
-        if known_values.names_a_secret(name) and env_name_matches(name, known):
+        if env_name_matches(name, known) and (known_values.names_a_secret(name) or known_values.typed_value_is_secret(name, value)):
             known_values.note(name, value, known_values.LONG)
         if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)

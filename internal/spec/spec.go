@@ -1577,7 +1577,7 @@ func noteProxy(name, address string) {
 
 // NoteSecrets comes before the first command: one cell's command can print what
 // another cell or the reporter signs in with, and what the caller's shell has
-// for the sign-ins that ajx knows.
+// for the sign-ins and the addresses that ajx knows, or that the trial names.
 func NoteSecrets(spec M) {
 	known := slices.Clone(builtin.NoCallersKey)
 	for _, name := range plugin.Names("auth") {
@@ -1585,8 +1585,13 @@ func NoteSecrets(spec M) {
 			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
 		}
 	}
+	keys, handed := builtin.NamedIn(spec)
+	for _, name := range keys {
+		util.NoteSecret(name, os.Getenv(name), 1)
+	}
+	known = append(known, handed...)
 	for name, value := range util.Environ() {
-		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
+		if cloudauth.Matches(name, known) && (util.NamesASecret(name) || util.TypedValueIsSecret(name, value)) {
 			util.NoteSecret(name, value, util.LongSecret)
 		}
 		if util.Contains([]string{"http_proxy", "https_proxy", "ftp_proxy", "all_proxy"}, strings.ToLower(name)) {

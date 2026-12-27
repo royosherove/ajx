@@ -44,7 +44,10 @@ characters that is a secret or holds one: its name says so (`KEY`, `TOKEN`, `PAS
 whatever its name, it is an address with a password (`DATABASE_URL`) or with a token as the user (`SENTRY_DSN`), an Oracle address (`scott/...@//db`), has a password or a
 key beside a name or behind `Bearer`, or has letters and digits that look random. Not taken without such a name: a password alone, `user:password`
 without an address, and small letters and digits that look like a commit or an identifier (but for the address of a webhook). So is what
-your shell has for a sign-in that AJX knows (`ANTHROPIC_API_KEY`, `CODEX_ACCESS_TOKEN`, `AWS_SESSION_TOKEN` and the like).
+your shell has for a sign-in that AJX knows (`ANTHROPIC_API_KEY`, `CODEX_ACCESS_TOKEN`, `AWS_SESSION_TOKEN` and the like) or for an address that it
+knows, when a secret is in it (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`), and for a variable that is only named: by `env_key` or `env_http_headers` of a
+Codex provider, in the trial or in the `config.toml` of your Codex, and, when its name or its value says that it is a secret, by `-e NAME`, `--env NAME` or
+`--preserve-env=NAME` of a runner or an `[adapters.*]` command.
 
 The secret part of such a value is hidden where it stands alone too: the password of an address (`postgres://app:...@db/shop`)
 or of `user:password`, what stands beside a name that says so (`Password=...;`, `AccountKey=...`, `password=...`,
@@ -75,7 +78,7 @@ podman's, an older compose's, that of a library for `.env` files, or compose's `
 The limits: a value of
 4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
 variable's name says that it is a secret), a shorter one only after `=` and not in base64 or hex; where a recorded output
-is cut, up to 3 characters of a value can stay, with the signs and codes beside them, and up to 7 when it is in base64 or hex or encoded twice, and up to 16 when the cut is inside a line of a dump; a piece of up to 11 characters of a value in base64 or hex can stay where ajx cannot join the lines;
+is cut, at its start or at its end (a command that was stopped at its time limit or died), up to 3 characters of a value can stay, or the scheme of an address (`postgres://`), with the signs and codes beside them, and up to 7 when it is in base64 or hex or encoded twice, and up to 16 when the cut is inside a line of a dump; up to 7 when a filter such as `grep` put a line end behind the cut; a piece with other text behind it stays; a piece of up to 11 characters of a value in base64 or hex can stay where ajx cannot join the lines;
 a value broken over lines stays when other text stands between its pieces (a second column of a table, a log's prefix on each line, an offset
 that is not at the start of its line, the other part in the error output), when it was broken at a space of its own, when it was broken first and then put into JSON, an address or base64, or when it is hidden only as a word (but in `curl --trace-ascii`); where an output is cut
 inside a value that stands in such a column, the rest of it can stay; the id inside a cookie (`sid=...`) is hidden only with its name; a value

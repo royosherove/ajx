@@ -486,8 +486,8 @@ def _places(text, part):
         yield at
 
 
-def _words(text, short, quoted=()):
-    """Where a short value stands as a word of its own. `quoted`: those that _spelled looks for.
+def _words(text, short, quoted=(), start=0, end=0):
+    """Where a short value stands as a word of its own. `quoted`: those that _spelled looks for. `start`, `end`: as there.
 
     shortcut: a value under 8 characters goes only where it is a word of its own, and one under 4 only after
     "=" and when it is not a number: hiding "1" everywhere would leave nothing to read. Upgrade if short secrets
@@ -499,7 +499,7 @@ def _words(text, short, quoted=()):
         for at in _places(text, value):
             if _is_word(text, at, at + len(value), before):
                 yield at, at + len(value)
-    for at, end in _spelled_in(text, quoted, each=True) if quoted else ():
+    for at, end in _spelled_in(text, quoted, start, end, each=True) if quoted else ():
         while at and text[at - 1] == "\\" and "\\" in text[at:end]:   # bash's \a\b
             at -= 1
         if _is_word(text, at, end, _BEFORE):
@@ -751,28 +751,29 @@ def without_said(text):
     return _without(text, _said_in(text))
 
 
-def hide(text, start=False, end=False, line=False):
-    """`text` without the noted values and without what _said finds. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
+def hide(text, start=False, end=0, line=False):
+    """`text` without the noted values and without what _said finds. `start`: it can begin inside a value: that part goes too. `end`: it can end inside one, and so many characters are enough (0: it cannot). `line`: it can be one
     line of a value that has several."""
     if not isinstance(text, str) or not text:
         return text
-    start, end, text = start and 4, end and 4, without_said(text)
+    start, text = start and 4, without_said(text)
     if not _values:
         return text
     found, short, tiny, short_quoted, lines, probes, plain_short, keys, plain, quoted = _compiled()
     found = found + lines if line else found
     whole = lambda text: _spelled_in(text, plain, start, end)  # noqa: E731
     text = _hidden(text, lambda text: [
-        *_coded(text, probes, plain_short, quoted, (start or 7, end or 7)), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
+        *_coded(text, probes, plain_short, quoted, (start or 7, min(end or 7, 7))), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
         *_through(text, _offsets(text), whole), *_through(text, _line_ends(text), whole)])
     if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
         text = _without(text, _spelled_in(text, found))
-    text = _hidden(text, lambda text: [*_words(text, tiny, short_quoted), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
+    text = _hidden(text, lambda text: [*_words(text, tiny, short_quoted, *(() if line else (start, end))), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
     _codes_read.cache_clear()   # it can hold a secret, and much
     return text
 
 
 _A_CODE_GOES_ON = 0, 1   # any: no sign fits
+_SCHEME = re.compile(rb"[a-z][a-z0-9+]{1,18}://")
 
 
 def _cut(told, needles, code, least):
@@ -792,7 +793,9 @@ def _cut(told, needles, code, least):
                 after, there = text[len(part):][:1], _part(back, size)
                 there = back[:len(back) - len(back[len(there):].lstrip(_SIGNS))]   # with the signs before it
                 # Behind a quote that is not the value's own it was not cut.
-                if len(part) < len(text) and (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and after and after[0] & code[0] != code[1] and (after.isalnum() or after in (b"-", b"_", b"."))) and _has_signs(there, part):
+                if (scheme := _SCHEME.match(text)) and len(part) <= scheme.end():   # `postgres`: no secret yet
+                    pass
+                elif len(part) < len(text) and (not quote or after and after in _SIGNS or after + back[:1] == b"!'") and not (code and after and after[0] & code[0] != code[1] and (after.isalnum() or after in (b"-", b"_", b"."))) and _has_signs(there, part):
                     most = size
             at = bare.find(first, at + 1)
     return most if most >= least else 0
@@ -838,23 +841,25 @@ def _cut_end(told, needles, least, whole):
 
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
-    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
+    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped. A command
+    that was stopped, or a part of it that died, can end inside a value: no exit code tells, so the end always counts as cut.
+    grep ends such a line, as it ends all: there it takes more to tell it from a whole last line."""
     cut = max(len(text) - keep, 0)
     size = len(text.encode("utf-8", "replace"))
     # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
     said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text, start=size >= 4 * keep or not cut and size >= keep) if b > cut]
-    return hide(_without(text[cut:], said), start=size >= keep)
+    return hide(_without(text[cut:], said), start=size >= keep, end=LONG if text.endswith("\n") else 4)
 
 
 def hide_cut(text):
     """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
-    return hide(text, end=True)
+    return hide(text, end=4)
 
 
 def hide_line(line):
     """`hide` for one line of an output, or a piece of a long one: it can begin and end inside a value, or be one
     line of a value that has several."""
-    return hide(line, start=True, end=True, line=True)
+    return hide(line, start=True, end=4, line=True)
 
 
 def hide_all(value):

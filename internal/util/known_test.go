@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // forgetSecrets gives a test an empty register of its own.
@@ -216,6 +217,49 @@ func TestHideALineThatBeginsWithTheEndOfAnotherValue(t *testing.T) {
 	}
 	if got := HideCut("it was shop-Zq7made1Up9 of shop-Zq7m"); got != "it was <redacted> of <redacted>" {
 		t.Error(got)
+	}
+}
+
+// The same as in skills/ajx/tests/test_known_values.py.
+func TestHideTailOfAValueCutAtTheEnd(t *testing.T) {
+	for _, value := range []string{"shop-Zq7made1Up9", "Zq7mad3", "Zq7m!", "Zq7m'a$de1Up9", "my-secret-pw"} {
+		forgetSecrets(t)
+		NoteSecret("DB_PASSWORD", value, 1)
+		NoteSecret("DATABASE_URL", "postgres://app:"+value+"@db.example.test/shop", 1)
+		for n := 1; n < len(value); n++ {
+			for _, before := range []string{"it was ", "connecting to postgres://app:"} {
+				want := before + "<redacted>"
+				if n < 4 {
+					want = before + value[:n]
+				}
+				if strings.Contains(before, "//") {
+					want = "connecting to <redacted>"
+				}
+				if got := HideTail(before+value[:n], 8000); got != want {
+					t.Errorf("%q, %d: %q", value, n, got)
+				}
+			}
+		}
+	}
+	for _, text := range []string{"web\npostgres", "it is my-sec\n", "scheme=\"post\"", "it was sho"} {
+		if got := HideTail(text, 8000); got != text {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+	if got := HideTail("it is my-secret\n", 8000); got != "it is <redacted>\n" { // grep ended the line
+		t.Error(got)
+	}
+}
+
+func TestACommandThatIsStoppedInsideAValueKeepsNothingOfIt(t *testing.T) {
+	forgetSecrets(t)
+	NoteSecret("DB_PASSWORD", "shop-Zq7made1Up9", 1)
+	const piece = "printf 'it is shop-Zq7made'; printf 'it is shop-Zq7made' >&2; "
+	for command, code := range map[string]any{piece + "exec sleep 60": nil, piece + "kill -9 $$": int64(-9), "(" + piece + "kill -9 $$) | cat; true": int64(0)} {
+		res := RunShell(nil, command, t.TempDir(), time.Second, ShellOpts{})
+		if out := S(res["stdout"]) + S(res["stderr"]); strings.Contains(out, "shop") || !strings.HasPrefix(out, "it is <redacted>") || code == nil && res["timed_out"] != true {
+			t.Errorf("%s: %v", command, res)
+		}
 	}
 }
 
