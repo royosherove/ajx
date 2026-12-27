@@ -40,7 +40,7 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 			trial := func(use string) string {
 				return "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n[reporter]\nharness = \"claude-code\"\nauth = \"" + use + "\"\n" +
 					"[auth.a]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${MY_KEY}\" }\n[[verify]]\nname = \"made\"\nrun = \"test -f made.txt\"\n" +
-					"[[setup]]\nname = \"s\"\nrun = \"test ! -e " + at("hold") + " || { touch " + at("began") + "; sleep 60; }\"\n[[teardown]]\nname = \"t\"\nrun = \"echo down >> " + at("down") + "\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\nauth = \"" + use + "\"\n"
+					"[[setup]]\nname = \"s\"\nrun = \"touch -t 0102030405 .; test ! -e " + at("hold") + " || { touch " + at("began") + "; sleep 60; }\"\n[[teardown]]\nname = \"t\"\nrun = \"echo down >> " + at("down") + "\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\nauth = \"" + use + "\"\n"
 			}
 			write("bin/claude", string(standin))
 			write("home/x", "")

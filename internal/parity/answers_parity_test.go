@@ -117,7 +117,7 @@ isolates_config = true
 // start doctor stays ready and says it in one line.
 func TestParityDoctorAfterAFailedSetup(t *testing.T) {
 	for _, which := range []string{"py", "go"} {
-		dir := printedTrial(t, "touch HERE/worked", "test -f HERE/worked", "test -f HERE/clean", "[[setup]]\nrun = \"test -f "+"HERE/ok\"\n")
+		dir := printedTrial(t, "touch HERE/worked", "test -f HERE/worked", "test -f HERE/clean", "[[setup]]\nrun = \"touch -t 0102030405 .; test -f "+"HERE/ok\"\n") // the touch says what the person says: its cleanup may run
 		run := filepath.Join(dir, "own", "runs", "a-r1")
 		both := func(want string, code int, args ...string) string {
 			t.Helper()

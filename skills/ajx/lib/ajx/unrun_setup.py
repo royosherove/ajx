@@ -1,414 +1,348 @@
-"""What the workspace holds can lead a [[teardown]] to the person's own servers or data: an address in a .env, a note of servers.
-A [[setup]] can take that out, in more ways than its text can tell. So before the first command ajx writes down what leads there.
-Until every [[setup]] ended well, no teardown starts while any of it is still in its file. After that, only when something that a
-[[setup]] had taken out is back. A file with the date that says it may stay (STAYS) holds nothing.
-All of it stands in the attempt's own record: what the person edits, moves or removes later changes nothing.
-(Go: internal/spec/unrun_setup.go.)"""
+"""When a [[teardown]] asks first. It works on whatever the workspace leads to, and that can be the person's own database. ajx does
+not look for addresses: no list of them is ever whole. It asks when the workspace is not as the [[setup]] commands left it, in a
+file that they set apart, or when not all of them ended well. (Go: internal/spec/unrun_setup.go.)"""
+
+import functools
 import hashlib
 import os
 import re
 import shlex
-from datetime import datetime, timedelta, timezone
-from functools import cached_property
+import stat
+import time
 
-from . import compose_name, local_things, root_inside, spec as specmod, util, waysback
-from .owncopy import ask_git, servers_in, small_text, working_in
+from . import asks, compose_name, root_inside, spec as specmod, waysback
+from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
-_TERRAFORM = r"\.(?:tf|tofu)(?:\.json)?\Z"
-_OVERRIDE = r"^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?\Z"
-_BACKEND = r'(?m)^[^#/\n]*(?:\bbackend\b|(?:^|[{\s])cloud\s*\{|"cloud"\s*:)'
-_LOCAL = r"^(?i:localhost|127\.[\d.]+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal)\Z"
-_QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|[0-9]?>+[ \t]*/dev/null|2>&1)"
-
-# Python tries a pattern anew from each place, so a word of a megabyte takes hours. These say the same with one try for each word.
-_NAMES, _ENV_HOST = (re.compile(re.sub(r"\\w\*(\(\?:[A-Za-z|]+\)|HOST)", r"(?>\\w*?\1)", LIST[key]), re.A) for key in ("names", "env_host"))
-_SECRET = re.compile(re.sub(r"(\(\?:[a-z|]+\))\\w\*", r"(?<!\\w)(?>(\\w*?)\1)\\w*", LIST["secret_value"], count=1), re.A)
-_USER_INFO = re.compile(r"(?i)//[^/\s@]*@|(?<!\w)(?>(\w*?)pass)\w*=[^&\s\"';]*", re.A)
-
-_MOST_MARKS = 20000   # a file of more hosts and names of databases than this gets one mark for each further host, not one for each of its names
-
-STAYS = "touch -t 0102030405"   # what the person types for a file that may stay as it is: a date that nothing else gives a file
-
-
-def leads(spec, cell, known, start, at, salt):
-    """Adds to known the files below at, a workspace, that lead there: each with marks of what does (short and with a salt: they
-    tell no value). sample: a tool does not read it, but a [[setup]] can make a file from it."""
-    look, out = _Leading(spec, cell, start, at, salt), list(known)
-    have, quiet = {one["file"]: one for one in known}, _LED_NOWHERE.setdefault((at, salt), {})
-
-    def seen(path, rel):
-        if waysback.PAST_FILES.search(rel) or not os.path.exists(path):
-            return
-        st = os.stat(path)
-        if quiet.get(rel) == (st.st_mtime_ns, st.st_size):
-            return
-        if rel in have:
-            if not have[rel]["marks"] and not start["ended"]:   # a [[setup]] put it there
-                have[rel].update(marks=look.marks(path, rel), all=look.marks(path, rel, True))
-            return
-        sample = _has(LIST["skip"], rel) and not local_things._STACK.search(rel)
-        marks, server = look.marks(path, rel), not sample and servers_in(path, rel, look.working) > 0
-        if marks or server or not sample and _has(LIST["dotenv"], rel):   # git can bring an older .env
-            out.append({"text": look.text(path), "file": rel, "marks": marks, "server": server, "sample": sample, "all": look.marks(path, rel, True), "at": _wrote(path)})
-            if start.get("later"):   # a [[setup]] made it
-                out[-1].update(gone=_wrote(path, 1), left=out[-1]["all"])
-        else:
-            quiet[rel] = (st.st_mtime_ns, st.st_size)
-    look.ways.seen = seen
-    look.ways.inner = lambda rel: not os.path.isdir(os.path.join(look.ways.root, rel))   # what a link to a folder leads to is looked at in its place
-    look.ways.leave_out = lambda folder, names: [name for name in names if waysback.PAST_FILES.search(os.path.relpath(f"{folder}/{name}", look.ways.root) + "/") or waysback.KNOWN_CACHE.search(f"{folder}/{name}")]
-    look.ways.walk()
-    if start["ended"]:
-        _LED_NOWHERE.pop((at, salt), None)
-    return out
+STAYS = "touch -t 0102030405"   # what the person types for a workspace that a teardown may use as it is: a date that nothing else gives a folder
+_BIG = 1 << 20
+_QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)"
+# A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
+_SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
+_GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
+_VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
+_ADDRESS = re.compile(r"(?!https?:|git|ssh:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
+_HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])", re.A | re.I)
+_PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
+_INSIDE = re.compile(r"\w*sqlite[\w+]*://(?:/?[^/\s]|$)", re.A)   # a file beside the settings
+_SAMPLE = {"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
+_NOWHERE = re.compile(r"[$`]|(?:\d+|true|false)\Z", re.A)   # not a place that a command goes to
+_COMMENT = re.compile(r"^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*", re.M)
+_QUOTED = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`\n]*`""")
 
 
-_LED_NOWHERE = {}   # for each attempt of this process, the files that led nowhere, with their time and size: only what a [[setup]] changed since is read again
+class Left:
+    """How the [[setup]] commands leave the files of a workspace. Only marks are kept, short and with a salt: they tell no value."""
 
+    def __init__(self, workspace, fixture, token, salt):
+        self.root, self.fixture, self.token, self.salt, self.was = os.path.realpath(workspace), fixture, token, salt, {}
+        self.dates, self.ids = _dates(self.root), {}
+        for rel in self.dates:
+            self.ids[rel] = _mark(salt, _read(self.root, rel))
 
-def leads_from(fixture):
-    """What the look at them needs of the starting files: the folder, and the person's processes that work there."""
-    return {"from": fixture, "working": sorted(working_in(os.path.realpath(fixture))) if fixture else [], "files": [], "ended": False}
-
-
-def leads_after(spec, cell, noted, workspace, salt):
-    """Goes over them when one more [[setup]] ended well. Of a file that was changed: lost are the marks that are out of it, left what
-    it holds now, gone is since when."""
-    noted["later"] = True
-    look = _Leading(spec, cell, noted, workspace, salt)
-    for one in noted["files"]:
-        path = os.path.join(look.ways.root, one["file"])
-        now = look.marks(path, one["file"], True)
-        missing = [mark for mark in one["all"] if mark not in now]
-        if one["server"] and not servers_in(path, one["file"], look.working):
-            one["stopped"] = True
-        one["removed"] = not os.path.isfile(path)
-        one["overridden"] = len(missing) < len(one["all"]) and look.overridden(one["file"], noted["files"])
-        if missing or one["removed"] or one["at"] != _wrote(path) or one["text"] != look.text(path):
-            one.update(gone=_wrote(path, 1), lost=missing, left=now, left_text=look.text(path),
-                       commit=not missing and look.ways.root != look.ways.fixture and _came_back(look.ways, path, 0))   # it took another of the person's, and cured nothing
-
-
-def _wrote(path, after=0):
-    """When the file was written, and so many milliseconds. One that is gone: a second ago, for the clock of files is not that fine."""
-    at = datetime.fromtimestamp(os.stat(path).st_mtime, timezone.utc) + timedelta(milliseconds=after) if os.path.isfile(path) else datetime.now(timezone.utc) - timedelta(seconds=1)
-    return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def still_leads(spec, cell, noted, workspace, salt):
-    """Those of them that hold a teardown now."""
-    if _only_its_own(spec, cell, workspace):
-        return []
-    look, out = _Leading(spec, cell, noted, workspace, salt), []
-    first = {mark for one in noted["files"] for mark in one["marks"]}   # a [[setup]] can carry an address to another file
-    samples = {mark for one in noted["files"] if one["sample"] for mark in one["marks"]}
-    yours_is_there = look.ways.fixture != look.ways.root and os.path.isdir(look.ways.fixture)
-    for one in noted["files"]:
-        rel, path = one["file"], os.path.join(look.ways.root, one["file"])
-        if one["sample"] or not os.path.exists(path) or abs(os.stat(path).st_mtime - 981173100) < 86400:   # in any time zone
-            continue
-        now, server = set(look.marks(path, rel, True)), one["server"] and servers_in(path, rel, look.working) > 0
-        holds = (server or bool(now & first) and not look.overridden(rel, noted["files"])
-                 or not noted["ended"] and yours_is_there and now - set(one["all"]) and _came_back(look.ways, path, 0))   # another commit of the person's
-        if noted["ended"]:
-            gone, lost, left, older = one.get("gone") and int(util.parse_ts(one["gone"]).timestamp() * 1e9), one.get("lost") or (), set(one.get("left") or ()), noted.get("older")
-            if older and gone and os.stat(path).st_mtime_ns > gone:
-                lost = one["marks"]
-            if one.get("removed") and _has(LIST["code"], rel):   # a build, or the worker, made it again
-                now = set()
-            named = {mark for mark in now if not mark.endswith("?")}
-            # Source code is written anew in right work, and so is what a build makes: there only the very bytes of the person's git tell.
-            again = named & set(lost) and (not yours_is_there or not older and not _has(LIST["code"], rel) and (not one.get("removed") or _came_back(look.ways, path, 0, False)))
-            holds = (server and one.get("stopped") or one.get("overridden") and holds or again
-                     or gone and left and (named - left) & samples   # from an example, over what a [[setup]] had left
-                     or gone and now - left and yours_is_there and _came_back(look.ways, path, gone if older else 0)
-                     # As it began, though a [[setup]] had changed it, in what no mark tells.
-                     or gone and not older and now and not look.overridden(rel, noted["files"]) and not one.get("commit") and one.get("left_text") != one["text"] == look.text(path) and (not yours_is_there or _came_back(look.ways, path, 0)))
-        if holds:
-            out.append(one)
-    return out
-
-
-class _Leading:
-    def __init__(self, spec, cell, start, at, salt):
-        self.ways = waysback._WaysBack(start["from"] or str(at), os.path.realpath(at), True, lambda folder, names: (), "")
-        self.own, self.salt, self.working = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), salt, {}   # what the trial sets
-        self.cleans = "\n".join(cmd["run"] for cmd in spec.get("teardown") or ())
-        if self.ways.root != self.ways.fixture:
-            alive = {pid: pid for pid in start["working"] if isinstance(pid, int) and pid > 1 and _alive(pid)}   # the folder can be gone, or have another name
-            its = working_in(self.ways.root)
-            self.working = {pid: one for pid, one in (working_in(self.ways.fixture) | alive).items() if pid not in its}
-
-    def overridden(self, rel, noted):
-        """A file beside this Terraform file gives it another backend, and that is not the person's."""
-        folder = os.path.dirname(os.path.join(self.ways.root, rel))
-        if not _has(_TERRAFORM, rel) or _has(_OVERRIDE, os.path.basename(rel)) or not os.path.isdir(folder):
-            return False
-        beside = [f"{folder}/{name}" for name in os.listdir(folder) if _has(_OVERRIDE, name)]
-        return any(_has(_BACKEND, small_text(file)) and not any(
-            os.path.join(self.ways.root, other["file"]) == file and set(self.marks(file, other["file"])) & set(other["marks"]) for other in noted) for file in beside)
-
-    def marks(self, path, rel, whole=False):
-        """whole asks for those of a host alone or with its port too. The first count only where no name of a database stands beside it,
-        the others only for what a [[setup]] took out."""
-        return list(dict.fromkeys(self.mark(part) for part in self.parts(path, rel, whole) if not (self.salt and self.salt in part or "AJX_RUN_TOKEN" in part)))   # those are the attempt's own
-
-    def mark(self, part):
-        """A short sign of a part: without a password, for that could be guessed from it."""
-        words = [word for word in re.split(r"[ \t\r\n\v\f]+", _USER_INFO.sub(r"\1//", part)) if word]
-        return hashlib.sha256(f"{self.salt}\0{' '.join(words)}".encode("utf-8", "surrogateescape")).hexdigest()[:8] + "?" * (part[0] == "~")   # no name of a database: many have the same
-
-    def text(self, path):
-        """A mark of the whole file, but for secrets and the port of an app."""
-        return self.mark("text" + re.sub(LIST["idle_line"], "", _SECRET.sub(r"\1", small_text(path)), flags=re.A))
-
-    def parts(self, path, rel, whole):
-        """The texts of what leads to the person's things in this file."""
-        if head := waysback._database_head(path):
-            place = self.ways.artifacts(head + os.fsencode(small_text(f"{path}-wal")))
-            return [place] if place else []
-        text, out = small_text(path), []
-        if local_things._STACK.search(rel):
-            name = local_things.supabase_id(text)
-            return [name] if name and not name.startswith("env(") else []
-        for f in LIST["files"]:
-            if _has(f["name"], rel) and (held := re.search(f["holds"], text, re.A)) and held[0]:
-                part = held[0]
-                if f"/{rel}".endswith("/.terraform/terraform.tfstate"):   # what `terraform init` wrote, and the workspace
-                    config = re.search(r'"config":[ \t\n\r]*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}', text)
-                    part = (config[0] if config else "") + small_text(f"{os.path.dirname(path)}/environment")
-                elif f["what"] != "Terraform backend":
-                    lineage = re.search(r'"lineage":[ \t\n\r]*"[^"]+"', text)   # each new Terraform state has its own
-                    part = lineage[0] if lineage else text
-                else:
-                    part = _plain(_block(text[held.start():]))
-                out.append(part)
-        return out + self.stores(text, rel, whole)
-
-    def stores(self, text, rel, whole):
-        """The data stores of the person's that the text has an address of: on this machine, or on another that is no example.
-        Not: one that code puts together from pieces, and one that only its port tells (http://localhost:9200 with no word of a store beside it)."""
-        if len(text) > 1 << 20 or "\0" in text or _has(LIST["aside"], rel):
-            return []
-        code, out, small = _has(LIST["code"], rel), [], _lower(text)
-        own = {} if os.path.basename(rel) in self.cleans else self.own   # the teardown reads it itself
-
-        def each(key):   # each find, and its line
-            begins = set()
-            for word in LIST["words"][key.removeprefix("store_")]:
-                at = small.find(word)
-                while at >= 0:
-                    begins.add(text.rfind("\n", 0, at) + 1)
-                    end = text.find("\n", at)
-                    at = small.find(word, end) if end >= 0 else -1
-            for begin in sorted(begins):
-                line = text[begin:_line_end(text, begin)]
-                found = list(_urls(line) if key == "store_url" else re.finditer(LIST[key], line, re.A))
-                if not found or line.lstrip(" \t").startswith(("#", "//", "*", "/*", "--", "<!--")):
-                    continue
-                given = re.search(LIST["assignment"], line, re.A)
-                given = given and given[1].upper() == given[1] and given[1]
-                if not (given and own.get(given)):
-                    on, note = _Line(text, begin, line, given, of_file), line.find(" #", len(line) - len(line.lstrip(" \t")))
-                    for m in found:
-                        on.first.setdefault(m[0], m.start())
-                    yield from ((m, on) for m in found if note < 0 or note + 2 > m.start())
-        of_file = _Line(text, 0, text, "", None)
-
-        def add(key, host, on):   # the host with each name of a database, so that one more name in the file changes no other mark, and an address in parts has the mark of a whole one
-            if (key, host) in on.had:   # once for each host of a line: a file can hold thousands on one
-                return
-            on.had.add((key, host))
-            names = on.names if len(out) + len(on.names) <= _MOST_MARKS else []
-            if whole or not names:
-                out.append(f"~{key}@{host}")
-            out.extend(f"{_lower(host)}/{name}" for name in names)
-            if whole and len(out) + len(on.ports) <= _MOST_MARKS:   # a [[setup]] can change only the port
-                out.extend(f"~{host}|{_plain(port)}" for port in on.ports)
-        for m, on in each("store_url"):
-            rest = m[2] or m[3] or m[4] or ""
-            rest = rest[rest.split("/", 1)[0].rfind("@") + 1:]
-            host = re.match(r"\[[^\]]*\]|[\w.-]*", rest, re.A)[0]
-            if m[1] and _has(LIST["no_store"], m[1]) or not _yours(host) and (host or not re.match(r"/\w|:\d", rest, re.A)) or m[1] and not _has(_LOCAL, host) and not _has(LIST["store_scheme"], m[1]):   # postgres:///shop
+    def after(self):
+        """One more [[setup]] ended well."""
+        now = _dates(self.root)
+        began = not self.dates   # it brings the project: only what has the token was put there for the attempt
+        for rel in {*now, *self.dates}:
+            if now.get(rel) == self.dates.get(rel):
                 continue
-            place, _, params = rest[len(host):].partition("?")
-            place = "&".join([_same_host(host) + re.sub(r"\A:(?:5432|3306|27017|6379|1433|5672)\b", "", place).rstrip("/}),;"), *(param for param in params.split("&") if _has(LIST["store_param"], param))])
-            if not re.search("[/&;]", place) or re.search("[${%]", rest):
-                add("", place, on)
+            data = _read(self.root, rel) if rel in now else None
+            mark = data is not None and _mark(self.salt, data)
+            if mark == self.ids.get(rel, False):
+                continue
+            told = data is not None and _told(self.token, self.salt, rel, data)
+            if not began or told["token"]:
+                self.was.setdefault(rel, [self._first(rel)]).append(told)
+            if data is None:
+                del self.ids[rel]
             else:
-                out.append(_lower(place))
-        for m, on in each("store_engine"):
-            if not on.far_host:   # then it is this machine
-                add("django", "localhost", on)
-        out += ["localhost/" + _plain(m[1]) for m, on in each("store_dbname") if "host=" not in on.text]
-        for m, _ in each("store_file"):
-            place = m[1] or m[2]
-            if not waysback._inside(os.path.normpath(place), self.ways.root) and (m[1] or os.path.isfile(place)):
-                out.append(place)
-        for m, on in each("store_host"):
-            if (_yours(m[2]) or m[2][0] in "(./" or "\\" in m[2]) and not (code and not m[1] and not on.given and _has(r"^[\w-]*[A-Za-z][\w-]*(?:\.[\w-]+)+\Z", m[2]) and not _has(_LOCAL, m[2])) and on.far_store:   # config.db.host in code
-                at = begin = on.first[m[0]]
-                while begin and re.match(r"\w", on.text[begin - 1], re.A):
-                    begin -= 1
-                add(_plain(on.text[begin:at] + re.match(r"[\w.-]*", m[0], re.A)[0]), _same_host(m[2]), on)
-        for m, on in each("store_http"):
-            if (on.given or _has(_LOCAL, m[1]) or m[1].endswith(".supabase.co")) and _yours(m[1]) and on.store:
-                out.append(_same_host(m[1]) + m[0].split(m[1], 1)[1])
-        for m, _ in each("store_name"):
-            if not (code and not m[1]) and of_file.named and "/" not in m[2] and not m[2].endswith(".sqlite3"):
-                out.append(_plain(m[0]))
-        if _has(LIST["dotenv"], rel) and not _ENV_HOST.search(text):
-            out += [_plain(m[0]) for m in re.finditer(LIST["env_name"], text, re.A) if not own.get(re.search(LIST["assignment"], m[0], re.A)[1])]
-        return out
+                self.ids[rel] = mark
+        self.dates = now
 
-
-class _Line:
-    """A line with an address, and what stands around it, each looked for once, when it is first asked: the line can be the whole file."""
-
-    def __init__(self, file, begin, text, given, of_file):
-        self.file, self.begin, self.text, self.given, self.of_file = file, begin, text, given, of_file   # given: NAME=value of a shell or a .env
-        self.had, self.first = set(), {}   # first: where each find stands first
-
-    store = cached_property(lambda self: _has(LIST["store"], self.text))   # the line has a word of a store
-    far_store = cached_property(lambda self: _has(LIST["store"], self.around(True)))
-    far_host = cached_property(lambda self: _has(LIST["engine_host"], self.around(True)))
-    named = cached_property(lambda self: _has(LIST["store_named"], self.text))
-
-    @cached_property
-    def names(self):
-        return self.of_file.names if self.given else list(dict.fromkeys(_plain(m[1]) for m in _NAMES.finditer(self.around(False)) if not _has(LIST["not_name"], m[0])))
-
-    @cached_property
-    def ports(self):
-        return self.of_file.store_ports if self.given else [m[0] for m in re.finditer(LIST["ports"], self.around(False), re.A)]
-
-    @cached_property
-    def store_ports(self):
-        return [port for port in self.ports if _has(LIST["store"], port)]
-
-    def around(self, far):   # the lines around it, but not for NAME=value; if not far, only those of its own block
-        text, begin, end = self.file, self.begin, self.begin + len(self.text)
-        deep = len(self.text) - len(self.text.lstrip(" \t"))
-
-        def in_block(line):
-            return far or line.strip() and len(line) - len(line.lstrip(" \t")) >= deep and line[0] != "["
-        for _ in range(0 if self.given or not self.of_file else 8):
-            if begin and in_block(text[(up := text.rfind("\n", 0, begin - 1) + 1):begin - 1]):
-                begin = up
-            if end + 1 < len(text) and in_block(text[end + 1:(down := _line_end(text, end + 1))]):
-                end = down
-        return text[begin:end]
-
-
-def _line_end(text, at):
-    end = text.find("\n", at)
-    return len(text) if end < 0 else end
-
-
-def _urls(line):
-    """What finditer finds of store_url. It looks back from each ://, for a word of a megabyte has a million places where a scheme can begin."""
-    begins = {len(line) - m.end() for m in re.finditer(r"(?i)//:(?:[\w+.-]+\+)?[a-z0-9.-]*[a-z]\b", line[::-1], re.A)}
-    begins.update(m.start() for m in re.finditer(r"(?i)\b(?:tcp\(|jdbc:oracle:)", line, re.A))
-    url, end = re.compile(LIST["store_url"], re.A), 0
-    for begin in sorted(begins):
-        if begin >= end and (m := url.match(line, begin)):
-            end = m.end()
-            yield m
-
-
-def _block(text):
-    """The text up to the end of its first { }."""
-    deep = 0
-    for m in re.finditer("[{}]", text):
-        deep += 1 if m[0] == "{" else -1
-        if deep <= 0:
-            return text[:m.end()]
-    return text
-
-
-def _plain(text):
-    """A name with its value, however it is written."""
-    text = re.sub(r"""[ \t\r\n"'`]""", "", _lower(text))
-    return re.sub("=>|:=|:", "=", text).translate(dict.fromkeys(map(ord, "{(,;")))
-
-
-def _lower(text):
-    small = text.lower()   # each letter at its place
-    return small if text.isascii() else "".join(char.lower() if char.isascii() else char for char in text)
-
-
-def _same_host(host):
-    return "localhost" if _has(_LOCAL, host) else _lower(host)
-
-
-def _yours(host):
-    """The host is this machine, or another by its full name that is no example."""
-    return _has(_LOCAL, host) or host.count(":") > 1 or _has(r"^[\w-]+(?:\.[\w-]+)+\Z", host) and not _has(LIST["here"], host)
-
-
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
-def _came_back(look, path, ended, whole=True):
-    """The file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
-    stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between). Not whole: git has or had the file."""
-    rel, top = os.path.relpath(os.path.realpath(path), look.root), look.fixture
-    folders = rel.split("/")[:-1]
-    while folders and top == look.fixture:   # a submodule has a git of its own
-        if os.path.lexists(os.path.join(look.fixture, *folders, ".git")):
-            top = os.path.join(look.fixture, *folders)
-        folders.pop()
-    rel = os.path.relpath(os.path.join(look.fixture, rel), top)
-
-    def ask(given, *args):
-        return ask_git(top, None, given, *args)[0].strip()
-    try:
-        if os.stat(path).st_mtime_ns <= ended:
+    def _first(self, rel):
+        """What the file was before the first [[setup]]: the person's folder has it still."""
+        if rel not in self.ids:
             return False
-        with open(path, "rb") as handle:
-            data = handle.read()
+        data = _read(self.fixture, rel) if self.fixture else b""
+        return _told(self.token, self.salt, rel, data) if _mark(self.salt, data) == self.ids[rel] else {"id": self.ids[rel]}
+
+    def record(self):
+        return {"files": self.was, "names": sorted(rel for rel in self.ids if not _quiet(rel))}
+
+
+def has_notes(left):
+    """The record is whole."""
+    return isinstance(left, dict) and isinstance(left.get("files"), dict) and isinstance(left.get("names"), list) and all(
+        isinstance(states, list) and len(states) > 1 and all(state is False or isinstance(state, dict) and state.get("id") for state in states) for states in left["files"].values())
+
+
+def changed(left, workspace, fixture, token, salt):
+    """What is not as the [[setup]] commands left it: for each such file what is different, in words without a value."""
+    root, fixture, out = os.path.realpath(workspace), fixture and os.path.realpath(fixture), {}
+    names, files = set(left["names"]), left["files"]
+    now = _dates(root)
+
+    top, above = _repository(fixture if fixture and os.path.isdir(fixture) else root)
+
+    def git(rel, *args):   # whether the person's git says something of it
+        return top != "" and ask_git(top, None, "", *args, "--", os.path.normpath(f"{above}/{rel}") + "/" * rel.endswith("/"))[0] != ""
+
+    @functools.cache
+    def left_out(folder):
+        return folder != "" and git(folder + "/", "check-ignore", "--no-index")
+
+    def built(rel):   # it is in a folder that git leaves out: a build makes it again
+        return left_out(os.path.dirname(rel))
+
+    @functools.cache
+    def settings(rel):
+        return set(_told(token, salt, rel, _read(root, rel))["set"])
+
+    by_word = {}   # for there can be many
+    for name in left["names"]:
+        for word in set(_words(name)) if name in now else ():
+            by_word.setdefault(word, []).append(name)
+    made = [rel for rel, states in files.items() if states[-1] and not states[0] and (states[-1]["settings"] or states[-1]["quoted"]) and not built(rel)]
+    # `git clean`, `git stash -u`: nothing that they made is left, but for what git leaves out.
+    cleaned = functools.cache(lambda: not any(rel in now and not git(rel, "check-ignore", "--no-index") for rel in made))
+    for rel in sorted({*files, *(rel for rel in now if rel not in names and not _quiet(rel))}):
+        states = files.get(rel) or [False]
+        was, had = states[-1] or {}, [state for state in states[:-1] if state and state["id"] != (states[-1] or {}).get("id")]
+        data = _read(root, rel) if rel in now else None
+        if data is None and not was or data is not None and was and _mark(salt, data) == was["id"]:
+            continue
+        quiet, new, code = _quiet(rel), _told(token, salt, rel, data) if data is not None else {}, _has(LIST["code"], rel)
+        mine, its, old = was.get("set", {}), new.get("set", {}), {mark for state in had for mark in state.get("set", ())}
+        texts = {mark for state in had for mark in state.get("quoted", ())} - set(was.get("quoted", ()))
+        if new.get("token", 0) < was.get("token", 0):
+            out[rel] = "is gone" if not new else "has less of the run token than a [[setup]] had put in"
+        elif not new:
+            if (was["settings"] and not quiet or code and (rel in made and cleaned() or was["settings"] and git(rel, "check-ignore", "--no-index"))) and not built(rel):
+                out[rel] = "is gone"
+        elif _has(LIST["skip"], rel):
+            continue
+        elif back := next((state for state in had if state["id"] == new["id"]), None):
+            if not was and not quiet:
+                out[rel] = "is back, though a [[setup]] had removed it"
+            elif was and ("set" not in back or set(new["quoted"]) != set(was["quoted"]) or not quiet and set(its) != set(mine)):
+                out[rel] = "is as it was before a [[setup]] changed it"
+        elif any(line in its and line not in old and new["last"].get(name) != line and not any(line in settings(other) for other in by_word.get((_words(rel) or [""])[0], ()) if other != rel and _made_from(rel, other))
+                 for name, line in was.get("last", {}).items()):
+            out[rel] = "gives a name of a [[setup]] another value further down"
+        elif code:
+            if was.get("token") and texts & set(new["quoted"]):
+                out[rel] = "has a text again that a [[setup]] had taken out"
+        elif not quiet:
+            fresh, lost = {mark: name for mark, name in its.items() if mark not in mine}, set(mine) - set(its)
+            samples = [other for other in by_word.get((_words(rel) or [""])[0], ()) if other != rel and _made_from(rel, other)]
+            again, words = (old - set(mine)) & set(its), {mark for state in had for mark in state.get("words", ())} - set(was.get("words", ()))
+            text = _text(root, rel)
+            # A solution that is written anew has some line of the old one: then it takes half of either, or one that leads to a place.
+            if again and (was or _has(LIST["dotenv"], rel) or len(again) * 2 >= min(len(its), *(len(state.get("set", ())) for state in had))
+                          or again & set(_told(token, salt, rel, "\n".join(line for line in text.split("\n") if _places(line)).encode("utf-8", "surrogateescape"))["set"])):
+                out[rel] = "has a line again that a [[setup]] had taken out"
+            elif was and words & set(new["words"]):   # in another spelling
+                out[rel] = "has something again that a [[setup]] had taken out"
+            elif (was or _places(text)) and (sample := next((other for other in samples if any(mark in settings(other) and (not was or lost or name in mine.values()) for mark, name in fresh.items())), None)):
+                out[rel] = f"has lines of {sample} that no [[setup]] had put there"
+            elif was.get("settings") and any(mine[mark] not in fresh.values() and mark not in old and not any(mark in settings(other) for other in samples) for mark in lost) and all("set" in state for state in had):
+                out[rel] = "lacks a line that a [[setup]] had put there"
+            elif mine and lost == set(mine) and not had and git(rel, "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature"):
+                out[rel] = "has nothing left of what a [[setup]] had put there, and your git has an older one"
+        if rel in out and not was and built(rel):
+            del out[rel]
+    return [f"{rel} {what}" for rel, what in out.items()]
+
+
+def own_settings(spec, plan):
+    """The one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file of the
+    project. When there are [[setup]] commands only they can tell whether they change it (see own_settings_left), but for a file that
+    gives a name of [env] another value and that none of them names."""
+    fixture, cmd, env = spec["task"].get("fixture_dir"), "", {}
+    for cell, _ in plan if fixture else ():
+        if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) and (found := _reaches(spec, cell, fixture)):
+            cmd = cmd or found
+            env |= {**(spec.get("env") or {}), **(cell.get("env") or {})}
+    if not cmd:
+        return []
+    setups, files, differ = "\n".join(one.get("run") or "" for one in spec["setup"]), _settings_of(fixture, fixture), {}
+    for rel in _dates(os.path.realpath(fixture)) if env else ():
+        if names := _differ(fixture, rel, env):
+            if os.path.basename(rel) not in setups:
+                differ[rel] = names
+    return _own_settings(cmd, sorted({*([] if spec["setup"] else files), *differ}), differ)
+
+
+def own_settings_left(spec, cell, left, workspace, fixture):
+    """The same after the last [[setup]], for the files that were not told before: "" when one of them put settings of the attempt somewhere,
+    the run token or a place that no file of the project had. A .env that is a copy of .env.example is the project's own still."""
+    if not spec["setup"] or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
+        return ""
+    root, files = os.path.realpath(workspace), _settings_of(workspace, fixture or workspace)
+    if any(left.token and left.token in _text(root, rel) for rel in left.was):
+        return ""
+    if moved := [rel for rel in files if rel in left.was]:
+        known = {value for rel in _dates(os.path.realpath(fixture)) if not _quiet(rel) for value in _VALUE.findall(_text(fixture, rel))} if fixture else set()
+        names = {name for name, _ in known}
+        for text in (_text(root, rel) for rel in moved):   # beside a host alone any other value can be the name of the database
+            places = _places(text)
+            whole = any(_ADDRESS.match(place) for place in places)
+            if any((name, value) not in known and (value in places or not whole and name in names) for name, value in _VALUE.findall(text)):
+                return ""
+    env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
+    files = [rel for rel in files if (os.path.basename(rel) in setups or not _differ(root, rel, env))]
+    return "".join(_own_settings(cmd, files, {}))
+
+
+def _own_settings(cmd, files, differ):
+    if not files:
+        return []
+    first = next((rel for rel in files if rel in differ), "")
+    also = f" It does so though [env] sets {', '.join(sorted({name for names in differ.values() for name in names}))}, when it reads the file itself (`source`, `include`, override=True)." if differ else ""
+    cure = f": run = '''printf '\\n%s\\n' \"{differ[first][0]}=${differ[first][0]}\" >> {shlex.quote(first)}'''" if first else ""
+    return [asks.first(f"[[teardown]] `{' '.join(cmd.split())[:80]}` runs with your project's own {few_of(files)}: if that leads to a database or server of yours, it works on that one.{also} "
+            f"To keep it apart, add a [[setup]] that puts the trial's own settings there{cure}")]
+
+
+def _reaches(spec, cell, folder):
+    """The first [[teardown]] command that can reach more than the attempt's own things."""
+    return next((cmd["run"] for cmd in spec.get("teardown") or () if not only_its_own({**spec, "teardown": [cmd]}, cell, folder)), "")
+
+
+def _differ(root, rel, env):
+    """The names of env that the file gives another value. It compares names: which of the two a command takes, ajx does not know."""
+    if _quiet(rel) or _has(LIST["skip"], rel):
+        return []
+    text = _text(root, rel)
+    return sorted({name for name, value in (_GIVEN.findall(text) if any(name in text for name in env) else ()) if name in env and value != str(env[name]) and not _NOWHERE.match(value)})
+
+
+def _settings_of(root, fixture):
+    """The files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name, one with an address that is no web page's."""
+    root, sure, ask = os.path.realpath(root), [], []
+    for rel in _dates(root):
+        if _quiet(rel) or _has(LIST["skip"], rel) or _SAMPLE & set(_words(rel)) or not (places := _places(_text(root, rel))):
+            continue
+        (sure if _has(LIST["dotenv"], rel) or any(_ADDRESS.match(place) or "://" not in place and _HERE.search(place) for place in places) else ask).append(rel)
+    top, above = _repository(fixture)
+    if ask and top:
+        said = ask_git(top, None, "\0".join(f"{above}/{rel}\0{above}/{os.path.dirname(rel) or '.'}/" for rel in ask), "check-ignore", "--no-index", "-z", "--stdin")[0].split("\0")
+        sure += [rel for rel in ask if f"{above}/{rel}" in said and f"{above}/{os.path.dirname(rel) or '.'}/" not in said]
+    return sorted(sure)
+
+
+def _places(text):
+    """The values that lead to a place out of the workspace: an address, this machine by its name, or a full path."""
+    return [value for _, value in _VALUE.findall(text) if ("://" in value or _HERE.search(value) or _PATH.match(value)) and not _INSIDE.match(value)]
+
+
+def _text(root, rel):
+    data = _read(root, rel)
+    return "" if b"\0" in data else data.decode("utf-8", "surrogateescape")
+
+
+def _repository(folder):
+    """The top of the repository that folder is in, "" for none, and the way from there."""
+    top = folder = os.path.realpath(folder)
+    while not os.path.lexists(f"{top}/.git"):
+        if top == os.path.dirname(top):
+            return "", ""
+        top = os.path.dirname(top)
+    return top, os.path.relpath(folder, top)
+
+
+def stays(workspace):
+    """The person says that a [[teardown]] may use it as it is."""
+    try:
+        return abs(os.stat(workspace).st_mtime - 981173100) < 86400   # in any time zone
     except OSError:
         return False
-    tracked = ask(b"", "--literal-pathspecs", "ls-files", "-s", "--", rel)
-    if not whole:
-        return tracked != "" or ask(b"", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature", "--", rel) != ""
+
+
+def asks_again(workspace):
+    """What runs in it from now on is not what the person looked at."""
+    if stays(workspace):
+        os.utime(workspace)
+
+
+def _words(rel):
+    return [word for word in re.split(r"[._-]", os.path.basename(rel)) if word]
+
+
+def _made_from(rel, other):
+    """Whether other calls itself the sample of rel: .env.example and example.env of .env, also in another folder, database.yml.dist of
+    database.yml. For a .env another one beside it counts too, such as .env.dev."""
+    words, its = set(_words(rel)), set(_words(other))
+    return its - words != set() and (its - _SAMPLE != its and its - _SAMPLE <= words or its > words and os.path.dirname(rel) == os.path.dirname(other) and _has(LIST["dotenv"], rel))
+
+
+def _quiet(rel):
+    """Source code is written anew in right work, and no tool reads prose for its settings."""
+    return _has(LIST["code"], rel) or _has(LIST["aside"], rel)
+
+
+def _dates(root):
+    """The small files, with what tells that one was written again."""
+    out = {}
+    for folder, names, files in os.walk(root):
+        rel = os.path.relpath(folder, root)
+        names[:] = [name for name in names if name not in (".git", "node_modules") and not is_venv(f"{folder}/{name}") and not waysback.PAST_FILES.search(os.path.normpath(f"{rel}/{name}") + "/") and not waysback.KNOWN_CACHE.search(f"{folder}/{name}")]
+        for name in files:
+            at = os.path.normpath(f"{rel}/{name}")
+            try:
+                st = os.stat(f"{folder}/{name}")
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_size <= _BIG and not waysback.PAST_FILES.search(at):
+                fresh = time.time_ns()   # the clock of files is not that fine: one that was just written is read again the next time
+                out[at] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, fresh if fresh - st.st_ctime_ns < 50_000_000 else 0)
+    return out
+
+
+def _read(root, rel):
     try:
-        with open(os.path.join(top, rel), "rb") as handle:
-            if tracked and handle.read() == data:
-                return True
+        with open(os.path.join(root, rel), "rb") as handle:
+            return handle.read(_BIG + 1)
     except OSError:
-        pass
-    ids = [ask(text, "hash-object", "--stdin") for text in (data, data.replace(b"\r\n", b"\n"))]
-    return any(one and (one in tracked or ask(b"", "--literal-pathspecs", "log", "--all", "--reflog", "--full-history", "-m", "-1", "--format=%H", "--no-show-signature", f"--find-object={one}", "--", rel) != "") for one in ids)
+        return b""
 
 
-def _only_its_own(spec, cell, workspace):
+def _mark(salt, data):
+    return hashlib.sha256(salt.encode() + b"\0" + data).hexdigest()[:12]
+
+
+def _told(token, salt, rel, data):
+    """What the record has of a file at one moment: how often it has the token, each line that gives a name a value (all lines where none
+    does) with its name, the last one of each name, the texts in quotes of source code, the words of other files. No comments."""
+    text = "" if b"\0" in data else data.decode("utf-8", "surrogateescape")
+    code, body = _has(LIST["code"], rel), _COMMENT.sub("", text)
+    found = [m[0] for m in _SETTING.finditer(body)]
+
+    def mark(part):
+        return _mark(salt, re.sub(r"""[\s"'`;,]""", "", part, flags=re.A).encode("utf-8", "surrogateescape"))[:8]
+
+    def named(line):
+        return mark(line), mark(next(part for part in re.split("[=:{]", f"{line.removeprefix('export ')}\0") if part))
+    return {"id": _mark(salt, data), "token": body.count(token) if token else 0, "settings": bool(found), "quoted": sorted({mark(m) for m in _QUOTED.findall(body)}) if code else [],
+            "set": dict(named(line) for line in found or body.split("\n") if line.strip()),
+            "last": {name: line for line, name in (named(line) for line in found if line[0] not in " \t")},   # what stands deeper is of a block
+            "words": [] if _quiet(rel) else sorted({mark(word) for word in set(re.findall(r"[\w-]{3,}", body, re.A)) if re.search("[A-Za-z]", word)})}
+
+
+def only_its_own(spec, cell, workspace):
     """Each [[teardown]] can only reach what the attempt made: its command names that by the run token, by compose's project name of
     ajx, or as a thing in the folder. `down -v` deletes a volume with a name of its own too."""
     fixed = any(re.search(r"""(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:""", small_text(file)) for file in root_inside.compose_in(str(workspace))) or "COMPOSE_FILE" in small_text(os.path.join(workspace, ".env"))
     ours = compose_name.NAME not in (spec.get("env") or {}) and root_inside.starts_here(spec, specmod.environment_for(spec, cell))
+    box = specmod.environment_for(spec, cell) or {}
+    closed = box.get("backend") == "container" and box.get("network") == "none"   # what runs in it reaches the workspace and copies, nothing else
     for cmd in spec.get("teardown") or ():
-        for part in re.split(r"&&|;|\n", re.sub(_QUIET, "", cmd["run"])):
+        for part in () if closed and cmd.get("location") != "host" else re.split(r"&&|;|\n", re.sub(_QUIET, "", cmd["run"])):
             part = " ".join(part.split())
             if part and (not _has(LIST["own_only"], part) or part.startswith("docker") and "compose" in part and (not ours or _has(r" (?:-v|--volumes)\b", part) and (fixed or " -f " in part))):
                 return False
     return True
-
-
-def step_for(held, workspace):
-    """What the person can do in the workspace first."""
-    remove = [shlex.quote("./" + one["file"]) for one in held if not one["marks"]]   # notes of servers
-    change = [one["file"] for one in held if one["marks"]]
-    steps = [f"Type `(cd {shlex.quote(workspace)} && {' '.join(['rm -f', *remove])})`"] if remove else []
-    if change:
-        steps.append(f"In {workspace} take what leads to your own servers or data out of {few_of(change)}")
-    return ". ".join(steps)
 
 
 def few_of(files):

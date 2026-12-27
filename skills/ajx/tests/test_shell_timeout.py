@@ -547,7 +547,8 @@ harness = "quick"
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             for kind in ("setup", "check"):
                 with self.subTest(sig=sig, kind=kind):
-                    self._parallel_run_stopped(sig, **{kind: nap})
+                    # A cut [[setup]] says here what the person's `touch` says: its teardown may run.
+                    self._parallel_run_stopped(sig, **{kind: ("touch -t 0102030405 .; " if kind == "setup" else "") + nap})
 
     def test_a_stop_during_the_teardown_of_a_parallel_run_lets_it_finish(self):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

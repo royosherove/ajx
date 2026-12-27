@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod, worker_owner  # noqa: E402
+from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod, unrun_setup, worker_owner  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
@@ -541,8 +541,8 @@ harness = "fake"
             self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 3)
 
     def _setup_trial(self, tmp, second, teardown, extra=""):
-        """[[setup]]: one command that makes something and counts itself, then `second`."""
-        first = f"echo x >> {tmp}/setups; touch {tmp}/made-$AJX_RUN_TOKEN"
+        """[[setup]]: one command that makes something, counts itself and says as the person can that a teardown may run, then `second`."""
+        first = f"touch -t 0102030405 .; echo x >> {tmp}/setups; touch {tmp}/made-$AJX_RUN_TOKEN"
         return self._trial(tmp, setup=extra + "".join(f"[[{kind}]]\nrun = {json.dumps(cmd)}\ntimeout = 5\n" for kind, cmd in
                                                       (("setup", first), ("setup", second), ("teardown", teardown))))
 
@@ -632,7 +632,7 @@ harness = "fake"
         for flag_alone in (True, False):
             with self.subTest(flag_alone=flag_alone), tempfile.TemporaryDirectory() as tmp:
                 free = Path(tmp).resolve() / "free"
-                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "exit 3"\n[[teardown]]\nrun = "mkdir {tmp}/once"\n[[teardown]]\nrun = "test -e {free}"\n')
+                self._trial(Path(tmp), setup=f'[[setup]]\nrun = "touch -t 0102030405 .; exit 3"\n[[teardown]]\nrun = "mkdir {tmp}/once"\n[[teardown]]\nrun = "test -e {free}"\n')
                 spec, logs = specmod.load(Path(tmp) / "trial.toml"), []
 
                 def go(stages=None, by_hand=False):
@@ -857,11 +857,28 @@ harness = "fake"
             self.assertEqual((tmp / "setups").read_text(), "x\n")
             self.assertEqual(_run_cli(["status", str(tmp / "trial.toml")])[0], 1)
 
+    def test_a_stop_in_the_look_after_a_setup_that_ended_well_counts_it(self):   # Go: TestAStopInTheLookAfterASetup
+        for setups, ran in ((1, True), (2, False)):
+            with self.subTest(setups=setups), tempfile.TemporaryDirectory() as tmp:
+                self._trial(Path(tmp), setup='[[setup]]\nrun = "true"\n' * setups + f'[[teardown]]\nrun = "touch {tmp}/ran"\n')
+                spec = specmod.load(Path(tmp) / "trial.toml")
+                run, real, cut = runner.Run(spec, spec["cells"][0], 1, [].append), unrun_setup.Left.after, []
+
+                def after(left):
+                    if not cut:
+                        cut.append(True)
+                        raise KeyboardInterrupt("synthetic Ctrl-C")
+                    real(left)
+                with mock.patch.object(unrun_setup.Left, "after", after), self.assertRaises(KeyboardInterrupt):
+                    run.go(None, True)
+                self.assertEqual((Path(tmp, "ran").exists(), run.state["setups"]["ended"], (run.run_dir / "setup-left.json").exists()), (ran, 1, ran))
+                self.assertTrue(ran or run.held_back["why"].startswith("[[setup]] 2 of 2 did not end well"), run.held_back)
+
     def test_teardown_asked_for_before_setup_does_not_answer_for_a_later_setup(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*",
-                                     extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
+                                     extra=f'[[preflight]]\nname = "p"\nrun = "touch -t 0102030405 .; test -f {tmp}/ready"\n')
             self._attempt(spec)
             again = _testenv.put_back(lambda: self._attempt(spec, stages=["teardown", "render"]))
             self.assertEqual(again.state["teardown"]["status"], "ok")
