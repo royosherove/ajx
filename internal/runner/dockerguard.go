@@ -52,7 +52,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 	if at == "teardown" { // one that was only slow before is asked once more, and longer: without an answer nothing is removed
 		r.dockerHangs, r.dockerWaits = false, 5*time.Second
 	}
-	theirs, answered := r.lookAtDocker(docker, env, at == "prepare", false)
+	theirs, answered := r.lookAtDocker(docker, env, at == "prepare")
 	if !answered && !r.dockerHangs {
 		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
 			return func() {}, nil
@@ -94,8 +94,8 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
 		if names := r.guardHeld(); names != "" {
 			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, strings.Replace(util.S(r.heldDocker(names)["why"]), " of the cleanup", "", 1)))
 		}
-		if os.Remove(filepath.Join(folder, "brought")) == nil {
-			r.lookAtDocker(docker, env, false, true)
+		if exists(filepath.Join(folder, "brought")) {
+			r.lookAtDocker(docker, env, false)
 		}
 	}
 	return r.afterDocker, nil
@@ -150,8 +150,8 @@ func (r *Run) heldDocker(names string) M {
 }
 
 // lookAtDocker lists what docker has and gives what of it is not of the attempt: "container NAME", "volume NAME". first: before the first command
-// of the attempt. brought: a command since the last look has made something, so what is new is the attempt's. answered: docker did.
-func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (found []string, answered bool) {
+// of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's. answered: docker did.
+func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []string, answered bool) {
 	if r.dockerHangs {
 		return nil, false
 	}
@@ -181,6 +181,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 		r.dockerHangs = time.Since(began) >= r.dockerWaits // not waited for at each stage
 		return nil, false
 	}
+	brought := r.guardFolder != "" && os.Remove(filepath.Join(r.guardFolder, "brought")) == nil
 	seen := util.Map(r.State["docker_seen"])
 	first = first && seen == nil
 	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command

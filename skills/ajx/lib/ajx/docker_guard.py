@@ -94,13 +94,12 @@ def after(run):
     if names := held(run):
         run.log(f"[{run.run_id}] WARNING {run._held_docker(names)['why'].replace(' of the cleanup', '')}")
     if folder and (folder / "brought").exists():
-        (folder / "brought").unlink()
-        _look(run, True)
+        _look(run)
 
 
-def _look(run, brought=False, first=False):
+def _look(run, first=False):
     """Lists what docker has and tells what of it is not of the attempt: ["container NAME", "volume NAME"]; None when docker gives no answer.
-    first: before the first command of the attempt. brought: a command since the last look has made something, so what is new is the attempt's."""
+    first: before the first command of the attempt. When a command since the last look has made something ("brought"), what is new is the attempt's."""
     ctx = run.docker_ctx
     env = util.child_env(ctx["check_env"], ctx.get("unset_env") or ())
     docker = shutil.which("docker", path=env.get("PATH"))
@@ -118,6 +117,9 @@ def _look(run, brought=False, first=False):
     if volumes is None:
         run.docker_hangs = time.monotonic() - began >= run.docker_waits   # not waited for at each stage
         return None
+    note = run.guard_folder and run.guard_folder / "brought"
+    if brought := bool(note) and note.exists():
+        note.unlink()
     first = first and "docker_seen" not in run.state
     seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
     prepare = run.state["stages"].get("prepare") or {}

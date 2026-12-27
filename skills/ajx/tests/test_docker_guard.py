@@ -61,6 +61,15 @@ class DockerGuardTest(unittest.TestCase):
         done, held, _ = self.run_it(f'PATH="$1:{own}:$2:$PATH"; docker login; docker compose -p shop down -v')
         self.assertEqual((done.stdout, held), ("<login>", "container shop-db-1, volume shop_data"), done.stderr)
 
+    def test_dockers_that_call_each_other_end(self):
+        other = self.dir / "other"
+        other.mkdir()
+        self.put(other / "docker", '#!/bin/sh\nexec docker "$@"\n')
+        done, *_ = self.run_it(f'PATH="$1:{other}:{other}:$2:$PATH"; docker login')
+        self.assertEqual(done.stdout, "<login>", done.stderr)
+        done, *_ = self.run_it(f'PATH="$1:{other}:/nowhere"; docker login')
+        self.assertEqual((done.returncode, done.stderr), (127, "docker: not found\n"))
+
     def test_docker_that_does_not_answer(self):
         (self.state / "off").touch()
         done, held, _ = self.run_it("docker compose -p shop down -v")

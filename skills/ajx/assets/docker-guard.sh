@@ -2,18 +2,20 @@
 # a container or volume that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
 # lines: G, this folder ("theirs": what is not of the attempt; "silent": docker did not say), AT, the stage, and OWN, the attempt's
 # compose project. When the folder is gone meanwhile, nothing is removed.
-me=${0##*/} real= first= past=$AJX_DOCKER_PAST IFS=:
+me=${0##*/} real= file= IFS=:
+been=${AJX_DOCKER_BEEN:-:}$G/$me: # a wrapper of the person that comes back here, or the script of another ajx, gets the docker behind it
 set -f
-for d in $PATH; do # a wrapper of the person that comes back here gets the docker behind it
-  if [ "$d" = "$G" ] || [ ! -f "${d:-.}/$me" ] || [ ! -x "${d:-.}/$me" ]; then continue; fi
-  first=${first:-${d:-.}/$me}
-  if [ ! "$past" ]; then real=${d:-.}/$me; break; fi
-  [ "$past" != "${d:-.}/$me" ] || past=
+for d in $PATH; do
+  file=${d:-.}/$me
+  if [ "$d" = "$G" ] || [ ! -f "$file" ] || [ ! -x "$file" ]; then continue; fi
+  real=$file
+  case $been in *":$file:"*) ;; *) break ;; esac
 done
 unset IFS
 set +f
-export AJX_DOCKER_PAST="${real:=$first}"
+case $been in *":$real:"*":$real:"*) real= ;; esac # they only call each other
 [ "$real" ] || { echo "$me: not found" >&2; exit 127; }
+export AJX_DOCKER_BEEN="$been$real:"
 [ ! "$AJX_DOCKER_ASKS" ] || exec "$real" "$@"
 
 # The command is word $n; docker's own options are the words before $g.
