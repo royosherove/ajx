@@ -63,6 +63,7 @@ def left_cleanup(state, run_dir):
     when these words have it, or when they name a step that comes first. ("", "") for a cleanup that is confirmed."""
     if runner.copied_attempt(run_dir, state):   # that is the first folder's
         return "", ""
+    older.note_cut(state, run_dir)
     status, again = inputfiles._dict(state.get("teardown")).get("status"), ""
     if status in render.TEARDOWN_PROBLEMS and _mark(state, "teardown") in ("done", "interrupted"):
         why = render.teardown_problem(status, state)

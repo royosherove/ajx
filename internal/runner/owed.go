@@ -226,6 +226,7 @@ func LeftCleanup(state M, runDir string) (why, again string) {
 	if CopiedAttempt(runDir, state) != "" { // that is the first folder's
 		return "", ""
 	}
+	util.NoteOlderCut(state, runDir)
 	status := util.S(util.Get(state, "teardown", "status"))
 	if _, problem := render.TeardownProblems[status]; problem && (ended == "done" || ended == "interrupted") {
 		why = render.TeardownProblem(status, state)
