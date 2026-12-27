@@ -340,15 +340,17 @@ func attemptParts(ids []string, states []M, live bool) (parts []M) {
 // stages would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds
 // the lock of out.
 func looksAgain(sp M, out string, log func(string)) {
+	locked := map[string]bool{spec.Resolve(out): true}
 	for _, path := range spec.LooksOwed(util.S(util.Get(sp, "task", "fixture_dir"))) {
 		dir := filepath.Dir(path)
 		of := filepath.Dir(filepath.Dir(dir))
-		if of != spec.Resolve(out) {
+		if !locked[of] {
 			lock, err := AcquireMatrixLock(of)
 			if err != nil {
 				continue // an ajx is at work there
 			}
 			defer lock.Close()
+			locked[of] = true
 		}
 		state := util.ReadMap(filepath.Join(dir, "state.json"))
 		record := util.Map(state["project_folder"])

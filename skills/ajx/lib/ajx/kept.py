@@ -148,6 +148,7 @@ class Store:
                 raise OSError(f"{folder} is a link or belongs to another user")
             if info.st_mode & 0o7777 != 0o700:
                 os.chmod(folder, 0o700)
+        Path(f"{self.dir}/.gitignore").write_text("*\n")   # the home can be a repository, and a copy a .env
         write_json(f"{self.dir}/of", [1, _b64(self.out)])
         waits = self.waits()
         for name in _alls(self.dir):
@@ -261,6 +262,7 @@ def _some(names):
 
 def _drop_empty(folder):
     if not os.listdir(f"{folder}/runs") and not _alls(folder):
+        Path(f"{folder}/.gitignore").unlink(missing_ok=True)
         os.unlink(f"{folder}/of")
         os.rmdir(f"{folder}/runs")
         os.rmdir(folder)

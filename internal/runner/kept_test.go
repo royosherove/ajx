@@ -269,6 +269,9 @@ func TestAFreshOutputFolderSaysWhatIsStillGone(t *testing.T) {
 	if part := earlierPart(sp, M{"project_folder": record}); part != nil {
 		t.Error("an attempt at hand says it", part)
 	}
+	if said := k.sh("git init -q state; git -C state add -A; git -C state ls-files; rm -r state/.git"); said != "" {
+		t.Error("a home that is a repository takes the copies", said)
+	}
 	part := earlierPart(sp)
 	if part == nil || !strings.HasPrefix(util.S(part["who"]), "An earlier attempt on this project, a-r1 in ") || !strings.Contains(ProjectLine(part), "is gone now: a. ") ||
 		!strings.Contains(ProjectLine(part), "for you to decide: b. ") {

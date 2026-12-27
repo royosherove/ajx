@@ -140,6 +140,9 @@ func (k *Kept) begin(say func(string)) error {
 			return err
 		}
 	}
+	if err := os.WriteFile(k.dir+"/.gitignore", []byte("*\n"), 0o600); err != nil { // the home can be a repository, and a copy a .env
+		return err
+	}
 	if err := util.WriteJSON(k.dir+"/of", []any{1, encoded(k.out)}); err != nil {
 		return err
 	}
@@ -380,6 +383,7 @@ func dropKept(path string) {
 
 func dropEmptyKept(folder string) {
 	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 {
+		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
 		_ = os.Remove(folder)

@@ -417,7 +417,10 @@
 
   function changedFiles(was, now) {  // "orders.json changed, run.sh added", or "" when the names are not known
     if (!was || !now) return "";
-    const all = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => was[f] !== now[f]).sort()
+    const name = (f) => (/^(.*?\/)?\.git\//.test(f) && !Object.keys(now).some((x) => x.startsWith(f.replace(/\.git\/.*$/, ".git/"))) ? f.replace(/\.git\/.*$/, ".git") : f);  // gone as a whole: one thing
+    if (Object.keys(was).some((f) => name(f) !== f)) was = Object.fromEntries(Object.keys(was).map((f) => [name(f), was[f]]));
+    const last = (f) => Number(/(^|\/)\.git$/.test(f));  // after the person's own files
+    const all = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => was[f] !== now[f]).sort((a, b) => last(a) - last(b) || (a < b ? -1 : 1))
       .map((f) => `${f} ${!(f in was) ? "was added" : !(f in now) ? "was removed" : "changed"}`);
     return all.slice(0, 8).join(", ") + (all.length > 8 ? ` and ${all.length - 8} more` : "");
   }

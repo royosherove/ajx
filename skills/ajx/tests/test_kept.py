@@ -183,6 +183,7 @@ class KeptTests(unittest.TestCase):
         self.trial("rm p/a; echo bad > p/b")
         self.run_all()
         self.assertEqual(self.earlier(self.states()["a-r1"]), "")   # an attempt at hand says it
+        self.assertEqual(self.sh("git init -q state; git -C state add -A; git -C state ls-files; rm -r state/.git").stdout, "")   # the home can be a repository
         said = self.earlier()
         self.assertRegex(said, "^An earlier attempt on this project, a-r1 in .*is gone now: a[.] .*for you to decide: b[.] .*delete `.*`, and ajx says no more of this[.]$")
         self.put_back(said)
@@ -380,7 +381,7 @@ class KeptTests(unittest.TestCase):
         self.put_back(self.lines()[0])
         self.assertEqual((self.root / "p/a").read_text(), "a\n")
         self.assertEqual([path.name for path in store.iterdir() if path.name.startswith("all-")], [])
-        self.assertEqual(len(list((store / "runs").iterdir())), 1)
+        self.assertFalse((store / "runs").exists() and list((store / "runs").iterdir()))   # all of it came back
 
     def test_a_full_disk_when_the_attempt_ends_keeps_all(self):
         self.sh("echo a > p/a")
