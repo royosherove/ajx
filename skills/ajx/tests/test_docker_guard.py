@@ -1,0 +1,69 @@
+"""The script that stands before docker (assets/docker-guard.sh), alone: docker_guard.json has the words, and a docker for tests. The lists behind
+it are asked in both CLIs by TestParityDockerGuard, with the same table."""
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import _guard  # noqa: F401
+
+HERE = Path(__file__).resolve().parent
+TABLE = json.loads((HERE / "docker_guard.json").read_text(encoding="utf-8"))
+
+
+class DockerGuardTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        self.real, self.state = self.dir / "real", self.dir / "d"
+        for folder in (self.real, self.state):
+            folder.mkdir()
+        self.put(self.real / "docker", TABLE["docker"].replace("HERE", str(self.dir)))
+        self.put(self.real / "docker-compose", '#!/bin/sh\nexec "$(dirname "$0")/docker" compose "$@"\n')
+
+    def put(self, path, text):
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+
+    def run_it(self, command, at="teardown", theirs="container shop-db-1\nvolume shop_data\n", stdin=""):
+        guard = self.dir / "it's a guard"
+        guard.mkdir(exist_ok=True)
+        for name, text in TABLE["theirs"].items():
+            (self.state / name).write_text(text, encoding="utf-8")
+        for name in ("docker", "docker-compose"):
+            quoted = str(guard).replace("'", "'\\''")
+            self.put(guard / name, f"#!/bin/sh\nG='{quoted}' AT={at}\n" + (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
+        (guard / "theirs").write_text(theirs, encoding="utf-8")
+        (guard / "held").unlink(missing_ok=True)
+        done = subprocess.run(["/bin/sh", "-c", 'PATH="$1:$2:$PATH"; ' + command, "sh", str(guard), str(self.real)], input=stdin, capture_output=True, text=True, timeout=60)
+        held = (guard / "held").read_text(encoding="utf-8").strip() if (guard / "held").exists() else ""
+        self.assertEqual([p.name for p in guard.iterdir() if p.is_dir()], [], "a folder of the script stays")
+        return done, held, (self.state / "c").read_text(encoding="utf-8") == TABLE["theirs"]["c"]
+
+    def test_what_is_not_run(self):
+        for at, command, want in TABLE["script"]:
+            with self.subTest(command=command, at=at):
+                done, held, there = self.run_it(command, at, stdin="services: {}\n")
+                self.assertEqual(held, want, done.stderr)
+                self.assertEqual(done.returncode == 1 and "ajx did not run this" in done.stderr, bool(want), done.stderr)
+                self.assertTrue(there or not want)
+
+    def test_all_else_comes_as_it_was_typed(self):
+        done, held, _ = self.run_it("docker cp 'a  b' '' '*' \"it's\"; echo $?")
+        self.assertEqual((done.stdout, held), ("<cp><a  b><><*><it's>7\n", ""))
+
+    def test_docker_that_does_not_answer(self):
+        (self.state / "off").touch()
+        done, held, _ = self.run_it("docker compose -p shop down -v")
+        self.assertEqual((done.returncode, held, done.stderr), (1, "", "Cannot connect to the Docker daemon\n"))   # its own words and answer
+        (self.dir / "it's a guard" / "silent").touch()
+        done, held, _ = self.run_it("docker compose -p shop down -v")
+        self.assertEqual((done.returncode, held, done.stderr), (1, "", "Cannot connect to the Docker daemon\n"))
+        (self.state / "off").unlink()   # it is back: whose the things are is not known
+        self.assertEqual(self.run_it("docker compose -p shop down -v")[1], "silent")
+
+
+if __name__ == "__main__":
+    unittest.main()

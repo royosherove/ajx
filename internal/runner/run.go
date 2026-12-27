@@ -61,8 +61,11 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	cleanedByHand   bool     // MatrixOpts.CleanedByHand
-	waits           string   // what a plain run must leave to the person: see useFirstPlace
+	guardFolder     string   // see guardDocker, and the next two
+	dockerKnown     map[string]bool
+	dockerHangs     bool
+	cleanedByHand   bool   // MatrixOpts.CleanedByHand
+	waits           string // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	copiedHere      bool   // this process copied the starting files: nobody else was in the copy
 	keptNamed       bool   // keeps has said where the workspace of an earlier run stays
@@ -1072,6 +1075,11 @@ func (r *Run) stagePrepare() error {
 		r.State["shell_values"] = values
 	}
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
+	unguard, err := r.guardDocker(ctx, "prepare")
+	if err != nil {
+		return err
+	}
+	defer unguard()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
 		r.State["commands_started"] = true
@@ -1669,6 +1677,11 @@ func (r *Run) stageVerify() (err error) {
 		delete(ctx.CheckEnv, spec.ComposeName)
 	}
 	r.checksRan = true
+	unguard, err := r.guardDocker(ctx, "verify")
+	if err != nil {
+		return err
+	}
+	defer unguard()
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
 		// The worker was there, and git would start what it left in its repository.
 		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
@@ -2080,13 +2093,12 @@ func (r *Run) othersStack(ctx *plugin.Ctx) string {
 	for _, f := range found {
 		what, remove = append(what, f.What+" ("+f.File+")"), append(remove, "`"+f.Remove+"`")
 	}
-	held := M{"why": "docker has what this attempt may not have made, and the cleanup can delete it: " + strings.Join(what, ", "),
-		"step": "Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with " + strings.Join(remove, " and "),
-		"or":   "When a command fails there because it is gone, add --cleaned-by-hand. If it is yours, leave it there"}
-	if silent {
-		held = M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
-	} else if len(found) == 0 {
+	held := r.heldDocker("silent")
+	if !silent && len(found) == 0 {
 		return ""
+	} else if !silent {
+		held = r.heldDocker("")
+		held["why"], held["or"] = "docker has what this attempt may not have made, and the cleanup can delete it: "+strings.Join(what, ", "), "remove it with "+strings.Join(remove, " and ")
 	}
 	r.heldBack = held
 	return "ajx did not run this command: " + util.S(held["why"]) + ". " + util.S(held["step"])
@@ -2252,6 +2264,13 @@ func (r *Run) stageTeardown() error {
 		if stays == "" {
 			stays = r.othersStack(ctx)
 		}
+		if stays == "" {
+			unguard, err := r.guardDocker(ctx, "teardown")
+			if err != nil {
+				return r.teardownNotRun(err)
+			}
+			defer unguard()
+		}
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -2266,6 +2285,12 @@ func (r *Run) stageTeardown() error {
 					"location": cmd["location"]}
 			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
+			} else if names := r.guardHeld(); names != "" { // also when the command hid it
+				if exitZero(res) {
+					res["exit_code"] = 1
+				}
+				r.heldBack = r.heldDocker(names)
+				r.heldBack["part"] = true
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
 				unrun = util.S(res["error"])
@@ -2343,7 +2368,10 @@ func (r *Run) stageTeardown() error {
 			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
 			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
 	} else if why, _ := render.Held(r.State); why != "" {
-		r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s. %s%s", r.RunID, why, again(), render.TeardownOwed(r.State)))
+		if render.NotBegun(r.State) != "" {
+			why = "no [[teardown]] command was started: " + why
+		}
+		r.Log(fmt.Sprintf("[%s] WARNING %s. %s%s", r.RunID, why, again(), render.TeardownOwed(r.State)))
 	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json%s%s", r.RunID,
 			pyStr(util.Get(r.State, "teardown", "status")), render.Follows(", then ", again()), render.TeardownOwed(r.State)))

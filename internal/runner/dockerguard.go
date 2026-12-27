@@ -1,0 +1,230 @@
+package runner
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// While the commands of a trial run on this machine, a script of ajx (assets/docker-guard.sh) stands before docker in PATH. It does not run what
+// would remove or stop a container or volume that is not of the attempt. Whose it is comes from lists of what docker has, taken before the first
+// command and before the checks and the cleanup. Not covered, and told in the docs: a full path to docker, a command that sets PATH anew, a docker
+// library, a container that has docker's socket, another machine's docker, podman. (Python: docker_guard.py.)
+
+var attemptFolder = regexp.MustCompile(`/[0-9a-f]{10}(?:/|$)`)
+
+// guardKey keeps the names of the person's things out of the reports.
+func guardKey(words ...string) string {
+	sum := sha256.Sum256([]byte(strings.ToValidUTF8(strings.Join(words, "\x00"), "?")))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// guardDocker puts the script first in the PATH of these commands; the func takes it away. at: prepare, verify or teardown.
+func (r *Run) guardDocker(ctx *plugin.Ctx, at string) (func(), error) {
+	commands := false
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+		commands = commands || slices.ContainsFunc(util.Maps(r.Spec[key]), func(cmd M) bool { return util.Truthy(cmd["run"]) })
+	}
+	path, set := ctx.CheckEnv["PATH"]
+	if !set || path == "" {
+		path = os.Getenv("PATH")
+	}
+	docker, folder := dockerIn(path), filepath.Join(resolvePath(r.RunDir), "docker-guard")
+	if r.EnvironmentProfile != nil || !commands || docker == "" || strings.ContainsRune(folder, os.PathListSeparator) { // no such folder can stand in PATH
+		return func() {}, nil
+	}
+	_, env := r.dockerOf(ctx)
+	theirs, answered := r.lookAtDocker(docker, env, at == "prepare", false)
+	if !answered && !r.dockerHangs {
+		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
+			return func() {}, nil
+		}
+	}
+	_ = os.RemoveAll(folder) // of an ajx that was killed
+	if err := os.MkdirAll(folder, 0o777); err != nil {
+		return nil, err
+	}
+	list := ""
+	for _, line := range theirs {
+		list += line + "\n"
+	}
+	files := map[string]string{"theirs": list}
+	if !answered {
+		files["silent"] = ""
+	}
+	text := "#!/bin/sh\nG=" + util.ShellQuote(folder) + " AT=" + at + "\n" + res.MustText("assets/docker-guard.sh")
+	for _, name := range []string{"docker", "docker-compose"} {
+		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
+			files[name] = text
+		}
+	}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(text), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{"PATH": folder + string(os.PathListSeparator) + path})
+	r.guardFolder = folder
+	return func() {
+		if r.guardFolder = ""; exists(filepath.Join(folder, "brought")) {
+			r.lookAtDocker(docker, env, false, true)
+		}
+		_ = os.RemoveAll(folder)
+	}, nil
+}
+
+// guardHeld is what a command since the last call would have removed and was not run: names, "silent" when docker had not answered; "".
+func (r *Run) guardHeld() string {
+	note := filepath.Join(r.guardFolder, "held")
+	if r.guardFolder == "" || !exists(note) {
+		return ""
+	}
+	text, _ := os.ReadFile(note)
+	_ = os.Remove(note)
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
+		if line == "silent" {
+			return line
+		} else if !slices.Contains(names, line) {
+			names = append(names, line)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// heldDocker says why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made.
+func (r *Run) heldDocker(names string) M {
+	if names == "silent" {
+		return M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
+	}
+	own := util.S(r.State["compose_project"])
+	if own != "" {
+		own = "`docker compose -p " + own + " down -v`"
+	}
+	var remove []string
+	for _, each := range strings.Split(names, ", ") {
+		remove = append(remove, "`docker "+strings.NewReplacer("container ", "rm -f ", "volume ", "volume rm ").Replace(each)+"`")
+	}
+	return M{"why": "a docker command of the cleanup was not run, because it would remove or stop what this attempt did not make: " + names,
+		"step": "Look at it with `docker ps -a` and `docker volume ls`", "own": own, "or": "remove it with " + strings.Join(remove, " and ")}
+}
+
+// lookAtDocker lists what docker has and gives what of it is not of the attempt: "container NAME", "volume NAME". first: before the first command
+// of the attempt. brought: a command since the last look has made something, so what is new is the attempt's. answered: docker did.
+func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (found []string, answered bool) {
+	if r.dockerHangs {
+		return nil, false
+	}
+	began, whole := time.Now(), true
+	ask := func(args ...string) (rows [][]string) {
+		if !whole {
+			return nil
+		}
+		var lines []string
+		lines, whole = util.AskDocker(2*time.Second, docker, env, args...)
+		for _, line := range lines {
+			rows = append(rows, append(strings.Split(line, "\t"), "", "", ""))
+		}
+		return rows
+	}
+	project := `{{.Label "` + composeProject + `"}}` + "\t"
+	containers := ask("ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t"+project+`{{.Label "`+composeProject+`.working_dir"}}`)
+	volumes := ask("volume", "ls", "--format", "{{.Name}}\t"+project)
+	if !whole {
+		r.dockerHangs = time.Since(began) >= 2*time.Second // waited for once
+		return nil, false
+	}
+	seen := util.Map(r.State["docker_seen"])
+	first = first && seen == nil
+	set := func(into map[string]bool, keys any) map[string]bool {
+		for _, key := range util.Strings(keys) {
+			into[key] = true
+		}
+		return into
+	}
+	theirs, ours, known := set(map[string]bool{}, seen["theirs"]), set(map[string]bool{}, seen["ours"]), r.dockerKnown
+	earlier, notIts := map[string]bool{}, map[string]bool{} // of the trial's other attempts; a fresh start has an output folder of its own
+	if first {
+		for _, folder := range util.GlobIn(filepath.Dir(util.S(util.Get(r.Spec, "trial", "output_dir"))), "*") {
+			for _, a := range spec.AllAttempts(folder) {
+				set(earlier, util.Get(a.State, "docker_seen", "ours"))
+				set(notIts, util.Get(a.State, "docker_seen", "theirs"))
+			}
+		}
+	}
+	own, root := util.S(r.State["compose_project"]), resolvePath(util.S(util.Get(r.Spec, "trial", "workspace_root")))
+	whose, now := map[string]bool{}, map[string]bool{} // whose: a compose project that is there; true: not the attempt's
+	tell := func(thing string, key string, isTheirs bool) {
+		if isTheirs {
+			theirs[key], found = true, append(found, thing)
+		}
+	}
+	for _, row := range containers {
+		names := strings.Split(row[1], ",")
+		name := names[max(0, slices.IndexFunc(names, func(each string) bool { return !strings.Contains(each, "/") }))]
+		mine, key, where := guardKey("container", row[0]), guardKey("container", name), ""
+		if row[3] != "" {
+			where = resolvePath(row[3])
+		}
+		now[mine] = true
+		inAttempt := row[2] != "" && row[2] == own || strings.HasPrefix(where, root+"/") && attemptFolder.MatchString(where)
+		if brought && known != nil && !known[mine] && !theirs[key] && !inAttempt {
+			ours[mine] = true
+		}
+		isTheirs := theirs[key] || !inAttempt && !ours[mine] && !earlier[mine] && (first || where != "")
+		tell("container "+name, key, isTheirs)
+		if row[2] != "" {
+			whose[row[2]] = whose[row[2]] || isTheirs
+		}
+	}
+	named := map[string]bool{}
+	for _, keys := range []map[string]bool{ours, earlier} {
+		for key := range keys {
+			name, _, _ := strings.Cut(key, " ")
+			named[name] = true
+		}
+	}
+	for _, row := range volumes {
+		key, project := guardKey("volume", row[0]), row[1]
+		if now[key] = true; project != "" && project == own {
+			continue
+		}
+		others, there := whose[project]
+		made, mine := brought && known != nil && !known[key] && !theirs[key] && !others, ""
+		if made || named[key] {
+			if at := ask("volume", "inspect", "--format", "{{.CreatedAt}}", row[0]); len(at) > 0 {
+				mine = key + " " + at[0][0]
+			}
+			whole = true
+		}
+		if made && mine != "" {
+			ours[mine] = true
+		}
+		isTheirs := project != "" && (others || !there)
+		if first {
+			isTheirs = isTheirs || project == "" || notIts[key]
+		}
+		tell("volume "+row[0], key, theirs[key] || isTheirs && !(mine != "" && (ours[mine] || earlier[mine])))
+	}
+	r.dockerKnown = now
+	record := M{}
+	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours} {
+		record[name] = anyList(slices.Sorted(maps.Keys(keys)))
+	}
+	if seen == nil || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) { // both only grow
+		r.State["docker_seen"] = record
+		_ = r.save()
+	}
+	return found, true
+}

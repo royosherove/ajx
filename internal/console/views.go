@@ -158,8 +158,7 @@ func asksView(asks M, marks M) M {
 
 // heldWhy is why ajx started no cleanup command, nil when it did.
 func heldWhy(st M) any {
-	why, _ := render.Held(st)
-	return clipOrNil(why, 2000)
+	return clipOrNil(render.NotBegun(st), 2000)
 }
 
 // cleanupWay is what a person does in a terminal when no retry can confirm the cleanup; "" else.
