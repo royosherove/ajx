@@ -34,5 +34,12 @@
 {"text": "api-7d9f8b6c5d-x2x4k claude-opus-5.5 eu-central-1 ssh-ed25519 x86-64 utf8 uint32 S3_ACCESS_V4", "want": []},
 {"text": "<secret removed> <private key removed>", "want": []},
 {"text": "removed>/work/x 482913 and Welcome! 28fb6ac598", "want": []},
-{"text": "shop.test/x v1.2.3 h1:OuVbFODueb089Lh128TAcimifWaLhJwVflnrgM17wHk= SHA256:abc3kQ9vX2mLpR7tY5wZ8nB1cD4eF6gH0jK2lM3nO4", "want": []}
+{"text": "shop.test/x v1.2.3 h1:OuVbFODueb089Lh128TAcimifWaLhJwVflnrgM17wHk= SHA256:abc3kQ9vX2mLpR7tY5wZ8nB1cD4eF6gH0jK2lM3nO4", "want": []},
+{"text": "sed -i 's/changeme/Welcome@123/' docker-compose.yml", "want": ["Welcome@123"]},
+{"text": "curl http://localhost:8080/api/auth/admin/Welcome@123", "want": ["Welcome@123"]},
+{"text": "jdbc:oracle:thin:app/Welcome@123@//localhost:1521/XEPDB1", "want": ["Welcome@123@"]},
+{"text": "sql app/Welcome@123@localhost:1521/XEPDB1 @schema.sql", "want": ["Welcome@123@localhost:1521"]},
+{"text": "It took Welcome:123, not Sommer;2024", "want": ["Welcome:123", "Sommer;2024"]},
+{"text": "{\"traceId\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"spanId\":\"0a1b2c3d4e5f6071\",\"request_id\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\"}", "want": []},
+{"text": "ASK-001 python3.12 sha256 aes256-ctr id_ed25519 #ff00aa cache@v4 Makefile:12", "want": []}
 ]

@@ -954,6 +954,64 @@ func TestWhatNoRuleHidesIsNamed(t *testing.T) {
 	}
 }
 
+// TestTheLogOfAnInstallPushesNoWordOut: the list is shared with the Python CLI.
+func TestTheLogOfAnInstallPushesNoWordOut(t *testing.T) {
+	text := "I replaced changeme with Welcome@123, not dragon22.\nOutput:\n\n```text\n"
+	for n := 10; n < 15; n++ {
+		text += fmt.Sprintf("  libfont%d  libx%d  libgtk%d  libssl%d\n", n, n, n, n)
+	}
+	text += "RUN bundle config gems.x.dev app:shop-dev-2024! && bundle install\n```"
+	want := `Still in ASK-001-issue.md are 23 words, and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post. The most likely first:
+  line 1: dragon22
+  line 1: Welcome@123
+  line 10: app:shop-dev-2024!
+  lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10
+All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post.`
+	left := leftItems(text)
+	if got := LeftLines(left, "ASK-001-issue.md"); got != want {
+		t.Errorf("got\n%s", got)
+	}
+	if all := allLeft(left, "ASK-001-issue.md"); !strings.HasPrefix(all, "Words in ASK-001-issue.md that ") ||
+		!strings.Contains(all, "\n\nline 1: dragon22\nline 1: Welcome@123\nline 10: app:shop-dev-2024!\nline 5: libfont10\n") || strings.Count(all, "\n") != 25 {
+		t.Errorf("the whole list:\n%s", all)
+	}
+}
+
+func TestTheWholeListIsWrittenBesideATextWithManyWords(t *testing.T) {
+	tmp := t.TempDir()
+	runDir, dest := filepath.Join(tmp, "x-r1"), filepath.Join(tmp, "share")
+	list := filepath.Join(dest, "ASK-001-words.txt")
+	write := func(words string, force bool) (string, error) {
+		writeFile(t, filepath.Join(runDir, "asks.json"), `{"asks": [{"id": "ASK-001", "title": "x", "how_observed": "`+words+`"}]}`)
+		summary, err := ExportAskIssue(runDir, dest, "ASK-001", force, ExportOpts{Home: tmp})
+		return strings.Join(util.Strings(summary["files"]), " "), err
+	}
+	many := ""
+	for n := 10; n < 32; n++ {
+		many += fmt.Sprintf(" Falcon%d", n)
+	}
+	if files, err := write("It took Welcome@123.", false); err != nil || files != "ASK-001-issue.md" {
+		t.Fatal(files, err)
+	}
+	files, err := write(many, true)
+	if data, _ := os.ReadFile(list); err != nil || files != "ASK-001-issue.md ASK-001-words.txt" || !strings.Contains(string(data), ": Falcon31\n") {
+		t.Errorf("%q %v %s", files, err, data)
+	}
+	if err := os.Remove(filepath.Join(dest, "ASK-001-issue.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write(many, false); err == nil || !strings.HasSuffix(err.Error(), "ASK-001-words.txt exists; pass --force to overwrite it") {
+		t.Errorf("an older list is not overwritten without --force: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "ASK-001-issue.md")); err == nil {
+		t.Error("a refused export writes nothing")
+	}
+	_, err = write("It took Welcome@123.", true) // the list of the export before does not stay
+	if data, _ := os.ReadFile(list); err != nil || strings.Contains(string(data), "Falcon") {
+		t.Errorf("%v %s", err, data)
+	}
+}
+
 func TestMiddleOfAVeryLongTextIsLeftOutBeforeTheMask(t *testing.T) {
 	if got := shorten(strings.Repeat("a b", 30000)); len(got) > 41000 || !regexp.MustCompile(`\n\[\.\.\. [0-9]+ characters cut by ajx \.\.\.\]\n`).MatchString(got) {
 		t.Errorf("%d characters", len(got))

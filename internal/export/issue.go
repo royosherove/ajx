@@ -881,12 +881,9 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	for _, k := range keyOrder(rules) {
 		order = append(order, k)
 	}
-	text, left := strings.Join(w.parts, "\n"), []any{}
-	for _, word := range wordsLeft(text) {
-		left = append(left, M{"lines": word.lines, "word": word.word})
-	}
+	text := strings.Join(w.parts, "\n")
 	return text, M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
-		"masked": masked, "masked_order": maskedOrder, "could_be_secret": left, "warnings": warnings}, nil
+		"masked": masked, "masked_order": maskedOrder, "could_be_secret": leftItems(text), "warnings": warnings}, nil
 }
 
 func (w *writer) ask(askID string, ask M, name string, run, state M, events map[string]M) {
@@ -979,9 +976,10 @@ func (w *writer) ask(askID string, ask M, name string, run, state M, events map[
 	w.add(fence(followUp))
 }
 
-// ExportAskIssue writes <dest>/<ASK-ID>-issue.md (dest created with parents)
-// and returns AskIssue's summary with files and dest added. It fails as
-// AskIssue does, and when the file exists and force is false.
+// ExportAskIssue writes <dest>/<ASK-ID>-issue.md (dest created with parents),
+// and <ASK-ID>-words.txt when could_be_secret is too long for the terminal, and
+// returns AskIssue's summary with files and dest added. It fails as AskIssue
+// does, and when a file exists and force is false.
 func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, error) {
 	text, summary, err := AskIssue(runDir, askID, o)
 	if err != nil {
@@ -991,26 +989,38 @@ func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, er
 		return nil, &Error{pyfmt.CleanPath(dest) + " is not a directory"}
 	}
 	name := util.Str(summary["ask_id"]) + "-issue.md"
-	target := filepath.Join(dest, name)
-	st, err := os.Lstat(target)
-	if err == nil && !force {
-		return nil, &Error{pyfmt.CleanPath(dest+"/"+name) + " exists; pass --force to overwrite it"}
+	left := util.List(summary["could_be_secret"])
+	names, contents := []any{name}, []string{text}
+	exists := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(dest, name))
+		return err == nil
+	}
+	if words := leftFile(name); len(left) > mostTold || exists(words) { // a list of an earlier export does not stay
+		names, contents = append(names, words), append(contents, allLeft(left, name))
+	}
+	for _, name := range names {
+		if exists(name.(string)) && !force {
+			return nil, &Error{pyfmt.CleanPath(dest+"/"+name.(string)) + " exists; pass --force to overwrite it"}
+		}
 	}
 	if err := makeDest(runDir, dest); err != nil {
 		return nil, err
 	}
-	if err == nil && st.Mode()&os.ModeSymlink != 0 { // never write through a link into another file
-		if err := os.Remove(target); err != nil {
+	for i, name := range names {
+		target := filepath.Join(dest, name.(string))
+		if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 { // never write through a link into another file
+			if err := os.Remove(target); err != nil {
+				return nil, err
+			}
+		}
+		if err := os.WriteFile(target, []byte(contents[i]), 0o644); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(target, 0o644); err != nil {
 			return nil, err
 		}
 	}
-	if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(target, 0o644); err != nil {
-		return nil, err
-	}
-	summary["files"] = []any{name}
+	summary["files"] = names
 	summary["dest"] = pyfmt.CleanPath(dest)
 	return summary, nil
 }
