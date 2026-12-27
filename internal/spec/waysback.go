@@ -943,7 +943,7 @@ func (b *waysBack) derby(dir, rel string) (hive bool) {
 		return nil
 	})
 	for _, place := range util.Uniq(all) {
-		if !inside(place, home) && other == "" && isDir(place) && inside(Resolve(place), b.fixture) {
+		if (home == "" || !inside(place, home)) && other == "" && isDir(place) && inside(Resolve(place), b.fixture) {
 			other = strings.TrimPrefix(Resolve(place)[len(b.fixture):], "/") // "" for the project folder itself: nobody may remove that
 		}
 	}

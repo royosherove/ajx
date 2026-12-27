@@ -571,12 +571,12 @@ class _WaysBack:
         inner = (os.path.realpath(place) for place in map(os.fsdecode, sorted(places)) if not (home and _inside(place, home)) and os.path.isdir(place))
         other = next((place[len(self.fixture) + 1:] for place in inner if place != self.fixture and _inside(place, self.fixture)), "")
         own = next((home[len(name) + 1:] for name in self.spelled if f"{home}/".startswith(f"{name}/")), None)   # Spark makes the folder my%20app beside "my app"
-        there = bool(home) and os.path.isdir(home)
+        there, mine = bool(home) and os.path.isdir(home), own is not None   # "": the warehouse is the project folder itself
         paths = [rel, os.path.normpath(own)] if own and os.path.normpath(own) != "." and os.path.isdir(f"{self.fixture}/{own}") else [rel]
-        if not hive or not (own or there or other) or (own or not there) and self.gone("-rf", *paths):
+        if not hive or not (mine or there or other) or (mine or not there) and self.gone("-rf", *paths):
             return hive
         cure = "That lies outside your project, so no removal helps: let the task use another spark.sql.warehouse.dir with a new metastore (ajx says this all the same)"
-        if own or not there:
+        if mine or not there:
             cure = f"Add a first [[setup]] of its own with {self.removal('-rf', *paths)}: Spark then makes new ones in the workspace, without your tables. If the task needs those, load them again in a [[setup]] after it"
             if other:
                 home = home or f"{self.fixture}/{other}"
