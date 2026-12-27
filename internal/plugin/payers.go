@@ -190,7 +190,9 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 			value = b.Account
 		}
 		if len(EnvRefs(util.S(own[name]))) == 0 && !b.elsewhere(name) && strings.TrimSpace(value) == "" && !mayBeMissing(auth, env, name) {
-			ask(name, []string{name})
+			if ask(name, []string{name}); own[name] != nil && !util.Contains(missing, name) { // the table blanks what the shell has
+				missing, named = append(missing, name), append(named, name)
+			}
 		}
 	}
 	say("[auth." + b.Profile + "]")
@@ -248,7 +250,8 @@ func mayBeMissing(auth Auth, env map[string]string, name string) bool {
 	}
 	return !isSwitch(name) && slices.ContainsFunc(Payers[AgentOf(auth)], func(order []string) bool {
 		at := slices.IndexFunc(order, func(rank string) bool { return slices.Contains(strings.Split(rank, "|"), name) })
-		return at >= 0 && slices.ContainsFunc(strings.Split(strings.Join(order[at+1:], "|"), "|"), given)
+		return at >= 0 && slices.ContainsFunc(strings.Split(strings.Join(order[at+1:], "|"), "|"), given) &&
+			!slices.ContainsFunc(strings.Split(strings.Join(order[:at], "|"), "|"), given)
 	})
 }
 

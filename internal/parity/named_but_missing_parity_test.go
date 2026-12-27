@@ -74,6 +74,9 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 						t.Errorf("%s: exit %d, %d calls, want %d and none, and the line\n%s", c.verb, code, calls, c.code, out)
 					}
 				}
+				if code, out, _ := ajx("run", "STAGES=prepare"); code != 2 || !strings.Contains(out, says) { // the setup would get it too
+					t.Errorf("--stages prepare: exit %d\n%s", code, out)
+				}
 				_ = os.RemoveAll(at("ajx-reports"))
 
 				// The worker is done, the report call failed.

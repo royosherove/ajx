@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -39,6 +40,16 @@ func TestExportOneAskAsIssueText(t *testing.T) {
 	code, _, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--ask", "ASK-001", "--format", "issue")
 	if code != 1 || !strings.Contains(errText, "/ASK-001-issue.md exists; pass --force to overwrite it") {
 		t.Errorf("second export: %d %s", code, errText)
+	}
+	asks := filepath.Join(out, "runs", "baseline-codex-r1", "asks.json")
+	data, err = os.ReadFile(asks)
+	if err != nil || os.WriteFile(asks, []byte(strings.Replace(string(data), `"how_observed": "`, `"how_observed": "It took Falcon2019! and `, 1)), 0o644) != nil {
+		t.Fatal(err)
+	}
+	code, text, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--ask", "ASK-001", "--format", "issue", "--force", "--json")
+	if left := util.List(decode(t, text)["could_be_secret"]); code != 0 || len(left) != 1 || util.Map(left[0])["word"] != "Falcon2019!" ||
+		!regexp.MustCompile(`Still in ASK-001-issue.md, .*post:\n  line [0-9]+: Falcon2019!\n`).MatchString(errText) {
+		t.Errorf("a word that could be a secret is named: %d %s %s", code, text, errText)
 	}
 	code, text, errText = run(t, "export", out, "--run", "baseline-codex-r1", "--ask", "ASK-002", "--format", "issue", "--force", "--json")
 	doc := decode(t, text)
