@@ -314,8 +314,13 @@ func CleanupDeletes(sp M, workspace string) string {
 // since: when the attempt began. What was there before under a name that only an .env or a compose file gives was told before the start.
 func OthersStacks(sp M, workspace string, since time.Time) []string {
 	sure, unsure := cleanupStacks(sp, workspace)
-	out := util.S(util.Get(sp, "trial", "output_dir"))
-	return append(stacksThere(sure, out, 10*time.Second, time.Time{}), stacksThere(unsure, out, 10*time.Second, since)...)
+	out, began := util.S(util.Get(sp, "trial", "output_dir")), time.Now()
+	there := append(stacksThere(sure, out, 10*time.Second, time.Time{}), stacksThere(unsure, out, 10*time.Second, since)...)
+	if len(there) == 0 && time.Since(began) >= 10*time.Second { // a busy docker; one that is off refuses at once, and deletes nothing either
+		name := append(sure, unsure...)[0]
+		there = []string{name[0] + " (" + name[1] + "; docker did not answer in 10 seconds, so ajx cannot tell)"}
+	}
+	return there
 }
 
 // stacksThere are the names of which docker has a container or a volume now that no attempt made for sure, and that came after since,

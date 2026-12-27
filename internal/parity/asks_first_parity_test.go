@@ -195,6 +195,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 		{"the attempt's", "reset.sh", script, "sh reset.sh", "shop /tmp/0123456789\n", "now", ""},
 		{"nothing there", "reset.sh", script, "sh reset.sh", "", "", ""},
 		{"a plain command gets the attempt's name", "tasks.py", "run('docker compose -p shop down -v')\n", "echo ran >> HERE/saw", theirs, "", ""},
+		{"a busy docker", "reset.sh", script, "sh reset.sh", "slow", "", "shop (reset.sh; docker did not answer in 10 seconds, so ajx cannot tell)"},
 		{"in .env, since", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", theirs, "", "shop (.env)"},
 		{"in .env, before", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", before, "", ""},
 		{"in a compose file", "compose.yaml", "name: shop\nservices:\n  db:\n    image: pg\n", "sh reset.sh", theirs, "", "shop (compose.yaml)"},
@@ -209,7 +210,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 			volumes = "shop shop_db\n"
 		}
 		put(t, bin+"volumes", volumes)
-		put(t, bin+"docker", "#!/bin/sh\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made)\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
+		put(t, bin+"docker", "#!/bin/sh\ngrep -q slow "+bin+"containers && exec sleep 30\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made)\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
 		if err := os.Chmod(bin+"docker", 0o755); err != nil {
 			t.Fatal(err)
 		}

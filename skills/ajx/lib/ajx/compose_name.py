@@ -226,8 +226,12 @@ def others_stacks(spec, cell, workspace, since):
     if not root_inside.starts_here(spec, specmod.environment_for(spec, cell)):
         return []
     sure, unsure = _cleanup_stacks(spec, workspace)
-    out = spec["trial"].get("output_dir")
-    return stacks_there(sure, out, 10) + stacks_there(unsure, out, 10, since)
+    out, began = spec["trial"].get("output_dir"), time.monotonic()
+    there = stacks_there(sure, out, 10) + stacks_there(unsure, out, 10, since)
+    if not there and time.monotonic() - began >= 10:   # a busy docker; one that is off refuses at once, and deletes nothing either
+        name, file = (sure + unsure)[0]
+        there = [f"{name} ({file}; docker did not answer in 10 seconds, so ajx cannot tell)"]
+    return there
 
 
 def stacks_there(names, out, within=2, since=0):
