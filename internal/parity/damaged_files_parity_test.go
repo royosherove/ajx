@@ -13,6 +13,8 @@ func TestParityDamagedFilesOfAProject(t *testing.T) {
 		"an environment made in a folder that is not UTF-8": {".venv/pyvenv.cfg": "home = /usr/bin\n", ".venv/bin/python": "", ".venv/bin/activate": "VIRTUAL_ENV='/caf\xe9/.venv'\n"},
 		"a NUL in a .pth":    {".venv/pyvenv.cfg": "home = /usr/bin\n", ".venv/bin/python": "", venv + "a.pth": "/x\x00y\n"},
 		"a NUL in .git":      {"w/.git": "gitdir: /x\x00y\n"},
+		"a NUL in a kernel":  {".venv/pyvenv.cfg": "home = /usr/bin\n", ".venv/bin/python": "", ".venv/share/jupyter/kernels/k/kernel.json": "{\"argv\": [\"/x\\u0000y/bin/python\"]}"},
+		"a NUL in .pnp.cjs":  {".pnp.cjs": "\"packageLocation\": \"../../x\x00y/cache/a.zip/\"\n"},
 		"a folder not UTF-8": {"caf\xe9/supabase/config.toml": "project_id = \"shop\"\n"},
 	} {
 		dir := printedTrial(t, "true", "true", "true", "[[setup]]\nrun = 'true'\n")

@@ -290,7 +290,7 @@ class _WaysBack:
             return True
         if os.path.isfile(f"{folder}/config.gypi") and not self.copied:
             for place in re.findall(r"\$\(srcdir\)/((?:\.\./)+\S+)", small_text(f"{folder}/Makefile")):
-                if not _inside(real := os.path.realpath(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
+                if not _inside(real := _real(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
         if self.texts and not self.links and not PNP_CURE.search(LINE_COMMENT.sub(r"\1", self.setup.replace("\\\n", " "))):
@@ -347,7 +347,7 @@ class _WaysBack:
     def pnp(self, folder, rel):
         """Yarn's Plug'n'Play counts folders up from the project to its cache: only a word, for Yarn alone knows its cache."""
         for name in (".pnp.cjs", ".pnp.data.json"):
-            place = next((p for p in PNP_PLACE.findall(small_text(f"{folder}/{name}")) if not _inside(os.path.realpath(f"{folder}/{p}"), self.fixture)), "")
+            place = next((p for p in PNP_PLACE.findall(small_text(f"{folder}/{name}")) if not _inside(_real(f"{folder}/{p}"), self.fixture)), "")
             if place:
                 run = f"cd {_shell_path(rel)} && " * (rel != ".") + "yarn install --immutable"
                 self.found.append(StartingFile(os.path.normpath(f"{rel}/{name}"), (
@@ -1002,7 +1002,7 @@ def _database_head(path):
     """The first 8 MB of an SQLite database, b"" for another file. MLflow's paths are among the first that it writes.
     shortcut: a path that stands only further on is not seen."""
     try:
-        with open(path, "rb") as handle:
+        with open(path if os.path.isfile(path) else os.devnull, "rb") as handle:
             head = handle.read(len(SQLITE))
             return head + handle.read(8 << 20) if head == SQLITE.encode() else b""
     except OSError:
