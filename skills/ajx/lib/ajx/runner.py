@@ -2376,12 +2376,12 @@ class Run(held_sign_in.Holder):
                 into = os.path.join(paths["cache_dir"], _COPY_BEGUN)
                 os.mkdir(into, 0o700)
             self._copied_here = True
-            shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
             if into != paths["workspace"]:
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
             self.state.pop("helpers_left_out", None)
-            if left := owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile):
+            if left := util.say_when_slow()(owncopy.own_copy)(self.spec, paths["workspace"], links=not self.environment_profile):
                 self.state["helpers_left_out"] = left   # only for who wonders where they are
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
@@ -2391,8 +2391,8 @@ class Run(held_sign_in.Holder):
         self.state["leads"] = noted = unrun_setup.leads_from(fixture)   # see _protect
         noted["ended"] = not self.spec["setup"]
         if self.spec["setup"] and fixture:
-            noted["files"] = unrun_setup.leads(self.spec, self.cell, [], noted, str(paths["workspace"]), self.state["run_token"])
-        if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
+            noted["files"] = util.say_when_slow()(unrun_setup.leads)(self.spec, self.cell, [], noted, str(paths["workspace"]), self.state["run_token"])
+        if why := util.say_when_slow()(waysback.leads_back)(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -2463,7 +2463,7 @@ class Run(held_sign_in.Holder):
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
                     unrun_setup.leads_after(self.spec, self.cell, noted, str(ctx["workspace"]), ctx["run_token"] or "")
                     noted["ended"] = i == len(self.spec["setup"])
-                    noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
+                    noted["files"] = util.say_when_slow()(unrun_setup.leads)(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -5579,7 +5579,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
-        refuse_start(spec, only_cells, only_runs, stages, dry_run)
+        util.say_when_slow()(refuse_start)(spec, only_cells, only_runs, stages, dry_run)
     named = spec.get("_output_name")
     # Asked before the folder is made, which would stand in the way of the link that a person puts back.
     live = beside_record(out, named) or {}
@@ -5613,7 +5613,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         # Cleanup of recorded attempts is not held up by a report file or a change.
-        inputs = None if recovery else refuse_output(spec, plan, stages=stages)
+        inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
             refuse_today(spec, log)
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
@@ -5660,9 +5660,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else []):
-                log(f"WARNING {warning}")
-            for warning in prepared_inside(spec, plan) if not dry_run else ():
+            with util.say_when_slow():
+                warnings = specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) + own_server.warnings(spec, starts) if starts else [])
+                warnings += prepared_inside(spec, plan) if not dry_run else []
+            for warning in warnings:
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
                 log(f"NOTE {note}")

@@ -339,7 +339,7 @@ func copyFile(src, dst string, st os.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if err := util.CopyBytes(nil, out, in, st.Size()); err != nil {
 		out.Close()
 		return err
 	}

@@ -34,8 +34,14 @@ func Leads(sp, cell M, known []any, from M, at, salt string) []any {
 		return pastFiles.MatchString(filepath.ToSlash(rel)+"/") || knownCache.MatchString(path)
 	}
 	l.b.inner = func(rel string) bool { return !isDir(filepath.Join(l.b.root, rel)) } // what a link to a folder leads to is looked at in its place
-	kept, _ := ledNowhere.LoadOrStore(at+"\x00"+salt, map[string][2]int64{})
-	quiet := kept.(map[string][2]int64)
+	quiet := map[string][2]int64{}
+	if kept, ok := ledNowhere.LoadAndDelete(at + "\x00" + salt); ok { // a look that a stop left alone has its own
+		quiet = kept.(map[string][2]int64)
+	}
+	known, had := slices.Clone(known), map[string]int{}
+	for i, one := range util.Maps(known) {
+		had[util.S(one["file"])] = i
+	}
 	l.b.seen = func(path, rel string) {
 		if pastFiles.MatchString(rel) {
 			return
@@ -44,9 +50,10 @@ func Leads(sp, cell M, known []any, from M, at, salt string) []any {
 		if err != nil || quiet[rel] == [2]int64{st.ModTime().UnixNano(), st.Size()} {
 			return
 		}
-		if i := slices.IndexFunc(known, func(one any) bool { return one.(M)["file"] == rel }); i >= 0 {
-			if one := known[i].(M); len(util.List(one["marks"])) == 0 && from["ended"] != true { // a [[setup]] put it there
+		if i, ok := had[rel]; ok {
+			if one := maps.Clone(known[i].(M)); len(util.List(one["marks"])) == 0 && from["ended"] != true { // a [[setup]] put it there
 				one["marks"], one["all"] = l.marks(path, rel, false), l.marks(path, rel, true)
+				known[i] = one
 			}
 			return
 		}
@@ -57,14 +64,14 @@ func Leads(sp, cell M, known []any, from M, at, salt string) []any {
 			if later {
 				one["gone"], one["left"] = util.FormatTS(wroteAt(path).Add(time.Millisecond)), one["all"]
 			}
-			known = append(known, one)
+			had[rel], known = len(known), append(known, one)
 		} else {
 			quiet[rel] = [2]int64{st.ModTime().UnixNano(), st.Size()}
 		}
 	}
 	l.b.look(l.b.root)
-	if from["ended"] == true {
-		ledNowhere.Delete(at + "\x00" + salt)
+	if from["ended"] != true {
+		ledNowhere.Store(at+"\x00"+salt, quiet)
 	}
 	return known
 }
@@ -94,7 +101,7 @@ func LeadsAfter(sp, cell, leads M, workspace, salt string) {
 		rel := util.S(one["file"])
 		path, was, at := filepath.Join(l.b.root, rel), util.List(one["all"]), time.Now().Add(-time.Second) // the clock of files is not that fine
 		now := l.marks(path, rel, true)
-		missing := slices.DeleteFunc(slices.Clone(was), func(mark any) bool { return slices.Contains(now, mark) })
+		missing := without(was, now)
 		one["removed"] = !isFile(path)
 		changed := true
 		if isFile(path) {
@@ -128,9 +135,6 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 		}
 	}
 	yoursIsThere := l.b.fixture != l.b.root && isDir(l.b.fixture)
-	without := func(a, b []any) []any {
-		return slices.DeleteFunc(slices.Clone(a), func(mark any) bool { return slices.Contains(b, mark) })
-	}
 	for _, one := range util.Maps(files) {
 		rel := util.S(one["file"])
 		path := filepath.Join(l.b.root, rel)
@@ -168,6 +172,15 @@ func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
 		}
 	}
 	return out
+}
+
+// without are the marks of a that are not in b.
+func without(a, b []any) []any {
+	in := map[any]bool{}
+	for _, mark := range b {
+		in[mark] = true
+	}
+	return slices.DeleteFunc(slices.Clone(a), func(mark any) bool { return in[mark] })
 }
 
 type leading struct {
@@ -217,12 +230,14 @@ func (l *leading) overridden(rel string, all []any) bool {
 // marks: whole asks for those of a host alone or with its port too. The first count only where no name of a database stands beside
 // it, the others only for what a [[setup]] took out.
 func (l *leading) marks(path, rel string, whole bool) []any {
-	marks := []any{}
+	marks, had := []any{}, map[string]bool{}
 	for _, part := range l.parts(path, rel, whole) {
-		if l.salt != "" && strings.Contains(part, l.salt) || strings.Contains(part, "AJX_RUN_TOKEN") { // the attempt's own
+		if had[part] || l.salt != "" && strings.Contains(part, l.salt) || strings.Contains(part, "AJX_RUN_TOKEN") { // the attempt's own
 			continue
 		}
-		if mark := l.mark(part); !slices.Contains(marks, any(mark)) {
+		had[part] = true
+		if mark := l.mark(part); !had["\x00"+mark] {
+			had["\x00"+mark] = true
 			marks = append(marks, mark)
 		}
 	}
@@ -286,43 +301,49 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		return nil
 	}
 	named := func(text string) []string {
-		values := []string{}
+		values, had := []string{}, map[string]bool{}
 		for _, m := range list.Names.FindAllStringSubmatch(text, -1) {
-			if !list.NotName.MatchString(m[0]) {
-				values = append(values, plain(m[1]))
+			if value := plain(m[1]); !list.NotName.MatchString(m[0]) && !had[value] {
+				had[value] = true
+				values = append(values, value)
 			}
 		}
 		return values
 	}
-	names := sync.OnceValue(func() []string { return named(text) })
+	names, ports := sync.OnceValue(func() []string { return named(text) }), sync.OnceValue(func() []string {
+		return slices.DeleteFunc(list.Ports.FindAllString(text, -1), func(port string) bool { return !list.Store.MatchString(port) })
+	})
+	storeNamed := sync.OnceValue(func() bool { return list.StoreNamed.MatchString(text) })
 	own := l.own
 	if strings.Contains(l.cleans, filepath.Base(rel)) { // the teardown reads it itself
 		own = nil
 	}
 	// with adds the host with each name of a database, so that one more name in the file changes no other mark, and an address in
-	// parts has the mark of a whole one.
-	with := func(key, host string, given bool, beside string) {
-		all, ports := names, list.Ports.FindAllString(beside, -1)
-		if given {
-			ports = slices.DeleteFunc(list.Ports.FindAllString(text, -1), func(port string) bool { return !list.Store.MatchString(port) })
-		} else {
-			all = func() []string { return named(beside) }
+	// parts has the mark of a whole one. Once for each host of a line: a file can hold thousands on one.
+	with := func(key, host string, on *storeLine) {
+		if on.had[key+"@"+host] {
+			return
 		}
-		if whole || len(all()) == 0 {
+		on.had[key+"@"+host] = true
+		all, beside := on.names(), on.ports()
+		if len(out)+len(all) > mostMarks {
+			all = nil
+		}
+		if whole || len(all) == 0 {
 			out = append(out, "~"+key+"@"+host)
 		}
-		if !whole { // a [[setup]] can change only the port
-			ports = nil
-		}
-		for _, name := range all() {
+		for _, name := range all {
 			out = append(out, lower(host)+"/"+name)
 		}
-		for _, port := range ports {
+		if !whole || len(out)+len(beside) > mostMarks { // a [[setup]] can change only the port
+			return
+		}
+		for _, port := range beside {
 			out = append(out, "~"+host+"|"+plain(port))
 		}
 	}
 	code, small := list.Code.MatchString(rel), lower(text)
-	each := func(words string, pattern *regexp.Regexp, found func(line string, m []string, given bool, around func(whole bool) string) string) {
+	each := func(words string, pattern *regexp.Regexp, found func(on *storeLine, m []string) string) {
 		lines := map[int]bool{}
 		for _, word := range list.Words[words] {
 			for from := 0; ; {
@@ -331,14 +352,13 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 					break
 				}
 				lines[strings.LastIndexByte(text[:from+i], '\n')+1] = true
-				if from += i; strings.IndexByte(text[from:], '\n') < 0 {
+				if from = lineEnd(text, from+i); from == len(text) {
 					break
 				}
-				from += strings.IndexByte(text[from:], '\n')
 			}
 		}
 		for _, begin := range slices.Sorted(maps.Keys(lines)) {
-			end := begin + strings.IndexByte(text[begin:]+"\n", '\n')
+			end := lineEnd(text, begin)
 			line := text[begin:end]
 			all := pattern.FindAllStringSubmatchIndex(line, -1)
 			if len(all) == 0 || said.MatchString(line) {
@@ -359,24 +379,39 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 					if up := strings.LastIndexByte(text[:max(0, from-1)], '\n') + 1; given == nil && from > 0 && inBlock(text[up:from-1]) {
 						from = up
 					}
-					if down := min(len(text), to+1); given == nil && down < len(text) && inBlock(text[down:down+strings.IndexByte(text[down:]+"\n", '\n')]) {
-						to = down + strings.IndexByte(text[down:]+"\n", '\n')
+					if down := min(len(text), to+1); given == nil && down < len(text) && inBlock(text[down:lineEnd(text, down)]) {
+						to = lineEnd(text, down)
 					}
 				}
 				return text[from:to]
 			}
+			// What is the same for each find on the line is looked for once: the line can be the whole file.
+			on := &storeLine{text: line, given: given != nil, had: map[string]bool{}, first: map[string]int{}, names: names, ports: ports,
+				far: sync.OnceValue(func() string { return around(true) }), store: sync.OnceValue(func() bool { return list.Store.MatchString(line) })}
+			on.farHost = sync.OnceValue(func() bool { return list.EngineHost.MatchString(on.far()) })
+			on.farStore = sync.OnceValue(func() bool { return list.Store.MatchString(on.far()) })
+			if given == nil {
+				near := sync.OnceValue(func() string { return around(false) })
+				on.names = sync.OnceValue(func() []string { return named(near()) })
+				on.ports = sync.OnceValue(func() []string { return list.Ports.FindAllString(near(), -1) })
+			}
+			lead := len(line) - len(strings.TrimLeft(line, " \t"))
+			note := strings.Index(line[lead:], " #")
 			for _, at := range all {
 				m := []string{}
 				for i := 0; i < len(at); i += 2 {
 					m = append(m, line[max(0, at[i]):max(0, at[i+1])])
 				}
-				if part := found(line, m, given != nil, around); part != "" && !strings.Contains(strings.TrimLeft(line[:at[0]], " \t"), " #") {
+				if _, had := on.first[m[0]]; !had {
+					on.first[m[0]] = at[0]
+				}
+				if part := found(on, m); part != "" && (note < 0 || lead+note+2 > at[0]) {
 					out = append(out, part)
 				}
 			}
 		}
 	}
-	each("url", list.StoreURL, func(_ string, m []string, given bool, around func(far bool) string) string {
+	each("url", list.StoreURL, func(on *storeLine, m []string) string {
 		rest := m[2] + m[3] + m[4]
 		rest = rest[strings.LastIndexByte(strings.SplitN(rest, "/", 2)[0], '@')+1:]
 		host := urlHost.FindString(rest)
@@ -392,45 +427,50 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 			}
 		}
 		if !strings.ContainsAny(place, "/&;") || strings.ContainsAny(rest, "${%") {
-			with("", place, given, around(false))
+			with("", place, on)
 			return ""
 		}
 		return lower(place)
 	})
-	each("engine", list.StoreEngine, func(_ string, m []string, given bool, around func(far bool) string) string {
-		if !list.EngineHost.MatchString(around(true)) { // then it is this machine
-			with("django", "localhost", given, around(false))
+	each("engine", list.StoreEngine, func(on *storeLine, m []string) string {
+		if !on.farHost() { // then it is this machine
+			with("django", "localhost", on)
 		}
 		return ""
 	})
-	each("dbname", list.StoreDBName, func(line string, m []string, _ bool, _ func(far bool) string) string {
-		if strings.Contains(line, "host=") {
+	each("dbname", list.StoreDBName, func(on *storeLine, m []string) string {
+		if strings.Contains(on.text, "host=") {
 			return ""
 		}
 		return "localhost/" + plain(m[1])
 	})
-	each("file", list.StoreFile, func(_ string, m []string, _ bool, _ func(far bool) string) string {
+	each("file", list.StoreFile, func(_ *storeLine, m []string) string {
 		if place := m[1] + m[2]; inside(filepath.Clean(place), l.b.root) || m[2] != "" && !isFile(place) {
 			return ""
 		}
 		return m[1] + m[2]
 	})
-	each("host", list.StoreHost, func(line string, m []string, given bool, around func(far bool) string) string {
+	each("host", list.StoreHost, func(on *storeLine, m []string) string {
 		here := yours(m[2]) && !strings.Contains(m[2], "/") || strings.ContainsAny(m[2][:1], "(./") || strings.Contains(m[2], "\\")
-		if !here || code && m[1] == "" && !given && codeName.MatchString(m[2]) && !local.MatchString(m[2]) || !list.Store.MatchString(around(true)) { // config.db.host in code
+		if !here || code && m[1] == "" && !on.given && codeName.MatchString(m[2]) && !local.MatchString(m[2]) || !on.farStore() { // config.db.host in code
 			return ""
 		}
-		with(plain(wordBefore.FindString(line[:strings.Index(line, m[0])])+urlHost.FindString(m[0])), sameHost(m[2]), given, around(false))
+		at := on.first[m[0]]
+		from := at
+		for from > 0 && (on.text[from-1] == '_' || '0' <= on.text[from-1] && on.text[from-1] <= '9' || 'a' <= on.text[from-1]|32 && on.text[from-1]|32 <= 'z') {
+			from--
+		}
+		with(plain(on.text[from:at]+urlHost.FindString(m[0])), sameHost(m[2]), on)
 		return ""
 	})
-	each("http", list.StoreHTTP, func(line string, m []string, given bool, _ func(far bool) string) string {
-		if !list.Store.MatchString(line) || !yours(m[1]) || !given && !local.MatchString(m[1]) && !strings.HasSuffix(m[1], ".supabase.co") {
+	each("http", list.StoreHTTP, func(on *storeLine, m []string) string {
+		if !on.store() || !yours(m[1]) || !on.given && !local.MatchString(m[1]) && !strings.HasSuffix(m[1], ".supabase.co") {
 			return ""
 		}
 		return sameHost(m[1]) + m[0][strings.Index(m[0], m[1])+len(m[1]):]
 	})
-	each("name", list.StoreName, func(_ string, m []string, _ bool, _ func(far bool) string) string {
-		if code && m[1] == "" || !list.StoreNamed.MatchString(text) || strings.Contains(m[2], "/") || strings.HasSuffix(m[2], ".sqlite3") {
+	each("name", list.StoreName, func(_ *storeLine, m []string) string {
+		if code && m[1] == "" || !storeNamed() || strings.Contains(m[2], "/") || strings.HasSuffix(m[2], ".sqlite3") {
 			return ""
 		}
 		return plain(m[0])
@@ -443,6 +483,30 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		}
 	}
 	return out
+}
+
+// storeLine is a line with an address, and what stands around it, each looked for when it is first asked.
+type storeLine struct {
+	text         string
+	given        bool // NAME=value of a shell or a .env
+	had          map[string]bool
+	first        map[string]int // where each find stands first
+	far          func() string
+	store        func() bool // the line has a word of a store
+	farStore     func() bool // or one of those around it
+	farHost      func() bool // these name the host of Django's database
+	names, ports func() []string
+}
+
+// mostMarks: a file of more hosts and names of databases than this gets one mark for each further host, not one for each of its names.
+const mostMarks = 20000
+
+// lineEnd is where the line that at is in ends.
+func lineEnd(text string, at int) int {
+	if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
+		return at + i
+	}
+	return len(text)
 }
 
 // lower is the text in small letters, each at its place.
@@ -559,7 +623,6 @@ var (
 	local        = regexp.MustCompile(`(?i)^(?:localhost|127\.[\d.]+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal)$`)
 	codeName     = regexp.MustCompile(`^[\w-]*[A-Za-z][\w-]*(?:\.[\w-]+)+$`)
 	usualPort    = regexp.MustCompile(`^:(?:5432|3306|27017|6379|1433|5672)\b`)
-	wordBefore   = regexp.MustCompile(`\w*$`)
 	fullName     = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)+$`)
 	said         = regexp.MustCompile(`^[ \t]*(?:#|//|\*|/\*|--|<!--)`)
 	commandEnds  = regexp.MustCompile(`&&|;|\n`)

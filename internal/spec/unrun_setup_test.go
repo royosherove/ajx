@@ -140,3 +140,35 @@ func TestWhatStillLeadsToThePersonsOwnThings(t *testing.T) {
 		})
 	}
 }
+
+// The Python suite has the same forms. Before, each address looked at the whole line again: minutes for a third of it.
+func TestAMegabyteOnOneLineTakesSeconds(t *testing.T) {
+	const size, head = 1 << 20, "https://x.io database host "
+	many := func(form string, each int) string {
+		var text strings.Builder
+		for i := range size / each {
+			text.WriteString(strings.ReplaceAll(form, "#", strconv.Itoa(i)))
+		}
+		return text.String()
+	}
+	root := t.TempDir()
+	l := &leading{b: waysBack{fixture: root, root: root}, salt: "salt"}
+	for name, text := range map[string]string{
+		"addresses.json": many(`"https://img#.shop.io/#",`, 32),
+		"databases.json": "postgres" + many(`{"host":"h#.shop.io","name":"db#"},`, 44),
+		"values.env":     many("DB_X#_HOST=h#.shop.io DB_NAME#=n# ", 48),
+		"engines.py":     many("'ENGINE': 'django.db.backends.mysql', ", 38),
+		"quotes.js":      head + strings.Repeat(`"`, size), "word.js": head + strings.Repeat("a", size), "keys.js": head + strings.Repeat("passkey", size/7),
+	} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(text[:min(len(text), size-1)]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		l.marks(path, name, true)
+		l.text(path)
+		if took := time.Since(began); took > 30*time.Second {
+			t.Errorf("%s: %s", name, took)
+		}
+	}
+}

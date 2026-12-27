@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 
 from . import compose_name, local_things, root_inside, spec as specmod, util, waysback
 from .owncopy import ask_git, servers_in, small_text, working_in
@@ -19,6 +20,13 @@ _OVERRIDE = r"^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?\Z"
 _BACKEND = r'(?m)^[^#/\n]*(?:\bbackend\b|(?:^|[{\s])cloud\s*\{|"cloud"\s*:)'
 _LOCAL = r"^(?i:localhost|127\.[\d.]+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal)\Z"
 _QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|[0-9]?>+[ \t]*/dev/null|2>&1)"
+
+# Python tries a pattern anew from each place, so a word of a megabyte takes hours. These say the same with one try for each word.
+_NAMES, _ENV_HOST = (re.compile(re.sub(r"\\w\*(\(\?:[A-Za-z|]+\)|HOST)", r"(?>\\w*?\1)", LIST[key]), re.A) for key in ("names", "env_host"))
+_SECRET = re.compile(re.sub(r"(\(\?:[a-z|]+\))\\w\*", r"(?<!\\w)(?>(\\w*?)\1)\\w*", LIST["secret_value"], count=1), re.A)
+_USER_INFO = re.compile(r"(?i)//[^/\s@]*@|(?<!\w)(?>(\w*?)pass)\w*=[^&\s\"';]*", re.A)
+
+_MOST_MARKS = 20000   # a file of more hosts and names of databases than this gets one mark for each further host, not one for each of its names
 
 STAYS = "touch -t 0102030405"   # what the person types for a file that may stay as it is: a date that nothing else gives a file
 
@@ -148,12 +156,12 @@ class _Leading:
 
     def mark(self, part):
         """A short sign of a part: without a password, for that could be guessed from it."""
-        words = [word for word in re.split(r"[ \t\r\n\v\f]+", re.sub(r"(?i)//[^/\s@]*@|pass\w*=[^&\s\"';]*", "//", part, flags=re.A)) if word]
+        words = [word for word in re.split(r"[ \t\r\n\v\f]+", _USER_INFO.sub(r"\1//", part)) if word]
         return hashlib.sha256(f"{self.salt}\0{' '.join(words)}".encode("utf-8", "surrogateescape")).hexdigest()[:8] + "?" * (part[0] == "~")   # no name of a database: many have the same
 
     def text(self, path):
         """A mark of the whole file, but for secrets and the port of an app."""
-        return self.mark("text" + re.sub(LIST["idle_line"], "", re.sub(LIST["secret_value"], "", small_text(path), flags=re.A), flags=re.A))
+        return self.mark("text" + re.sub(LIST["idle_line"], "", _SECRET.sub(r"\1", small_text(path)), flags=re.A))
 
     def parts(self, path, rel, whole):
         """The texts of what leads to the person's things in this file."""
@@ -186,7 +194,7 @@ class _Leading:
         code, out, small = _has(LIST["code"], rel), [], _lower(text)
         own = {} if os.path.basename(rel) in self.cleans else self.own   # the teardown reads it itself
 
-        def each(key):   # each find, its line, and whether that is NAME=value of a shell or a .env
+        def each(key):   # each find, and its line
             begins = set()
             for word in LIST["words"][key.removeprefix("store_")]:
                 at = small.find(word)
@@ -195,37 +203,30 @@ class _Leading:
                     end = text.find("\n", at)
                     at = small.find(word, end) if end >= 0 else -1
             for begin in sorted(begins):
-                line = text[begin:].split("\n", 1)[0] if (end := text.find("\n", begin)) < 0 else text[begin:end]
-                found = list(re.finditer(LIST[key], line, re.A))
+                line = text[begin:_line_end(text, begin)]
+                found = list(_urls(line) if key == "store_url" else re.finditer(LIST[key], line, re.A))
                 if not found or line.lstrip(" \t").startswith(("#", "//", "*", "/*", "--", "<!--")):
                     continue
                 given = re.search(LIST["assignment"], line, re.A)
                 given = given and given[1].upper() == given[1] and given[1]
                 if not (given and own.get(given)):
-                    yield from ((m, line, given, begin) for m in found if " #" not in line[:m.start()].lstrip(" \t"))
+                    on, note = _Line(text, begin, line, given, of_file), line.find(" #", len(line) - len(line.lstrip(" \t")))
+                    for m in found:
+                        on.first.setdefault(m[0], m.start())
+                    yield from ((m, on) for m in found if note < 0 or note + 2 > m.start())
+        of_file = _Line(text, 0, text, "", None)
 
-        def around(begin, given, far=True):   # the lines around it, but not for NAME=value; if not far, only those of its own block
-            end = (text + "\n").index("\n", begin)
-            deep = len(text[begin:end]) - len(text[begin:end].lstrip(" \t"))
-
-            def in_block(line):
-                return far or line.strip() and len(line) - len(line.lstrip(" \t")) >= deep and line[0] != "["
-            for _ in range(0 if given else 8):
-                if begin and in_block(text[(up := text.rfind("\n", 0, begin - 1) + 1):begin - 1]):
-                    begin = up
-                if end + 1 < len(text) and in_block(text[end + 1:(down := (text + "\n").index("\n", end + 1))]):
-                    end = down
-            return text[begin:end]
-
-        def add(key, host, begin, given):   # the host with each name of a database, so that one more name in the file changes no other mark, and an address in parts has the mark of a whole one
-            near = text if given else around(begin, given, False)
-            names = [_plain(m[1]) for m in re.finditer(LIST["names"], near, re.A) if not _has(LIST["not_name"], m[0])]
-            ports = [m[0] for m in re.finditer(LIST["ports"], near, re.A)]
+        def add(key, host, on):   # the host with each name of a database, so that one more name in the file changes no other mark, and an address in parts has the mark of a whole one
+            if (key, host) in on.had:   # once for each host of a line: a file can hold thousands on one
+                return
+            on.had.add((key, host))
+            names = on.names if len(out) + len(on.names) <= _MOST_MARKS else []
             if whole or not names:
                 out.append(f"~{key}@{host}")
             out.extend(f"{_lower(host)}/{name}" for name in names)
-            out.extend(f"~{host}|{_plain(port)}" for port in ports if whole and (not given or _has(LIST["store"], port)))   # a [[setup]] can change only the port
-        for m, _, given, begin in each("store_url"):
+            if whole and len(out) + len(on.ports) <= _MOST_MARKS:   # a [[setup]] can change only the port
+                out.extend(f"~{host}|{_plain(port)}" for port in on.ports)
+        for m, on in each("store_url"):
             rest = m[2] or m[3] or m[4] or ""
             rest = rest[rest.split("/", 1)[0].rfind("@") + 1:]
             host = re.match(r"\[[^\]]*\]|[\w.-]*", rest, re.A)[0]
@@ -234,30 +235,82 @@ class _Leading:
             place, _, params = rest[len(host):].partition("?")
             place = "&".join([_same_host(host) + re.sub(r"\A:(?:5432|3306|27017|6379|1433|5672)\b", "", place).rstrip("/}),;"), *(param for param in params.split("&") if _has(LIST["store_param"], param))])
             if not re.search("[/&;]", place) or re.search("[${%]", rest):
-                add("", place, begin, given)
+                add("", place, on)
             else:
                 out.append(_lower(place))
-        for m, _, given, begin in each("store_engine"):
-            if not _has(LIST["engine_host"], around(begin, given)):   # then it is this machine
-                add("django", "localhost", begin, given)
-        out += ["localhost/" + _plain(m[1]) for m, line, *_ in each("store_dbname") if "host=" not in line]
-        for m, *_ in each("store_file"):
+        for m, on in each("store_engine"):
+            if not on.far_host:   # then it is this machine
+                add("django", "localhost", on)
+        out += ["localhost/" + _plain(m[1]) for m, on in each("store_dbname") if "host=" not in on.text]
+        for m, _ in each("store_file"):
             place = m[1] or m[2]
             if not waysback._inside(os.path.normpath(place), self.ways.root) and (m[1] or os.path.isfile(place)):
                 out.append(place)
-        for m, line, given, begin in each("store_host"):
-            if (_yours(m[2]) or m[2][0] in "(./" or "\\" in m[2]) and not (code and not m[1] and not given and _has(r"^[\w-]*[A-Za-z][\w-]*(?:\.[\w-]+)+\Z", m[2]) and not _has(_LOCAL, m[2])) and _has(LIST["store"], around(begin, given)):   # config.db.host in code
-                key = re.search(r"\w*\Z", line[:line.index(m[0])], re.A)[0] + re.match(r"[\w.-]*", m[0], re.A)[0]
-                add(_plain(key), _same_host(m[2]), begin, given)
-        for m, line, given, _ in each("store_http"):
-            if _has(LIST["store"], line) and _yours(m[1]) and (given or _has(_LOCAL, m[1]) or m[1].endswith(".supabase.co")):
+        for m, on in each("store_host"):
+            if (_yours(m[2]) or m[2][0] in "(./" or "\\" in m[2]) and not (code and not m[1] and not on.given and _has(r"^[\w-]*[A-Za-z][\w-]*(?:\.[\w-]+)+\Z", m[2]) and not _has(_LOCAL, m[2])) and on.far_store:   # config.db.host in code
+                at = begin = on.first[m[0]]
+                while begin and re.match(r"\w", on.text[begin - 1], re.A):
+                    begin -= 1
+                add(_plain(on.text[begin:at] + re.match(r"[\w.-]*", m[0], re.A)[0]), _same_host(m[2]), on)
+        for m, on in each("store_http"):
+            if on.store and _yours(m[1]) and (on.given or _has(_LOCAL, m[1]) or m[1].endswith(".supabase.co")):
                 out.append(_same_host(m[1]) + m[0].split(m[1], 1)[1])
-        for m, *_ in each("store_name"):
-            if not (code and not m[1]) and _has(LIST["store_named"], text) and "/" not in m[2] and not m[2].endswith(".sqlite3"):
+        for m, _ in each("store_name"):
+            if not (code and not m[1]) and of_file.named and "/" not in m[2] and not m[2].endswith(".sqlite3"):
                 out.append(_plain(m[0]))
-        if _has(LIST["dotenv"], rel) and not _has(LIST["env_host"], text):
+        if _has(LIST["dotenv"], rel) and not _ENV_HOST.search(text):
             out += [_plain(m[0]) for m in re.finditer(LIST["env_name"], text, re.A) if not own.get(re.search(LIST["assignment"], m[0], re.A)[1])]
         return out
+
+
+class _Line:
+    """A line with an address, and what stands around it, each looked for once, when it is first asked: the line can be the whole file."""
+
+    def __init__(self, file, begin, text, given, of_file):
+        self.file, self.begin, self.text, self.given, self.of_file = file, begin, text, given, of_file   # given: NAME=value of a shell or a .env
+        self.had, self.first = set(), {}   # first: where each find stands first
+
+    store = cached_property(lambda self: _has(LIST["store"], self.text))   # the line has a word of a store
+    far_store = cached_property(lambda self: _has(LIST["store"], self.around(True)))
+    far_host = cached_property(lambda self: _has(LIST["engine_host"], self.around(True)))
+    named = cached_property(lambda self: _has(LIST["store_named"], self.text))
+
+    @cached_property
+    def names(self):
+        return self.of_file.names if self.given else list(dict.fromkeys(_plain(m[1]) for m in _NAMES.finditer(self.around(False)) if not _has(LIST["not_name"], m[0])))
+
+    @cached_property
+    def ports(self):
+        return [port for port in self.of_file.ports if _has(LIST["store"], port)] if self.given else [m[0] for m in re.finditer(LIST["ports"], self.around(False), re.A)]
+
+    def around(self, far):   # the lines around it, but not for NAME=value; if not far, only those of its own block
+        text, begin, end = self.file, self.begin, self.begin + len(self.text)
+        deep = len(self.text) - len(self.text.lstrip(" \t"))
+
+        def in_block(line):
+            return far or line.strip() and len(line) - len(line.lstrip(" \t")) >= deep and line[0] != "["
+        for _ in range(0 if self.given or not self.of_file else 8):
+            if begin and in_block(text[(up := text.rfind("\n", 0, begin - 1) + 1):begin - 1]):
+                begin = up
+            if end + 1 < len(text) and in_block(text[end + 1:(down := _line_end(text, end + 1))]):
+                end = down
+        return text[begin:end]
+
+
+def _line_end(text, at):
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
+def _urls(line):
+    """What finditer finds of store_url. It looks back from each ://, for a word of a megabyte has a million places where a scheme can begin."""
+    begins = {len(line) - m.end() for m in re.finditer(r"(?i)//:(?:[\w+.-]+\+)?[a-z0-9.-]*[a-z]\b", line[::-1], re.A)}
+    begins.update(m.start() for m in re.finditer(r"(?i)\b(?:tcp\(|jdbc:oracle:)", line, re.A))
+    url, end = re.compile(LIST["store_url"], re.A), 0
+    for begin in sorted(begins):
+        if begin >= end and (m := url.match(line, begin)):
+            end = m.end()
+            yield m
 
 
 def _block(text):
