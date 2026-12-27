@@ -125,6 +125,7 @@ var knownTokens = "(?:" + strings.Join([]string{
 	`PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{20,}`, `lin_api_[A-Za-z0-9]{20,}`, `ATATT3[A-Za-z0-9_=-]{20,}`,
 	`pul-[a-f0-9]{40}`, `dp\.(?:pt|st|ct|sa|scim|audit)\.[A-Za-z0-9]{20,}`,
 	`pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.=-]{20,}`, `sbp_[a-f0-9]{40}`, `ntn_[A-Za-z0-9]{20,}`,
+	`[0-9]{8,10}:AA[A-Za-z0-9_-]{33}`, // Telegram
 	`gsk_[A-Za-z0-9]{20,}`, `xai-[A-Za-z0-9]{20,}`, `r8_[A-Za-z0-9]{20,}`, `pplx-[A-Za-z0-9]{20,}`,
 }, "|") + ")"
 
@@ -165,6 +166,7 @@ var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *r
 	tokens := strings.Join([]string{
 		`(^|[^A-Za-z0-9]|\\[nrt])(` + knownTokens + `)`, // \n: a line end written out, as in JSON
 		`(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})`,
+		`(api\.telegram\.org/(?:file/)?bot)([0-9]{5,}:[A-Za-z0-9_-]{20,})`,
 	}, "|")
 	return []*regexp.Regexp{regexp.MustCompile(input), regexp.MustCompile(tokens)}, here,
 		regexp.MustCompile("^(?:" + markers + `|["'\\ \t\n])+$`), // markers, quotes and a line continuation only
@@ -314,6 +316,16 @@ type masker struct {
 // take notes the value between start and end as one that is a secret.
 func (k *masker) take(text string, start, end int) {
 	k.found = append(k.found, wholeValues(text, start, end)...)
+	k.takeMade(text[start:end])
+}
+
+// takeMade notes the words in a value that look made: Login: admin / V, --user app:V.
+func (k *masker) takeMade(value string) {
+	for _, word := range madeIn(value) {
+		if standsAlone(word, false) {
+			k.found = append(k.found, word)
+		}
+	}
 }
 
 // mask: named says that the text is what a command that names a secret
@@ -454,6 +466,9 @@ func (k *masker) maskFirst(text string) string {
 				k.take(text, kept, m[1])
 			} else if k.counts != nil {
 				k.counts[r.kind]++
+			}
+			if r.kind == "account" {
+				k.takeMade(text[kept:m[1]])
 			}
 			b.WriteString(r.replacement)
 			break
@@ -814,7 +829,7 @@ func readAsks(runDir string) ([]string, map[string]M, error) {
 }
 
 // AskIssue returns the text for one ask and its summary: ask_id,
-// replacements, replacement_order, masked, masked_order, warnings. An *Error
+// replacements, replacement_order, masked, masked_order, could_be_secret, warnings. An *Error
 // reports a missing run directory, a missing or unreadable asks.json, a run
 // with no asks, or an id the run does not have (the message names the ids it
 // has).
@@ -866,8 +881,12 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	for _, k := range keyOrder(rules) {
 		order = append(order, k)
 	}
-	return strings.Join(w.parts, "\n"), M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
-		"masked": masked, "masked_order": maskedOrder, "warnings": warnings}, nil
+	text, left := strings.Join(w.parts, "\n"), []any{}
+	for _, word := range wordsLeft(text) {
+		left = append(left, M{"line": int64(word.line), "word": word.word})
+	}
+	return text, M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
+		"masked": masked, "masked_order": maskedOrder, "could_be_secret": left, "warnings": warnings}, nil
 }
 
 func (w *writer) ask(askID string, ask M, name string, run, state M, events map[string]M) {

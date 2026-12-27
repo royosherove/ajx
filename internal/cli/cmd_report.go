@@ -278,6 +278,7 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
 	}
 	fmt.Fprintln(Stderr, maskedLine)
+	fmt.Fprintln(Stderr, export.LeftLines(util.List(summary["could_be_secret"]), name))
 	fmt.Fprintf(Stderr, issueReadFirst+"\n", name)
 	counts := util.MapOr(summary["replacements"])
 	order := util.Strings(summary["replacement_order"])
@@ -285,7 +286,7 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "export", "ok": true, "exit_code": 0,
 			"run_id": id, "ask_id": summary["ask_id"], "format": "issue", "dest": summary["dest"], "files": summary["files"],
 			"replacements": counts, "replacement_order": strs(order), "masked": masked,
-			"masked_order": summary["masked_order"], "warnings": summary["warnings"]})
+			"masked_order": summary["masked_order"], "could_be_secret": summary["could_be_secret"], "warnings": summary["warnings"]})
 		return 0, nil
 	}
 	outln(util.Str(summary["dest"]) + "/" + name)
