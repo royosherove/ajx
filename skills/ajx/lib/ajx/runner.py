@@ -2639,7 +2639,7 @@ class Run(held_sign_in.Holder):
 
     def _product_version(self, ctx):
         cmd = self.spec["trial"].get("product_version_cmd")
-        return given.version(self, product_version(self.spec, lambda: context_shell(cmd, ctx, timeout=60, location="environment", raw=True), create=True)[0]) if cmd else None
+        return product_version(self.spec, lambda: context_shell(cmd, ctx, timeout=60, location="environment", raw=True), create=True)[0] if cmd else None
 
     def _harness_facts(self, ctx, refresh=False):
         manifest = self.state.get("agent_configuration")
@@ -4020,7 +4020,7 @@ class Run(held_sign_in.Holder):
         else:
             env["harness_version_after"] = self.harness.version()
         if self.worker_ran:   # a cleanup that comes later says nothing about the product the worker had
-            env["product_version_after"] = self._product_version(ctx) if Path(ctx["workspace"]).exists() else None
+            env["product_version_after"] = given.version(self, self._product_version(ctx), env.get("product_version_before")) if Path(ctx["workspace"]).exists() else None
         try:
             write_record(self.run_dir / "environment.json", env)
         except OSError as exc:

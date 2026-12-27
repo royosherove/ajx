@@ -115,7 +115,8 @@ func errorWords(line, why string) string {
 // an http answer are ajx's own words.
 func (r *Run) foundGiven(check, res M) M {
 	names := r.goneValues()
-	if len(names) == 0 || check["type"] == "shell" || check["type"] == "http" && strings.HasPrefix(util.S(res["detail"]), "status=") {
+	if len(names) == 0 || check["type"] == "shell" || check["type"] == "http" && strings.HasPrefix(util.S(res["detail"]), "status=") ||
+		check["type"] == "file_exists" && res["detail"] == "0 match(es): []" {
 		return res
 	}
 	why := whyNotKept(names)

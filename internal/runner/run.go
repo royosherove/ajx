@@ -1407,9 +1407,6 @@ func (r *Run) productVersion(ctx *plugin.Ctx) (any, error) {
 		return nil, err
 	}
 	shown, _ := printedVersion(r.Spec, res, true)
-	if names := r.goneValues(); len(names) > 0 {
-		return "unavailable (" + whyNotKept(names) + ")", nil
-	}
 	return shown, nil
 }
 
@@ -2490,6 +2487,9 @@ func (r *Run) stageTeardown() error {
 			pv, err := r.productVersion(ctx)
 			if err != nil {
 				return err
+			}
+			if names := r.goneValues(); pv != env["product_version_before"] && len(names) > 0 { // that one is on record already
+				pv = "unavailable (" + whyNotKept(names) + ")"
 			}
 			env["product_version_after"] = pv
 		}

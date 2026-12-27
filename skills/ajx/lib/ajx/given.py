@@ -86,15 +86,16 @@ def found(run, check, res):
     """What a check found, at once when it answered: its `detail` can name a file or repeat an answer, and a check plugin can put what
     it read into each field. Only the exit code of a shell command and the status of an http answer are ajx's own words."""
     names = gone(run)
-    if not names or check["type"] == "shell" or check["type"] == "http" and str(res.get("detail")).startswith("status="):
+    if not names or check["type"] == "shell" or check["type"] == "http" and str(res.get("detail")).startswith("status=") \
+            or check["type"] == "file_exists" and res.get("detail") == "0 match(es): []":
         return res
     from .envcheck import auth_error_lines   # it imports spec, which imports this module
     why = _why(names)
-    kept = {key: res[key] for key in ("exit_code", "timed_out", "not_made") if isinstance(res.get(key), (bool, int, float))}
+    kept = {key: res[key] for key in ("exit_code", "timed_out", "not_made", "left_running") if isinstance(res.get(key), (bool, int, float))}
     errors = [_error_words(line, why) for line in auth_error_lines(str(res.get("stderr") or ""))]
     words = re.match("check crashed|request failed", str(res.get("detail")))
     _tell(run, why)
-    return {"passed": bool(res.get("passed")), **kept, "detail": (words[0] + "; " if words else "") + why, **({"stderr": "\n".join(errors)} if errors else {})}
+    return {"passed": bool(res["passed"]), **kept, "detail": (words[0] + "; " if words else "") + why, **({"stderr": "\n".join(errors)} if errors else {})}
 
 
 def keep_back(run, res, errors):
@@ -117,7 +118,7 @@ def _tell(run, why):
             "workspace. Another time, go on in a terminal that has that value")
 
 
-def version(run, text):
-    """The product's version, which a command prints too."""
-    names = text and gone(run)
+def version(run, text, before):
+    """The product's version after the worker, which a command prints too. The one of `before` is on record already."""
+    names = text != before and gone(run)
     return f"unavailable ({_why(names)})" if names else text

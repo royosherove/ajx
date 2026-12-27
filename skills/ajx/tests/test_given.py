@@ -27,7 +27,7 @@ shell_startup = "skip"
 [task]
 prompt_file = "task.md"
 [adapters.w]
-execute = ["sh", "-c", "echo client key=$OPENAI_API_KEY > dev.log"]
+execute = ["sh", "-c", "echo client key=$OPENAI_API_KEY >> dev.log"]
 [auth.k]
 type = "openai-api"
 [[cells]]
@@ -116,6 +116,19 @@ class GivenTest(unittest.TestCase):
         (self.run_dir / "state.json").write_text(json.dumps(state))
         told = [self.ajx("verify", OPENAI_API_KEY=self.key).count("did not note which keys and passwords it was given") for _ in range(2)]
         self.assertEqual(told, [1, 0])
+
+    def test_the_products_version_after_the_worker(self):
+        plain = self.trial.read_text()
+        for command, after in (("echo tool 1.2.3", "tool 1.2.3"), ("cat dev.log", "unavailable (not kept")):
+            with self.subTest(command):
+                self.setUp()
+                self.trial.write_text(plain.replace(str(json.loads(plain.partition("workspace_root = ")[2].partition("\n")[0])), str(self.root / "ws"))
+                                      .replace("[task]", f'product_version_cmd = "{command}"\n[task]').replace("[[teardown]]", '[[setup]]\nrun = "echo $OPENAI_API_KEY > dev.log"\n[[teardown]]', 1))
+                self.ajx("prepare", OPENAI_API_KEY=self.key)
+                said = self.ajx("execute,verify,teardown,normalize", OPENAI_API_KEY=self.new)
+                text = (self.run_dir / "environment.json").read_text()
+                self.assertTrue(str(json.loads(text)["product_version_after"]).startswith(after), said)
+                self.assertNotIn(self.key, text)
 
     def test_what_a_check_of_the_trials_own_read(self):
         plugins = self.root / "plugins"
