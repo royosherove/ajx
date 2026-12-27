@@ -399,7 +399,7 @@ func readRun(d string) (runRow, []string, error) {
 			}
 		}
 		row.marks = append(row.marks, mark)
-		if v == "error" || v == "interrupted" || mark == "AUTH" || mark == "FAIL" || mark == "SKIP" {
+		if v == "error" || v == "interrupted" || mark == "AUTH" || mark == "FAIL" || mark == "SKIP" || mark == "HELD" {
 			row.bad = true
 		}
 	}
@@ -577,7 +577,7 @@ func countBad(rows []runRow) int {
 		}
 		for i, s := range runner.Stages {
 			v := util.S(r.stages[s])
-			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP") ||
+			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP" || r.marks[i] == "HELD") ||
 				(s == "teardown" && r.marks[i] == "INT") {
 				n++
 			}

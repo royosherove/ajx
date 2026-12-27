@@ -2074,7 +2074,7 @@ func (r *Run) othersStack(ctx *plugin.Ctx) string {
 	}
 	held := M{"why": "docker has what this attempt may not have made, and the cleanup can delete it: " + strings.Join(what, ", "),
 		"step": "Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with " + strings.Join(remove, " and "),
-		"or":   "When a command fails there because it is gone, add --cleaned-by-hand"}
+		"or":   "When a command fails there because it is gone, add --cleaned-by-hand. If it is yours, leave it there"}
 	if silent {
 		held = M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
 	} else if len(found) == 0 {

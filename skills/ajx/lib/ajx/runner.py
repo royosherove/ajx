@@ -3566,7 +3566,7 @@ class Run(held_sign_in.Holder):
         self.held_back = {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"} if silent else {
             "why": f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}",
             "step": f"Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}",
-            "or": "When a command fails there because it is gone, add --cleaned-by-hand"}
+            "or": "When a command fails there because it is gone, add --cleaned-by-hand. If it is yours, leave it there"}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
     def _teardown_commands(self, ctx, results):

@@ -250,8 +250,8 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 			r := runCLIEnv(t, which, dir, []string{path}, "run", dir+"trial.toml", "--stages", "teardown,render")
 			out := r.stdout + r.stderr
 			saw := readFile(dir + "saw")
-			if held := strings.Contains(out, "and the cleanup can delete it: "+c.held+". Look") || c.held == "silent" && strings.Contains(out, "docker gave ajx no whole answer"); held != (c.held != "") || held == (saw != "") {
-				t.Errorf("%s %s: %q\n%s\n%s", which, c.name, saw, first.stdout+first.stderr, out)
+			if held := strings.Contains(out, "and the cleanup can delete it: "+c.held+". Look") || c.held == "silent" && strings.Contains(out, "docker gave ajx no whole answer"); held != (c.held != "") || held == (saw != "") || held == (r.code == 0) {
+				t.Errorf("%s %s: exit %d, %q\n%s\n%s", which, c.name, r.code, saw, first.stdout+first.stderr, out)
 			}
 			said[i] = regexp.MustCompile(`\d\d:\d\d:\d\d`).ReplaceAllString(strings.Join(regexp.MustCompile(`.* WARNING no \[\[tear.*`).FindAllString(out, -1), "\n"), "X")
 		}
