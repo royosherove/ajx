@@ -3826,6 +3826,19 @@ def _chain(consoles):
     return first
 
 
+def _drop_record(trial):
+    """Remove server.json, but for the records of live consoles in the folder that another ajx started: nothing else may
+    tell of them."""
+    path = _server_path(trial)
+    try:
+        if others := _chain(_other_ajx_of(trial, _in_folder)):
+            _write_private(path, others)
+            return
+    except OSError:
+        pass
+    _forget(path)
+
+
 def _record_of(folder, pid):
     """What server.json in folder says about the console pid, or None."""
     return next((info for info in _records(folder) if _pid_of(info) == pid), None)
@@ -4096,11 +4109,7 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
         httpd.server_close()
         _end_starts(trial, app)
         if (read_json(_server_path(trial), {}) or {}).get("pid") == os.getpid():
-            others = _chain(_other_ajx(trial))
-            try:
-                _write_private(_server_path(trial), others) if others else _server_path(trial).unlink(missing_ok=True)
-            except OSError:
-                _server_path(trial).unlink(missing_ok=True)
+            _drop_record(trial)
         record(trial, "console", "console_stopped")
         if main:   # a stop sends its signal twice: the second one must not kill what only exits now
             for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -4156,8 +4165,7 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
 
 def _start_console(trial, port, timeout):
     _clear_unreachable(trial)
-    if not _other_ajx(trial):   # else the new one takes its record over
-        _server_path(trial).unlink(missing_ok=True)
+    _drop_record(trial)
     log = state_dir(trial) / "server.log"
     with open(log, "ab") as fh:
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port)],
@@ -4251,10 +4259,9 @@ def other_console(trial):
     folder has room for one console (.ajx-console), and its page shows, starts and edits only its own
     file."""
     trial = trial_file(trial)
-    info = _server_file(trial)
-    pid = _live_pid(info)
-    if pid is not None:
-        other = _serves_other(pid, info, trial)
+    for info in _records(trial.parent):
+        pid = _live_pid(info)
+        other = pid is not None and _serves_other(pid, info, trial)
         if other and _is_this_console(pid, info, trial)[0]:
             return pid, other
     return next(((p, served) for p, _, served in _scan_consoles() or []
@@ -4368,7 +4375,7 @@ def stop_console(trial, timeout=5):
     first = [_live_pid(one) for one in _other_ajx_of(trial, ours)]   # the process table does not tell of a foreground one up to 1.2.3
     stale = None
     if pid is None:
-        _forget(path)
+        _drop_record(trial)
     elif pid in first:
         pid = None
     else:
@@ -4378,7 +4385,7 @@ def stop_console(trial, timeout=5):
                                "it may be another trial's, or one that does not answer. No signal was sent and the file "
                                "was kept. See what is running with: ajx console list")
         if not proven:
-            _forget(path)
+            _drop_record(trial)
             stale = ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
                                  "sent and the stale file was removed. See what is running with: ajx console list")
             pid = None

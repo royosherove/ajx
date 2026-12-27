@@ -421,7 +421,15 @@ func TestStopEndsAForegroundConsoleOfAnOlderAjxToo(t *testing.T) {
 		t.Fatalf("stop said %v %v; the other process runs: %v, own runs: %v", ok, err, running(), util.PidAlive(own))
 	}
 	record["started_at"] = began
-	writeServerFile(t, d.trial, record)
+	writeServerFile(t, d.trial, M{"pid": own, "other": record}) // today's was killed: neither a stop nor an open of another file loses it
+	second := filepath.Join(filepath.Dir(d.trial), "second.toml")
+	text, _ := os.ReadFile(d.trial)
+	if err := os.WriteFile(second, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := StopConsole(second); ok || err != nil || len(OtherAjxSays(d.trial)) != 1 {
+		t.Fatalf("a stop of another file said %v %v; named: %v", ok, err, OtherAjxSays(d.trial))
+	}
 	own = openOwn(t, d.trial)
 	if ok, err := StopConsole(filepath.Dir(d.trial)); !ok || err != nil || running() || util.PidAlive(own) || exists(serverPath(d.trial)) {
 		t.Fatalf("stop said %v %v; old runs: %v, own runs: %v", ok, err, running(), util.PidAlive(own))

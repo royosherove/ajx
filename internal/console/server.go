@@ -927,9 +927,7 @@ func (s *server) finish() {
 	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {
-		if others := chain(otherAjx(s.app.trial)); others == nil || writePrivate(serverPath(s.app.trial), others) != nil {
-			os.Remove(serverPath(s.app.trial))
-		}
+		dropRecord(s.app.trial)
 	}
 	record(s.app.trial, "console", "console_stopped", nil)
 }
@@ -1097,9 +1095,7 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 		if err := clearUnreachable(trial); err != nil {
 			return nil, err
 		}
-		if len(otherAjx(trial)) == 0 { // else the new one takes its record over
-			os.Remove(serverPath(trial))
-		}
+		dropRecord(trial)
 		logPath := filepath.Join(StateDir(trial), "server.log")
 		fh, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -1256,8 +1252,11 @@ func OtherConsole(trial string) (int, string) {
 	if err != nil {
 		return 0, ""
 	}
-	info := readMapOrNil(serverPath(trial))
-	if pid := livePid(info); pid != 0 {
+	for _, info := range records(filepath.Dir(trial)) {
+		pid := livePid(info)
+		if pid == 0 {
+			continue
+		}
 		if other := servesOther(pid, info, trial); other != "" {
 			if proven, _ := isThisConsole(pid, info, trial); proven {
 				return pid, other
@@ -1374,7 +1373,7 @@ func StopConsole(trial string) (bool, error) {
 	}
 	var stale error
 	if pid == 0 {
-		os.Remove(serverPath(trial))
+		dropRecord(trial)
 	} else if slices.Contains(first, pid) {
 		pid = 0
 	} else if proven, kind := isThisConsole(pid, info, trial); !proven {
@@ -1383,7 +1382,7 @@ func StopConsole(trial string) (bool, error) {
 				"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
 				"See what is running with: ajx console list", serverPath(trial), pid)
 		}
-		os.Remove(serverPath(trial))
+		dropRecord(trial)
 		stale = Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
 			"See what is running with: ajx console list", serverPath(trial), pid)
 		pid = 0

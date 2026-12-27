@@ -2,6 +2,7 @@ package console
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -35,6 +36,14 @@ func chain(consoles []M) (first M) {
 		first = info
 	}
 	return first
+}
+
+// dropRecord removes server.json, but for the records of live consoles in the folder that another ajx started: nothing else
+// may tell of them.
+func dropRecord(trial string) {
+	if others := chain(otherAjxOf(trial, inFolder)); others == nil || writePrivate(serverPath(trial), others) != nil {
+		os.Remove(serverPath(trial))
+	}
 }
 
 // recordOf is what server.json in folder says about the console pid, or nil.
