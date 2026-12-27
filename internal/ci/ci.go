@@ -592,7 +592,7 @@ func (s *Session) notSaidByRun(sp util.M, plan []spec.PlanItem, printed []string
 		spec.LostFailureWarnings(sp, true, "setup", "preflight", "verify", "teardown")))
 }
 
-var address = regexp.MustCompile(`^([^:/]+://)(?:[^/@]*@)?([^/?#]*)(?s:.+)?$`)
+var address = regexp.MustCompile(`^([^:/]+://)(?:[^/?#]*@)?([^/?#]*)(?s:.+)?$`)
 
 // forALog is the trial without what its warnings would print of a command or an
 // address: others read a log, and an argument, a sign-in or a path can be secret.
@@ -607,7 +607,7 @@ func forALog(sp util.M) util.M {
 			if run != "" && c["name"] == util.Clip(run, 60) {
 				c["name"] = fmt.Sprintf("%s %d", key, i+1)
 			}
-			if words := strings.Fields(run); len(words) > 1 && words[0] != "exit" && spec.NeverFails(run) {
+			if words := strings.Fields(run); key == "verify" && len(words) > 1 && words[0] != "exit" && spec.NeverFails(run) {
 				c["run"] = words[0] + " ..."
 			}
 			if m := address.FindStringSubmatch(at); m != nil && m[1]+m[2] != at {
