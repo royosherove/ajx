@@ -505,7 +505,7 @@ func doctorCases() []doctorCase {
 		{check: "plain step", way: "a step makes another sign-in", cells: claudeCells, task: plainSetup + "signs_in = \"task\"\n",
 			bins: with("model-who", standInSilent), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: "mine"},
 		{check: "plain step", way: "a missing key is not a sign-in that a step makes", cells: strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1),
-			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
+			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['auth mine has no value for AJX_NOT_SET, so "},
 		{check: "plain step", way: "a host step signs the reporter in", cells: strings.Replace(profileCells, "harness = \"claude-code\"\n",
 			"harness = \"claude-code\"\nauth = \"rep\"\n[auth.rep]\ntype = \"env\"\nidentity_cmd = [\"sh\", \"-c\", \"exit 3\"]\n", 1), task: plainSetup + "location = \"host\"\n",
 			bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']\n", hint: "rep"},
@@ -519,9 +519,9 @@ func doctorCases() []doctorCase {
 		{check: "plain step", way: "the saved sign-in of a worker elsewhere is not looked for here", cells: behind(`["ssh", "h"]`, "") +
 			strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n[auth", "harness = \"claude-code\"\n\n[auth", 1), task: plainSetup, bins: signedOut,
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in where the worker runs. Not on this machine (no codex login"},
-		{check: "plain step", way: "a missing key stays a fault for a worker elsewhere", cells: behind(`["ssh", "h"]`, "") +
+		{check: "plain step", way: "a key that only the worker's place can have", cells: behind(`["ssh", "h"]`, "") +
 			strings.Replace(strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1), "auth = \"mine\"\n", "", 1),
-			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
+			task: plainSetup, bins: ok, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: variable AJX_NOT_SET where the worker runs. It has no value on this machine. "},
 		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: docker + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
 			bins: with("docker", dockerIn), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
 		{check: "copied sign-in", way: "only the worker's place has the program that asks it", cells: docker +
