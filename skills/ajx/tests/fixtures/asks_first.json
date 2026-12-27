@@ -38,7 +38,7 @@
   "ajx cannot tell whether your stack is reached": "of the line about a fixed compose name: it asks then"
  },
  "does_not_ask": {
-  "in the workspace still leads to your own servers or data": "said at the cleanup: no teardown command was started",
+  "in the workspace still lead": "said at the cleanup: no teardown command was started",
   "and coverage.py adds that to what it measures": "about a check",
   "docker has what this attempt may not have made, and the cleanup can delete it": "said at the cleanup: no teardown command was started",
   "so ajx cannot tell whether the cleanup would delete your own containers or volumes": "said at the cleanup: no teardown command was started",

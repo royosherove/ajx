@@ -342,6 +342,11 @@ def held(state):
     return (record.get("why") or "", record.get("step") or "") if isinstance(record, dict) else ("", "")
 
 
+def after_step(state):
+    """Stands behind a line whose command cleans up, when a step comes before it."""
+    return ", after the first step that the line about its cleanup names" if held(state)[0] else ""
+
+
 def steps(state):
     """The way on for this cleanup is more than its command."""
     return bool(held(state)[0]) or client_cut(state)

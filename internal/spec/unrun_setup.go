@@ -10,78 +10,74 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// A [[setup]] can take out of the workspace what leads to the person's own servers or data. When it did not run, or git
-// brought the file back, a [[teardown]] would work on the person's. So before the first command ajx writes down each file
-// that leads there and that a [[setup]] changes. No teardown starts while one still does and such a [[setup]] has not ended
-// well, unless the person gave the file the date that says it may stay (Stays). What they edit in the trial or in the starting
-// files changes nothing.
+// What the workspace holds can lead a [[teardown]] to the person's own servers or data: an address in a .env, a note of servers. A
+// [[setup]] can take that out, in more ways than its text can tell. So before the first command ajx writes down what leads there.
+// Until every [[setup]] ended well, no teardown starts while any of it is still in its file. After that, only when something that
+// a [[setup]] had taken out is back. A file with the date that says it may stay (Stays) holds nothing.
+// All of it stands in the attempt's own record: what the person edits, moves or removes later changes nothing.
 // (Python: unrun_setup.py.)
 
-// Leads are these files in the folder at, a fresh workspace (or the starting files): each with the commands that change it
-// (open), and marks of what leads there (short and with a salt: they tell no value).
-func Leads(sp, cell M, at, salt string) (out []any) {
-	fixture, setup, text := util.S(util.Get(sp, "task", "fixture_dir")), []string{}, ""
-	for _, cmd := range util.Maps(sp["setup"]) {
-		setup = append(setup, runsAll([]string{at, fixture}, util.S(cmd["run"])))
-		text += setup[len(setup)-1] + "\n"
+// Leads adds to known the files below at, a workspace, that lead there: each with marks of what does (short and with a salt: they
+// tell no value). sample: a tool does not read it, but a [[setup]] can make a file from it.
+// shortcut: each look reads all files anew, about a second for 1,500; keep their times when a project of 20,000 is slow.
+func Leads(sp, cell M, known []any, from M, at, salt string) []any {
+	l := leadingIn(sp, cell, from, at, salt)
+	l.b.leaveOut = func(path string) bool {
+		rel, _ := filepath.Rel(l.b.root, path)
+		return pastFiles.MatchString(filepath.ToSlash(rel)+"/") || knownCache.MatchString(path)
 	}
-	if fixture == "" || len(setup) == 0 {
-		return nil
-	}
-	l := leadingIn(sp, cell, fixture, at, salt)
-	named := func(rel string) bool { // else the whole workspace is read, and links in a ring make very many ways
-		return strings.Contains(text, filepath.Base(rel)) || removedBy(text, rel)
-	}
-	l.b.inner = named
-	l.b.leaveOut = func(path string) bool { rel, _ := filepath.Rel(l.b.root, path); return !named(filepath.ToSlash(rel)) }
+	l.b.inner = func(rel string) bool { return !isDir(filepath.Join(l.b.root, rel)) } // what a link to a folder leads to is looked at in its place
 	l.b.seen = func(path, rel string) {
-		if realThings().Skip.MatchString(rel) && !stackFile.MatchString(rel) { // a sample
+		if pastFiles.MatchString(rel) || slices.ContainsFunc(known, func(one any) bool { return one.(M)["file"] == rel }) {
 			return
 		}
-		parts, open := l.parts(path, rel), []any{}
-		for i, run := range setup {
-			if l.changes(run, rel, parts) {
-				plain := besideCd(run)
-				open = append(open, M{"run": util.Maps(sp["setup"])[i]["run"], "remove": removedIn(plain, rel) || removedBy(plain, rel) && !settledIn(plain, rel)})
-			}
-		}
-		marks := []any{}
-		for _, part := range parts {
-			marks = append(marks, l.mark(part))
-		}
-		server := serversIn(path, rel, l.working) > 0
-		if len(open) > 0 && (len(marks) > 0 || server || realThings().Dotenv.MatchString(rel)) { // git can bring an older .env
-			out = append(out, M{"file": rel, "open": open, "marks": marks, "server": server})
+		sample := realThings().Skip.MatchString(rel) && !stackFile.MatchString(rel)
+		marks, server := l.marks(path, rel), !sample && serversIn(path, rel, l.working) > 0
+		if len(marks) > 0 || server || !sample && realThings().Dotenv.MatchString(rel) { // git can bring an older .env
+			known = append(known, M{"file": rel, "marks": marks, "server": server, "sample": sample})
 		}
 	}
 	l.b.look(l.b.root)
-	return out
+	return known
 }
 
-// LeadsAfter goes over them when the [[setup]] run ended well: what it left there is as the trial wants it. From then on the file
-// is watched, for git can bring an older one back, and so is one that only an override takes there no more.
-func LeadsAfter(sp, cell M, leads []any, run, fixture, workspace, salt string) {
-	l := leadingIn(sp, cell, fixture, workspace, salt)
-	for _, one := range util.Maps(leads) {
-		open, rel, at := util.List(one["open"]), util.S(one["file"]), time.Now().Add(-time.Second) // the clock of files is not that fine
-		wrote := slices.ContainsFunc(strings.Split(runsAll([]string{l.b.root, fixture}, run), "\n"), func(line string) bool { return writes(line, rel) != "" })
-		if i := slices.IndexFunc(open, func(cmd any) bool { return cmd.(M)["run"] == run }); i >= 0 {
-			one["did"], one["open"] = util.Or(one["did"], open[i]), slices.Delete(slices.Clone(open), i, i+1)
-			wrote = true
+// LeadsFrom is what the look at them needs of the starting files: the folder, and the person's processes that work there.
+func LeadsFrom(fixture string) M {
+	working := []any{}
+	if fixture != "" {
+		for pid := range workingIn(Resolve(fixture)) {
+			working = append(working, pid)
 		}
-		if path := filepath.Join(l.b.root, rel); isFile(path) {
+	}
+	return M{"from": fixture, "working": working, "files": []any{}, "ended": false}
+}
+
+// LeadsAfter goes over them when one more [[setup]] ended well: lost are the marks that it took out, gone is since when.
+func LeadsAfter(sp, cell, leads M, workspace, salt string) {
+	files := util.List(leads["files"])
+	l := leadingIn(sp, cell, leads, workspace, salt)
+	for _, one := range util.Maps(files) {
+		rel := util.S(one["file"])
+		path, was, at := filepath.Join(l.b.root, rel), util.List(one["marks"]), time.Now().Add(-time.Second) // the clock of files is not that fine
+		now := l.marks(path, rel)
+		missing := slices.DeleteFunc(slices.Clone(was), func(mark any) bool { return slices.Contains(now, mark) })
+		if isFile(path) {
 			at = wroteAt(path).Add(time.Millisecond)
 		}
-		if has := l.has(one); has && !l.still(one, leads) {
-			one["overridden"] = true
+		if one["server"] == true && serversIn(path, rel, l.working) == 0 {
+			one["stopped"] = true
+		}
+		if one["overridden"] = len(missing) < len(was) && l.overridden(rel, files); len(missing) > 0 || len(was) == 0 {
+			one["gone"], one["lost"] = util.FormatTS(at), missing
+		} else { // a later one put it back
 			delete(one, "gone")
-		} else if wrote || !has && one["gone"] == nil {
-			one["gone"] = util.FormatTS(at)
 		}
 	}
 }
@@ -92,17 +88,42 @@ const Stays = "touch -t 0102030405"
 var stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 
 // StillLeads are those of them that hold a teardown now.
-func StillLeads(sp, cell M, leads []any, fixture, workspace, salt string) (out []M) {
-	l := leadingIn(sp, cell, fixture, workspace, salt)
-	for _, one := range util.Maps(leads) {
-		rel := util.S(one["file"])
-		path := filepath.Join(l.b.root, rel)
-		if wroteAt(path).Sub(stays).Abs() < 24*time.Hour || stackFile.MatchString(rel) && stopsOwnStack(sp) { // in any time zone
+func StillLeads(sp, cell, leads M, workspace, salt string) (out []M) {
+	if onlyItsOwn(sp, cell) {
+		return nil
+	}
+	l, files := leadingIn(sp, cell, leads, workspace, salt), util.List(leads["files"])
+	now, samples, chosen := map[string][]any{}, []any{}, []any{}
+	both := func(a, b []any) bool {
+		return slices.ContainsFunc(a, func(mark any) bool { return slices.Contains(b, mark) })
+	}
+	for _, one := range util.Maps(files) {
+		rel, was := util.S(one["file"]), util.List(one["marks"])
+		if one["sample"] == true {
+			samples = append(samples, was...)
 			continue
 		}
-		gone, err := util.ParseTS(util.S(one["gone"]))
-		if (len(util.List(one["open"])) > 0 || one["overridden"] == true) && l.still(one, leads) ||
-			one["server"] == true && serversIn(path, rel, l.working) > 0 || err == nil && len(l.parts(path, rel)) > 0 && l.b.cameBack(path, gone) {
+		now[rel] = l.marks(filepath.Join(l.b.root, rel), rel)
+		if slices.ContainsFunc(was, func(mark any) bool { return !slices.Contains(now[rel], mark) }) { // what stands there in its place is as the trial wants it, in .env.test too
+			chosen = append(chosen, slices.DeleteFunc(slices.Clone(now[rel]), func(mark any) bool { return slices.Contains(was, mark) })...)
+		}
+	}
+	for _, one := range util.Maps(files) {
+		rel := util.S(one["file"])
+		path, marks := filepath.Join(l.b.root, rel), now[rel]
+		if one["sample"] == true || wroteAt(path).Sub(stays).Abs() < 24*time.Hour { // in any time zone
+			continue
+		}
+		server := one["server"] == true && serversIn(path, rel, l.working) > 0
+		holds := server || !l.overridden(rel, files) && slices.ContainsFunc(marks, func(mark any) bool {
+			return slices.Contains(samples, mark) || slices.Contains(util.List(one["marks"]), mark) && !slices.Contains(chosen, mark)
+		})
+		if leads["ended"] == true {
+			gone, err := util.ParseTS(util.S(one["gone"]))
+			holds = server && one["stopped"] == true || one["overridden"] == true && holds ||
+				err == nil && len(marks) > 0 && l.b.cameBack(path, gone, both(marks, util.List(util.Or(one["lost"], one["marks"]))))
+		}
+		if holds {
 			out = append(out, one)
 		}
 	}
@@ -116,38 +137,50 @@ type leading struct {
 	salt    string
 }
 
-func leadingIn(sp, cell M, fixture, at, salt string) *leading {
-	l := &leading{b: waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(at), copied: true}, own: map[string]string{}, salt: salt}
+func leadingIn(sp, cell, from M, at, salt string) *leading {
+	fixture := util.OrStr(util.S(from["from"]), at)
+	l := &leading{b: waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(at), copied: true}, own: map[string]string{}, working: map[int]int{}, salt: salt}
 	if auth, err := AuthFor(sp, cell, ""); err == nil {
 		l.own = WorkerEnv(sp, cell, auth)
 	}
-	l.working = workingIn(l.b.fixture)
 	if l.b.root != l.b.fixture {
+		l.working = workingIn(l.b.fixture)
 		its := workingIn(l.b.root)
-		maps.DeleteFunc(l.working, func(pid, _ int) bool { return its[pid] != 0 })
+		for _, pid := range util.List(from["working"]) { // the folder can be gone, or have another name
+			if pid := util.Int(pid, 0); pid > 1 && syscall.Kill(pid, 0) == nil {
+				l.working[pid] = pid
+			}
+		}
+		for pid := range its {
+			delete(l.working, pid)
+		}
 	}
 	return l
 }
 
-// has: what led there is in the file still.
-func (l *leading) has(one M) bool {
-	rel := util.S(one["file"])
-	path, was := filepath.Join(l.b.root, rel), util.List(one["marks"])
-	return one["server"] == true && serversIn(path, rel, l.working) > 0 ||
-		slices.ContainsFunc(l.parts(path, rel), func(part string) bool { return slices.Contains(was, any(l.mark(part))) })
+// overridden: a file beside this Terraform file gives it another backend, and that is not the person's.
+func (l *leading) overridden(rel string, all []any) bool {
+	folder := filepath.Dir(filepath.Join(l.b.root, rel))
+	entries, _ := os.ReadDir(folder)
+	return terraformFile.MatchString(rel) && !overrideFile.MatchString(filepath.Base(rel)) && slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		beside := filepath.Join(folder, e.Name())
+		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(smallText(beside)) && !slices.ContainsFunc(util.Maps(all), func(other M) bool {
+			return filepath.Join(l.b.root, util.S(other["file"])) == beside && slices.ContainsFunc(l.marks(beside, util.S(other["file"])), func(mark any) bool { return slices.Contains(util.List(other["marks"]), mark) })
+		})
+	})
 }
 
-// still: the file leads there as it did. An override gives a Terraform file another backend, if it is not the person's.
-func (l *leading) still(one M, all []any) bool {
-	rel := util.S(one["file"])
-	path := filepath.Join(l.b.root, rel)
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	return l.has(one) && (!terraformFile.MatchString(rel) || overrideFile.MatchString(filepath.Base(rel)) || !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		beside := filepath.Join(filepath.Dir(path), e.Name())
-		return overrideFile.MatchString(e.Name()) && saysBackend.MatchString(smallText(beside)) && !slices.ContainsFunc(util.Maps(all), func(other M) bool {
-			return filepath.Join(l.b.root, util.S(other["file"])) == beside && l.has(other)
-		})
-	}))
+func (l *leading) marks(path, rel string) []any {
+	marks := []any{}
+	for _, part := range l.parts(path, rel) {
+		if l.salt != "" && strings.Contains(part, l.salt) || strings.Contains(part, "AJX_RUN_TOKEN") { // the attempt's own
+			continue
+		}
+		if mark := l.mark(part); !slices.Contains(marks, any(mark)) {
+			marks = append(marks, mark)
+		}
+	}
+	return marks
 }
 
 // mark is a short sign of a part: without a password, for that could be guessed from it.
@@ -159,180 +192,183 @@ func (l *leading) mark(part string) string {
 
 // parts are the texts of what leads to the person's things in this file.
 func (l *leading) parts(path, rel string) (out []string) {
-	list, text := realThings(), smallText(path)
-	mark := func(part string) { out = append(out, part) }
-	if stackFile.MatchString(rel) {
-		if id := supabaseID(text); id != "" && !strings.HasPrefix(id, "env(") {
-			mark(id)
+	list := realThings()
+	if store := bigDatabase(path); store != "" {
+		if place := l.b.artifacts(store + smallText(path+"-wal")); place != "" {
+			out = append(out, place)
 		}
 		return out
 	}
-	if store := bigDatabase(path); store != "" {
-		if place := l.b.artifacts(store + smallText(path+"-wal")); place != "" {
-			mark(place)
+	text := smallText(path)
+	if stackFile.MatchString(rel) {
+		if id := supabaseID(text); id != "" && !strings.HasPrefix(id, "env(") {
+			out = append(out, id)
 		}
 		return out
 	}
 	for _, f := range list.Files {
-		if part := f.Holds.FindString(text); part != "" && f.Name.MatchString(rel) {
+		if !f.Name.MatchString(rel) {
+			continue
+		}
+		if part := f.Holds.FindString(text); part != "" {
 			if strings.HasSuffix("/"+rel, "/.terraform/terraform.tfstate") { // what `terraform init` wrote, and the workspace
 				part = initConfig.FindString(text) + smallText(filepath.Dir(path)+"/environment")
 			} else if f.What != "Terraform backend" {
 				part = util.OrStr(lineage.FindString(text), text)
 			}
-			mark(part)
+			out = append(out, part)
 		}
 	}
-	beside := func(line string) string { // DB_HOST: DB_NAME beside it says which database
-		if strings.Contains(line, "://") {
+	return append(out, l.stores(text, rel)...)
+}
+
+// stores are the data stores of the person's that the text has an address of: on this machine, or on another that is no example.
+// Not: one that code puts together from pieces, and one that only its port tells (http://localhost:9200 with no word of a store beside it).
+func (l *leading) stores(text, rel string) (out []string) {
+	list := realThings()
+	if len(text) > 1<<20 || strings.Contains(text, "\x00") || list.Aside.MatchString(rel) {
+		return nil
+	}
+	names := sync.OnceValue(func() string { return strings.Join(list.Names.FindAllString(text, -1), "\n") })
+	ports := sync.OnceValue(func() string { return strings.Join(list.Ports.FindAllString(text, -1), "\n") })
+	code, small := list.Code.MatchString(rel), lower(text)
+	each := func(words string, pattern *regexp.Regexp, found func(line string, m []string, given bool, around func() string) string) {
+		lines := map[int]bool{}
+		for _, word := range list.Words[words] {
+			for from := 0; ; {
+				i := strings.Index(small[from:], word)
+				if i < 0 {
+					break
+				}
+				lines[strings.LastIndexByte(text[:from+i], '\n')+1] = true
+				if from += i; strings.IndexByte(text[from:], '\n') < 0 {
+					break
+				}
+				from += strings.IndexByte(text[from:], '\n')
+			}
+		}
+		for _, begin := range slices.Sorted(maps.Keys(lines)) {
+			end := begin + strings.IndexByte(text[begin:]+"\n", '\n')
+			line := text[begin:end]
+			all := pattern.FindAllStringSubmatchIndex(line, -1)
+			if len(all) == 0 || said.MatchString(line) {
+				continue
+			}
+			given := list.Assignment.FindStringSubmatch(line) // NAME=value of a shell or a .env
+			if given != nil && strings.ToUpper(given[1]) != given[1] {
+				given = nil
+			} else if given != nil && l.own[given[1]] != "" {
+				continue
+			}
+			around := func() string { // the lines around it, but not for NAME=value
+				from, to := begin, end
+				for range 8 {
+					if given == nil {
+						from, to = strings.LastIndexByte(text[:max(0, from-1)], '\n')+1, min(len(text), to+1)
+						to += strings.IndexByte(text[to:]+"\n", '\n')
+					}
+				}
+				return text[from:to]
+			}
+			for _, at := range all {
+				m := []string{}
+				for i := 0; i < len(at); i += 2 {
+					m = append(m, line[max(0, at[i]):max(0, at[i+1])])
+				}
+				if part := found(line, m, given != nil, around); part != "" && !strings.Contains(strings.TrimLeft(line[:at[0]], " \t"), " #") {
+					out = append(out, part)
+				}
+			}
+		}
+	}
+	each("url", list.StoreURL, func(_ string, m []string, _ bool, _ func() string) string {
+		rest := m[1] + m[2]
+		rest = rest[strings.LastIndexByte(strings.SplitN(rest, "/", 2)[0], '@')+1:]
+		host := urlHost.FindString(rest)
+		if !yours(host) && !(host == "" && noHost.MatchString(rest)) {
+			return ""
+		} else if strings.ContainsAny(rest, "${%") {
+			return m[0] + "\n" + names()
+		}
+		return m[0]
+	})
+	each("file", list.StoreFile, func(_ string, m []string, _ bool, _ func() string) string {
+		if place := m[1] + m[2]; inside(filepath.Clean(place), l.b.root) || m[2] != "" && !isFile(place) {
 			return ""
 		}
-		return "\n" + strings.Join(sameServer.FindAllString(text, -1), "\n")
-	}
-	for _, line := range list.StoreHere.FindAllString(text, -1) {
-		if m := list.Assignment.FindStringSubmatch(line); m == nil || l.own[m[1]] == "" {
-			mark(line + beside(line))
+		return m[1] + m[2]
+	})
+	each("host", list.StoreHost, func(line string, m []string, given bool, around func() string) string {
+		here := yours(m[2]) && !strings.Contains(m[2], "/") || strings.ContainsAny(m[2][:1], "(./")
+		if !yours(m[2]) && !here || code && m[1] == "" && !given && strings.Contains(m[2], ".") && !local.MatchString(m[2]) || !list.Store.MatchString(around()) { // config.db.host in code
+			return ""
 		}
-	}
-	for _, m := range list.Assignment.FindAllStringSubmatch(text, -1) {
-		if _, own := l.own[m[1]]; !own && list.Dotenv.MatchString(rel) && leadsElsewhere(m[1], m[2]) {
-			mark(m[1] + "=" + m[2])
-			if names := beside(m[2]); names != "" {
-				mark(m[1] + "=" + m[2] + names)
+		part := m[0] + "\n" + names()
+		out = append(out, part)
+		return part + "\n" + ports() // a [[setup]] can change only the port
+	})
+	each("http", list.StoreHTTP, func(line string, m []string, given bool, _ func() string) string {
+		if !list.Store.MatchString(line) || !yours(m[1]) || !given && !local.MatchString(m[1]) && !strings.HasSuffix(m[1], ".supabase.co") {
+			return ""
+		}
+		return m[0]
+	})
+	each("name", list.StoreName, func(_ string, m []string, _ bool, _ func() string) string {
+		if code && m[1] == "" || !list.StoreNamed.MatchString(text) || strings.Contains(m[2], "/") || strings.HasSuffix(m[2], ".sqlite3") {
+			return ""
+		}
+		return m[0]
+	})
+	if list.Dotenv.MatchString(rel) && !list.EnvHost.MatchString(text) {
+		for _, name := range list.EnvName.FindAllString(text, -1) {
+			if l.own[list.Assignment.FindStringSubmatch(name)[1]] == "" {
+				out = append(out, name)
 			}
 		}
 	}
 	return out
 }
 
-// runsAll is a command and the scripts that it runs: of make only the named targets, of npm and its like the named script.
-func runsAll(roots []string, run string) string {
-	run = strings.ReplaceAll(run, "\\\n", " ")
-	text := run
-	for _, root := range roots {
-		for _, file := range filesRun(root, run) {
-			more := smallText(file)
-			if strings.HasSuffix(strings.ToLower(file), "makefile") {
-				all := more
-				more = ""
-				for _, m := range recipe.FindAllStringSubmatch(all, -1) {
-					if slices.Contains(strings.Fields(run), m[1]) {
-						more += m[2]
-					}
-				}
-			}
-			text += "\n" + lineComment.ReplaceAllString(more, "$1")
-		}
-		for _, m := range runsScript.FindAllStringSubmatch(run, -1) {
-			if script := util.S(util.Get(util.ReadMap(filepath.Join(root, "package.json")), "scripts", m[1])); script != "" {
-				text += "\n" + script
-			}
+// lower is the text in small letters, each at its place.
+func lower(text string) string {
+	small := []byte(text)
+	for i, b := range small {
+		if 'A' <= b && b <= 'Z' {
+			small[i] = b + 32
 		}
 	}
-	return text
+	return string(small)
 }
 
-// changes: these commands remove the file, put another in its place that has not all of these parts too, or edit what one of
-// them names. A .env.local stands before the .env beside it.
-func (l *leading) changes(run, rel string, parts []string) bool {
-	plain, base := besideCd(run), filepath.Base(rel)
-	if removedBy(plain, rel) || settledIn(plain, rel) || stackFile.MatchString(rel) && strings.Contains(run, base) && strings.Contains(run, "project_id") {
-		return true
-	}
-	if !strings.Contains(run, base) && !(base == ".env" && strings.Contains(run, ".env")) {
-		return false
-	}
-	names := []string{rel}
-	for _, line := range strings.Split(onlyIfMissing(run, base), "\n") {
-		line = subshellCd.ReplaceAllString(line, "") // (cd web && npm ci) && cp a .env
-		here := names
-		if m := toFolder.FindStringSubmatch(line); otherFolder.MatchString(line) && !strings.Contains(line, "cd ..") {
-			if here = nil; m != nil && filepath.Clean(m[1]) == "." {
-				here = names
-			} else if m != nil && strings.HasPrefix(rel, filepath.Clean(m[1])+"/") {
-				here = []string{rel[len(filepath.Clean(m[1]))+1:]}
-				names = append(names, here[0])
-			}
-		}
-		for _, name := range here {
-			switch how := writes(line, name); how {
-			case "removes":
-				return true
-			case "replaces":
-				if !slices.ContainsFunc(pathWord.FindAllString(line, -1), func(word string) bool { // a file named there has it all too
-					file := filepath.Join(l.b.root, strings.TrimSuffix(rel, name), word)
-					if word == name || !isFile(file) || file == filepath.Join(l.b.root, rel) {
-						return false
-					}
-					has := l.parts(file, rel)
-					return len(parts) > 0 && !slices.ContainsFunc(parts, func(part string) bool { return !slices.Contains(has, part) })
-				}) {
-					return true
-				}
-			case "edits", "appends":
-				for _, part := range parts {
-					for _, word := range words.FindAllString(part, -1) {
-						if slices.Contains(words.FindAllString(line, -1), word) && !commonWord.MatchString(word) && (word > "9" || base == ".env") && (how == "edits" || strings.Contains(line, word+"=")) {
-							return true
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// onlyIfMissing is the text without what runs only when the file is not there.
-func onlyIfMissing(run, base string) string {
-	name := `["']?(?:[\w./$-]*/)?` + literal(base) + `["']?`
-	then := `(?:\{[^}]*\}|[^;&|\n]*)`
-	test := `(?:\[\[?|\btest)[ \t]+`
-	return regexp.MustCompile(`(?s)\bif[ \t]+`+test+`![ \t]*-[efs][ \t]+`+name+`.*?\bthen\b.*?\bfi\b|`+test+`-[efs][ \t]+`+name+`[ \t]*\]?\]?[ \t]*\|\|[ \t]*`+then+
-		`|`+test+`![ \t]*-[efs][ \t]+`+name+`[ \t]*\]?\]?[ \t]*&&[ \t]*`+then+`|exists\([ \t]*`+name+`[ \t]*\)[ \t]*\|\|[^;\n]*|\bcp[ \t]+(?:-\w*n\w*|--no-clobber|--update=none)[ \t][^;&|\n]*`).ReplaceAllString(run, "")
-}
-
-// writes is what the line does to the file: "removes", "replaces" it, "edits" it or "appends", "" for nothing.
-func writes(line, name string) string {
-	dir, base := name[:strings.LastIndex(name, "/")+1], filepath.Base(name)
-	if !strings.Contains(line, base) && !(base == ".env" && strings.Contains(line, ".env")) {
-		return ""
-	}
-	begin, end := `["']?(?:\$\{?\w+\}?["']?/|\./)?`+literal(dir), `["']?(?:[\s;&|),]|$)`
-	exact := begin + literal(base) + end
-	wide := exact
-	if base == ".env" {
-		wide = begin + `\.env(?:(?:\.[\w-]+)*\.local)?` + end
-	}
-	is := func(pattern string) bool { return regexp.MustCompile(pattern).MatchString(line) }
-	switch last := strings.TrimSuffix(wide, `(?:[\s;&|),]|$)`) + `[ \t]*(?:[;&|)#]|\d?>|$)`; {
-	case is(`\b(?:rm|unlink)\b[^;&|<]*[ \t]` + exact), is(`\bmv\b[^;&|<]*[ \t]` + exact + `[ \t]*[^\s;&|)#]`), is(`-name[ \t]+` + exact + `.*-delete`), is(`\bgit\b[^;&|]*[ \t](?:rm|mv|checkout|restore|clean)\b[^;&|]*[ \t]` + exact):
-		return "removes"
-	case is(`(?:^|[^>])>\|?[ \t]*` + wide), is(`\bcat\b[^;&|]*>>[ \t]*` + wide), is(`\b(?:cp|mv|ln|install|rsync)\b[^;&|]*[ \t]` + last), is(`\b(?:cp|install|rsync)\b[^;&|]*/` + literal(base) + `["']?[ \t]+["']?(?:\./)?` + strings.TrimSuffix(literal(dir), "/") + `(?:\.|/)?["']?[ \t]*(?:[;&|)#]|$)`),
-		is(`\b(?:tee|pull|truncate)\b[^;&|<]*[ \t]`+exact) && !is(`\btee[ \t]+-a`), is(`[ \t](?:-\w*o|--output)[ \t=]*` + exact), is(`(?i:writ|replac|copy|open\()\w*\W.*` + exact + `.*`):
-		return "replaces"
-	case is(`>>[ \t]*` + wide), is(`\btee[ \t]+-a.*[ \t]` + exact):
-		return "appends"
-	case is(`\b(?:patch|ed|ex)\b[^;&|<]*[ \t]` + exact), is(`\b(?:sed|perl|ruby|yq)\b.*[ \t](?:-\w*i|--in-place).*[ \t]` + exact):
-		return "edits"
-	}
-	return ""
+// yours: the host is this machine, or another by its full name that is no example.
+func yours(host string) bool {
+	return local.MatchString(host) || strings.Contains(host, ".") && !realThings().Here.MatchString(host) && fullName.MatchString(host)
 }
 
 // cameBack: the file was written after that time, and the person's git has these bytes for it, in the index, a commit, a branch or a
-// stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between).
-func (b *waysBack) cameBack(path string, ended time.Time) bool {
+// stash. Or it tracks the file, and it is as in the person's folder (a filter can stand between). With no folder of the person's to ask, asBefore counts.
+func (b *waysBack) cameBack(path string, ended time.Time, asBefore bool) bool {
 	data, err := os.ReadFile(path)
 	rel, _ := filepath.Rel(b.root, Resolve(path))
+	top := b.fixture
+	for in := filepath.Join(top, filepath.Dir(rel)); in != b.fixture && inside(in, b.fixture); in = filepath.Dir(in) { // a submodule has a git of its own
+		if _, err := os.Lstat(filepath.Join(in, ".git")); err == nil && top == b.fixture {
+			top = in
+		}
+	}
+	rel, _ = filepath.Rel(top, filepath.Join(b.fixture, rel))
 	ask := func(input string, args ...string) string {
-		said, _ := askGit(b.fixture, time.Now().Add(20*time.Second), input, args...)
+		said, _ := askGit(top, time.Now().Add(20*time.Second), input, args...)
 		return strings.TrimSpace(said)
 	}
 	if err != nil || !wroteAt(path).After(ended) {
 		return false
 	}
+	if b.fixture == b.root || !isDir(b.fixture) {
+		return asBefore
+	}
 	tracked := ask("", "--literal-pathspecs", "ls-files", "-s", "--", rel)
-	yours, _ := os.ReadFile(filepath.Join(b.fixture, rel))
+	yours, _ := os.ReadFile(filepath.Join(top, rel))
 	return tracked != "" && string(yours) == string(data) ||
 		slices.ContainsFunc([]string{string(data), strings.ReplaceAll(string(data), "\r\n", "\n")}, func(text string) bool {
 			id := ask(text, "hash-object", "--stdin")
@@ -341,9 +377,19 @@ func (b *waysBack) cameBack(path string, ended time.Time) bool {
 		})
 }
 
-// stopsOwnStack: each [[teardown]] only stops the Supabase stack with the attempt's own name.
-func stopsOwnStack(sp M) bool {
-	return !slices.ContainsFunc(util.Maps(sp["teardown"]), func(cmd M) bool { return !stopsOwn.MatchString(util.S(cmd["run"])) })
+// onlyItsOwn: each [[teardown]] can only reach what the attempt made: its command names that by the run token, by compose's project
+// name of ajx, or as a thing in the folder.
+func onlyItsOwn(sp, cell M) bool {
+	_, named := util.MapOr(sp["env"])[ComposeName]
+	for _, cmd := range util.Maps(sp["teardown"]) {
+		for _, part := range commandEnds.Split(quietEnd.ReplaceAllString(util.S(cmd["run"]), ""), -1) {
+			part = strings.Join(strings.Fields(quietEnd.ReplaceAllString(part, "")), " ")
+			if part != "" && (!realThings().OwnOnly.MatchString(part) || strings.HasPrefix(part, "docker") && strings.Contains(part, "compose") && (named || !StartsHere(sp, cell))) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func wroteAt(path string) time.Time {
@@ -354,58 +400,45 @@ func wroteAt(path string) time.Time {
 	return st.ModTime()
 }
 
-// besideCd is a command without its lines that can work in another folder.
-func besideCd(run string) string {
-	lines := strings.Split(run, "\n")
-	return strings.Join(slices.DeleteFunc(lines, otherFolder.MatchString), "\n")
-}
-
-// leadsElsewhere: the variable of a .env leads to another machine.
-func leadsElsewhere(name, value string) bool {
-	list := realThings()
-	for _, v := range list.Variables {
-		if value != "" && v.Name.MatchString(name) && v.Leads.MatchString(value) && !v.Harmless.MatchString(value) {
-			if host := v.Remote.FindStringSubmatch(value); len(host) > 1 && !list.Here.MatchString(host[1]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 var (
 	userInfo     = regexp.MustCompile(`(?i)//[^/\s@]*@|pass\w*=[^&\s"';]*`)
-	commonWord   = regexp.MustCompile(`^(?i:\w|\w\w|localhost|postgres\w*|mysql\w*|redis|mongodb|database|host|http|https|default)$`)
-	sameServer   = regexp.MustCompile(`(?im)^[ \t]*(?:export[ \t]+)?(?:db|database|pg|postgres|mysql|mongo)(?:\w*(?:database|_name|dbname|_db)|name)[ \t]*[:=][^\n]*`)
-	subshellCd   = regexp.MustCompile(`\([ \t]*(?:cd|pushd)\b[^()]*\)`)
-	words        = regexp.MustCompile(`\w+`)
-	toFolder     = regexp.MustCompile("(?:^|[\\s;&|(\"'`])(?:cd|pushd)[ \\t]+[\"']?([\\w./@-]+)")
-	recipe       = regexp.MustCompile(`(?m)^([\w.-]+)[ \t]*:(?:[^=].*)?\n((?:\t.*(?:\n|$))+)`)
-	runsScript   = regexp.MustCompile(`\b(?:npm|pnpm|yarn|bun)[ \t]+(?:run[ \t]+)?(?:-\S+[ \t]+)*([\w:.-]+)`)
-	stopsOwn     = regexp.MustCompile("^\\s*supabase stop(?: --no-backup)? --project-id[ =][\"']?[\\w-]*\\$(?:AJX_RUN_TOKEN(?:-[\\w-]*)?|\\{AJX_RUN_TOKEN\\}[\\w-]*)[\"']?(?: --no-backup)?(?: \\|\\| true)?\\s*$")
 	lineage      = regexp.MustCompile(`"lineage":\s*"[^"]+"`) // each new Terraform state has its own
 	initConfig   = regexp.MustCompile(`"config":\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`)
 	saysBackend  = regexp.MustCompile(`(?m)^[^#/\n]*(?:\bbackend\b|(?:^|[{\s])cloud\s*\{|"cloud"\s*:)`)
 	overrideFile = regexp.MustCompile(`^(?:\w*_)?override\.(?:tf|tofu)(?:\.json)?$`)
+	urlHost      = regexp.MustCompile(`^(?:\[[^\]]*\]|[\w.-]*)`)
+	noHost       = regexp.MustCompile(`^(?:/\w|:\d)`) // postgres:///shop
+	local        = regexp.MustCompile(`(?i)^(?:localhost|127\.[\d.]+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal)$`)
+	fullName     = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)+$`)
+	said         = regexp.MustCompile(`^[ \t]*(?:#|//|\*|/\*|--|<!--)`)
+	commandEnds  = regexp.MustCompile(`&&|;|\n`)
+	quietEnd     = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
 )
 
-// StepFor is what the person can do in the workspace in place of these [[setup]] commands.
-func StepFor(leads []M, workspace, token string) string {
-	remove, steps := "", []string{}
-	for _, one := range leads {
-		cmd := util.MapOr(one["did"])
-		if open := util.Maps(one["open"]); len(open) > 0 {
-			cmd = open[len(open)-1]
-		}
-		if cmd["remove"] == true {
+// StepFor is what the person can do in the workspace first.
+func StepFor(held []M, workspace string) string {
+	remove, change := "", []string{}
+	for _, one := range held {
+		if len(util.List(one["marks"])) == 0 { // a note of servers
 			remove += " " + util.ShellQuote("./"+util.S(one["file"]))
-			continue
+		} else {
+			change = append(change, util.S(one["file"]))
 		}
-		steps = append(steps, fmt.Sprintf("In %s do only that part of `%s` which changes %s", workspace,
-			strings.NewReplacer("${AJX_RUN_TOKEN}", token, "$AJX_RUN_TOKEN", token).Replace(util.S(cmd["run"])), util.S(one["file"])))
 	}
+	steps := []string{}
 	if remove != "" {
-		steps = append([]string{fmt.Sprintf("Type `(cd %s && rm -f%s)`", util.ShellQuote(workspace), remove)}, steps...)
+		steps = append(steps, fmt.Sprintf("Type `(cd %s && rm -f%s)`", util.ShellQuote(workspace), remove))
+	}
+	if len(change) > 0 {
+		steps = append(steps, fmt.Sprintf("In %s take what leads to your own servers or data out of %s, as a [[setup]] was to do", workspace, FewOf(change)))
 	}
 	return strings.Join(steps, ". ")
+}
+
+// FewOf names the files, the first three when they are many.
+func FewOf(files []string) string {
+	if len(files) > 4 {
+		files = append(slices.Clone(files[:3]), fmt.Sprintf("%d more files", len(files)-3))
+	}
+	return strings.Join(files, " and ")
 }

@@ -1,5 +1,5 @@
 {
- "about": "What still leads to the person's own things in the workspace of an attempt whose [[setup]] did not end. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. done: the setups that ended well. head: the last commit in the project; older: the one before. The setups under done are run; back: the files that are then as they were.",
+ "about": "What still leads to the person's own things in the workspace of an attempt. done: the setups that ended well, which are run; when these are not all, one failed or never ran. @PID@: a server of the person's; @P@: the project; @W@: the workspace. old: as old as before the attempt. head: the last commit in the project; older: the one before. back: the files that are then as they were.",
  "cases": [
   {
    "name": "notes of servers",
@@ -43,14 +43,16 @@
    ]
   },
   {
-   "name": "a note that no setup removes: said before the start",
+   "name": "a note that no setup removes",
    "files": {
     ".pids": "@PID@\n@PID@\n"
    },
    "setup": [
     "npm ci"
    ],
-   "live": []
+   "live": [
+    ".pids"
+   ]
   },
   {
    "name": "a note that is gone",
@@ -185,8 +187,7 @@
    ],
    "live": [
     "main.tf"
-   ],
-   "step": "In @W@ do only that part of `cat > backend_override.tf <<'EOF'\nterraform {\n  backend \"local\" {}\n}\nEOF` which changes main.tf"
+   ]
   },
   {
    "name": "a Terraform backend, changed already",
@@ -234,8 +235,7 @@
    ],
    "live": [
     "supabase/config.toml"
-   ],
-   "step": "In @W@ do only that part of `sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-t0k\\\"/\" supabase/config.toml` which changes supabase/config.toml"
+   ]
   },
   {
    "name": "a Supabase stack with its new name",
@@ -271,7 +271,7 @@
     "sed -i.bak \"/project_id/s/\\\"shop\\\"/\\\"ajx-$AJX_RUN_TOKEN\\\"/\" supabase/config.toml"
    ],
    "live": [
-    "supabase/config.toml"
+    "infra/supabase/config.toml"
    ],
    "links": {
     "supabase": "infra/supabase",
@@ -357,8 +357,7 @@
    ],
    "live": [
     "main.tf"
-   ],
-   "step": "In @W@ do only that part of `printf 'terraform { backend \"local\" {} }' > backend_override.tf && terraform apply` which changes main.tf"
+   ]
   },
   {
    "name": "a Terraform backend in a file that an earlier setup changed",
@@ -555,7 +554,7 @@
    }
   },
   {
-   "name": "a line after a cd that ended well elsewhere",
+   "name": "a note that a setup looked for elsewhere, and ended well: said before the start",
    "files": {
     ".pids": "@PID@\n@PID@\n",
     "web/a": ""
@@ -566,9 +565,7 @@
    "done": [
     "cd web\nrm -f .pids"
    ],
-   "live": [
-    ".pids"
-   ]
+   "live": []
   },
   {
    "name": "a folder of the project that is a Python environment by now",
@@ -636,7 +633,8 @@
     "rm -f current/.env"
    ],
    "live": [
-    "current/.env"
+    "envs/prod/.env",
+    "shared/.env"
    ]
   },
   {
@@ -655,7 +653,7 @@
     "rm a/c/d/.env"
    ],
    "live": [
-    "a/c/d/.env"
+    "d/.env"
    ]
   },
   {
@@ -703,7 +701,9 @@
    "setup": [
     "rm -f run/*"
    ],
-   "live": []
+   "live": [
+    "run/a/api.pid"
+   ]
   },
   {
    "name": "notes in a folder below, emptied with its folders",
@@ -715,6 +715,7 @@
     "rm -rf run/*"
    ],
    "live": [
+    "package.json",
     "run/a/api.pid"
    ]
   },
@@ -762,7 +763,9 @@
    "setup": [
     "sh -c 'cd web && rm -f .pids'"
    ],
-   "live": []
+   "live": [
+    ".pids"
+   ]
   },
   {
    "name": "the setup ended well, and git brought the file back",
@@ -778,7 +781,7 @@
    "live": [
     ".env"
    ],
-   "step": "Type `(cd @W@ && rm -f ./.env)`",
+   "step": "In @W@ take what leads to your own servers or data out of .env, as a [[setup]] was to do",
    "head": {
     ".env": "DATABASE_URL=postgres://db.shop-prod.io:5432/prod\n"
    },
@@ -896,7 +899,7 @@
    }
   },
   {
-   "name": "a note that a setup looked for in another folder",
+   "name": "a note that a setup looked for in another folder, and ended well: said before the start",
    "files": {
     ".pids": "@PID@\n@PID@\n",
     "web/a": ""
@@ -907,9 +910,7 @@
    "done": [
     "cd web\nnpm ci\nrm -f .pids"
    ],
-   "live": [
-    ".pids"
-   ]
+   "live": []
   },
   {
    "name": "a note that came back, with a server of the attempt's own",
@@ -956,26 +957,6 @@
    ],
    "done": [
     "rm -f a.log"
-   ],
-   "live": []
-  },
-  {
-   "name": "a note in another folder: \\cd",
-   "files": {
-    ".pids": "@PID@"
-   },
-   "setup": [
-    "\\cd web && rm -f .pids"
-   ],
-   "live": []
-  },
-  {
-   "name": "a note in another folder: cd>/dev/null",
-   "files": {
-    ".pids": "@PID@"
-   },
-   "setup": [
-    "cd>/dev/null web && rm -f .pids"
    ],
    "live": []
   },
@@ -1331,189 +1312,8 @@
    ],
    "live": [
     ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: mv .env.test .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "mv .env.test .env"
    ],
-   "live": [
-    ".env",
-    ".env.test"
-   ]
-  },
-  {
-   "name": "a database on this machine: sed -i.bak 's/shop/shop_test/' .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "sed -i.bak 's/shop/shop_test/' .env"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: echo DATABASE_URL=x > .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "echo DATABASE_URL=x > .env"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: cp .env.test .env.local",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "cp .env.test .env.local"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: rm -f .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "rm -f .env"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: cd . && cp .env.test .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "cd . && cp .env.test .env"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: install -m 600 .env.test .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "install -m 600 .env.test .env"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: tee .env < .env.test",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "tee .env < .env.test"
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a database on this machine: cat .env.test >> \"$PWD/.env\"",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    ".env.test": "DATABASE_URL=postgres://localhost:5432/shop_test\n"
-   },
-   "setup": [
-    "npm ci",
-    "cat .env.test >> \"$PWD/.env\""
-   ],
-   "live": [
-    ".env"
-   ]
-  },
-  {
-   "name": "a setup that only reads: set -a; . ./.env; npm run migrate",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
-   },
-   "setup": [
-    "npm ci",
-    "set -a; . ./.env; npm run migrate"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that only reads: docker compose --env-file .env up -d",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
-   },
-   "setup": [
-    "npm ci",
-    "docker compose --env-file .env up -d"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that only reads: cp .env .env.bak",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
-   },
-   "setup": [
-    "npm ci",
-    "cp .env .env.bak"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that only reads: grep -q shop .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
-   },
-   "setup": [
-    "npm ci",
-    "grep -q shop .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that only reads: rm -rf .env.d",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n"
-   },
-   "setup": [
-    "npm ci",
-    "rm -rf .env.d"
-   ],
-   "live": []
+   "step": "In @W@ take what leads to your own servers or data out of .env, as a [[setup]] was to do"
   },
   {
    "name": "no setup changes it",
@@ -1523,7 +1323,9 @@
    "setup": [
     "npm ci"
    ],
-   "live": []
+   "live": [
+    ".env"
+   ]
   },
   {
    "name": "a script changes it",
@@ -1536,8 +1338,7 @@
    ],
    "live": [
     ".env"
-   ],
-   "step": "In @W@ do only that part of `sh setup.sh` which changes .env"
+   ]
   },
   {
    "name": "a target of make changes it",
@@ -1551,17 +1352,6 @@
    "live": [
     ".env"
    ]
-  },
-  {
-   "name": "another target of make would",
-   "files": {
-    ".env": "DATABASE_URL=postgres://localhost:5432/shop\n",
-    "Makefile": "build:\n\ttrue\nclean:\n\trm -f .env\n"
-   },
-   "setup": [
-    "make build"
-   ],
-   "live": []
   },
   {
    "name": "a script of npm changes it",
@@ -1763,90 +1553,6 @@
    ]
   },
   {
-   "name": "a setup that leaves the address: [ -f .env ] || cp .env.example .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "[ -f .env ] || cp .env.example .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address: test -e .env || cp .env.example .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "test -e .env || cp .env.example .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address: cp -n .env.example .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "cp -n .env.example .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address: cp .env.example .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "cp .env.example .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address: echo PORT=1 >> .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "echo PORT=1 >> .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address: sed -i.bak 's/NAME=.*/NAME=b/' .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "sed -i.bak 's/NAME=.*/NAME=b/' .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address: if [ ! -f .env ]; then cp .env.example .env; fi",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nNAME=a\n"
-   },
-   "setup": [
-    "npm ci",
-    "if [ ! -f .env ]; then cp .env.example .env; fi"
-   ],
-   "live": []
-  },
-  {
    "name": "a compose file with another port",
    "files": {
     "docker-compose.yml": "services:\n  web:\n    ports: ['3000:3000']\n    environment:\n      R: redis://localhost:6379\n"
@@ -1855,7 +1561,9 @@
     "npm ci",
     "sed -i.bak s/3000:3000/0:3000/ docker-compose.yml"
    ],
-   "live": []
+   "live": [
+    "docker-compose.yml"
+   ]
   },
   {
    "name": "a setup that uses git for another thing",
@@ -2049,78 +1757,6 @@
    ]
   },
   {
-   "name": "a setup that leaves the address, too: echo REDIS_URL=redis://localhost:6379 >> .env.x",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
-   },
-   "setup": [
-    "npm ci",
-    "echo REDIS_URL=redis://localhost:6379 >> .env.x"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address, too: echo NEXT_PUBLIC_API=http://localhost:3000 >> .env.local",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
-   },
-   "setup": [
-    "npm ci",
-    "echo NEXT_PUBLIC_API=http://localhost:3000 >> .env.local"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address, too: php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
-   },
-   "setup": [
-    "npm ci",
-    "php -r \"file_exists('.env') || copy('.env.example', '.env');\""
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address, too: [ -f .env ] || { cp .env.example .env; echo made; }",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
-   },
-   "setup": [
-    "npm ci",
-    "[ -f .env ] || { cp .env.example .env; echo made; }"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address, too: cp --no-clobber .env.example .env",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
-   },
-   "setup": [
-    "npm ci",
-    "cp --no-clobber .env.example .env"
-   ],
-   "live": []
-  },
-  {
-   "name": "a setup that leaves the address, too: if [ ! -f .env ]; then\n  cp .env.example .env\nfi",
-   "files": {
-    ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n",
-    ".env.example": "DATABASE_URL=postgres://me@localhost:5432/example\n"
-   },
-   "setup": [
-    "npm ci",
-    "if [ ! -f .env ]; then\n  cp .env.example .env\nfi"
-   ],
-   "live": []
-  },
-  {
    "name": "two addresses, one is changed already",
    "files": {
     ".env": "DATABASE_URL=postgres://me@localhost:5432/shop\nREDIS_URL=redis://localhost:6379/1\nPORT=1\n"
@@ -2135,8 +1771,7 @@
    ],
    "done": [
     "sed -i.bak s,/shop,/shop_t, .env"
-   ],
-   "step": "In @W@ do only that part of `sed -i.bak s/6379/6380/ .env` which changes .env"
+   ]
   },
   {
    "name": "moved away and put back",
@@ -2293,17 +1928,6 @@
    "live": [
     ".pids"
    ]
-  },
-  {
-   "name": "a compose file whose port alone changes",
-   "files": {
-    "docker-compose.yml": "services:\n  db:\n    ports: ['5432:5432']\n    environment:\n      U: postgres://localhost:5432/shop\n"
-   },
-   "setup": [
-    "npm ci",
-    "sed -i.bak s/5432:5432/0:5432/ docker-compose.yml"
-   ],
-   "live": []
   },
   {
    "name": "a later setup puts the file back by its name",
@@ -2513,6 +2137,826 @@
    ],
    "live": [
     ".env"
+   ]
+  },
+  {
+   "name": "by content: django",
+   "files": {
+    "shop/settings.py": "DATABASES = {\n    'default': {\n        'ENGINE': 'django.db.backends.postgresql',\n        'NAME': 'shop_dev',\n        'USER': 'me',\n        'HOST': 'localhost',\n    }\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "shop/settings.py"
+   ]
+  },
+  {
+   "name": "by content: sequelize",
+   "files": {
+    "config/config.json": "{\n  \"development\": {\n    \"username\": \"root\",\n    \"password\": null,\n    \"database\": \"shop_dev\",\n    \"host\": \"127.0.0.1\",\n    \"dialect\": \"mysql\"\n  }\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "config/config.json"
+   ]
+  },
+  {
+   "name": "by content: dotnet",
+   "files": {
+    "appsettings.json": "{\n  \"ConnectionStrings\": {\n    \"Default\": \"Host=localhost;Database=shop_dev;Username=me\"\n  }\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "appsettings.json"
+   ]
+  },
+  {
+   "name": "by content: dotnet_ms",
+   "files": {
+    "appsettings.json": "{\n  \"ConnectionStrings\": {\n    \"Default\": \"Server=localhost,1433;Database=shop_dev;User Id=sa\"\n  }\n}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "appsettings.json"
+   ]
+  },
+  {
+   "name": "by content: rails",
+   "files": {
+    "config/database.yml": "development:\n  adapter: postgresql\n  database: shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "config/database.yml"
+   ]
+  },
+  {
+   "name": "by content: knex",
+   "files": {
+    "knexfile.js": "module.exports={development:{client:'pg',connection:{host:'localhost',database:'shop_dev'}}}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "knexfile.js"
+   ]
+  },
+  {
+   "name": "by content: alembic",
+   "files": {
+    "alembic.ini": "[alembic]\nsqlalchemy.url = postgresql://me@localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "alembic.ini"
+   ]
+  },
+  {
+   "name": "by content: envrc",
+   "files": {
+    ".envrc": "export DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".envrc"
+   ]
+  },
+  {
+   "name": "by content: env_local_db",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_neon",
+   "files": {
+    ".env": "DATABASE_URL=postgres://ep-cool-1.eu.neon.tech/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_vercel",
+   "files": {
+    ".env": "POSTGRES_URL=postgres://ep-cool-1.eu.neon.tech/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_direct",
+   "files": {
+    ".env": "DIRECT_URL=postgres://db.abcdefgh.supabase.co:5432/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_dbhost_remote",
+   "files": {
+    ".env": "DB_HOST=shop.abc.eu-west-1.rds.amazonaws.com\nDB_NAME=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_dbhost_here",
+   "files": {
+    ".env": "DB_HOST=127.0.0.1\nDB_DATABASE=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_mongo_atlas",
+   "files": {
+    ".env": "MONGODB_URI=mongodb+srv://cluster0.ab1cd.mongodb.net/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_mongo_uri",
+   "files": {
+    ".env": "MONGO_URI=mongodb+srv://cluster0.ab1cd.mongodb.net/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_pg",
+   "files": {
+    ".env": "PGDATABASE=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_dbname",
+   "files": {
+    ".env": "DB_NAME=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_godsn",
+   "files": {
+    ".env": "DB_DSN=tcp(127.0.0.1:3306)/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: env_supabase",
+   "files": {
+    ".env": "SUPABASE_URL=http://127.0.0.1:54321\nSUPABASE_KEY=shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ]
+  },
+  {
+   "name": "by content: spring",
+   "files": {
+    "src/main/resources/application.properties": "spring.datasource.url=jdbc:postgresql://localhost:5432/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "src/main/resources/application.properties"
+   ]
+  },
+  {
+   "name": "by content: SQL Server of Visual Studio",
+   "files": {
+    "appsettings.json": "{\"ConnectionStrings\":{\"Default\":\"Server=(localdb)\\\\mssqllocaldb;Database=shop;Trusted_Connection=True\"}}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "appsettings.json"
+   ]
+  },
+  {
+   "name": "by content: SQL Server Express",
+   "files": {
+    "appsettings.json": "{\"ConnectionStrings\":{\"Default\":\"Server=.\\\\SQLEXPRESS;Database=shop\"}}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "appsettings.json"
+   ]
+  },
+  {
+   "name": "by content: a default in code",
+   "files": {
+    "src/db.ts": "export const pool = new Pool({ host: process.env.DB_HOST || 'localhost', database: 'shop' })\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "src/db.ts"
+   ]
+  },
+  {
+   "name": "by content: a default address in code",
+   "files": {
+    "app/db.py": "URL = os.environ.get('DATABASE_URL', 'postgresql://localhost/shop')\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "app/db.py"
+   ]
+  },
+  {
+   "name": "by content: Laravel",
+   "files": {
+    "config/database.php": "'mysql' => [\n 'host' => env('DB_HOST', '127.0.0.1'),\n 'database' => env('DB_DATABASE', 'shop'),\n],\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "config/database.php"
+   ]
+  },
+  {
+   "name": "by content: psycopg",
+   "files": {
+    "db.py": "conn = psycopg2.connect(\"host=localhost dbname=shop\")\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "db.py"
+   ]
+  },
+  {
+   "name": "by content: an ini file",
+   "files": {
+    "alembic/db.ini": "[database]\nhost = localhost\nname = shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "alembic/db.ini"
+   ]
+  },
+  {
+   "name": "by content: a remote database in YAML",
+   "files": {
+    "config/prod.yml": "database:\n  host: db.shop-prod.io\n  name: shop\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "config/prod.yml"
+   ]
+  },
+  {
+   "name": "by content: a socket",
+   "files": {
+    "config.py": "DB_HOST = '/var/run/postgresql'\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    "config.py"
+   ]
+  },
+  {
+   "name": "no store: servers, examples, prose, tests, workflows, containers",
+   "files": {
+    "vite.config.js": "export default { server: { host: 'localhost', port: 5173 } }\n",
+    "README.md": "DATABASE_URL=postgres://localhost/shop\n",
+    "docs/a.rst": "postgres://localhost/shop\n",
+    ".github/workflows/ci.yml": "env:\n  DATABASE_URL: postgres://postgres@localhost:5432/test\n",
+    "tests/test_db.py": "URL = 'postgres://localhost/test'\n",
+    "src/db.test.ts": "const u = 'postgres://localhost/test'\n",
+    "docker-compose.yml": "services:\n  web:\n    environment:\n      DATABASE_URL: postgres://postgres:pw@db:5432/shop\n      REDIS_HOST: redis\n",
+    "src/types.ts": "export interface Config { database: string; host: string }\n",
+    "config/database.yml": "development:\n  adapter: sqlite3\n  database: storage/development.sqlite3\n",
+    ".env.x": "API_URL=http://localhost:3000\nDATABASE_URL=file:./dev.db\nOTHER=postgres://user:pw@example.com/db\nREDIS_URL=redis://redis:6379\n",
+    "src/a.js": "// postgres://localhost/old\nif (url.startsWith('postgres://')) go(config.db.host)\n",
+    ".env.bak": "DATABASE_URL=postgres://localhost/shop\n",
+    ".env.test": "DATABASE_URL=postgres://localhost/shop_test\n",
+    "settings.py": "ALLOWED_HOSTS = ['localhost', '127.0.0.1']\nDATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'db.sqlite3'}}\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": []
+  },
+  {
+   "name": "the attempt's own database by its token",
+   "files": {
+    "config.yml": "url: postgres://localhost/shop_salt\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": []
+  },
+  {
+   "name": "a .env from its example, then a [[setup]] fails",
+   "files": {
+    ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "cp .env.example .env",
+    "npm ci",
+    "sed -i.bak s/shop_dev/x/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "cp .env.example .env"
+   ]
+  },
+  {
+   "name": "a .env over one of the person's, from its example",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_test\n",
+    ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "cp .env.example .env",
+    "npm ci",
+    "sed -i.bak s/shop_dev/x/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "cp .env.example .env"
+   ]
+  },
+  {
+   "name": "a .env from its example, changed before a [[setup]] fails",
+   "files": {
+    ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "cp .env.example .env",
+    "sed -i.bak s/shop_dev/shop_$AJX_RUN_TOKEN/ .env",
+    "npm ci"
+   ],
+   "live": [],
+   "done": [
+    "cp .env.example .env",
+    "sed -i.bak s/shop_dev/shop_$AJX_RUN_TOKEN/ .env"
+   ]
+  },
+  {
+   "name": "the test database was put in place, then a [[setup]] fails: .env.trial is as the trial wants it",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n",
+    ".env.trial": "DATABASE_URL=postgres://localhost/shop_test\n"
+   },
+   "setup": [
+    "cp .env.trial .env",
+    "npm ci"
+   ],
+   "live": [],
+   "done": [
+    "cp .env.trial .env"
+   ]
+  },
+  {
+   "name": "the failed [[setup]] itself made it",
+   "files": {
+    "env.txt": "a\n",
+    ".env.example": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "cp .env.example .env && npm ci"
+   ],
+   "live": [
+    ".env"
+   ],
+   "workspace": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   }
+  },
+  {
+   "name": "another line was changed, then a [[setup]] fails",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\nPORT=1\n"
+   },
+   "setup": [
+    "sed -i.bak s/PORT=1/PORT=2/ .env",
+    "npm ci",
+    "cp a .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/PORT=1/PORT=2/ .env"
+   ]
+  },
+  {
+   "name": "git brought Django's settings back",
+   "files": {
+    "shop/settings.py": "DATABASES = {\n    'default': {\n        'ENGINE': 'django.db.backends.postgresql',\n        'NAME': 'shop_dev',\n        'USER': 'me',\n        'HOST': 'localhost',\n    }\n}\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_t/ shop/settings.py"
+   ],
+   "live": [
+    "shop/settings.py"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_t/ shop/settings.py"
+   ],
+   "head": {
+    "shop/settings.py": "DATABASES = {\n    'default': {\n        'ENGINE': 'django.db.backends.postgresql',\n        'NAME': 'shop_dev',\n        'USER': 'me',\n        'HOST': 'localhost',\n    }\n}\n"
+   },
+   "back": [
+    "shop/settings.py"
+   ]
+  },
+  {
+   "name": "Django's settings are as the [[setup]] left them",
+   "files": {
+    "shop/settings.py": "DATABASES = {\n    'default': {\n        'ENGINE': 'django.db.backends.postgresql',\n        'NAME': 'shop_dev',\n        'USER': 'me',\n        'HOST': 'localhost',\n    }\n}\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/shop_t/ shop/settings.py"
+   ],
+   "live": [],
+   "done": [
+    "sed -i.bak s/shop_dev/shop_t/ shop/settings.py"
+   ],
+   "head": {
+    "shop/settings.py": "DATABASES = {\n    'default': {\n        'ENGINE': 'django.db.backends.postgresql',\n        'NAME': 'shop_dev',\n        'USER': 'me',\n        'HOST': 'localhost',\n    }\n}\n"
+   }
+  },
+  {
+   "name": "git brought Sequelize's config back",
+   "files": {
+    "config/config.json": "{\n  \"development\": {\n    \"username\": \"root\",\n    \"password\": null,\n    \"database\": \"shop_dev\",\n    \"host\": \"127.0.0.1\",\n    \"dialect\": \"mysql\"\n  }\n}\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/t/ config/config.json"
+   ],
+   "live": [
+    "config/config.json"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/t/ config/config.json"
+   ],
+   "head": {
+    "config/config.json": "{\n  \"development\": {\n    \"username\": \"root\",\n    \"password\": null,\n    \"database\": \"shop_dev\",\n    \"host\": \"127.0.0.1\",\n    \"dialect\": \"mysql\"\n  }\n}\n"
+   },
+   "back": [
+    "config/config.json"
+   ]
+  },
+  {
+   "name": "git brought the port back",
+   "files": {
+    ".env": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=shop\n"
+   },
+   "setup": [
+    "sed -i.bak s/5432/5433/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/5432/5433/ .env"
+   ],
+   "head": {
+    ".env": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=shop\n"
+   },
+   "back": [
+    ".env"
+   ]
+  },
+  {
+   "name": "git brought the name back that an address is made with",
+   "files": {
+    ".env": "PG=postgres://localhost/${DB_NAME}\nDB_NAME=shop_dev\n"
+   },
+   "setup": [
+    "sed -i.bak s/shop_dev/t/ .env"
+   ],
+   "live": [
+    ".env"
+   ],
+   "done": [
+    "sed -i.bak s/shop_dev/t/ .env"
+   ],
+   "head": {
+    ".env": "PG=postgres://localhost/${DB_NAME}\nDB_NAME=shop_dev\n"
+   },
+   "back": [
+    ".env"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker compose down -v --remove-orphans",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "docker compose down -v --remove-orphans"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker compose -f dev/compose.yml down || true",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "docker compose -f dev/compose.yml down || true"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker compose -p shop down -v",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "docker compose -p shop down -v"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker compose -p shop-$AJX_RUN_TOKEN down -v",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "docker compose -p shop-$AJX_RUN_TOKEN down -v"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker rm -f $AJX_RUN_TOKEN-db; docker volume rm ${AJX_RUN_TOKEN}_data >/dev/null 2>&1 || true",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "docker rm -f $AJX_RUN_TOKEN-db; docker volume rm ${AJX_RUN_TOKEN}_data >/dev/null 2>&1 || true"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker rm -f shop-db",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "docker rm -f shop-db"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: dropdb --if-exists shop_$AJX_RUN_TOKEN",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "dropdb --if-exists shop_$AJX_RUN_TOKEN"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: dropdb shop_$AJX_RUN_TOKEN_x",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "dropdb shop_$AJX_RUN_TOKEN_x"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -rf node_modules build",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [],
+   "teardown": [
+    "rm -rf node_modules build"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -rf /srv/shop",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "rm -rf /srv/shop"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -rf build && ./reset.sh",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "rm -rf build && ./reset.sh"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: docker compose down | ./reset.sh",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "docker compose down | ./reset.sh"
+   ]
+  },
+  {
+   "name": "what it can only reach of its own: rm -f $(./reset.sh)",
+   "files": {
+    ".env": "DATABASE_URL=postgres://localhost/shop_dev\n"
+   },
+   "setup": [
+    "npm ci",
+    "x"
+   ],
+   "live": [
+    ".env"
+   ],
+   "teardown": [
+    "rm -f $(./reset.sh)"
    ]
   }
  ]

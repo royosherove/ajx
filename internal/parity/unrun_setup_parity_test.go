@@ -20,18 +20,24 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 		{"a [[preflight]] fails", "[[preflight]]\nrun = 'false \"$AJX_RUN_TOKEN\"'\n" + note, ".pids"},
 		{"the Supabase stack", note + early + renamesStack, "supabase/config.toml"},
 		{"it had run, and the file is back", note + "[[setup]]\nrun = \"cp HERE/fixture/.pids .pids\"\n", ".pids"},
-		{"a database on this machine", early + "[[setup]]\nrun = \"cp .env.test .env\"\n", ".env"},
+		{"a database on this machine", early + "[[setup]]\nrun = \"bash $AJX_TRIAL_DIR/setup.sh\" # .env\n", ".env"},
+		{"its .env comes with an earlier one", "[[setup]]\nrun = \"cp .env.example .env\"\n" + early, ".env"},
 		{"they had run", note + renamesStack + early, ""},
 	} {
 		dir := printedTrial(t, "true", "true", `cat .pids supabase/config.toml >> HERE/saw 2>&1; true`, c.setup)
-		put(t, dir+"fixture/supabase/config.toml", "project_id = \"shop\"\n")
-		put(t, dir+"fixture/.env", "DATABASE_URL=postgres://localhost:5432/shop\n")
+		if strings.Contains(c.setup, "supabase") {
+			put(t, dir+"fixture/supabase/config.toml", "project_id = \"shop\"\n")
+		} else if name := regexp.MustCompile(`\.env\.example|\.env`).FindString(c.setup); name != "" {
+			put(t, dir+"fixture/"+name, "DATABASE_URL=postgres://localhost:5432/shop\n")
+		}
 		server := exec.Command("sleep", "120")
 		server.Dir = dir + "fixture"
 		if err := server.Start(); err != nil {
 			t.Fatal(err)
 		}
-		put(t, dir+"fixture/.pids", strings.Repeat(strconv.Itoa(server.Process.Pid)+"\n", 2)) // two: no form that the copy starts without
+		if strings.Contains(c.setup, ".pids") {
+			put(t, dir+"fixture/.pids", strings.Repeat(strconv.Itoa(server.Process.Pid)+"\n", 2)) // two: no form that the copy starts without
+		}
 		var said [2]string
 		for i, which := range []string{"py", "go"} {
 			_ = os.RemoveAll(dir + "own")
@@ -39,7 +45,7 @@ func TestParityACleanupAfterASetupThatNeverRan(t *testing.T) {
 			r := runCLI(t, which, dir, "run", dir+"trial.toml")
 			out := r.stdout + r.stderr
 			saw, _ := os.ReadFile(dir + "saw")
-			held := strings.Count(out, "WARNING no [[teardown]] command was started: "+c.leads+" in the workspace still leads")
+			held := strings.Count(out, "WARNING no [[teardown]] command was started: "+c.leads+" in the workspace still leads to")
 			if c.leads == "" && (held != 0 || !strings.Contains(string(saw), `project_id = "ajx-`)) || c.leads != "" && (held != 1 || len(saw) > 0) {
 				t.Errorf("%s %s: %s\n%s", which, c.name, saw, out)
 			}
