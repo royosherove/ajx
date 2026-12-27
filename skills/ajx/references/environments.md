@@ -370,7 +370,7 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
   `required_env`, not when the trial gives another credential for the same sign-in, and not for a type that means a saved login
   (`claude-subscription` with an empty `CLAUDE_CODE_OAUTH_TOKEN` does stop: the token names the account). `run --dry-run` needs no key.
 - **Any other variable that a sign-in names** stops the start too when it is missing or empty: `${VARIABLE}` in `env`, `args` or `codex_home` of the
-  `[auth.*]` table, a name in `required_env`, and `CODEX_HOME = "${VARIABLE}"` in `[env]` or the cell with `codex-chatgpt`. So an account folder
+  `[auth.*]` table, a name in `required_env` that neither your shell nor the trial's `env` gives, and `CODEX_HOME = "${VARIABLE}"` in `[env]` or the cell with `codex-chatgpt`. So an account folder
   (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), an address (`ANTHROPIC_BASE_URL`), a `--profile` or the key of your own `[adapters.*]` command never falls back to
   another one. `run` ends with exit code 2 and no call, `ajx doctor` says `NOT READY`, `ajx ci` ends as `not_ready` (when doctor is not skipped), and `validate` warns. A value that is
   empty on purpose is written out: `NAME = ""`. A value that only some machines have goes into a second `[auth.*]` table; `AWS_SESSION_TOKEN` alone may be missing.
