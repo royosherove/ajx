@@ -125,12 +125,13 @@ func CheckStart(sp M, o MatrixOpts) error {
 			}
 		}
 	}
-	if inside := RootProblem(sp, plan); inside != "" {
+	inside := RootProblem(sp, plan)
+	if inside != "" {
 		found = append([]string{inside}, found...)
 	}
 	if len(found) > 0 {
 		found = util.Uniq(found)
-		if len(began) > 0 {
+		if len(began) > 0 && inside == "" {
 			found = append(found, "what began is not cleaned up by this: for that, run with --runs "+strings.Join(began, ","))
 		}
 		return spec.Errorf("%s", strings.Join(found, "; "))

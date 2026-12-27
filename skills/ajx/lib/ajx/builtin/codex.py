@@ -256,7 +256,7 @@ class CodexChatGPT(Auth):
 
     def problems(self):
         src, out = self.sign_in_source(), self.missing({**os.environ, **self.env()})
-        return out + ([] if src.exists() or named_but_missing(self, self.env()) else [   # payers.problems says that one
+        return out + ([] if src.exists() or env_refs(str(src)) else [   # a variable without a value: payers.problems says it
             f"no codex login found at {src} (run `codex login`)"])
 
 

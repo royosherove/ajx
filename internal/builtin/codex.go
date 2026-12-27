@@ -533,7 +533,7 @@ func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
 
 func (a *CodexChatGPT) Problems(env map[string]string) []string {
 	src, out := a.SignInSource(), a.Missing(util.MergeEnv(util.Environ(), a.Env()))
-	if _, err := os.Stat(src); err != nil && plugin.NamedButMissing(a, a.Env()) == "" { // plugin.Problems says that one
+	if _, err := os.Stat(src); err != nil && len(plugin.EnvRefs(src)) == 0 { // a variable without a value: plugin.Problems says it
 		out = append(out, fmt.Sprintf("no codex login found at %s (run `codex login`)", src))
 	}
 	return out
