@@ -117,7 +117,7 @@ def look(spec, repos=False):
         base = os.path.basename(path)
         if stat.S_ISREG(info.st_mode):
             marks[name] = kept.state_of(info)
-            if base == ".git" and os.path.isdir(repo := kept.repository_named(path)) and not _inside(repo, folder):   # a worktree, or a submodule: ajx keeps no copy of that
+            if base == ".git" and kept.is_repo(repo := kept.repository_named(path)) and not _inside(repo, folder):   # a worktree, or a submodule: ajx keeps no copy of that
                 found.repos[name] = {repo: kept.NO_COPY}
         elif stat.S_ISLNK(info.st_mode):
             marks[name] = "l "

@@ -604,6 +604,21 @@ class KeptTests(unittest.TestCase):
         self.assertIn("for you to decide: .git/modules/sub/lfs/objects/k, .git/packed-refs.", said)
         self.assertFalse(problem or os.path.lexists(self.root / "p/.git/modules/sub") or os.path.lexists(self.root / "p/.git/packed-refs"))
 
+    def test_a_deleted_branch_comes_back_with_the_printed_command(self):
+        git = "git -c user.name=a -c user.email=a@example.com"
+        self.sh(f"cd p; git init -q .; echo a > a; git add -A; {git} commit -qm x; for b in 'f;x' g; do git checkout -qb $b; {git} commit -qm $b --allow-empty; git checkout -q -; done; echo b > a; {git} stash -qm \"it's\"")
+        ids = self.sh("cd p; git rev-parse 'f;x' g stash@{0}").stdout
+        self.trial("cd p; git branch -qD 'f;x' g; git branch g; git stash drop -q; git reflog expire --expire=now --all; echo n > n")
+        self.run_all()
+        said = self.lines()[0]
+        self.sh(re.search("over nothing, type `(.*?)`[.]", said)[1])
+        self.assertEqual(self.sh("cd p; git rev-parse 'f;x' g-before-* stash@{0} 2>&1 || git for-each-ref --format='%(objectname)' refs/heads/f* refs/heads/g-* refs/stash").stdout.split()[-3:], ids.split())
+        self.assertNotIn("Deleted", self.lines()[0])
+        self.sh("cd p; git stash drop -q")
+        self.assertIn("the stash ", self.lines()[0])
+        self.sh(f"rm -r {re.search('from there, delete `([^`]*)`', said)[1]}")   # how it ends for who wants it so
+        self.assertNotIn("Deleted", self.lines()[0])
+
     def test_what_is_gone_from_a_repository_without_a_copy_is_said(self):
         self.sh("cd p; echo 1 > a; for r in .git .git/modules/s; do mkdir -p $r/objects $r/refs; for f in HEAD objects/x refs/x; do echo x > $r/$f; done; done; "
                 "mkdir -p .git/lfs/objects; head -c 2000 /dev/zero > .git/lfs/objects/x")

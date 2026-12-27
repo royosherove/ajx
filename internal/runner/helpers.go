@@ -126,7 +126,7 @@ func firstLine(text string, n int) string {
 
 // copyTree is shutil.copytree(src, dst, dirs_exist_ok=True, ignore=...):
 // symlinks are followed (their targets copied), file modes and times
-// preserved. A folder or link that leaveOut names is not copied. A stop ends it.
+// preserved. A folder, a link or a device that leaveOut names is not copied. A stop ends it.
 func copyTree(ctx context.Context, src, dst string, leaveOut func(path string) bool) error {
 	st, err := os.Stat(src)
 	if err != nil {
@@ -151,7 +151,7 @@ func copyTree(ctx context.Context, src, dst string, leaveOut func(path string) b
 			continue
 		}
 		info, err := os.Stat(s) // follow symlinks (copytree symlinks=False)
-		if (e.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
+		if !e.Type().IsRegular() && leaveOut(s) {
 			continue
 		}
 		if err != nil {

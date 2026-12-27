@@ -263,7 +263,7 @@ func (k *Kept) Lost(before, now *ProjectFiles, attempt string) (string, []string
 	}
 	l.gitRepos = gitReposIn(l.inRepos)
 	l.find()
-	if len(l.items) == 0 {
+	if len(l.items)+len(l.refs) == 0 {
 		return "", l.missing, nil
 	}
 	folder, err := writeLost(l, attempt)
@@ -769,7 +769,7 @@ func (c *keptCopy) once(source, target string) (string, bool, error) {
 		if c.copied+st.Size() > c.room {
 			return "", false, nil
 		}
-		if err := c.bytes(in, target); err != nil {
+		if err := c.bytes(in, target, st.Size()); err != nil {
 			return "", true, err
 		}
 		c.copied += st.Size()
@@ -784,17 +784,18 @@ func (c *keptCopy) once(source, target string) (string, bool, error) {
 	return fileState(st), true, takeAttributes(target, st)
 }
 
-func (c *keptCopy) bytes(in *os.File, target string) error {
+// bytes takes no more than size: a file can grow all the time.
+func (c *keptCopy) bytes(in *os.File, target string, size int64) error {
 	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-	for err == nil {
+	for from := io.LimitReader(in, size); err == nil; {
 		if c.stopped() {
 			return util.ErrInterrupted
 		}
-		_, err = io.CopyN(out, in, 1<<26)
+		_, err = io.CopyN(out, from, 1<<26)
 	}
 	if err == io.EOF {
 		return out.Close()
@@ -844,6 +845,7 @@ type lostFiles struct {
 	inRepos     map[string]string // all
 	gitRepos    map[string]bool
 	noRepo      map[string]bool // repositories without a copy
+	refs        []lostRef
 	missing     []string
 	items       map[[2]string]lostItem
 	bases       map[string]string // the files of databases
@@ -1081,6 +1083,7 @@ func (l *lostFiles) find() {
 			l.missing, l.noRepo[repo] = append(l.missing, repo), beside[repo] == nil || l.gitRepos[repo]
 		}
 	}
+	l.findRefs(torn)
 	all := map[string]bool{}
 	for _, name := range l.missing {
 		all[name] = true
@@ -1096,8 +1099,8 @@ func (l *lostFiles) find() {
 }
 
 // databasesIn gives each file that is only a part of a database, and that database: SQLite and DuckDB keep what they wrote last
-// in files beside it whose names begin with its own (x.db, x.db-wal), and LevelDB makes one of a whole folder, which its CURRENT
-// stands for. What a file is, its first bytes tell.
+// in files beside it that they name after it (x.db, x.db-wal), and LevelDB makes one of a whole folder, which its CURRENT
+// stands for. What a file is, its first bytes tell; a copy that a person keeps beside it (x.db.gz) is a file of its own.
 func databasesIn(marks map[string]string, head func(name string) string) map[string]string {
 	of, folders := map[string]string{}, map[string]string{}
 	for name, mark := range marks {
@@ -1112,13 +1115,8 @@ func databasesIn(marks map[string]string, head func(name string) string) map[str
 			of[name] = first
 			continue
 		}
-		for i := strings.LastIndex(name, "/") + 2; i < len(name); i++ {
-			if base := name[:i]; strings.IndexByte("-._", name[i]) >= 0 && strings.HasPrefix(marks[base], "f ") && isDatabase(head(base)) {
-				if own := head(name); own == "" || strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
-					of[name], of[base] = base, base
-					break
-				}
-			}
+		if base := besideIt.ReplaceAllString(name, ""); base != name && strings.HasPrefix(marks[base], "f ") && isDatabase(head(base)) {
+			of[name], of[base] = base, base
 		}
 	}
 	return of
@@ -1220,6 +1218,16 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 		copied = append(copied, [2]string{(top + "/" + rel)[len(tmp)+1:], mark})
 	}
+	for _, one := range l.refs {
+		at := l.place(one.repo)
+		if !slices.Contains(roots, at[0]) {
+			roots, list = append(roots, at[0]), append(list, encoded(at[0]))
+			if err := os.Mkdir(fmt.Sprintf("%s/%d", tmp, len(roots)-1), 0o700); err != nil {
+				return "", err
+			}
+		}
+		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + "\n" + one.text})
+	}
 	for name := range l.gitRepos { // what of it lies here goes only into it
 		at := l.place(name)
 		if i := slices.Index(roots, at[0]); i >= 0 && lexistsThere(fmt.Sprintf("%s/%d/%s", tmp, i, at[1])) {
@@ -1258,7 +1266,7 @@ func copyKept(source, target string) error {
 	defer in.Close()
 	st, err := in.Stat()
 	if err == nil && cloneFile(in, source, target) != nil {
-		err = (&keptCopy{stopped: func() bool { return false }}).bytes(in, target)
+		err = (&keptCopy{stopped: func() bool { return false }}).bytes(in, target, st.Size())
 	}
 	if err == nil {
 		err = takeAttributes(target, st)
@@ -1374,6 +1382,7 @@ func repoBack(kept, place string, strict bool) bool {
 type keptUnit struct {
 	kept, kind, root, top string
 	repo                  string            // the one that it is a part of
+	ref, text             string            // of a commit, c, which kept names: its branch, tag or stash, and the text of a stash
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
@@ -1435,7 +1444,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 		return nil, nil, Errorf("damaged")
 	}
 	list, _ := head[2].([]any)
-	repos := map[string]bool{}
+	repos, commits := map[string]bool{}, map[string]keptUnit{}
 	if _, copied, err := readRecords(folder + "/names"); err == nil {
 		away = map[string]string{}
 		for _, one := range copied {
@@ -1445,6 +1454,10 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			root, ok := storedPath(list, i)
 			if !ok {
 				return nil, nil, Errorf("damaged")
+			} else if strings.HasPrefix(one[1], "c ") {
+				first, text, _ := strings.Cut(one[1][2:], "\n")
+				id, ref, _ := strings.Cut(first, " ")
+				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: root + "/" + strings.TrimSuffix(rel, "/"+ref), ref: ref, text: text}
 			} else if one[1] == "r" {
 				repos[root+"/"+rel] = true
 			} else if !lexistsThere(folder + "/" + one[0]) {
@@ -1479,7 +1492,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 				return filepath.SkipDir
 			}
 			if d.IsDir() {
-				if inner, err := os.ReadDir(path); err != nil || len(inner) > 0 {
+				if inner, err := os.ReadDir(path); err != nil || len(inner) > 0 || path == top {
 					return err
 				}
 				unit.kind = "d"
@@ -1496,6 +1509,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			return nil, nil, err
 		}
 	}
+	maps.Copy(units, commits)
 	files, listed := map[string]string{}, map[string]bool{} // what is kept, and what stands beside its place
 	for place, unit := range units {
 		if unit.kind == "f" {
@@ -1557,6 +1571,10 @@ func headOf(path string) string {
 // isBack: at the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
+	if u.kind == "c" {
+		leads := !isRepo(u.repo) || leadsTo(u.repo, u.ref, u.kept, refsAt(u.repo)) == 1
+		return leads
+	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
 	}
@@ -1622,7 +1640,7 @@ func sameBytes(kept, place string) bool {
 // comesBack: `ajx put-back` makes it again. Never where something stands now or the way there leads through a link, and never a
 // database or a setting of a repository: what stands beside it can be newer.
 func (u keptUnit) comesBack(place string, made func(repo string) bool) bool {
-	if u.kind == "b" || u.kind == "p" {
+	if u.kind == "b" || u.kind == "c" || u.kind == "p" {
 		return false
 	}
 	within := u.repo != "" // what is in it only while it is there, and no branch without its commits
@@ -1837,6 +1855,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 			}
 		}
 	}
+	loose, looseAt, looseIn := map[string]*keptUnit{}, []string{}, []string{} // commits that nothing leads to
 	taken, lefts, earlier := map[string]keptUnit{}, map[string][]copied{}, map[string][]copied{}
 	const isLeft, isEarlier = 1, 2
 	is, brought := map[string]int{}, map[string]bool{} // by place; what the newer folders bring back, and the folders on the way
@@ -1850,6 +1869,18 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		for _, place := range asked.places(folder) {
 			unit := units[place]
 			if !mine && !now.Told[place] {
+				continue
+			}
+			if unit.kind == "c" {
+				if mine && !told[place] && !asked.isBack(unit, place) {
+					if loose[place] == nil {
+						loose[place], looseAt = &unit, append(looseAt, place)
+						looseIn = append(looseIn, folder)
+					}
+					if !slices.Contains(now.Left, folder) {
+						now.Left = append(now.Left, folder)
+					}
+				}
 				continue
 			}
 			name, newer := ProjectName(strings.TrimPrefix(place[len(unit.root):], "/")), taken[place]
@@ -1907,6 +1938,21 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		slices.SortStableFunc(gone, func(a, b string) int { return cmp.Compare(partOfRepo(a), partOfRepo(b)) }) // the person's own files first
 		now.Command = strings.Join(slices.Compact(from), "; ")                                                  // each of them, also when one before it misses a copy
 		said = slices.Insert(said, 0, fmt.Sprintf("ajx kept what is gone now: %s. This brings it back and writes over nothing: `%s`.", firstFive(gone, 0), now.Command))
+	}
+	if len(loose) > 0 {
+		var shown, steps []string
+		for _, place := range looseAt {
+			unit := loose[place]
+			what, name := "branch", unit.ref[strings.Index(unit.ref[5:], "/")+6:]
+			if unit.text != "" {
+				what, name = "stash", unit.text
+			} else if strings.HasPrefix(unit.ref, "refs/tags/") {
+				what = "tag"
+			}
+			shown, steps = append(shown, "the "+what+" "+ProjectName(name)+" ("+unit.kept[:12]+")"), append(steps, unit.bringsRef())
+		}
+		said = append(said, fmt.Sprintf("Deleted, and no branch or tag leads to its commits now: %s. To bring it back, which writes over nothing, type `%s`. "+
+			"If that was you, and you need nothing else from there, delete `%s`, and ajx says no more of it.", firstFive(shown, 0), strings.Join(steps, "; "), strings.Join(util.Uniq(looseIn), "` and `")))
 	}
 	named := func(all []copied) (names, places []string) {
 		for _, one := range all {
@@ -2071,6 +2117,7 @@ var (
 		regexp.MustCompile(`^/(?:HEAD|index|packed-refs|config|config\.worktree|description|commondir|gitdir|logs/HEAD|reftable/tables\.list)$`)}
 	// these decide what git does: only the person brings them back
 	repoSettings = regexp.MustCompile(`(?s)/(?:config|config\.worktree|info/[^/]*|hooks(?:/.*)?)$`)
+	besideIt     = regexp.MustCompile(`(?:-(?:wal|shm|journal|mj[0-9A-F]+)|\.wal)$`) // SQLite, DuckDB
 	namesRepo    = regexp.MustCompile(`^gitdir: ([^\r\n]+)`)
 )
 

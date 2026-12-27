@@ -101,7 +101,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 		case mode.IsRegular():
 			p.marks[name] = fileState(info)
 			if base == ".git" {
-				if repo := repositoryNamed(path); isDir(repo) && !inside(repo, p.Folder) { // a worktree, or a submodule: ajx keeps no copy of that
+				if repo := repositoryNamed(path); isRepo(repo) && !inside(repo, p.Folder) { // a worktree, or a submodule: ajx keeps no copy of that
 					p.repos[name] = map[string]string{repo: noCopy}
 				}
 			}
