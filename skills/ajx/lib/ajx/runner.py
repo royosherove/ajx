@@ -4318,7 +4318,7 @@ class Run(held_sign_in.Holder):
             self.save()   # before anything is in it: a stop can come at any time
         for name in moved:
             at = os.path.join(to, name)
-            if os.path.lexists(at):
+            if os.path.lexists(at) and not (name == ".gitignore" and owncopy.small_text(at) == util.IGNORE_ALL):
                 raise OSError(errno.EEXIST, "is there already", at)
             os.makedirs(os.path.dirname(at), 0o700, exist_ok=True)
             try:
@@ -4327,6 +4327,7 @@ class Run(held_sign_in.Holder):
                 with suppress(OSError):
                     os.rmdir(to)   # when nothing is in it
                 raise
+            util.own_folder(to, ours=True)   # git leaves it out: a .env can be in it
         if moved:
             why = "ajx cannot tell whether you changed it" if changed is True else "you or a program changed it there since ajx last worked in it"
             self.log(f"[{self.run_id}] not deleted, as {why}: {leftout.listing(moved)}. It is now in {to} and can hold secrets; "

@@ -1540,8 +1540,8 @@ def renewal_notes():
 # What a run writes can hold a copy of a file that git ignores by its path, a sign-in, or what the agent printed. So
 # a folder that ajx makes says itself that git leaves it out. The same texts and rules as internal/util/gitignore.go.
 _IGNORE_MARK = "# ajx made this file"
-_IGNORE_ALL = (_IGNORE_MARK + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n"
-               "# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n")
+IGNORE_ALL = (_IGNORE_MARK + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n"
+              "# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n")
 _IGNORE_AGENT = _IGNORE_MARK + ": git leaves out the agent's own folders here, which can hold a sign-in.\n"
 _IGNORE_LOCK = threading.Lock()
 
@@ -1571,7 +1571,7 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
         return ""
     try:
         with fh:
-            fh.write(_IGNORE_ALL)
+            fh.write(IGNORE_ALL)
     except BaseException:   # an empty one, as on a full disk, would stand for a person's choice
         (folder / ".gitignore").unlink()
         raise

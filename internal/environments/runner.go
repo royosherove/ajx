@@ -1590,7 +1590,7 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 		}
 		if problem = util.Hide(problem); problem != "" {
 			result["error"] = problem
-			result["stderr"] = strings.TrimLeft(util.S(result["stderr"])+"\najx: "+problem, "\n")
+			result["stderr"] = strings.TrimLeft(util.HideCut(util.S(result["stderr"]))+"\najx: "+problem, "\n")
 			err = envError(problem)
 		}
 	}
