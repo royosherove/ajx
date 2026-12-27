@@ -254,6 +254,8 @@ def worker_view(spec, harness, auth, ctx):
     extra = {**extra, **for_agent(auth, {**ctx["env"], **extra}, drop)}
     process = make_env({**ctx["env"], **extra}, drop)
     layers = harness.settings_env(process, ctx["workspace"])
+    specmod.note_settings(layers)   # again, with the workspace: setup can have brought the project
+    specmod.note_callers(spec, ctx["workspace"])
     effective, source = dict(process), {}
     for label, values in layers:
         effective.update(values)

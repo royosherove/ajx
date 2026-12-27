@@ -26,11 +26,8 @@ var ClaudeManagedSettings = func() string {
 }()
 
 func (s *scope) settingsFileEnv(path string) map[string]string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	v, err := s.decode(data)
+	text, _ := ownSettings(path)
+	v, err := s.decode([]byte(text))
 	if err != nil {
 		return nil
 	}

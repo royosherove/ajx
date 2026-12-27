@@ -74,8 +74,8 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 		}
 	}
 	_, volumes, texts, _, inReach := fixedNames()
-	if names, silent := strings.CutPrefix(inReach, dockerSilent); silent {
-		out = append(out, util.AsksFirst("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "+names+". If it is, an attempt that runs such "+
+	if files, silent := strings.CutPrefix(inReach, dockerSilent); silent {
+		out = append(out, util.AsksFirst("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: look at "+files+". If it is, an attempt that runs such "+
 			"a command works on it, and `down -v` deletes its data. Check again when docker answers, or take the name out of the code: each attempt has one of its own"))
 	} else if inReach != "" {
 		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". If an attempt runs such a command, it works on them, not on its own, and `down -v` deletes "+
@@ -277,7 +277,8 @@ func fixedNames(sp M, read func(file, text string)) (found, volumes []string, te
 	return found, volumes, texts, users, code
 }
 
-// literalNames are the names that the text of this file gives to docker compose.
+// literalNames are the names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is
+// missed costs the person their stack. So one can be another program's password, and is only told when docker has a project of that name.
 func literalNames(text, file string) (names [][2]string) {
 	if strings.Contains(text, "compose") || strings.Contains(text, "COMPOSE") {
 		for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
@@ -329,16 +330,24 @@ func readByCleanup(sp, cell M, workspace string) (sure [][2]string, words map[st
 	return sure, words
 }
 
-// CleanupDeletes says which compose project that code or a script names a cleanup in this workspace can delete; "" for none.
+// CleanupDeletes says that a cleanup in this workspace can delete a compose project that code or a script names, and where; "" for none.
+// Not the name: docker is not asked here, so it can be another program's password.
 func CleanupDeletes(sp M, workspace string) string {
 	sure, _ := readByCleanup(sp, M{}, workspace)
 	if len(sure) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("If docker still runs the compose project %s (%s), the cleanup deletes what is in it, also what you put there. ", sure[0][0], sure[0][1])
+	var names, files []string
+	for _, name := range sure { // the first can be the one with the password
+		if !slices.Contains(names, name[0]) {
+			names, files = append(names, name[0]), append(files, name[1])
+		}
+	}
+	files = firstOnce(files)
+	return fmt.Sprintf("If docker still runs a compose project that is named in %s, the cleanup deletes what is in it, also what you put there. ", strings.Join(files[:min(3, len(files))], ", "))
 }
 
-// dockerSilent stands before the names when docker gave no answer about them in time.
+// dockerSilent stands before the files that give the names when docker gave no answer about them in time.
 const dockerSilent = "?"
 
 // Found is a compose project, a container or a volume that docker has, the file that names it, and the command that removes it.

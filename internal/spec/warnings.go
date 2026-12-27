@@ -284,12 +284,12 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		var code [][2]string
 		names, volumes, texts, users, code = fixedNames(sp, nil)
 		found, silent := askDockerFor(sp, code, nil, 2*time.Second, time.Time{})
-		if silent { // that is no "none"
+		var stacks []string
+		if silent { // that is no "none"; the name itself can be a password (literalNames)
 			for _, name := range code {
-				found = append(found, Found{What: name[0], File: name[1]})
+				stacks = append(stacks, name[1])
 			}
 		}
-		var stacks []string
 		for _, f := range found {
 			stacks = append(stacks, strings.TrimPrefix(f.What, "compose project ")+" ("+f.File+")")
 		}
