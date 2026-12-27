@@ -2162,6 +2162,30 @@
    "more": "",
    "shell": [],
    "missing": []
+  },
+  {
+   "name": "one-between-two-given-ones",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_BEARER_TOKEN_BEDROCK=\"t\",AWS_PROFILE=\"${MY_KEY}\",AWS_ACCESS_KEY_ID=\"i\",AWS_SECRET_ACCESS_KEY=\"s\",AWS_REGION=\"x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ]
+  },
+  {
+   "name": "required-name-that-the-table-blanks-and-the-shell-has",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={SHOP_TOKEN=\"\"}\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "SHOP_TOKEN"
+   ],
+   "missing": [
+    "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
   }
  ]
 }

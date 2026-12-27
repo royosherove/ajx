@@ -149,7 +149,7 @@ def named_but_missing(auth, env):
     found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", home) if not place else [])
     given = {**env, "CODEX_HOME": account} if auth.plugin_name == "codex-chatgpt" else env   # not env: a call has its own there
     found += [(name, name) for name in conf.get("required_env") or () if not refs(own.get(name)) and not _elsewhere(auth, name)
-              and not str(given.get(name) or "").strip() and not os.environ.get(name, "").strip() and not may_be_missing(auth, env, name)]
+              and not str(given.get(name) or "").strip() and (name in own or not os.environ.get(name, "").strip()) and not may_be_missing(auth, env, name)]
     if found:
         say(found, f"[auth.{auth.profile}]")
     if place and ask("CODEX_HOME", account):
@@ -173,14 +173,14 @@ def may_be_missing(auth, env, name):
         return not _is_switch(one) and _filled(value)
     for order in () if _is_switch(name) else PAYERS.get(agent_of(auth), ()):
         at = next((i for i, rank in enumerate(order) if name in rank.split("|")), None)
-        if at is not None and any(given(one) for one in "|".join(order[at + 1:]).split("|")):
+        if at is not None and any(map(given, "|".join(order[at + 1:]).split("|"))) and not any(map(given, "|".join(order[:at]).split("|"))):
             return True
     return False
 
 
 def _filled(value):
     """It has a value once its ${VAR} are filled in."""
-    return bool(_ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(value or "")).strip())
+    return bool(_ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), "" if value is None else str(value)).strip())
 
 
 def _is_switch(name):
@@ -196,10 +196,10 @@ def problems(auth, env):
     """What auth asks itself and what named_but_missing says: for each name of its table the same answer as a start gives."""
     conf = getattr(auth, "conf", None)
     conf = conf if isinstance(conf, dict) else {}
-    asked = {missing_var(name) for name in conf.get("required_env") or ()}   # by named_but_missing
+    asked = [missing_var(name) for name in conf.get("required_env") or ()]   # by named_but_missing
     for name, value in (conf["env"] if isinstance(conf.get("env"), dict) else {}).items():
         for ref in refs(value):
-            asked |= {empty_ref(name, ref)} | ({missing_var(name)} if not os.environ.get(ref, "").strip() else set())
+            asked += [empty_ref(name, ref)] + ([] if os.environ.get(ref, "").strip() else [missing_var(name)])
     return [one for one in auth.problems() or () if one not in asked] + [why for why in [named_but_missing(auth, env)] if why]
 
 

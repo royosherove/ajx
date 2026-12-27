@@ -372,7 +372,7 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
   - The ways out: set the variable; take the name out of the table, to go on with what the agent and the commands find by themselves; write a value that is
     empty on purpose out (`NAME = ""`); or put a value that only some machines have (`HTTPS_PROXY`, `AWS_REGION`) into a second `[auth.*]` table.
   - What may be missing: `AWS_SESSION_TOKEN`, since a lasting key has none; `CODEX_HOME` beside a `codex_home`, which counts first; and of two credentials of one agent the one
-    that it takes first, when the trial gives the next one too (`GH_TOKEN` is there, `COPILOT_GITHUB_TOKEN` is not). The other way round the start stops: the agent would not use the missing one, so it is for the task.
+    that it takes first, when the same table gives the next one too (`GH_TOKEN` is there, `COPILOT_GITHUB_TOKEN` is not). The other way round the start stops: the agent would not use the missing one, so it is for the task.
   - An attempt whose worker is done is still cleaned up and shown; its missing report call says the same line and is not made.
   A worker behind `[runner] type = "docker"`, or behind a prefix that begins with `ssh`, `docker`, `podman` or `kubectl`, can have a `required_env` name on
   its own side (the image, `-e NAME=value`): there `run` only warns, but for `openai-api`, which hands the key over itself. `-e NAME` fetches it from this
