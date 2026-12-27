@@ -118,8 +118,7 @@ def _look(run, first=False):
         run.docker_hangs = time.monotonic() - began >= run.docker_waits   # not waited for at each stage
         return None
     note = run.guard_folder and run.guard_folder / "brought"
-    if brought := bool(note) and note.exists():
-        note.unlink()
+    brought = bool(note) and note.exists()
     first = first and "docker_seen" not in run.state
     seen = run.state.setdefault("docker_seen", {"theirs": [], "ours": [], **({} if first else {"late": True})})   # late: no list from before the first command
     prepare = run.state["stages"].get("prepare") or {}
@@ -167,6 +166,9 @@ def _look(run, first=False):
         by_worker = project not in whose and None not in (start, stop, made) and start < made + 1 and made <= stop   # docker tells whole seconds
         is_theirs = whose.get(project, True) or not project or key in not_its if first else whose.get(project, not by_worker) if project else old(made)
         tell("volume", name, key, key in theirs or is_theirs and key not in ours and key not in earlier)
+    if brought and (known is None or {_key("container", one[0]) for one in containers} - known or not note.with_name("later").exists()):   # an `up` in the background can have made no container yet
+        note.unlink()
+        note.with_name("later").unlink(missing_ok=True)
     run.docker_known = new
     if seen != (now := {**seen, "theirs": sorted(theirs), "ours": sorted(ours)}):
         run.state["docker_seen"] = now

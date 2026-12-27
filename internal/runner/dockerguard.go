@@ -181,7 +181,8 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		r.dockerHangs = time.Since(began) >= r.dockerWaits // not waited for at each stage
 		return nil, false
 	}
-	brought := r.guardFolder != "" && os.Remove(filepath.Join(r.guardFolder, "brought")) == nil
+	note, later := filepath.Join(r.guardFolder, "brought"), filepath.Join(r.guardFolder, "later")
+	brought, grown := r.guardFolder != "" && exists(note), false
 	seen := util.Map(r.State["docker_seen"])
 	first = first && seen == nil
 	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command
@@ -234,6 +235,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		now[mine] = true
 		inAttempt := row[2] != "" && row[2] == own || strings.HasPrefix(where, root+"/") && attemptFolder.MatchString(where)
 		made, bad := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(row[4]), "", "", "")[:3], " "))
+		grown = grown || !known[mine]
 		if fresh(mine, made, bad) && !theirs[key] && !inAttempt {
 			ours[mine] = true
 		}
@@ -261,6 +263,9 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			isTheirs = project == "" || others || !there || notIts[key]
 		}
 		tell("volume "+row[0], key, theirs[key] || isTheirs && !ours[key] && !earlier[key])
+	}
+	if brought && (known == nil || grown || !exists(later)) { // an `up` in the background can have made no container yet
+		_, _ = os.Remove(note), os.Remove(later)
 	}
 	r.dockerKnown = now
 	record := M{}

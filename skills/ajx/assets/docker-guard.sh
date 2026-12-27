@@ -13,7 +13,7 @@ for d in $PATH; do
 done
 unset IFS
 set +f
-case $been in *":$real:"*":$real:"*) real= ;; esac # they only call each other
+case $been in *":$real:"*":$real:"*":$real:"*":$real:"*) real= ;; esac # they only call each other
 [ "$real" ] || { echo "$me: not found" >&2; exit 127; }
 export AJX_DOCKER_BEEN="$been$real:"
 [ ! "$AJX_DOCKER_ASKS" ] || exec "$real" "$@"
@@ -40,6 +40,7 @@ teardown:.rm | teardown:.kill | teardown:.stop | teardown:container.rm | teardow
   teardown:container.stop | teardown:container.prune | teardown:volume.rm | teardown:volume.remove | teardown:volume.prune | \
   teardown:system.prune | teardown:stack.rm | teardown:stack.remove | teardown:stack.down) ;;
 *)
+  case "$group.$verb $* " in compose.up*" -d "* | compose.up*" --detach "* | compose.up*" --wait "*) ;; compose.up*) : >"$G/later" ;; esac # it can stand in the background
   case $group.$verb in compose.up | compose.create | compose.run | compose.start | .run | .create | container.run | container.create | volume.create) : >"$G/brought" ;; esac
   exec "$real" "$@"
   ;;

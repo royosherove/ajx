@@ -471,7 +471,7 @@ doctor names the folder, which can hold copies of your starting files, and print
   the cleanup is not confirmed. All else goes to docker as it was typed. `docker compose` itself says what it would do (`--dry-run`, 0.1 seconds).
   Yours is what docker had before the first command of the attempt, also when a check starts it anew, and what came later from a compose folder outside the
   workspace, unless a setup or check brought it. So a stack that the *worker* starts with a compose file outside the workspace counts as yours too, and what you start yourself while the same
-  setup command or check brings something up counts as the attempt's. What you start while a cleanup or a check runs is not on the list yet. When docker gave no answer before the cleanup and gives one in it, only what has the attempt's own project name is removed.
+  setup command or check, or what it left in the background, brings something up counts as the attempt's. What you start while a cleanup or a check runs is not on the list yet. When docker gave no answer before the cleanup and gives one in it, only what has the attempt's own project name is removed.
   It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
   that goes on in the background after the attempt, a
   container with docker's socket, a docker on another machine, podman, and commands in a container profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.
