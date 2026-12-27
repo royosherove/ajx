@@ -614,7 +614,7 @@ _IN_URL = re.compile("://[^/ \t\n@:]{0,100}:([^ \t\n]{1,300})@")
 _ADDRESS_USER = re.compile("://(?:[^/ \t\n@:]{0,100}:)?\\Z")
 _ANY_QUOTE = re.compile("\\\\*[\"'`]")
 _APOSTROPHE = re.compile("[a-z]'[a-z]")
-_BEHIND = re.compile("(?:</[A-Za-z].*|@(?:(?:tcp|unix)[(].*|//.*|[a-z][a-z0-9.-]*(?:[:/?].*)?)|(?:[|;]|&&)[a-z]{2,12})$")
+_BEHIND = re.compile("(?:</[A-Za-z].*|\\][(].*|@(?:(?:tcp|unix)[(].*|//.*|[a-z][a-z0-9.-]*(?:[:/?].*)?)|(?:[|;]|&&)[a-z]{2,12})$")
 _HOST_PORT = re.compile("[0-9]{1,5}/")
 _USER_PART = re.compile("[A-Za-z0-9_.@+-]{1,64}:")
 _SCHEME = re.compile("(?:bearer|basic|token|apikey|digest)[ \t]+")
@@ -622,10 +622,11 @@ _TO_A_QUOTE = re.compile("[^\"']*[^\"'\\\\]")
 _TO_AN_END = re.compile("[^;|&<>]+")
 _FEWEST, _MOST = 6, 300   # characters of a value that is hidden wherever it stands
 _SIGNS = "!#$%^&*~+?=@;|\\<>()[]{}`\"'"
-# With signs in it, and still no secret: $NAME, -flag=x, f(x), Vec<u8>, a[0].b, name=, x1.config.
-_NO_SECRET = re.compile("[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/\"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&\"' -]*>|\\[[A-Za-z0-9_.,|*&\"' -]*\\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}"
-                        "|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\\\?[.][a-z]+)?")
+# With signs in it, and still no secret: $NAME, -flag=x, f(x), Vec<u8>, a[0].b, name=, x1.config, a path.
+_NO_SECRET = re.compile("[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?(?:/.*)?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/\"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&\"' -]*>|\\[[A-Za-z0-9_.,|*&\"' -]*\\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}"
+                        "|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\\\?[.][a-z]+)?|[A-Za-z]:\\\\.*|(?:/[a-z0-9_.-]+){2,}/?|(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+[.][a-z]{2,5}(?::[0-9]+)*")
 _HOST_AND_PORT = re.compile("[a-z0-9_./-]+:[0-9]{1,5}(?:/.*)?")
+_AN_ADDRESS = re.compile("[A-Za-z]:\\\\|[^:]*:(?://|[0-9]{1,5}(?:/|\\Z))")   # C:\\x, https://x, host:80/x
 _CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
 
@@ -691,7 +692,7 @@ def _stands_alone(word, quoted):
     if " " in word or "\t" in word:
         return quoted and any("/" not in part and _stands_alone(part, True) for part in _BLANKS.findall(word))
     core = word.strip(".,:;!?*~()[]{}<>\"'`")
-    if _shuffled(core):
+    if _shuffled(core) and core[1:3] != ":\\":   # C:\\ begins a path
         return True
     if len(core) < 4 or _NO_SECRET.fullmatch(core) or _NO_SECRET.fullmatch(word) or (not quoted and _HOST_AND_PORT.fullmatch(core)):
         return False
@@ -722,7 +723,8 @@ def _in_its_string(text, at, word):
     line_end = _WRITTEN.search(word)
     if line_end and any(before.count(quote) % 2 for quote in before):
         word = word[:line_end.start()]
-    return _BEHIND.sub("", word)
+    front = _BEHIND.sub("", word)
+    return front if _stands_alone(front, False) else word   # P@ssw0rd is no P at the host ssw0rd
 
 
 def whole_values(text, start, end):
@@ -760,11 +762,12 @@ def whole_values(text, start, end):
         scheme = _SCHEME.match(lower(word[:40]))
         word = word[scheme.end():] if scheme else word
         if not quoted:   # a sign behind it is mostly not its own
-            word = word.rstrip(",;.\"')]}")
+            word = word.rstrip(",;:.\"')]}`")
         for _ in range(3):
             user = _USER_PART.match(word)
+            user = None if _AN_ADDRESS.match(word) else user
             for value in (word, word[user.end():] if user else ""):
-                for value in (value, _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value), value.strip(".!?*~")):
+                for value in (value, _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value), value.strip(".!?*~`")):
                     if value not in out and _stands_alone(value, quoted):
                         out.append(value)
             word = _unescaped(word)

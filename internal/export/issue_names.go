@@ -889,7 +889,7 @@ var (
 	percentRe    = regexp.MustCompile(`%([2-7][0-9A-Fa-f])`)
 	inURLRe      = regexp.MustCompile(`://[^/ \t\n@:]{0,100}:([^ \t\n]{1,300})@`)
 	addrUserRe   = regexp.MustCompile(`://(?:[^/ \t\n@:]{0,100}:)?$`)
-	behindRe     = regexp.MustCompile(`(?:</[A-Za-z].*|@(?:(?:tcp|unix)[(].*|//.*|[a-z][a-z0-9.-]*(?:[:/?].*)?)|(?:[|;]|&&)[a-z]{2,12})$`)
+	behindRe     = regexp.MustCompile(`(?:</[A-Za-z].*|\][(].*|@(?:(?:tcp|unix)[(].*|//.*|[a-z][a-z0-9.-]*(?:[:/?].*)?)|(?:[|;]|&&)[a-z]{2,12})$`)
 	apostropheRe = regexp.MustCompile(`[a-z]'[a-z]`)
 	hostPortRe   = regexp.MustCompile(`^[0-9]{1,5}/`)
 	userPartRe   = regexp.MustCompile(`^[A-Za-z0-9_.@+-]{1,64}:`)
@@ -897,8 +897,10 @@ var (
 	wordHereRe   = regexp.MustCompile(`^[^ \t\n]+`)
 	toAQuoteRe   = regexp.MustCompile(`^[^"']*[^"'\\]`)
 	toAnEndRe    = regexp.MustCompile(`^[^;|&<>]+`)
-	noSecretRe   = whole(`[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&"' -]*>|\[[A-Za-z0-9_.,|*&"' -]*\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}` +
-		`|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\?[.][a-z]+)?`) // $NAME, -flag=x, f(x), Vec<u8>, a[0].b, x1.config
+	noSecretRe   = whole(`[$%][{]?[A-Za-z_][A-Za-z0-9_.]*[}]?%?(?:/.*)?|[$%]?[({].*[)}]|--?[A-Za-z][a-z-]*(?:=.*)?|[A-Za-z_.]+[0-9]?(?:[(][A-Za-z0-9_.,=/"' -]*[),(]|(?:<[A-Za-z0-9_.,|*&"' -]*>|\[[A-Za-z0-9_.,|*&"' -]*\])+[A-Za-z0-9_.?]*)|[^@]+@[A-Za-z0-9.-]+[.][a-z]{2,}` +
+		`|[0-9.,:]+[A-Za-z%]{0,4}|[A-Za-z0-9_-]+[.][a-z]{2,10}|-[0-9a-f]+(?:\\?[.][a-z]+)?` +
+		`|[A-Za-z]:\\.*|(?:/[a-z0-9_.-]+){2,}/?|(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+[.][a-z]{2,5}(?::[0-9]+)*`) // $NAME, -flag=x, f(x), Vec<u8>, a[0].b, x1.config, a path
+	anAddressRe   = regexp.MustCompile(`^(?:[A-Za-z]:\\|[^:]*:(?://|[0-9]{1,5}(?:/|$)))`) // C:\x, https://x, host:80/x
 	hostAndPortRe = whole(`[a-z0-9_./-]+:[0-9]{1,5}(?:/.*)?`)
 	callRe        = regexp.MustCompile(`^[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\[{]`)
 	onlyJoinsRe   = whole(`[A-Za-z0-9_./:,@-]+`)
@@ -1009,7 +1011,7 @@ func standsAlone(word string, isQuoted bool) bool {
 		return isQuoted && slices.ContainsFunc(noBlanksRe.FindAllString(word, -1), func(part string) bool { return !strings.Contains(part, "/") && standsAlone(part, true) })
 	}
 	core := strings.Trim(word, ".,:;!?*~()[]{}<>\"'`")
-	if shuffled(core) {
+	if shuffled(core) && !(len(core) > 2 && core[1:3] == `:\`) { // C:\ begins a path
 		return true
 	}
 	if utf8.RuneCountInString(core) < 4 || noSecretRe.MatchString(core) || noSecretRe.MatchString(word) || (!isQuoted && hostAndPortRe.MatchString(core)) {
@@ -1062,7 +1064,10 @@ func inItsString(text string, at int, word string) string {
 			word = word[:m[0]]
 		}
 	}
-	return behindRe.ReplaceAllString(word, "")
+	if front := behindRe.ReplaceAllString(word, ""); standsAlone(front, false) { // P@ssw0rd is no P at the host ssw0rd
+		return front
+	}
+	return word
 }
 
 // wholeValues is what the value at start can be as a whole, for a pattern that
@@ -1109,11 +1114,15 @@ func wholeValues(text string, start, end int) (out []string) {
 	for _, r := range append(reads, reading{piece, false}) {
 		word := r.word[schemeOf(r.word):]
 		if !r.quoted { // a sign behind it is mostly not its own
-			word = strings.TrimRight(word, `,;."')]}`)
+			word = strings.TrimRight(word, ",;:.\"')]}`")
 		}
 		for range 3 {
-			for _, value := range []string{word, word[len(userPartRe.FindString(word)):]} {
-				for _, value := range []string{value, percentRe.ReplaceAllStringFunc(value, func(m string) string { return fromHex(m[1:]) }), strings.Trim(value, ".!?*~")} {
+			user := len(userPartRe.FindString(word))
+			if anAddressRe.MatchString(word) {
+				user = 0
+			}
+			for _, value := range []string{word, word[user:]} {
+				for _, value := range []string{value, percentRe.ReplaceAllStringFunc(value, func(m string) string { return fromHex(m[1:]) }), strings.Trim(value, ".!?*~`")} {
 					if !slices.Contains(out, value) && standsAlone(value, r.quoted) {
 						out = append(out, value)
 					}
