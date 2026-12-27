@@ -333,7 +333,7 @@ class Harness:
         carries a redacted `argv` (secrets and prompts never reach state.json)."""
         env = dict(ctx["env"])
         env.update(extra_env or {})
-        if why := payers.empty_credential(ctx.get("auth"), env):
+        if why := payers.named_but_missing(ctx.get("auth"), env):
             raise RuntimeError(why)
         drop = tuple(self.strip_env) + tuple(ctx.get("unset_env") or ())
         drop += withheld_from(ctx, env)

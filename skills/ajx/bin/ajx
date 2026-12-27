@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
-from ajx.payers import PAYER_CHANGES, kept  # noqa: E402
+from ajx.payers import PAYER_CHANGES, kept, named_but_missing, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -701,8 +701,9 @@ def _doctor_codex_sign_ins(spec, unchecked):
     in a copy."""
     users, copied = {}, {}
     for cell in [{**spec["reporter"], "id": "reporter", "config": "clean"}, *spec["cells"]]:
-        source = getattr(specmod.auth_for(spec, cell), "sign_in_source", None)
-        if source:
+        auth = specmod.auth_for(spec, cell)
+        source = getattr(auth, "sign_in_source", None)
+        if source and not named_but_missing(auth, auth.env()):
             users.setdefault(str(source()), []).append(cell["id"])
             if cell.get("config") == "clean" or specmod.environment_for(spec, cell):
                 copied.setdefault(str(source()), []).append(cell["id"])
@@ -791,12 +792,12 @@ def _doctor_directory(path):
         return None
 
 
-def _problems(auth):
+def _problems(auth, env=None):
     try:
         specmod.auth_env(auth)   # problems() can name a value that env() brings
     except Exception:  # noqa: BLE001 - a plugin's; whoever needs it says so
         pass
-    return known_values.plugin_text(auth.problems())
+    return known_values.plugin_text(auth_problems(auth, auth.env() if env is None else env))
 
 
 def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None):
@@ -910,7 +911,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         harness = specmod.harness_for(spec, cell["harness"])
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
-        probs = [] if offline else _problems(auth)
+        probs = [] if offline else _problems(auth, specmod.worker_env(spec, cell, auth))
         profile = specmod.environment_for(spec, cell)
         dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
         dropped += [why for why in [specmod.reporter_key_problem(spec)[0]] if why]
@@ -1286,7 +1287,8 @@ def cmd_validate(args):
     print(f"verify checks={len(spec['verify'])} setup={len(spec['setup'])} teardown={len(spec['teardown'])} "
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
-    for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec):
+    unfilled = sorted({f"{why}. `ajx run` starts nothing here until then" for cell, _ in plan for why in specmod.missing_keys(spec, cell)})
+    for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec) + unfilled:
         print(f"WARNING {warning}")
     for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
         print(f"NOTE {note}")

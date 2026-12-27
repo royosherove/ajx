@@ -369,6 +369,14 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
   is still cleaned up and shown; its missing report call says the same line and is not made. It holds for `env = { NAME = "${VARIABLE}" }` and for
   `required_env`, not when the trial gives another credential for the same sign-in, and not for a type that means a saved login
   (`claude-subscription` with an empty `CLAUDE_CODE_OAUTH_TOKEN` does stop: the token names the account). `run --dry-run` needs no key.
+- **Any other variable that a sign-in names** stops the start too when it is missing or empty: `${VARIABLE}` in `env`, `args` or `codex_home` of the
+  `[auth.*]` table, a name in `required_env` that the call does not get (the reporter gets no `[env]` and no `env` of a cell), and `CODEX_HOME = "${VARIABLE}"` in `[env]` or the cell with `codex-chatgpt`. So an account folder
+  (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), an address (`ANTHROPIC_BASE_URL`), a `--profile` or the key of your own `[adapters.*]` command never falls back to
+  another one. `run` ends with exit code 2 and no call, `ajx doctor` says `NOT READY`, `ajx ci` ends as `not_ready` (when doctor is not skipped), and `validate` warns. A value that is
+  empty on purpose is written out: `NAME = ""`. A value that only some machines have goes into a second `[auth.*]` table; `AWS_SESSION_TOKEN` alone may be missing.
+  A worker behind `[runner] type = "docker"`, or behind a prefix that begins with `ssh`, `docker`, `podman` or `kubectl`, can have a `required_env` name on
+  its own side (the image, `-e NAME=value`): there `run` only warns, but for `openai-api`, which hands the key over itself. `-e NAME` fetches it from this
+  machine, so it has to be here. The reporter and an `[environments.*]` profile get it from this machine alone.
 - **`anthropic-api` without a name in the table** is for the key and for the token. When your shell has both, Claude Code takes `ANTHROPIC_AUTH_TOKEN`,
   and `validate` and `run` say so in one line.
 - **What the trial gives** stays, wherever it stands. To pay with the variable of your shell, name it:
@@ -417,12 +425,14 @@ reads such a value again and fills it in then.
 ### The Codex sign-in
 
 With `codex-chatgpt`, AJX uses one Codex account for the worker, the reporter and `ajx doctor`, which
-prints the file it looked at. The account is that of the first folder that is set:
+prints the file it looked at. The account is that of the first folder that the trial names, else your own:
 
 1. `codex_home` in the auth profile: a path; `~/` and `${VAR}` work
 2. `CODEX_HOME` in the auth profile's `env`, in the cell's `env` or in `[env]` (a cell's own counts for that worker only)
 3. your own `CODEX_HOME`
 4. `~/.codex`
+
+A folder with a `${VAR}` that is missing or empty here is refused, and no later step is taken in its place. `CODEX_HOME = ""` means `~/.codex`.
 
 ```toml
 [auth.work]
@@ -457,7 +467,7 @@ it: your own Codex, and every attempt or report call that still comes, can then 
 
 With `config = "user"` the worker uses your own folder, so a renewal stays; a Codex reporter still gets a copy.
 
-`required_env` works in a profile of any type: `ajx doctor` and the run ask for each variable, and its value is
+`required_env` works in a profile of any type: `ajx doctor` and the run ask for each variable and start nothing without it, and its value is
 hidden in what a command prints. Only `type = "env"` also hands it on to an explicit environment; with
 another type give it there by name, as in `env = { MY_TOKEN = "${MY_TOKEN}" }`.
 

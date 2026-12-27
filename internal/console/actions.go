@@ -323,6 +323,12 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		}
 	} else if inside := spec.RootInside(sp, util.Maps(sp["cells"])...); inside != "" { // before a restart stops the run
 		return "", "", "", Errorf("%s", inside)
+	} else {
+		for _, cell := range util.Maps(sp["cells"]) {
+			if missing := spec.MissingKeys(sp, cell, nil); len(missing) > 0 {
+				return "", "", "", Errorf("cell %s: %s", util.Str(cell["id"]), strings.Join(missing, "; "))
+			}
+		}
 	}
 	return current, fileSha, rest, nil
 }

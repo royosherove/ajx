@@ -1975,6 +1975,24 @@ func TestRunAgainInTheProjectIsRefusedBeforeAnythingStops(t *testing.T) {
 	}
 }
 
+func TestRunAgainWithoutAVariableOfTheSignInIsRefusedBeforeAnythingStops(t *testing.T) {
+	d := newDemo(t, "0")
+	text, err := os.ReadFile(d.trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AJX_T_NOT_SET", "")
+	changed := strings.Replace(string(text), "[[cells]]\n", "[[cells]]\nauth = \"k\"\n", 1) + "\n[auth.k]\ntype = \"inherit\"\nenv = { ACCOUNT = \"${AJX_T_NOT_SET}\" }\n"
+	if err := os.WriteFile(d.trial, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range AgainModes {
+		if _, _, _, err := againPreflight(d.trial, mode, d.plan()); err == nil || !strings.Contains(err.Error(), "auth k has no value for AJX_T_NOT_SET") {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+}
+
 func TestTrialFileAndShort(t *testing.T) {
 	d := newDemo(t, "0")
 	if got, err := TrialFile(filepath.Dir(d.trial)); err != nil || got != d.trial {

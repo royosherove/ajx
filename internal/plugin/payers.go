@@ -153,9 +153,87 @@ var signsInWith = map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "CLAUDE_COD
 
 var otherHalf = map[string]string{"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"} // no credential without it
 
-// EmptyCredential is why no call with this sign-in may start: its env or required_env names a credential that is empty here. "" for
+// NamedButMissing is why no call with this sign-in may start: it names a variable that is missing or empty here, so the agent would go
+// on with another account, address or setting. "" for none. env is what the trial gives. A credential is emptyCredential's to judge.
+func NamedButMissing(auth Auth, env map[string]string) string {
+	if auth == nil {
+		return ""
+	}
+	b, out := auth.Base(), []string{}
+	if why := emptyCredential(auth, env); why != "" {
+		out = append(out, why)
+	}
+	judged := map[string]bool{"AWS_SESSION_TOKEN": true} // a lasting key has none, and without it no other sign-in counts
+	for _, name := range strings.Split(strings.Join(slices.Concat(Payers[AgentOf(auth)]...), "|"), "|") {
+		if !strings.Contains(name, "_USE_") && !strings.Contains(name, "_SKIP_") {
+			judged[name], judged[otherHalf[name]] = true, true
+		}
+	}
+	if AgentOf(auth) == "codex" && (auth.Name() == "codex-chatgpt" || auth.Name() == "openai-api" && b.Harness == "codex" || env["CODEX_API_KEY"] != "" || env["CODEX_ACCESS_TOKEN"] != "") {
+		judged["OPENAI_API_KEY"] = true // it does not pay beside these, and openai-api asks for it itself
+	}
+	if b.Account != "" && b.AccountIn == "" {
+		judged["CODEX_HOME"] = true // codex_home counts
+	}
+	var missing, named []string
+	ask := func(name string, refs []string) {
+		for _, ref := range refs {
+			if strings.TrimSpace(os.Getenv(ref)) == "" {
+				missing, named = append(missing, ref), append(named, name)
+			}
+		}
+	}
+	say := func(place string) {
+		if len(missing) > 0 {
+			what := strings.Join(util.Uniq(missing), ", ")
+			out = append(out, fmt.Sprintf("auth %s has no value for %s, so its calls could use another account, address or setting: set %s, or take %s out of %s",
+				b.Profile, what, what, strings.Join(util.Uniq(named), ", "), place))
+		}
+		missing, named = nil, nil
+	}
+	own := util.Map(b.Conf["env"])
+	for _, name := range util.SortedKeys(own) {
+		if !judged[name] || strings.TrimSpace(Resolve(own[name])) != "" { // not env: a call has its own CODEX_HOME there
+			ask(name, EnvRefs(util.S(own[name])))
+		}
+	}
+	for _, arg := range util.List(b.Conf["args"]) {
+		ask("args", EnvRefs(util.S(arg)))
+	}
+	if b.AccountIn == "" {
+		ask("codex_home", EnvRefs(b.Account))
+	}
+	for _, name := range util.Strings(b.Conf["required_env"]) {
+		value := env[name]
+		if name == "CODEX_HOME" && auth.Name() == "codex-chatgpt" { // not env: a call has its own there
+			value = b.Account
+		}
+		if _, given := own[name]; !given && !judged[name] && !b.elsewhere(name) && strings.TrimSpace(value) == "" {
+			ask(name, []string{name})
+		}
+	}
+	say("[auth." + b.Profile + "]")
+	if b.AccountIn != "" {
+		ask("CODEX_HOME", EnvRefs(b.Account))
+		say(b.AccountIn)
+	}
+	return strings.Join(out, "; ")
+}
+
+func (a *AuthBase) elsewhere(name string) bool { return a.Elsewhere != nil && a.Elsewhere(name) }
+
+// Problems are what auth says itself, else what NamedButMissing says: a type can have questions of its own alone.
+func Problems(auth Auth, env map[string]string) []string {
+	out := auth.Problems(nil)
+	if why := NamedButMissing(auth, env); why != "" && len(out) == 0 {
+		out = []string{why}
+	}
+	return out
+}
+
+// emptyCredential is why no call with this sign-in may start: its env or required_env names a credential that is empty here. "" for
 // none, when env (what the trial gives) has another one for the same way to sign in, and for a type that means a saved login.
-func EmptyCredential(auth Auth, env map[string]string) string {
+func emptyCredential(auth Auth, env map[string]string) string {
 	if auth == nil || strings.HasSuffix(auth.Name(), "-login") || AgentOf(auth) == "codex" && !util.Contains([]string{"env", "inherit"}, auth.Name()) { // openai-api: MissingKey
 		return ""
 	}
@@ -179,7 +257,7 @@ func EmptyCredential(auth Auth, env map[string]string) string {
 			before := len(empty)
 			for _, name := range []string{name, otherHalf[name]} {
 				refs, asked := EnvRefs(util.S(own[name])), util.Contains(required, name)
-				if len(refs) == 0 && asked {
+				if len(refs) == 0 && asked && !b.elsewhere(name) {
 					refs = []string{name}
 				}
 				if len(refs) > 0 && value(name, asked) == "" && !strings.Contains(name, "_USE_") && !strings.Contains(name, "_SKIP_") {

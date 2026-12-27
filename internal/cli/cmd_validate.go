@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/advice"
@@ -155,7 +156,13 @@ func validate(trial string, cells []string, r *report, place bool) (int, error) 
 	r.doc["identity_cmd_set"] = identity == "set"
 	r.doc["output_dir"] = t["output_dir"]
 	r.doc["warnings"] = []any{}
-	for _, w := range append(trialWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp)...) {
+	var unfilled []string
+	for _, item := range plan {
+		for _, why := range spec.MissingKeys(sp, item.Cell, nil) {
+			unfilled = append(unfilled, why+". `ajx run` starts nothing here until then")
+		}
+	}
+	for _, w := range slices.Concat(trialWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp), util.Uniq(unfilled)) {
 		r.line("WARNING %s", w)
 		r.list("warnings", util.M{"cell": nil, "text": w})
 	}
