@@ -1678,12 +1678,15 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		run := func(ctx context.Context) func(util.M) util.M {
 			return func(cmd util.M) util.M {
-				limit := util.Int(cmd["timeout"], 600)
-				if g.ctx == nil || inside(cmd) {
-					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: docker.Guarded(env)})
+				limit, guard := util.Int(cmd["timeout"], 600), docker.Guard
+				if spec.OnlyLooks.MatchString(util.S(cmd["run"])) { // it starts no docker, and docker can be slow to answer
+					guard = nil
 				}
 				at := g.ctx.Clone()
-				at.Go, at.DockerGuard = ctx, docker.Guard
+				at.Go, at.DockerGuard = ctx, guard
+				if g.ctx == nil || inside(cmd) {
+					return util.RunShell(ctx, util.Str(cmd["run"]), ws, time.Duration(limit)*time.Second, util.ShellOpts{Env: at.Guarded(env)})
+				}
 				return plugin.ContextShell(util.Str(cmd["run"]), at, limit, "host")
 			}
 		}

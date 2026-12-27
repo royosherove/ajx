@@ -496,7 +496,7 @@ doctor names the folder, which can hold copies of your starting files, and print
   docker had before the first of them is yours.
   It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
   that goes on in the background after the attempt, a
-  container with docker's socket, a docker on another machine, podman (one line says so when the trial speaks of docker), and commands that run in the container of a profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.
+  container with docker's socket, a docker on another machine, one that only a command knows (it sets `DOCKER_HOST` itself, and the usual docker is off), podman (one line says so when the trial speaks of docker), and commands that run in the container of a profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.
 - A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
   command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
   what the cleanup reads: its commands, `[env]`, and, unless these are plain `docker` commands, the setup commands and the scripts, settings and code of the workspace. So a name in a variable

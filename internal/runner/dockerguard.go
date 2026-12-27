@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,7 +37,8 @@ func guardKey(words ...string) string {
 // guardDocker makes the script stand before docker for the commands of a stage; the func ends their stage. at: prepare, verify or teardown. The folder
 // stays until guardEnds: a setup can keep the path of docker, and a command goes on in the background. Ctx.Guarded puts it into the PATH of each command.
 func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
-	here, commands := r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local", false
+	here := r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local"
+	commands := here && commandsOfAjx(r.Spec)
 	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
 		commands = commands || slices.ContainsFunc(util.Maps(r.Spec[key]), func(cmd M) bool {
 			return util.Truthy(cmd["run"]) && (here || util.S(cmd["location"]) == "host")
@@ -47,9 +49,8 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	if !commands || docker == "" {
 		return func() {}
 	}
-	r.dockerWaits = 2 * time.Second
-	if at == "teardown" { // one that was only slow before is asked once more, and longer: without an answer nothing is removed
-		r.dockerHangs, r.dockerWaits = false, 5*time.Second
+	if at == "teardown" { // one that was only slow before is asked once more: without an answer nothing is removed
+		r.dockerHangs = false
 	}
 	theirs, answered := r.lookAtDocker(docker, env, at == "prepare")
 	if !answered && !r.dockerHangs {
@@ -64,6 +65,10 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 		r.dropGuards() // of an ajx that was killed
 		r.guardFolder = filepath.Join(resolvePath(r.RunDir), guardName)
 	}
+	asked := `"$DOCKER_HOST $DOCKER_CONTEXT"` // for a silent docker: these commands got what ajx asked with, or changed it themselves
+	if r.EnvironmentProfile != nil {
+		asked = "' '"
+	}
 	list := ""
 	for _, line := range theirs {
 		list += line + "\n"
@@ -74,7 +79,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	}
 	for _, name := range []string{"docker", "docker-compose"} {
 		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
-			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + "\n" + res.MustText("assets/docker-guard.sh")
+			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_asked=" + asked + "\n" + res.MustText("assets/docker-guard.sh")
 		}
 	}
 	if err := r.makeGuard(); err != nil {
@@ -103,10 +108,24 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	return r.afterDocker
 }
 
+// commandsOfAjx: the trial has a command that ajx starts by itself, where the worker runs.
+func commandsOfAjx(sp M) bool {
+	return util.Truthy(util.Get(sp, "trial", "product_version_cmd")) || util.Truthy(util.Get(sp, "task", "identity_cmd"))
+}
+
 // dockerHere is the docker that the commands on this machine find, "" for none, what it gets, and all their places for programs.
 func (r *Run) dockerHere(ctx *plugin.Ctx) (docker string, env []string, path string) {
 	if r.EnvironmentProfile != nil { // its commands have one of two PATHs, and nothing of the person's that leads to another docker (environments.HostEnvChecked)
-		path = strings.Trim(os.Getenv("PATH")+":"+environments.ContainerPath+":"+ctx.CheckEnv["PATH"], ":")
+		ways := []string{util.OrStr(ctx.CheckEnv["PATH"], environments.ContainerPath), os.Getenv("PATH"), environments.ContainerPath}
+		for _, key := range []string{"teardown", "setup", "preflight", "verify"} {
+			if cmds := util.Maps(r.Spec[key]); len(cmds) > 0 && !(key == "verify" && commandsOfAjx(r.Spec)) {
+				if util.S(cmds[0]["location"]) == "host" || util.S(r.EnvironmentProfile["backend"]) != "local" {
+					ways[0], ways[1] = ways[1], ways[0]
+				}
+				break // when the two have another docker each, that of the cleanup is asked
+			}
+		}
+		path = strings.Join(slices.DeleteFunc(ways, func(way string) bool { return way == "" }), ":")
 		return dockerIn(path), []string{"PATH=" + path, "HOME=/nonexistent"}, path
 	}
 	vars := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
@@ -129,13 +148,13 @@ func (r *Run) guardNow(ctx *plugin.Ctx) string {
 	return r.guardFolder
 }
 
-const guardName = "docker-guard"
+const guardName, dockerWaits = "docker-guard", 5 * time.Second
 
 // makeGuard writes the folder: in the reports, or in a folder of its own where that one cannot serve. Without any the commands run as ever: the caller says it.
 func (r *Run) makeGuard() error {
 	err := r.writeGuard()
 	if err != nil {
-		if made, failed := os.MkdirTemp("", "ajx-"+guardName+"-"); failed == nil {
+		if made, failed := os.MkdirTemp(tempFolder(), "ajx-"+guardName+"-"); failed == nil {
 			r.State["docker_guard"], r.guardFolder = made, made
 			_ = os.Chmod(made, 0o755)
 			if r.StatePath != "" {
@@ -169,7 +188,7 @@ func (r *Run) writeGuard() error {
 	fresh := filepath.Join(r.guardFolder, "new")
 	for name, text := range r.guardFiles {
 		if strings.HasPrefix(name, "docker") {
-			text = "#!/bin/sh\najx_dir=" + util.ShellQuote(r.guardFolder) + text
+			text = "#!/bin/sh\nset +eu\najx_dir=" + util.ShellQuote(r.guardFolder) + text
 		}
 		if err == nil {
 			err = os.WriteFile(fresh, []byte(text), 0o755)
@@ -192,27 +211,44 @@ type Outside struct {
 	runs map[string]*Run
 }
 
+var dockerHung atomic.Bool
+
 // Guard is a plugin.GuardFunc.
 func (o *Outside) Guard(env map[string]string) string {
-	which := strings.Join([]string{env["DOCKER_HOST"], env["DOCKER_CONTEXT"], env["DOCKER_CONFIG"], env["HOME"]}, "\x00") // which docker answers
-	r, asked := o.runs[which]
+	which := env["DOCKER_HOST"] + " " + env["DOCKER_CONTEXT"]
+	key := which
+	if which == " " { // two homes without docker's settings lead to one docker
+		settings := util.ReadMap(filepath.Join(util.OrStr(env["DOCKER_CONFIG"], filepath.Join(env["HOME"], ".docker")), "config.json"))
+		key = util.S(settings["currentContext"])
+	}
+	r, asked := o.runs[key]
 	if !asked {
 		docker, list := dockerIn(env["PATH"]), util.EnvList(env)
-		if says, _ := util.AskDocker(2*time.Second, docker, list, "--version"); docker == "" || strings.Contains(strings.Join(says, " "), "podman") {
+		var theirs []string
+		answered := docker != "" && !dockerHung.Load() // once is enough for a process
+		if docker == "" {
 			return ""
 		}
-		theirs, answered := util.AskDocker(5*time.Second, docker, list, "ps", "-a", "--format", "container {{.Names}}")
-		if answered {
-			var volumes []string
-			volumes, answered = util.AskDocker(5*time.Second, docker, list, "volume", "ls", "--format", "volume {{.Name}}")
-			theirs = append(theirs, volumes...)
+		for _, words := range [][]string{{"ps", "-a", "--format", "container {{.Names}}"}, {"volume", "ls", "--format", "volume {{.Name}}"}, {"--version"}} {
+			if began := time.Now(); answered {
+				lines, whole := util.AskDocker(10*time.Second, docker, list, words...)
+				if time.Since(began) >= 10*time.Second {
+					dockerHung.Store(true)
+				}
+				if words[0] == "--version" && strings.Contains(strings.Join(lines, " "), "podman") {
+					return ""
+				} else if words[0] != "--version" {
+					theirs, answered = append(theirs, lines...), whole
+				}
+			}
 		}
-		r = &Run{RunDir: filepath.Join(o.Tmp, fmt.Sprint("docker", len(o.runs))), State: M{}}
+		tmp, _ := filepath.Abs(o.Tmp)
+		r = &Run{RunDir: filepath.Join(tmp, fmt.Sprint("docker", len(o.runs))), State: M{}}
 		r.guardFolder, r.guardFiles = filepath.Join(r.RunDir, guardName), map[string]string{"theirs": strings.Join(append(theirs, ""), "\n")}
 		if !answered {
 			r.guardFiles["silent"] = ""
 		}
-		script := " ajx_at=prepare ajx_own='?'\n" + res.MustText("assets/docker-guard.sh")
+		script := " ajx_at=prepare ajx_own='?' ajx_asked=" + util.ShellQuote(which) + "\n" + res.MustText("assets/docker-guard.sh")
 		r.guardFiles["docker"], r.guardFiles["docker-compose"] = script, script
 		if err := r.makeGuard(); err != nil && len(theirs) > 0 {
 			o.Say(fmt.Sprintf("WARNING ajx cannot stand before docker here, so a command that removes your own container or volume is not stopped: %v", err))
@@ -220,7 +256,7 @@ func (o *Outside) Guard(env map[string]string) string {
 		if o.runs == nil {
 			o.runs = map[string]*Run{}
 		}
-		o.runs[which] = r
+		o.runs[key] = r
 	}
 	return r.guardFolder
 }
@@ -236,7 +272,7 @@ func (o *Outside) Held() string {
 		if names := r.guardHeld(); names == "silent" {
 			return "a docker command was not run: docker gave ajx no whole answer before it, so ajx cannot tell what is yours"
 		} else if names != "" {
-			return "a docker command was not run, because it would remove or stop what was there before: " + names
+			return "a docker command was not run, because it would remove or stop what was there before: " + names + ". An earlier doctor or attempt can have left it: look, and remove it yourself if so"
 		}
 	}
 	return ""
@@ -257,9 +293,15 @@ func (r *Run) guardEnds() {
 	r.dropGuards() // also those of an ajx that was killed
 }
 
+// tempFolder: TMPDIR may be relative, and the commands work elsewhere.
+func tempFolder() string {
+	folder, _ := filepath.Abs(os.TempDir())
+	return folder
+}
+
 func (r *Run) dropGuards() {
 	removeGuard(filepath.Join(r.RunDir, guardName))
-	if made := util.S(r.State["docker_guard"]); filepath.Dir(made) == filepath.Clean(os.TempDir()) && strings.HasPrefix(filepath.Base(made), "ajx-"+guardName+"-") {
+	if made := util.S(r.State["docker_guard"]); filepath.Dir(made) == tempFolder() && strings.HasPrefix(filepath.Base(made), "ajx-"+guardName+"-") {
 		removeGuard(made)
 	}
 }
@@ -322,7 +364,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 			return nil
 		}
 		var lines []string
-		lines, whole = util.AskDocker(r.dockerWaits, docker, env, args...)
+		lines, whole = util.AskDocker(dockerWaits, docker, env, args...)
 		for _, line := range lines {
 			rows = append(rows, append(strings.Split(line, "\t"), "", "", "", ""))
 		}
@@ -339,7 +381,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		whole = len(volumes) > 0 // one can be gone by now: the answer has the others
 	}
 	if !whole {
-		r.dockerHangs = time.Since(began) >= r.dockerWaits // not waited for at each stage
+		r.dockerHangs = time.Since(began) >= dockerWaits // not waited for at each stage
 		return nil, false
 	}
 	note, later := filepath.Join(r.guardFolder, "brought"), filepath.Join(r.guardFolder, "later")

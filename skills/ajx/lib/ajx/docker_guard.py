@@ -5,6 +5,7 @@ container that has docker's socket, another machine's docker, podman. (Go: inter
 import contextlib
 import functools
 import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 from . import compose_left, compose_name, environments, inputfiles, unrun_setup, util
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "assets" / "docker-guard.sh"
-_NAME = "docker-guard"
+_NAME, _WAITS = "docker-guard", 5
 _CONTAINER = '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.CreatedAt}}'
 _VOLUME = '{{.Name}}\t{{index .Labels "com.docker.compose.project"}}\t{{.CreatedAt}}'
 
@@ -69,12 +70,14 @@ def stands(run, ctx, at):
     here = not run.environment_profile or run.environment_profile["backend"] == "local"
     commands = [cmd for key in ("setup", "preflight", "verify", "teardown") for cmd in run.spec.get(key) or () if cmd.get("run") and (here or cmd.get("location") == "host")]
     run.guard_asked, run.guard_missing = True, None
+    if here:
+        commands += _of_ajx(run.spec)
     docker, _, path = _here(run, ctx)
     if not commands or not docker:
         return
     run.docker_ctx = {**ctx, "check_env": dict(ctx.get("check_env") or {})}
-    if at == "teardown":   # one that was only slow before is asked once more, and longer: without an answer nothing is removed
-        run.docker_hangs, run.docker_waits = False, 5
+    if at == "teardown":   # one that was only slow before is asked once more: without an answer nothing is removed
+        run.docker_hangs = False
     theirs = _look(run, first=at == "prepare")
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(docker, None, "--version", most=2)[0]):   # it does not know these questions
         if at == "prepare" and compose_left.trial_says(run, compose_left.SAYS_DOCKER, "setup", "preflight", "verify", "teardown"):
@@ -83,7 +86,9 @@ def stands(run, ctx, at):
     if not run.guard_folder:
         _drop(run)   # of an ajx that was killed
         run.guard_folder = run.run_dir.resolve() / _NAME
-    script = f" ajx_at={at} ajx_own={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8")
+    # ajx_asked, for a silent docker: these commands got what ajx asked with, or changed it themselves
+    asked = "' '" if run.environment_profile else '"$DOCKER_HOST $DOCKER_CONTEXT"'
+    script = f" ajx_at={at} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_asked={asked}\n" + _SCRIPT.read_text(encoding="utf-8")
     run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
                        **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
     problem = _make(run)
@@ -97,11 +102,21 @@ def stands(run, ctx, at):
         _tell(run, problem)
 
 
+def _of_ajx(spec):
+    """The commands of the trial that ajx starts by itself, where the worker runs."""
+    return [*filter(None, (spec["trial"].get("product_version_cmd"), spec["task"].get("identity_cmd")))]
+
+
 def _here(run, ctx):
     """The docker that the commands on this machine find, None for none, what it gets, and all their places for programs."""
     given = ctx.get("check_env") or {}
     if run.environment_profile:   # its commands have one of two PATHs, and nothing of the person's that leads to another docker (environments.host_env)
-        path = os.pathsep.join(filter(None, (os.environ.get("PATH"), environments._PATH, given.get("PATH"))))
+        keys = ("teardown", "setup", "preflight", *(() if _of_ajx(run.spec) else ("verify",)))
+        first = next((cmds[0] for key in keys if (cmds := run.spec.get(key))), {})   # when the two have another docker each, that of the cleanup is asked
+        ways = [given.get("PATH") or environments._PATH, os.environ.get("PATH")]
+        if first.get("location") == "host" or run.environment_profile["backend"] != "local":
+            ways.reverse()
+        path = os.pathsep.join(filter(None, (*ways, environments._PATH)))
         return shutil.which("docker", path=path), {"PATH": path, "HOME": "/nonexistent"}, path
     env = util.child_env(given, ctx.get("unset_env") or ())
     path = env.setdefault("PATH", util.SHELL_PATH)
@@ -153,7 +168,7 @@ def _write(run):
                 (folder / name).unlink(missing_ok=True)
                 continue
             if name.startswith("docker"):
-                text = f"#!/bin/sh\najx_dir={shlex.quote(str(folder))}{text}"
+                text = f"#!/bin/sh\nset +eu\najx_dir={shlex.quote(str(folder))}{text}"
             (folder / "new").write_text(text, encoding="utf-8")
             (folder / "new").chmod(0o755)
             os.replace(folder / "new", folder / name)   # a command in the background can ask now
@@ -194,15 +209,15 @@ def _look(run, first=False):
         return None
 
     def ask(*args):
-        lines, whole = compose_left.ask(docker, env, *args, most=run.docker_waits)
+        lines, whole = compose_left.ask(docker, env, *args, most=_WAITS)
         return [(line + "\t\t\t\t").split("\t") for line in lines] if whole else None
     began = time.monotonic()
     containers = ask("ps", "-a", "--no-trunc", "--format", _CONTAINER)
     volumes = None if containers is None else ask("volume", "ls", "-q")
     if volumes:   # one can be gone by now: the answer has the others
-        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *(name for name, *_ in volumes), most=run.docker_waits)[0]] or None
+        volumes = [(line + "\t\t").split("\t") for line in compose_left.ask(docker, env, "volume", "inspect", "--format", _VOLUME, *(name for name, *_ in volumes), most=_WAITS)[0]] or None
     if volumes is None:
-        run.docker_hangs = time.monotonic() - began >= run.docker_waits   # not waited for at each stage
+        run.docker_hangs = time.monotonic() - began >= _WAITS   # not waited for at each stage
         return None
     note = run.guard_folder and run.guard_folder / "brought"
     brought = bool(note) and note.exists()
@@ -270,13 +285,16 @@ def _beside(spec):
     return [each.path for each in os.scandir(out)] if out and os.path.isdir(out) else []
 
 
+_hung = False
+
+
 class Outside:
     """Stands before docker for the commands that a trial starts outside an attempt: those of doctor, and the version command. No attempt made anything
     there, so all that docker has before the first of them is the person's. tmp: a folder that the caller removes. say: tells the person, before the
     command, that it cannot stand."""
 
     def __init__(self, tmp, say):
-        self.tmp, self.say, self.runs = Path(tmp), say, {}
+        self.tmp, self.say, self.runs = Path(os.path.abspath(tmp)), say, {}
 
     def __enter__(self):
         return self
@@ -287,26 +305,36 @@ class Outside:
 
     def guard(self, env):
         """For ctx["docker_guard"]."""
-        which = tuple(env.get(name) for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "HOME"))   # which docker answers
-        if which not in self.runs:
-            docker = shutil.which("docker", path=env["PATH"])
-            if not docker or "podman" in " ".join(compose_left.ask(docker, env, "--version", most=2)[0]):
+        global _hung
+        which = f"{env.get('DOCKER_HOST', '')} {env.get('DOCKER_CONTEXT', '')}"
+        key = which
+        if which == " ":   # two homes without docker's settings lead to one docker
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                key = json.loads((Path(env.get("DOCKER_CONFIG") or Path(env.get("HOME") or "/") / ".docker") / "config.json").read_text(encoding="utf-8")).get("currentContext") or " "
+        if key not in self.runs:
+            docker, theirs, answered = shutil.which("docker", path=env["PATH"]), [], not _hung   # once is enough for a process
+            if not docker:
                 return None
-            theirs, answered = compose_left.ask(docker, env, "ps", "-a", "--format", "container {{.Names}}", most=5)
-            if answered:
-                volumes, answered = compose_left.ask(docker, env, "volume", "ls", "--format", "volume {{.Name}}", most=5)
-                theirs = [*theirs, *volumes]
+            for words in (("ps", "-a", "--format", "container {{.Names}}"), ("volume", "ls", "--format", "volume {{.Name}}"), ("--version",)):
+                if answered:
+                    began = time.monotonic()
+                    lines, whole = compose_left.ask(docker, env, *words, most=10)
+                    _hung = _hung or time.monotonic() - began >= 10
+                    if words[0] != "--version":
+                        theirs, answered = theirs + lines, whole
+                    elif "podman" in " ".join(lines):
+                        return None
             run_dir = self.tmp / f"docker{len(self.runs)}"
-            script = " ajx_at=prepare ajx_own='?'\n" + _SCRIPT.read_text(encoding="utf-8")
-            run = self.runs[which] = types.SimpleNamespace(run_dir=run_dir, state={}, save=lambda: None, guard_folder=run_dir / _NAME, guard_files={
+            script = f" ajx_at=prepare ajx_own='?' ajx_asked={shlex.quote(which)}\n" + _SCRIPT.read_text(encoding="utf-8")
+            run = self.runs[key] = types.SimpleNamespace(run_dir=run_dir, state={}, save=lambda: None, guard_folder=run_dir / _NAME, guard_files={
                 "theirs": "".join(f"{line}\n" for line in theirs), "silent": None if answered else "", "docker": script, "docker-compose": script})
             if (problem := _make(run)) and theirs:
                 self.say(f"WARNING ajx cannot stand before docker here, so a command that removes your own container or volume is not stopped: {problem}")
-        return self.runs[which].guard_folder
+        return self.runs[key].guard_folder
 
     def held(self):
         """What commands since the last call would have removed; ""."""
         names = next(filter(None, map(held, self.runs.values())), "")
         if names == "silent":
             return "a docker command was not run: docker gave ajx no whole answer before it, so ajx cannot tell what is yours"
-        return names and f"a docker command was not run, because it would remove or stop what was there before: {names}"
+        return names and f"a docker command was not run, because it would remove or stop what was there before: {names}. An earlier doctor or attempt can have left it: look, and remove it yourself if so"

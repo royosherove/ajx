@@ -75,6 +75,9 @@ func (c *Ctx) Context() context.Context {
 
 // Clone returns a shallow copy (Python {**ctx, ...}).
 func (c *Ctx) Clone() *Ctx {
+	if c == nil {
+		return &Ctx{}
+	}
 	cp := *c
 	return &cp
 }

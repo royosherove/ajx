@@ -126,6 +126,7 @@ func TestParityDoctorsDockerGuard(t *testing.T) {
 		{"theirs, a profile", profile, "", upDown, "environment", "container shop-db-1, volume shop_data", true},
 		{"theirs, a profile and host", profile, "", upDown, "host", "container shop-db-1, volume shop_data", true},
 		{"theirs, an identity command", "", "identity_cmd = 'docker compose -p shop down -v'\n", "true", "environment", "container shop-db-1, volume shop_data", true},
+		{"its own, in two places with a home each", profile + "[[preflight]]\nrun = 'docker compose -p shop up -d'\n", "", "docker compose -p shop down -v", "host", "preflight p: ok", false},
 		{"its own", "", "", upDown, "environment", "preflight p: ok", false},
 	} {
 		for _, which := range []string{"py", "go"} {

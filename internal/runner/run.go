@@ -61,14 +61,13 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	guardFolder     string   // see guardDocker, and the next nine
+	guardFolder     string   // see guardDocker, and the next eight
 	guardFiles      map[string]string
 	guardAsked      bool
 	guardTold       bool
 	guardMissing    M
 	dockerKnown     map[string]bool
 	dockerHangs     bool
-	dockerWaits     time.Duration
 	afterDocker     func()
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
 	waits           string // what a plain run must leave to the person: see useFirstPlace

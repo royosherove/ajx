@@ -1830,7 +1830,7 @@ class Run(held_sign_in.Holder):
     _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_files = docker_known = None   # see docker_guard.py
     guard_asked, guard_told, guard_missing = False, False, None
-    docker_hangs, docker_waits = False, 2
+    docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full

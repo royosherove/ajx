@@ -35,7 +35,7 @@ class DockerGuardTest(unittest.TestCase):
             (self.state / name).write_text(text, encoding="utf-8")
         for name in ("docker", "docker-compose"):
             quoted = str(guard).replace("'", "'\\''")
-            self.put(guard / name, f"#!/bin/sh\najx_dir='{quoted}' ajx_at={at}\n" + (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
+            self.put(guard / name, f"#!/bin/sh\najx_dir='{quoted}' ajx_at={at} ajx_asked=' '\n" + (HERE.parent / "assets" / "docker-guard.sh").read_text(encoding="utf-8"))
         (guard / "theirs").write_text(theirs, encoding="utf-8")
         (guard / "held").unlink(missing_ok=True)
         done = subprocess.run(["/bin/sh", "-c", 'PATH="$1:$2:$PATH"; ' + command, "sh", str(guard), str(self.real)], input=stdin, capture_output=True, text=True, timeout=60)
@@ -88,6 +88,7 @@ class DockerGuardTest(unittest.TestCase):
         self.assertEqual((done.returncode, held, done.stderr), (1, "", "Cannot connect to the Docker daemon\n"))
         (self.state / "off").unlink()   # it is back: whose the things are is not known
         self.assertEqual(self.run_it("docker compose -p shop down -v")[1], "silent")
+        self.assertEqual(self.run_it("DOCKER_HOST=unix:///x docker compose -p shop down -v")[1], "")   # another docker than the one that was asked
 
 
 if __name__ == "__main__":

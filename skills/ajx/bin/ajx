@@ -1225,9 +1225,10 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             env = {**env, **{v: str(caches / v.lower()) for v in specmod.CACHE_VARS}}
 
         def executor(cmd, group=group, ws=ws, env=env):
+            guard = {} if doctor_compose.LOOKS.fullmatch(cmd["run"]) else outside   # it starts no docker, and docker can be slow to answer
             if not group["ctx"] or inside(cmd):
-                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=guarded(outside, env))
-            return context_shell(cmd["run"], {**group["ctx"], **outside}, timeout=cmd["timeout"], location="host")
+                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=guarded(guard, env))
+            return context_shell(cmd["run"], {**group["ctx"], **guard}, timeout=cmd["timeout"], location="host")
         started, cut = now(), True
         try:
             records = envcheck.run_preflight(here, ws, env, executor=executor)
