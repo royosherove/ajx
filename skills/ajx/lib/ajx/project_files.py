@@ -414,7 +414,7 @@ class Watch:
                 stays = exc.strerror or str(exc)
             before.copies = self.kept.have
             if gone := commits_gone(before, found):
-                stays = f"Commits are gone from {inputfiles.listing([_plain(name) for name in gone])}"
+                stays = f"Commits, or files in them, are gone from {inputfiles.listing([_plain(name) for name in gone])}"
         except (OSError, ValueError, RecursionError) as exc:
             why = stays = known_values.message(exc)
         stays = stays and not left and self.kept.hold() and {"why": stays, "in": self.kept.dir}

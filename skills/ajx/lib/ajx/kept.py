@@ -653,16 +653,22 @@ def _head(path):
 
 
 REFS = re.compile(r"/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)\Z", re.S)
-# What git writes once, and what it takes away when it cleans up.
+# What git writes once, and what never goes by itself.
 WRITTEN_ONCE = re.compile(r"/objects/(?:[0-9a-f]{2}/[0-9a-f]{38,}|pack/pack-[0-9a-f]+\.(?:pack|idx))\Z")
-BY_GIT = re.compile(r"/(?:(?:objects|refs|logs)/|packed-refs\Z)")
+STAYS = re.compile(r"/(?:HEAD|objects|refs|config|config\.worktree|index|shallow|hooks(?:/.*)?|info/(?:exclude|attributes|sparse-checkout)|hgrc|store(?:/(?:data|meta|00).*)?|wc\.db|repo|repo/store(?:/.*)?)?\Z", re.S)
+BY_GIT = re.compile(r"/(?:objects|refs|logs)/")
 
 
 def lacks_commits(repo, refs):
     """Of the commits that these files name, the repository misses one, or it cannot be asked."""
     from .owncopy import ask_git, small_text   # it imports this module
-    named = {ident for path in refs for ident in re.findall("[0-9a-f]{40,64}", small_text(path))} - {"0" * 40}   # before the first stash there was none
-    said, why = ask_git(repo, None, "\n".join(sorted(named)) + "\n", "--git-dir=.", "cat-file", "--batch-check") if named else ("", "")
+    named = {ident for path in refs for ident in re.findall("[0-9a-f]{40,64}", small_text(path))} - {"0" * 40, "0" * 64}   # before the first stash there was none
+    if not named:
+        return False
+    ids = "\n".join(sorted(named)) + "\n"
+    said, why = ask_git(repo, None, ids, "--git-dir=.", "cat-file", "--batch-check")
+    if not why:   # and what these commits lead to; a very large repository takes too long for that, and it has the commits
+        why = ask_git(repo, None, ids, "--git-dir=.", "rev-list", "--objects", "--quiet", "--exclude-promisor-objects", "--stdin")[1].replace("time", "")
     return bool(why) or " missing" in said
 
 
@@ -698,11 +704,11 @@ class _Unit:
             for path in (path for at, folders, files in os.walk(self.kept) for path in (at, *(f"{at}/{name}" for name in files))):
                 rel = path[len(self.kept):]
                 there = os.path.lexists(place + rel)
-                if not there and (strict or not BY_GIT.match(rel)) or there and (strict or WRITTEN_ONCE.search(rel)) and not _same(path, place + rel):
+                if not there and (strict or not rel or STAYS.match(rel) and not BY_GIT.search(rel)) or there and (strict or WRITTEN_ONCE.search(rel)) and not _same(path, place + rel):
                     return False
                 packed = packed or not there
                 refs += [path] if REFS.match(rel) else []
-            return not packed or os.path.basename(self.kept) == ".git" and not lacks_commits(place, refs)
+            return not packed or os.path.basename(self.kept) != ".git" or not lacks_commits(place, refs)
         if self.kind == "b":
             return all(holds_nothing(part) or not _bytes_in(kept) and not _bytes_in(part) or _same(kept, part) for part, kept in self.parts.items())
         return _same(self.kept, place)
@@ -867,7 +873,7 @@ def put_back(folder):
 def _folders_words(folders):
     """What of these folders does not stand in its place now, the newest folder first."""
     from .project_files import _plain
-    gone, commands, databases, newest, seen, taken, lefts, said = [], [], set(), {}, set(), {}, {}, []
+    gone, commands, taken, lefts, said = [], [], {}, {}, []
     for folder in folders:
         try:
             units = _read(folder)
@@ -883,30 +889,28 @@ def _folders_words(folders):
                 gone.append(name)
                 commands.append(f"ajx put-back {shlex.quote(folder)}")
                 continue
-            names, places = lefts.setdefault(unit.root, (set(), []))
+            names, places, databases, stand, copies = lefts.setdefault(unit.root, (set(), [], set(), set(), {}))
             names.add(name)
             places.append(f"`{unit.top}`")
-            if unit.kind == "b":
+            if unit.kind == "b":   # the files of two moments do not fit
                 databases.add(name)
-                if place in seen:   # the files of two moments do not fit
-                    continue
-                seen.add(place)
-                of, stand, whole = newest.setdefault(unit.top, (set(), set(), set()))
-                of.add(name)
                 parts = unit.parts if place in unit.parts else {place: unit.kept}   # else a folder
                 stand |= {_plain(part[len(unit.root) + 1:]) for part in parts if os.path.lexists(part)}
-                whole |= {_plain(part[len(unit.root) + 1:]) for part, copied in parts.items() if copied}
+                copies.setdefault(unit.top, set()).update(_plain(part[len(unit.root) + 1:]) for part, copied in parts.items() if copied)
     if gone:
         said.append(f"ajx kept what is gone now: {_some(gone)}. This brings it back and writes over nothing: `{' && '.join(dict.fromkeys(commands))}`.")
+    order = " (the newest first; the last is from before the first loss)"
     for root in sorted(lefts, key=os.fsencode):
-        names, places = lefts[root][0], list(dict.fromkeys(lefts[root][1]))
+        names, places, databases, stand, copies = lefts[root]
+        places = list(dict.fromkeys(places))
         said.append(f"Not as before in `{root}`, and for you to decide: {_some(sorted(names, key=os.fsencode))}. What stood there before lies under the same "
-                    f"names in {', '.join(places)}{' (the newest first)' * (len(places) > 1)}."
+                    f"names in {', '.join(places)}{order * (len(places) > 1)}."
                     + " End each program that writes to one of them before you copy it back." * (not names <= databases))
-    for top, (names, stand, whole) in newest.items():
-        away = f"move {', '.join(sorted(stand, key=os.fsencode))} away, " if stand else ""
-        said.append(f"Before you open {_some(sorted(names, key=os.fsencode))} again: it can be a database, which is whole only with all its files. End the programs that "
-                    f"use it, {away}then copy back from `{top}`: {', '.join(sorted(whole, key=os.fsencode))}.")
+        if databases:
+            away = f"move {', '.join(sorted(stand, key=os.fsencode))} away, " if stand else ""
+            back = "; ".join(f"from `{top}`: {', '.join(sorted(whole, key=os.fsencode))}" for top, whole in copies.items())
+            said.append(f"Before you open {_some(sorted(databases, key=os.fsencode))} again: it can be a database, which is whole only with all its files. End the programs that "
+                        f"use it, {away}then copy back {f'all from one place only{order}: ' * (len(copies) > 1)}{back}.")
     return said
 
 

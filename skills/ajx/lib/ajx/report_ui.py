@@ -446,7 +446,7 @@ def project_notice(record):
 
 
 def _command_shown(note):
-    code = r"`([^`]*)`(?=[ .,]|\Z)"
+    code = r"`([^`]*)`(?=[ .,:]|\Z)"
     if note.count("`") != 2 * len(re.findall(code, note)):  # a path can hold one itself: then the words stay as they are
         return esc(note)
     return re.sub(code, r"<code>\1</code>", esc(note))

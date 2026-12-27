@@ -175,6 +175,25 @@ class KeptTests(unittest.TestCase):
         self.run_all()
         self.assertEqual(len([run for store in self.stores() for run in (store / "runs").iterdir()]), 2)
 
+    def test_each_moment_of_a_database_is_named_apart(self):
+        self.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal")
+        self.trial("rm -f p/a.db-wal; printf 'SQLite format 3\\000%s' $(date +%N) > p/a.db", attempts=2)
+        self.run_all()
+        line = kept.words([state["project_folder"] for state in self.states().values()])
+        self.assertRegex(line, r"move a\.db away, then copy back all from one place only \(the newest first; the last is from before the first loss\): "
+                         r"from `\S+/a-r2-\w+/0`: a\.db; from `\S+/a-r1-\w+/0`: a\.db, a\.db-wal\.$")
+
+    def test_a_repository_that_was_put_back_and_worked_in_is_back(self):
+        git = "git -C p -c user.name=a -c user.email=a@example.com"
+        self.sh(f"cd p; git init -q .; echo a > a; git add -A; cd ..; {git} commit -qm x; echo b > p/a; {git} stash -q; {git} stash pop -q; touch p/.git/AUTO_MERGE")
+        self.trial("rm -rf p/.git")
+        self.run_all()
+        self.put_back(self.lines()[0])
+        self.sh(f"rm p/.git/AUTO_MERGE; {git} commit -qam y; {git} gc -q")   # as a commit does
+        self.assertNotIn(".git. ", self.lines()[0])
+        self.sh("find p/.git/objects -type f -delete")
+        self.assertIn("for you to decide: .git. ", self.lines()[0])
+
     def test_two_attempts_are_each_told_with_their_place(self):
         self.sh("echo good > p/a; echo b > p/b")
         self.trial("test -e second && rm p/a p/b; test -e second || echo bad > p/a; touch second", attempts=2)
@@ -228,7 +247,7 @@ class KeptTests(unittest.TestCase):
         self.trial("echo x >> n; case $(wc -l < n | tr -d ' ') in 1) rm p/a;; 2) echo z2 > p/a; rm p/b;; 3) echo z3 > p/a; rm p/c;; esac", attempts=3)
         self.run_all()
         line, = self.lines()
-        self.assertRegex(line, r"is gone now: c, b\. .* && ajx put-back .* for you to decide: a\. .* in `\S+/0`, `\S+/0` \(the newest first\)\. ")
+        self.assertRegex(line, r"is gone now: c, b\. .* && ajx put-back .* for you to decide: a\. .* in `\S+/0`, `\S+/0` \(the newest first; the last is from before the first loss\)\. ")
         self.put_back(line)
         self.assertEqual(self.sh("cat p/a p/b p/c").stdout, "z3\nb\nc\n")
 

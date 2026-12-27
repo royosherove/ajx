@@ -123,7 +123,7 @@ func (r *Run) projectCloses() {
 	if err != nil {
 		why, stays = pyMessage(err), pyMessage(err)
 	} else if gone := store.CommitsGone(before, now); len(gone) > 0 {
-		stays = "Commits are gone from " + spec.InputList(gone)
+		stays = "Commits, or files in them, are gone from " + spec.InputList(gone)
 	}
 	left := LeftRunning(r.State, r.RunDir) != ""
 	if left {

@@ -840,7 +840,7 @@ func projectNotice(record any) string {
 	return `<div class="notice">` + strings.Join(shown, "<br><br>") + `</div>`
 }
 
-var codeInText = regexp.MustCompile("`([^`]*)`([ .,]|$)")
+var codeInText = regexp.MustCompile("`([^`]*)`([ .,:]|$)")
 
 func commandShown(note string) string {
 	if strings.Count(note, "`") != 2*len(codeInText.FindAllString(note, -1)) { // a path can hold one itself: then the words stay as they are
