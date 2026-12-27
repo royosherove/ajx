@@ -114,3 +114,52 @@ func TestParityFolderOfAnOlderAjx(t *testing.T) {
 		})
 	}
 }
+
+// TestParityATeardownThatAnOlderAjxLeftCut: v1.2.3 marked it and recorded no result. Each place names it, a plain run
+// does not repeat it, and the printed command cleans up.
+func TestParityATeardownThatAnOlderAjxLeftCut(t *testing.T) {
+	for _, impl := range []string{"py", "go"} {
+		base := realpath(t.TempDir())
+		dir := filepath.Join(base, "trial")
+		copyTree(t, example("console-demo"), dir)
+		trial, run, made := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "out", "runs", "demo-r1"), filepath.Join(base, "made")
+		text := strings.Replace(rerunTrial, "%q", `"`+filepath.Join(base, "ws")+`"`, 1) + "\n[[teardown]]\nrun = \"rm " + made + "\"\n"
+		for path, content := range map[string]string{trial: text, made: ""} {
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runCLI(t, impl, base, "run", trial, "--stages", "prepare,execute,verify")
+		state := util.ReadMap(filepath.Join(run, "state.json"))
+		util.MapOr(state["stages"])["teardown"] = util.M{"status": "interrupted", "at": util.Now(), "note": "execution interrupted; keeping captured evidence"}
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
+		named := func(when string) {
+			t.Helper()
+			status := runCLI(t, impl, base, "status", trial)
+			if !strings.Contains(status.stdout, "CLEANUP NOT CONFIRMED demo-r1: teardown was interrupted before it finished\n") || !strings.Contains(status.stdout, "--stages teardown,render") || status.code != 1 {
+				t.Errorf("%s: status %s: exit %d\n%s", impl, when, status.code, status.stdout)
+			}
+			if since := runCLI(t, impl, base, "console", "since", trial); !strings.Contains(since.stdout, `"unfinished"`) {
+				t.Errorf("%s: since %s:\n%s", impl, when, since.stdout)
+			}
+		}
+		named("at first")
+		runCLI(t, impl, base, "run", trial, "--keep-workspace")
+		if _, err := os.Stat(made); err != nil {
+			t.Errorf("%s: a plain run repeated the cleanup", impl)
+		}
+		named("after a plain run")
+		if ci := runCLI(t, "go", base, "ci", trial, "--allow-reuse", "--require-cleanup"); ci.code != 1 || !strings.Contains(ci.stdout+ci.stderr, "cleanup is unfinished") {
+			t.Errorf("%s folder: ci exit %d\n%s%s", impl, ci.code, ci.stdout, ci.stderr)
+		}
+		runCLI(t, impl, base, "run", trial, "--runs", "demo-r1", "--stages", "teardown,render")
+		if _, err := os.Stat(made); err == nil {
+			t.Errorf("%s: the printed command did not clean up", impl)
+		}
+		if status := runCLI(t, impl, base, "status", trial); strings.Contains(status.stdout, "NOT CONFIRMED") {
+			t.Errorf("%s: cleaned up, and still named:\n%s", impl, status.stdout)
+		}
+	}
+}
