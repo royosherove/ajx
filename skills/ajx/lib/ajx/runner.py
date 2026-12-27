@@ -2445,7 +2445,7 @@ class Run(held_sign_in.Holder):
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        left = unrun_setup.Left(str(ctx["workspace"]), fixture, self.state["run_token"]) if self.spec["teardown"] else None
+        left = unrun_setup.Left(str(ctx["workspace"]), fixture, self.state["run_token"], self._salt(True)[0]) if self.spec["teardown"] else None
         try:
             with self._trial_commands():
                 for i, cmd in enumerate(self.spec["setup"], 1):
@@ -2472,7 +2472,7 @@ class Run(held_sign_in.Holder):
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
         if left:
-            write_record(self.run_dir / "setup-left.json", left.record())
+            write_record(self.run_dir / "setup-left.json", {**left.record(), "key": self._salt(True)[1]})
             if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):
                 self.log(f"[{self.run_id}] WARNING {said}")
         if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
@@ -3541,6 +3541,11 @@ class Run(held_sign_in.Holder):
         self.state.pop("teardown_may_run", None)
         unrun_setup.asks_again(workspace)
 
+    def _salt(self, create):
+        """What the marks of setup-left.json are made with, and a sign of the key: the folder is shared, and a weak password could be guessed from a mark."""
+        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state["run_token"] or ""
+        return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
+
     def _protect(self, ctx):
         """Why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial wants it
         only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup."""
@@ -3549,10 +3554,10 @@ class Run(held_sign_in.Holder):
             self.state["teardown_may_run"] = True   # its own commands can write in the folder
         if self.state.get("teardown_may_run") or unrun_setup.only_its_own(self.spec, self.cell, workspace):
             return ""
-        told = None   # no notes: they are lost, or an older ajx made the attempt
+        told, (salt, key) = None, self._salt(False)   # no notes: they are lost, or an older ajx made the attempt
         try:
             left = read_json(self.run_dir / "setup-left.json", None)
-            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token) if unrun_setup.has_notes(left) else None
+            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token, salt) if unrun_setup.has_notes(left) and left.get("key") == key else None
         except (OSError, ValueError, TypeError, AttributeError, LookupError):
             pass
         touch = f"`{unrun_setup.STAYS} {shlex.quote(workspace)}`"
@@ -3562,8 +3567,8 @@ class Run(held_sign_in.Holder):
         elif told is not None:
             if not told:
                 return ""
-            self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {unrun_setup.few_of(told)}, so the workspace can lead to your own databases or servers now",
-                              "step": f"Set that right in {workspace}", "or": f"If the cleanup may use it as it is, type {touch} in place of the first step"}
+            self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
+                              "step": f"Put back what the [[setup]] commands had there, in {workspace}", "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
         else:

@@ -1120,8 +1120,9 @@ func (r *Run) stagePrepare() error {
 	}
 	setupResults := []any{}
 	var left *spec.Left
+	salt, key := r.salt(true)
 	if len(util.Maps(r.Spec["teardown"])) > 0 {
-		left = spec.NewLeft(ctx.Workspace, fixture, ctx.RunToken)
+		left = spec.NewLeft(ctx.Workspace, fixture, ctx.RunToken, salt)
 	}
 	setupDone := func(done func()) func() {
 		return func() {
@@ -1181,7 +1182,9 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	if left != nil {
-		if err := r.writeJSON("setup-left.json", left.Record()); err != nil {
+		record := left.Record()
+		record["key"] = key
+		if err := r.writeJSON("setup-left.json", record); err != nil {
 			return err
 		}
 		if said := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture); said != "" {
@@ -2036,6 +2039,16 @@ func (r *Run) asksAgain(workspace string) {
 	spec.AsksAgain(workspace)
 }
 
+// salt is what the marks of setup-left.json are made with, and a sign of the key: the folder is shared, and a weak password could be
+// guessed from a mark.
+func (r *Run) salt(create bool) (salt, sign string) {
+	token := util.S(r.State["run_token"])
+	if key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create); key != "" {
+		return spec.KeyedDigest(key, token), spec.KeyedDigest(key, "key")
+	}
+	return token, ""
+}
+
 // protect is why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial
 // wants it only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup.
 func (r *Run) protect(ctx *plugin.Ctx) string {
@@ -2048,21 +2061,25 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 	}
 	touch := "`" + spec.Stays + " " + util.ShellQuote(ctx.Workspace) + "`"
 	look := fmt.Sprintf("Look what the cleanup would reach from %s. If that is only the attempt's own, type %s", ctx.Workspace, touch)
+	salt, key := r.salt(false)
 	ended, of := util.Int(setups["ended"], 0), util.Int(setups["of"], 0)
 	switch {
 	case ended < of:
 		r.heldBack = M{"why": fmt.Sprintf("[[setup]] %d of %d did not end well, so the workspace can still lead to your own databases or servers", ended+1, of), "step": look}
-	case spec.HasNotes(left):
-		told := spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken)
+	case spec.HasNotes(left) && left["key"] == key:
+		told := spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken, salt)
 		if len(told) == 0 {
 			return ""
+		}
+		if len(told) > 3 {
+			told = append(told[:3], fmt.Sprintf("%d more files differ", len(told)-3))
 		}
 		since := "since the last [[setup]]"
 		if of == 0 {
 			since = "since the start"
 		}
-		r.heldBack = M{"why": fmt.Sprintf("%s, %s, so the workspace can lead to your own databases or servers now", since, spec.FewOf(told)),
-			"step": "Set that right in " + ctx.Workspace, "or": "If the cleanup may use it as it is, type " + touch + " in place of the first step"}
+		r.heldBack = M{"why": fmt.Sprintf("%s, %s, so the workspace can lead to your own databases or servers now", since, strings.Join(told, "; ")),
+			"step": "Put back what the [[setup]] commands had there, in " + ctx.Workspace, "or": "If the change is right and the cleanup may use the workspace as it is, type " + touch + " in place of the first step"}
 	case len(setups) > 0 && of == 0 && r.Status("execute") == "": // it ended before the worker
 		return ""
 	default:
@@ -2260,6 +2277,9 @@ func (r *Run) stageTeardown() error {
 		stays := r.protect(ctx)
 		if stays == "" {
 			stays = r.othersStack(ctx)
+		}
+		if err := r.checkInterrupt(); err != nil { // these looks take time in a big project
+			return cut(err)
 		}
 		for _, cmd := range teardown {
 			var res M

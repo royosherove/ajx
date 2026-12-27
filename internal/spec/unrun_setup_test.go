@@ -63,7 +63,7 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 			for name, to := range c.Links {
 				must(t, errors.Join(os.Symlink(to, filepath.Join(project, name)), os.Symlink(to, filepath.Join(workspace, name))))
 			}
-			left := NewLeft(workspace, project, "t0k")
+			left := NewLeft(workspace, project, "t0k", "salt")
 			for _, run := range c.Setup {
 				cmd := exec.Command("/bin/sh", "-c", run)
 				cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
@@ -73,7 +73,7 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 			record := M{}
 			text, err := json.Marshal(left.Record())
 			must(t, errors.Join(err, json.Unmarshal(text, &record)))
-			if told := Changed(record, workspace, project, "t0k"); len(told) > 0 {
+			if told := Changed(record, workspace, project, "t0k", "salt"); len(told) > 0 {
 				t.Errorf("as the setups left it: %q", told)
 			}
 			for name, text := range c.Workspace {
@@ -83,7 +83,7 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 					put(t, workspace, map[string]string{name: *text})
 				}
 			}
-			told := Changed(record, workspace, project, "t0k")
+			told := Changed(record, workspace, project, "t0k", "salt")
 			if !slices.Equal(told, c.Asks) {
 				t.Errorf("%q", told)
 			}
@@ -158,7 +158,7 @@ func TestTheSameAfterTheSetups(t *testing.T) {
 				}
 			}
 		}
-		left := NewLeft(workspace, project, "t0k")
+		left := NewLeft(workspace, project, "t0k", "salt")
 		for _, run := range c.Setup {
 			cmd := exec.Command("/bin/sh", "-c", run)
 			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
@@ -202,12 +202,12 @@ func TestALookAtOneLongLineIsShort(t *testing.T) {
 		}
 	}
 	at := time.Now()
-	left := NewLeft(dir, "", "t0k")
+	left := NewLeft(dir, "", "t0k", "salt")
 	_ = os.WriteFile(filepath.Join(dir, "b.js"), []byte(line), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("t0k"+line), 0o644)
 	left.After()
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("B="+line), 0o644)
-	if told := Changed(left.Record(), dir, "", "t0k"); len(told) != 1 || time.Since(at) > 5*time.Second {
+	if told := Changed(left.Record(), dir, "", "t0k", "salt"); len(told) != 1 || time.Since(at) > 5*time.Second {
 		t.Errorf("%q in %s", told, time.Since(at))
 	}
 }

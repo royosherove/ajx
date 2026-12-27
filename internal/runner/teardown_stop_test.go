@@ -302,3 +302,22 @@ func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
 		t.Fatalf("releases=%d %v %v", s.releases, statuses(again.State), again.State["teardown"])
 	}
 }
+
+// A stop while ajx looks at the workspace before the teardown: no command starts after it.
+func TestAStopInTheLookBeforeTheTeardownStartsNothing(t *testing.T) {
+	tmp := t.TempDir()
+	sp := loadSpec(t, writeTrial(t, tmp, "[[teardown]]\nrun = \"touch "+tmp+"/ran\"\n", ""))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newRun(t, sp, func(line string) {
+		if strings.Contains(line, "stage teardown: running") {
+			cancel()
+		}
+	})
+	if _, err := r.Go(ctx, []string{"prepare", "teardown"}, true); !util.Interrupted(err) {
+		t.Fatalf("not an interruption: %v", err)
+	}
+	if exists(tmp+"/ran") || r.Status("teardown") != "interrupted" {
+		t.Fatalf("it ran: %v %v", exists(tmp+"/ran"), statuses(r.State))
+	}
+}

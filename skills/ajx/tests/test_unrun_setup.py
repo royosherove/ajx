@@ -40,14 +40,14 @@ class UnrunSetupTests(unittest.TestCase):
                     put(folder, case["files"])
                     for name, to in case.get("links", {}).items():
                         (folder / name).symlink_to(to)
-                left = unrun_setup.Left(str(workspace), str(project), "t0k")
+                left = unrun_setup.Left(str(workspace), str(project), "t0k", "salt")
                 for run in case["setup"]:
                     subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
                     left.after()
                 record = json.loads(json.dumps(left.record()))
-                self.assertEqual(unrun_setup.changed(record, str(workspace), str(project), "t0k"), [])
+                self.assertEqual(unrun_setup.changed(record, str(workspace), str(project), "t0k", "salt"), [])
                 put(workspace, case.get("workspace", {}))
-                self.assertEqual(unrun_setup.changed(record, str(workspace), str(project), "t0k"), case["asks"])
+                self.assertEqual(unrun_setup.changed(record, str(workspace), str(project), "t0k", "salt"), case["asks"])
 
     def test_a_command_that_can_only_reach_the_attempts_own(self):
         for case in SHARED["own"]:
@@ -75,7 +75,7 @@ class UnrunSetupTests(unittest.TestCase):
                 for folder in (project, workspace):
                     folder.mkdir()
                     put(folder, case["files"])
-                left = unrun_setup.Left(str(workspace), str(project), "t0k")
+                left = unrun_setup.Left(str(workspace), str(project), "t0k", "salt")
                 for run in case["setup"]:
                     subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
                     left.after()
@@ -103,11 +103,11 @@ class UnrunSetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             put(Path(tmp), {"a.json": "A=" + line, "b.js": "A=" + line, ".env": "A=" + line})
             at = time.monotonic()
-            left = unrun_setup.Left(tmp, "", "t0k")
+            left = unrun_setup.Left(tmp, "", "t0k", "salt")
             put(Path(tmp), {"b.js": line, ".env": "t0k" + line})
             left.after()
             put(Path(tmp), {".env": "B=" + line})
-            self.assertEqual(len(unrun_setup.changed(left.record(), tmp, "", "t0k")), 1)
+            self.assertEqual(len(unrun_setup.changed(left.record(), tmp, "", "t0k", "salt")), 1)
             self.assertLess(time.monotonic() - at, 5)
 
 

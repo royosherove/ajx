@@ -28,15 +28,15 @@ var (
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	setting      = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z][\w.\[\]-]*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
-	anyValue     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?[\w.-]+["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
+	anyValue     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue    = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
-	hereValue    = regexp.MustCompile(`(?i)\b(?:localhost|127\.0\.0\.1)\b`)
+	hereValue    = regexp.MustCompile(`(?i)(?:^|[=@/(;,])(?:localhost|127\.0\.0\.1)(?:$|[:/);,\\])`)
 	insideValue  = regexp.MustCompile(`^\w*sqlite[\w+]*://(?:/?[^/\s]|$)`) // a file beside the settings
 	noPlace      = regexp.MustCompile("^(?:[$`]|(?:\\d+|true|false)$)")    // not a place that a command goes to
 	inQuotes     = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'|` + "`[^`\\n]*`")
 	plainText    = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
-	wordEnds     = func(r rune) bool { return r == '.' || r == '_' || r == '-' }
+	sampleWords  = []string{"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
 
 	commandEnds = regexp.MustCompile(`&&|;|\n`)
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
@@ -48,17 +48,17 @@ const bigFile = 1 << 20
 
 // Left is how the [[setup]] commands leave the files of a workspace. Only marks are kept, short and with a salt: they tell no value.
 type Left struct {
-	root, fixture, token string
-	dates                map[string]string
-	ids                  map[string]string
-	was                  M // file -> what it was at each moment: false for no file
+	root, fixture, token, salt string
+	dates                      map[string]string
+	ids                        map[string]string
+	was                        M // file -> what it was at each moment: false for no file
 }
 
-func NewLeft(workspace, fixture, token string) *Left {
-	l := &Left{root: Resolve(workspace), fixture: fixture, token: token, ids: map[string]string{}, was: M{}}
+func NewLeft(workspace, fixture, token, salt string) *Left {
+	l := &Left{root: Resolve(workspace), fixture: fixture, token: token, salt: salt, ids: map[string]string{}, was: M{}}
 	l.dates = smallFiles(l.root)
 	for rel := range l.dates {
-		l.ids[rel] = markOf(token, readSmall(l.root, rel))
+		l.ids[rel] = markOf(salt, readSmall(l.root, rel))
 	}
 	return l
 }
@@ -78,14 +78,14 @@ func (l *Left) After() {
 		data, id := []byte(nil), ""
 		if now[rel] != "" {
 			data = readSmall(l.root, rel)
-			id = markOf(l.token, data)
+			id = markOf(l.salt, data)
 		}
 		if id == l.ids[rel] {
 			continue
 		}
 		var state any = false
 		if id != "" {
-			state = told(l.token, rel, data)
+			state = told(l.token, l.salt, rel, data)
 		}
 		if !began || util.MapOr(state)["token"] == true {
 			states := util.List(l.was[rel])
@@ -108,8 +108,8 @@ func (l *Left) first(rel string) any {
 		return false
 	}
 	if l.fixture != "" {
-		if data := readSmall(l.fixture, rel); markOf(l.token, data) == id {
-			return told(l.token, rel, data)
+		if data := readSmall(l.fixture, rel); markOf(l.salt, data) == id {
+			return told(l.token, l.salt, rel, data)
 		}
 	}
 	return M{"id": id}
@@ -137,7 +137,7 @@ func HasNotes(left M) bool {
 }
 
 // Changed is what is not as the [[setup]] commands left it: each such file with what is different, in words without a value.
-func Changed(left M, workspace, fixture, token string) (out []string) {
+func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 	root, files, names := Resolve(workspace), util.MapOr(left["files"]), util.Strings(left["names"])
 	at, now, known := root, smallFiles(root), map[string]bool{}
 	for _, name := range names {
@@ -154,11 +154,21 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 		said, _ := askGit(top, time.Now().Add(20*time.Second), "", append(args, "--", filepath.Join(above, rel)+end)...)
 		return said != ""
 	}
+	folders := map[string]bool{}
 	built := func(rel string) bool { // it is in a folder that git leaves out: a build makes it again
 		folder := filepath.Dir(rel)
-		return folder != "." && git(folder, "/", "check-ignore", "--no-index")
+		if _, asked := folders[folder]; !asked {
+			folders[folder] = folder != "." && git(folder, "/", "check-ignore", "--no-index")
+		}
+		return folders[folder]
 	}
-	linesOf := func(rel string) M { return util.MapOr(told(token, rel, readSmall(root, rel))["set"]) }
+	byWord := map[string][]string{} // for there can be many
+	for _, name := range names {
+		for _, word := range nameWords(name) {
+			byWord[word] = append(byWord[word], name)
+		}
+	}
+	linesOf := func(rel string) M { return util.MapOr(told(token, salt, rel, readSmall(root, rel))["set"]) }
 	list, made, cleaned := realThings(), map[string]bool{}, true // `git clean`, `git stash -u`: nothing that they made is left
 	for rel, of := range files {
 		states := util.List(of)
@@ -186,8 +196,8 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 		id, new := "", M{}
 		if now[rel] != "" {
 			data := readSmall(root, rel)
-			if id = markOf(token, data); id != was["id"] {
-				new = told(token, rel, data)
+			if id = markOf(salt, data); id != was["id"] {
+				new = told(token, salt, rel, data)
 			}
 		}
 		if id == util.S(was["id"]) {
@@ -212,7 +222,7 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 			if (was["settings"] == true && !quiet || code && (made[rel] && cleaned || was["settings"] == true && git(rel, "", "check-ignore", "--no-index"))) && !built(rel) {
 				what = "is gone"
 			}
-		case list.Skip.MatchString(rel) || !there && built(rel):
+		case list.Skip.MatchString(rel):
 		case back >= 0 && !there:
 			if !quiet {
 				what = "is back, though a [[setup]] had removed it"
@@ -227,13 +237,19 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 				what = "has a text again that a [[setup]] had taken out"
 			}
 		case !quiet:
-			what = settingsDiffer(rel, was, mine, its, old, whole, names, now, linesOf)
+			samples := []string{}
+			for _, other := range byWord[strings.Join(nameWords(rel)[:min(1, len(nameWords(rel)))], "")] {
+				if other != rel && now[other] != "" && madeFrom(rel, other) {
+					samples = append(samples, other)
+				}
+			}
+			what = settingsDiffer(rel, was, mine, its, old, whole, there || len(places(textOf(root, rel))) > 0, samples, linesOf)
 			if what == "" && len(mine) > 0 && len(had) == 0 && !slices.ContainsFunc(util.SortedKeys(mine), func(mark string) bool { return its[mark] != nil }) &&
 				git(rel, "", "--literal-pathspecs", "log", "--all", "--reflog", "-1", "--format=%H", "--no-show-signature") {
 				what = "has nothing left of what a [[setup]] had put there, and your git has an older one"
 			}
 		}
-		if what != "" {
+		if what != "" && (there || !built(rel)) {
 			out = append(out, rel+" "+what)
 		}
 	}
@@ -241,14 +257,18 @@ func Changed(left M, workspace, fixture, token string) (out []string) {
 }
 
 // settingsDiffer compares the lines of a file: mine are those that the setups left there, its those that it has now, old those before.
-func settingsDiffer(rel string, was, mine, its, old M, whole bool, names []string, now map[string]string, linesOf func(string) M) string {
-	fresh, kept := map[string]bool{}, map[string]bool{}
+func settingsDiffer(rel string, was, mine, its, old M, whole, leads bool, names []string, linesOf func(string) M) string {
+	fresh, kept, again, dotenv := map[string]bool{}, map[string]bool{}, 0, realThings().Dotenv.MatchString(rel)
 	for mark := range its {
 		if mine[mark] == nil && old[mark] != nil {
-			return "has a line again that a [[setup]] had taken out"
-		} else if mine[mark] == nil {
+			again++
+		}
+		if mine[mark] == nil {
 			fresh[util.S(its[mark])] = true
 		}
+	}
+	if again > 0 && (len(was) > 0 || dotenv || again*2 >= len(its)) { // a solution that is written anew has some line of the old one
+		return "has a line again that a [[setup]] had taken out"
 	}
 	for _, name := range mine {
 		kept[util.S(name)] = true
@@ -258,19 +278,16 @@ func settingsDiffer(rel string, was, mine, its, old M, whole bool, names []strin
 		lost = lost || its[mark] == nil
 	}
 	for _, other := range names {
-		if other == rel || now[other] == "" || !madeFrom(rel, other) {
-			continue
-		}
 		lines := linesOf(other)
 		maps.Copy(samples, lines)
 		for mark, name := range its {
-			if mine[mark] == nil && lines[mark] != nil && (len(was) == 0 || lost || kept[util.S(name)]) {
+			if leads && mine[mark] == nil && lines[mark] != nil && (len(was) == 0 || lost || kept[util.S(name)]) {
 				return "has lines of " + other + " that no [[setup]] had put there"
 			}
 		}
 	}
 	for mark, name := range mine {
-		if realThings().Dotenv.MatchString(rel) && its[mark] != nil && fresh[util.S(name)] { // the last one counts
+		if dotenv && its[mark] != nil && fresh[util.S(name)] && samples[mark] == nil { // the last one counts
 			return "gives a name of a [[setup]] a second value"
 		}
 	}
@@ -336,15 +353,20 @@ func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
 		if fixture != "" {
 			for rel := range smallFiles(Resolve(fixture)) {
 				if !quietFile(rel) {
-					for _, place := range places(textOf(fixture, rel)) {
-						known[place] = true
+					for _, m := range anyValue.FindAllStringSubmatch(textOf(fixture, rel), -1) {
+						known[m[1]+"="+m[2]] = true
 					}
 				}
 			}
 		}
 		for _, rel := range moved {
-			if slices.ContainsFunc(places(textOf(root, rel)), func(place string) bool { return !known[place] }) {
-				return ""
+			text := textOf(root, rel)
+			at := places(text)
+			hostOnly := !strings.Contains(strings.Join(at, ""), "/") // beside a host alone any other value can be the name of the database
+			for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
+				if (hostOnly || slices.Contains(at, m[2])) && !known[m[1]+"="+m[2]] {
+					return ""
+				}
 			}
 		}
 	}
@@ -459,8 +481,8 @@ func settingsOf(root, fixture string) (sure []string) {
 // places are the values that lead to a place out of the workspace: an address, this machine by its name, or a full path.
 func places(text string) (out []string) {
 	for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
-		if (strings.Contains(m[1], "://") || hereValue.MatchString(m[1]) || pathValue.MatchString(m[1])) && !insideValue.MatchString(m[1]) {
-			out = append(out, m[1])
+		if (strings.Contains(m[2], "://") || hereValue.MatchString(m[2]) || pathValue.MatchString(m[2])) && !insideValue.MatchString(m[2]) {
+			out = append(out, m[2])
 		}
 	}
 	return out
@@ -468,7 +490,7 @@ func places(text string) (out []string) {
 
 func noPage(value string) bool {
 	at := addressValue.FindStringSubmatch(value)
-	return !strings.Contains(value, "://") && hereValue.MatchString(value) || at != nil && !strings.EqualFold(at[1], "http:") && !strings.EqualFold(at[1], "https:")
+	return !strings.Contains(value, "://") && hereValue.MatchString(value) || at != nil && !strings.EqualFold(at[1], "http:") && !strings.EqualFold(at[1], "https:") && !strings.EqualFold(at[1], "ssh:") && !strings.HasPrefix(strings.ToLower(at[1]), "git")
 }
 
 func textOf(root, rel string) string {
@@ -507,13 +529,19 @@ func AsksAgain(workspace string) {
 	}
 }
 
-// madeFrom: other can be the sample of rel, by its name: .env.example of .env, also in another folder, database.yml.dist of database.yml.
+func nameWords(rel string) []string {
+	return strings.FieldsFunc(filepath.Base(rel), func(r rune) bool { return r == '.' || r == '_' || r == '-' })
+}
+
+// madeFrom: other calls itself the sample of rel: .env.example and example.env of .env, also in another folder, database.yml.dist of
+// database.yml. For a .env another one beside it counts too, such as .env.dev.
 func madeFrom(rel, other string) bool {
-	a, b := strings.FieldsFunc(filepath.Base(rel), wordEnds), strings.FieldsFunc(filepath.Base(other), wordEnds)
+	words, its := nameWords(rel), nameWords(other)
 	in := func(a, b []string) bool {
 		return !slices.ContainsFunc(a, func(word string) bool { return !slices.Contains(b, word) })
 	}
-	return len(a) > 0 && len(b) > 0 && a[0] == b[0] && (realThings().Skip.MatchString(other) || filepath.Dir(rel) == filepath.Dir(other) && in(a, b) && !in(b, a))
+	core := slices.DeleteFunc(slices.Clone(its), func(word string) bool { return slices.Contains(sampleWords, word) })
+	return !in(its, words) && (len(core) < len(its) && in(core, words) || in(words, its) && filepath.Dir(rel) == filepath.Dir(other) && realThings().Dotenv.MatchString(rel))
 }
 
 // quietFile: source code is written anew in right work, and no tool reads prose for its settings.
@@ -566,7 +594,7 @@ func markOf(salt string, data []byte) string {
 }
 
 // told is what the record has of a file at one moment.
-func told(salt, rel string, data []byte) M {
+func told(token, salt, rel string, data []byte) M {
 	text := string(data)
 	if strings.Contains(text, "\x00") {
 		text = ""
@@ -588,7 +616,7 @@ func told(salt, rel string, data []byte) M {
 		}
 		slices.Sort(quoted)
 	}
-	return M{"id": markOf(salt, data), "token": salt != "" && strings.Contains(text, salt), "set": set, "settings": len(settings) > 0, "quoted": anyList(slices.Compact(quoted))}
+	return M{"id": markOf(salt, data), "token": token != "" && strings.Contains(text, token), "set": set, "settings": len(settings) > 0, "quoted": anyList(slices.Compact(quoted))}
 }
 
 // OnlyItsOwn: each [[teardown]] can only reach what the attempt made: its command names that by the run token, by compose's project
