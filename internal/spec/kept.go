@@ -139,9 +139,6 @@ func (k *Kept) begin(say func(string)) error {
 			return err
 		}
 	}
-	if _, err := (util.OwnFolder{Ours: true}).Make(place); err != nil { // a .env can be in it, and the home folder can be a git repository
-		return err
-	}
 	if err := util.WriteJSON(k.dir+"/of", []any{1, encoded(k.out)}); err != nil {
 		return err
 	}

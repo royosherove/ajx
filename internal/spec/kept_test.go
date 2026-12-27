@@ -134,9 +134,6 @@ func TestOnlyWhatIsAjxsOwnGoes(t *testing.T) {
 	if isDir(folders["old"]) || !isDir(folders["new"]) || !isFile(root+"/mine/x") || !isFile(root+"/state/ajx/kept/notes/x") || !isFile(root+"/state/ajx/kept/0123456789ab/x") {
 		t.Error("wrong ones went")
 	}
-	if b, _ := os.ReadFile(root + "/state/ajx/kept/.gitignore"); string(b) != util.IgnoreAll || lexistsThere(root+"/state/ajx/.gitignore") || lexistsThere(root+"/state/.gitignore") {
-		t.Errorf("git takes the copies: %q", b)
-	}
 	if st, _ := os.Stat(root + "/state/ajx/kept"); st.Mode().Perm() != 0o700 {
 		t.Error(st.Mode())
 	}
