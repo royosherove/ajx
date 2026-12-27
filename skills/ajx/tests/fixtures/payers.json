@@ -1180,7 +1180,7 @@
     "ANTHROPIC_AUTH_TOKEN"
    ],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1191,7 +1191,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1216,7 +1216,7 @@
     "ANTHROPIC_API_KEY"
    ],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1229,7 +1229,7 @@
     "ANTHROPIC_AUTH_TOKEN"
    ],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1273,7 +1273,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
+   ]
   },
   {
    "name": "a-key-that-the-trial-blanks",
@@ -1304,7 +1306,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
+   ]
   },
   {
    "name": "the-token-of-the-login",
@@ -1314,7 +1318,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for CLAUDE_CODE_OAUTH_TOKEN, so another sign-in could pay: set MY_KEY, or take CLAUDE_CODE_OAUTH_TOKEN out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CLAUDE_CODE_OAUTH_TOKEN out of [auth.a]"
    ]
   },
   {
@@ -1324,7 +1328,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ]
   },
   {
    "name": "a-profile-for-the-task-while-the-named-key-keeps-bedrock-off",
@@ -1335,7 +1341,9 @@
    "shell": [
     "CLAUDE_CODE_USE_BEDROCK"
    ],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ]
   },
   {
    "name": "bedrock-profile",
@@ -1347,7 +1355,7 @@
     "AWS_BEARER_TOKEN_BEDROCK"
    ],
    "missing": [
-    "auth a has no value for AWS_PROFILE, so another sign-in could pay: set MY_KEY, or take AWS_PROFILE out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
    ]
   },
   {
@@ -1360,7 +1368,7 @@
     "CLAUDE_CODE_USE_BEDROCK"
    ],
    "missing": [
-    "auth a has no value for AWS_PROFILE, so another sign-in could pay: set MY_KEY, or take AWS_PROFILE out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
    ]
   },
   {
@@ -1371,7 +1379,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for AWS_SECRET_ACCESS_KEY, so another sign-in could pay: set MY_KEY, or take AWS_SECRET_ACCESS_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_SECRET_ACCESS_KEY out of [auth.a]"
    ]
   },
   {
@@ -1383,7 +1391,9 @@
    "shell": [
     "MY_KEY"
    ],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_PROFILE, so its calls could use another account, address or setting: set MY_PROFILE, or take AWS_PROFILE out of [auth.a]"
+   ]
   },
   {
    "name": "bedrock-region-alone",
@@ -1408,7 +1418,7 @@
     "ANTHROPIC_FOUNDRY_AUTH_TOKEN"
    ],
    "missing": [
-    "auth a has no value for ANTHROPIC_FOUNDRY_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_FOUNDRY_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_FOUNDRY_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1421,7 +1431,7 @@
     "GH_TOKEN"
    ],
    "missing": [
-    "auth a has no value for COPILOT_GITHUB_TOKEN, so another sign-in could pay: set MY_KEY, or take COPILOT_GITHUB_TOKEN out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take COPILOT_GITHUB_TOKEN out of [auth.a]"
    ]
   },
   {
@@ -1431,7 +1441,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GH_TOKEN out of [auth.a]"
+   ]
   },
   {
    "name": "cursor",
@@ -1441,7 +1453,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for CURSOR_API_KEY, so another sign-in could pay: set MY_KEY, or take CURSOR_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CURSOR_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1452,7 +1464,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for GEMINI_API_KEY, so another sign-in could pay: set MY_KEY, or take GEMINI_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GEMINI_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1462,7 +1474,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GEMINI_API_KEY out of [auth.a]"
+   ]
   },
   {
    "name": "kiro",
@@ -1472,7 +1486,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for KIRO_API_KEY, so another sign-in could pay: set KIRO_API_KEY, or take KIRO_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for KIRO_API_KEY, so its calls could use another account, address or setting: set KIRO_API_KEY, or take KIRO_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1483,7 +1497,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for CODEX_API_KEY, so another sign-in could pay: set MY_KEY, or take CODEX_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1493,7 +1507,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_API_KEY out of [auth.a]"
+   ]
   },
   {
    "name": "a-command-that-starts-claude",
@@ -1505,7 +1521,7 @@
     "ANTHROPIC_AUTH_TOKEN"
    ],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1518,8 +1534,7 @@
     "ANTHROPIC_AUTH_TOKEN"
    ],
    "missing": [
-    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]",
-    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1538,7 +1553,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_CONFIG_FILE out of [auth.a]"
+   ]
   },
   {
    "name": "bedrock-an-empty-profile-beside-a-config-file",
@@ -1547,7 +1564,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_PROFILE out of [auth.a]"
+   ]
   },
   {
    "name": "codex-folder",
@@ -1718,7 +1737,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself; auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_BASE_URL out of [auth.a]"
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL out of [auth.a]"
    ]
   },
   {
@@ -1770,7 +1789,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take OPENAI_API_KEY out of [auth.a]"
+   ]
   },
   {
    "name": "codex-one-of-two-keys",
@@ -1779,7 +1800,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take OPENAI_API_KEY out of [auth.a]"
+   ]
   },
   {
    "name": "codex-by-the-key-of-an-older-one",
@@ -1895,7 +1918,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "reporter: auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1906,7 +1929,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "reporter: auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1928,7 +1951,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1939,7 +1962,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "reporter: auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1950,7 +1973,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1961,7 +1984,7 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
   },
   {
@@ -1972,8 +1995,131 @@
    "more": "",
    "shell": [],
    "missing": [
-    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+    "auth a has no value for ANTHROPIC_API_KEY, so its calls could use another account, address or setting: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a]"
    ]
+  },
+  {
+   "name": "cloud-account-of-the-task-beside-the-login",
+   "harness": "claude-code",
+   "auth": "type=\"claude-subscription\"\nenv={AWS_ACCESS_KEY_ID=\"${MY_KEY}\",AWS_SECRET_ACCESS_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "cloud-account-of-the-task",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={AWS_ACCESS_KEY_ID=\"${MY_KEY}\",AWS_SECRET_ACCESS_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "cloud-account-of-the-task-by-name",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nrequired_env=[\"AWS_ACCESS_KEY_ID\",\"AWS_SECRET_ACCESS_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, so its calls could use another account, address or setting: set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "cloud-account-of-the-task-half-there",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nrequired_env=[\"AWS_ACCESS_KEY_ID\",\"AWS_SECRET_ACCESS_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "AWS_ACCESS_KEY_ID"
+   ],
+   "missing": [
+    "auth a has no value for AWS_SECRET_ACCESS_KEY, so its calls could use another account, address or setting: set AWS_SECRET_ACCESS_KEY, or take AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "google-account-of-the-task",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={GOOGLE_APPLICATION_CREDENTIALS=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GOOGLE_APPLICATION_CREDENTIALS out of [auth.a]"
+   ]
+  },
+  {
+   "name": "bedrock-token-given-and-the-cloud-account-of-the-task-missing",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_BEARER_TOKEN_BEDROCK=\"t\",AWS_REGION=\"x\",AWS_ACCESS_KEY_ID=\"${MY_KEY}\",AWS_SECRET_ACCESS_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY out of [auth.a]"
+   ]
+  },
+  {
+   "name": "copilot-token-given-and-the-one-of-gh-missing",
+   "harness": "copilot-cli",
+   "auth": "type=\"github-token\"\nenv={COPILOT_GITHUB_TOKEN=\"t\",GH_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take GH_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "cloud-keys-that-are-set-without-a-session-token",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={AWS_ACCESS_KEY_ID=\"${MY_KEY}\",AWS_SECRET_ACCESS_KEY=\"${MY_KEY}\",AWS_SESSION_TOKEN=\"${SHOP_TOKEN}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "MY_KEY"
+   ],
+   "missing": []
+  },
+  {
+   "name": "bedrock-keys-that-are-set-without-a-session-token",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_ACCESS_KEY_ID=\"${MY_KEY}\",AWS_SECRET_ACCESS_KEY=\"${MY_KEY}\",AWS_SESSION_TOKEN=\"${SHOP_TOKEN}\",AWS_REGION=\"x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "MY_KEY"
+   ],
+   "missing": []
+  },
+  {
+   "name": "either-key-the-first-one-missing",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nrequired_env=[\"ANTHROPIC_API_KEY\",\"ANTHROPIC_AUTH_TOKEN\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "missing": []
+  },
+  {
+   "name": "either-token-of-copilot-the-first-one-missing",
+   "harness": "copilot-cli",
+   "auth": "type=\"github-token\"\nenv={COPILOT_GITHUB_TOKEN=\"${COPILOT_GITHUB_TOKEN}\",GH_TOKEN=\"${GH_TOKEN}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "GH_TOKEN"
+   ],
+   "missing": []
   }
  ]
 }

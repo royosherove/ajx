@@ -364,16 +364,16 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
 - **To name one** is to write it in the `env` or the `required_env` of the `[auth.*]` table, or to write the type as the `auth` of the cell or
   the reporter. In `[env]` and in the `env` of a cell a credential can be for the task: there only the key that the type itself needs counts.
 - **Who names none** goes on with what the shell has: no `auth` at all, or `claude-bedrock` or `gemini-vertex` without an account.
-- **An empty one** stops the start: `run` says which variable has no value, starts nothing and ends with exit code 2, because another sign-in of your
-  shell could pay. Set the variable, or take the name out of the table to go on with what the agent finds by itself. An attempt whose worker is done
-  is still cleaned up and shown; its missing report call says the same line and is not made. It holds for `env = { NAME = "${VARIABLE}" }` and for
-  `required_env`, not when the trial gives another credential for the same sign-in, and not for a type that means a saved login
-  (`claude-subscription` with an empty `CLAUDE_CODE_OAUTH_TOKEN` does stop: the token names the account). `run --dry-run` needs no key.
-- **Any other variable that a sign-in names** stops the start too when it is missing or empty: `${VARIABLE}` in `env`, `args` or `codex_home` of the
-  `[auth.*]` table, a name in `required_env` that the call does not get (the reporter gets no `[env]` and no `env` of a cell), and `CODEX_HOME = "${VARIABLE}"` in `[env]` or the cell with `codex-chatgpt`. So an account folder
-  (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), an address (`ANTHROPIC_BASE_URL`), a `--profile` or the key of your own `[adapters.*]` command never falls back to
-  another one. `run` ends with exit code 2 and no call, `ajx doctor` says `NOT READY`, `ajx ci` ends as `not_ready` (when doctor is not skipped), and `validate` warns. A value that is
-  empty on purpose is written out: `NAME = ""`. A value that only some machines have goes into a second `[auth.*]` table; `AWS_SESSION_TOKEN` alone may be missing.
+- **Every variable that a sign-in names must have a value**, whatever it is for and whoever pays: each `${VARIABLE}` in `env`, `args` or `codex_home` of the
+  `[auth.*]` table, each name in `required_env` that the call does not get (the reporter gets no `[env]` and no `env` of a cell), and
+  `CODEX_HOME = "${VARIABLE}"` in `[env]` or the cell with `codex-chatgpt`. When one is missing or empty, `run` says which, starts nothing and ends with exit code 2,
+  `ajx doctor` says `NOT READY`, `ajx ci` ends as `not_ready` (when doctor is not skipped), and `validate` warns. Else a call, the setup, a check or the cleanup could
+  act with another account, key or address: the task's own `AWS_ACCESS_KEY_ID` would give way to the default account in `~/.aws`. `run --dry-run` needs none.
+  - The ways out: set the variable; take the name out of the table, to go on with what the agent and the commands find by themselves; write a value that is
+    empty on purpose out (`NAME = ""`); or put a value that only some machines have (`HTTPS_PROXY`, `AWS_REGION`) into a second `[auth.*]` table.
+  - What may be missing: `AWS_SESSION_TOKEN`, since a lasting key has none; `CODEX_HOME` beside a `codex_home`, which counts first; and of two credentials of one agent the one
+    that it takes first, when the trial gives the next one too (`GH_TOKEN` is there, `COPILOT_GITHUB_TOKEN` is not). The other way round the start stops: the agent would not use the missing one, so it is for the task.
+  - An attempt whose worker is done is still cleaned up and shown; its missing report call says the same line and is not made.
   A worker behind `[runner] type = "docker"`, or behind a prefix that begins with `ssh`, `docker`, `podman` or `kubectl`, can have a `required_env` name on
   its own side (the image, `-e NAME=value`): there `run` only warns, but for `openai-api`, which hands the key over itself. `-e NAME` fetches it from this
   machine, so it has to be here. The reporter and an `[environments.*]` profile get it from this machine alone.
@@ -447,10 +447,10 @@ A `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in your shell would go before that acc
 cleanup still get them), and `ajx doctor` says that it is not used. The account pays for each call, unless:
 
 - the trial gives the key itself, in `[env]` or in the `env` of the cell or the sign-in: then the key pays;
-- no sign-in names a `codex_home`, and no ChatGPT sign-in is saved when the attempt begins (an API key that `codex login` saved is none): then the key goes on to pay;
+- no sign-in names a `codex_home` (or a `CODEX_HOME` that is not there), and no ChatGPT sign-in is saved when the attempt begins (an API key that `codex login` saved is none): then the key goes on to pay;
 - the settings or options that this Codex reads choose another model provider or address: then all stays as you set it up;
 - the words of the runner name the key (docker's `args = ["-e", "CODEX_API_KEY"]`);
-- `codex_home` names a folder where nobody signed in: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
+- `codex_home` names a folder where nobody signed in, or `CODEX_HOME` in the `env` of the sign-in names a folder that is not there: `validate`, `doctor` and `run` refuse, and say how to sign in there or how to use the key.
 
 When earlier calls of a trial got the key and the account pays from here on, `run` and `report` say so in one line. To pay with the key, name it: `type = "openai-api"` with `env = { OPENAI_API_KEY = "${CODEX_API_KEY}" }`.
 

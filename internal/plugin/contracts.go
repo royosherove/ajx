@@ -656,13 +656,13 @@ func (a *AuthBase) Cleanup(ctx *Ctx) error { return nil }
 // caller's environment that must have them.
 func (a *AuthBase) Missing(env map[string]string) (out []string) {
 	for _, v := range a.RequiredEnv {
-		if env[v] == "" {
-			out = append(out, "missing env var "+v)
+		if env[v] == "" && !(a.Name() == "anthropic-api" && env["ANTHROPIC_AUTH_TOKEN"] != "") { // that type is for both
+			out = append(out, missingVar(v))
 		}
 	}
 	for _, v := range util.Strings(a.Conf["required_env"]) {
 		if !util.Contains(a.RequiredEnv, v) && env[v] == "" && os.Getenv(v) == "" {
-			out = append(out, "missing env var "+v)
+			out = append(out, missingVar(v))
 		}
 	}
 	return out
@@ -676,16 +676,22 @@ func (a *AuthBase) Problems(env map[string]string) []string {
 	out := a.Missing(env)
 	confEnv := util.Map(a.Conf["env"])
 	for _, key := range util.SortedKeys(confEnv) {
-		if _, ok := env[key]; explicit && !ok {
+		if _, ok := env[key]; explicit && !ok || key == "AWS_SESSION_TOKEN" { // a lasting key has none
 			continue
 		}
 		for _, ref := range EnvRefs(util.Str(confEnv[key])) {
 			if os.Getenv(ref) == "" {
-				out = append(out, fmt.Sprintf("env %s references ${%s} which is empty in the caller's environment", key, ref))
+				out = append(out, emptyRef(key, ref))
 			}
 		}
 	}
 	return out
+}
+
+func missingVar(name string) string { return "missing env var " + name }
+
+func emptyRef(name, ref string) string {
+	return fmt.Sprintf("env %s references ${%s} which is empty in the caller's environment", name, ref)
 }
 
 func (a *AuthBase) EnvironmentProblems(env map[string]string, environment M) []string { return nil }

@@ -355,10 +355,16 @@ func (a *CodexChatGPT) signedIn() bool {
 }
 
 // named: the sign-in itself names the account's folder. A CODEX_HOME in some env
-// can be there for its settings alone. ajx does not know a folder that only the
-// attempt has.
+// can be there for its settings alone, but not one that is not there. ajx does not
+// know a folder that only the attempt has.
 func (a *CodexChatGPT) named(sp M) bool {
 	home := util.S(util.Get(sp, "auth", a.Profile, "codex_home"))
+	if home == "" {
+		home = strings.ReplaceAll(util.S(util.Get(a.Conf, "env", "CODEX_HOME")), "${", "")
+		if _, err := os.Stat(filepath.Dir(a.SignInSource())); !os.IsNotExist(err) {
+			return false
+		}
+	}
 	return home != "" && !strings.Contains(util.EnvRef.ReplaceAllString(home, ""), "{")
 }
 

@@ -120,56 +120,58 @@ def outranked(auth, env):
     return out
 
 
-# The switch without which an agent does not sign in by the order that begins with this name: a variable of it can be for the task then.
-_SIGNS_IN_WITH = {"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_VERTEX_AUTH": "CLAUDE_CODE_USE_VERTEX",
-                  "ANTHROPIC_FOUNDRY_AUTH_TOKEN": "CLAUDE_CODE_USE_FOUNDRY", "GOOGLE_API_KEY": "GOOGLE_GENAI_USE_VERTEXAI"}
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-# The variable without which this one is no credential.
-_OTHER_HALF = {"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"}
 
 
 def named_but_missing(auth, env):
-    """Why no call with this sign-in may start: it names a variable that is missing or empty here, so the agent would go on with
-    another account, address or setting. "" for none. env: what the trial gives. A credential is _empty_credential's to judge."""
+    """Why no call with this sign-in may start: its table names a variable that has no value here, whatever it is for, so a call or a
+    command could act with another account, address or setting. "" for none. env: what the trial gives."""
     conf = getattr(auth, "conf", None)
     if not isinstance(conf, dict):
         return ""
-    out = [why for why in [_empty_credential(auth, env)] if why]
+    out = []
     own = conf.get("env") if isinstance(conf.get("env"), dict) else {}
-    judged = {"AWS_SESSION_TOKEN"}   # a lasting key has none, and without it no other sign-in counts
-    for name in "|".join(rank for order in PAYERS.get(agent_of(auth), ()) for rank in order).split("|"):
-        if "_USE_" not in name and "_SKIP_" not in name:
-            judged |= {name, _OTHER_HALF.get(name)}
-
-    if agent_of(auth) == "codex" and (
-            auth.plugin_name == "codex-chatgpt" or auth.plugin_name == "openai-api" and auth.harness == "codex"
-            or env.get("CODEX_API_KEY") or env.get("CODEX_ACCESS_TOKEN")):
-        judged.add("OPENAI_API_KEY")   # it does not pay beside these, and openai-api asks for it itself
     account, place = getattr(auth, "account", ("", ""))
-    if account and not place:
-        judged.add("CODEX_HOME")   # codex_home counts
 
     def ask(name, text):
         refs = _ENV_REF.findall(text) if isinstance(text, str) else []
         return [(name, ref) for ref in refs if not os.environ.get(ref, "").strip()]
 
-    def filled(text):   # not env: a call has its own CODEX_HOME there
-        return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(text)).strip()
-
     def say(found, place):
         what, named = (", ".join(sorted({one[at] for one in found})) for at in (1, 0))
         out.append(f"auth {auth.profile} has no value for {what}, so its calls could use another account, address or setting: "
                    f"set {what}, or take {named} out of {place}")
-    found = [one for name in own if name not in judged or filled(own[name]) for one in ask(name, own[name])]
-    found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", account) if not place else [])
+    home = account if auth.plugin_name == "codex-chatgpt" else conf.get("codex_home")   # of another type it has no effect
+    found = [one for name in own if not _may_be_missing(auth, env, name) for one in ask(name, own[name])]
+    found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", home) if not place else [])
     given = {**env, "CODEX_HOME": account} if auth.plugin_name == "codex-chatgpt" else env   # not env: a call has its own there
-    found += [(name, name) for name in conf.get("required_env") or () if name not in own and name not in judged and not _elsewhere(auth, name)
-              and not str(given.get(name) or "").strip() and not os.environ.get(name, "").strip()]
+    found += [(name, name) for name in conf.get("required_env") or () if name not in own and not _elsewhere(auth, name)
+              and not str(given.get(name) or "").strip() and not os.environ.get(name, "").strip() and not _may_be_missing(auth, env, name)]
     if found:
         say(found, f"[auth.{auth.profile}]")
     if place and ask("CODEX_HOME", account):
         say(ask("CODEX_HOME", account), place)
     return "; ".join(out)
+
+
+def _may_be_missing(auth, env, name):
+    """The only names that a sign-in can go without: a lasting AWS key has no session token, codex_home counts before CODEX_HOME,
+    and of two credentials of one agent the one that it takes first, when the trial gives the next one too. The other way round the
+    agent would not use the missing one: it is there for the task."""
+    account, place = getattr(auth, "account", ("", ""))
+    if name == "AWS_SESSION_TOKEN" or name == "CODEX_HOME" and account and not place:
+        return True
+    required = auth.conf.get("required_env") or ()
+    for order in () if _is_switch(name) else PAYERS.get(agent_of(auth), ()):
+        names = "|".join(order).split("|")
+        if name in names and any(str(env.get(one) or "").strip() or one in required and os.environ.get(one, "").strip()
+                                 for one in names[names.index(name) + 1:] if not _is_switch(one)):
+            return True
+    return False
+
+
+def _is_switch(name):
+    return "_USE_" in name or "_SKIP_" in name
 
 
 def _elsewhere(auth, name):
@@ -178,40 +180,29 @@ def _elsewhere(auth, name):
 
 
 def problems(auth, env):
-    """What auth says itself, else what named_but_missing says: a type can have questions of its own alone."""
-    return auth.problems() or [why for why in [named_but_missing(auth, env)] if why]
+    """What auth asks itself and what named_but_missing says: for each name of its table the same answer as a start gives."""
+    conf = getattr(auth, "conf", None)
+    conf = conf if isinstance(conf, dict) else {}
+    asked = {missing_var(name) for name in conf.get("required_env") or ()}   # by named_but_missing
+    for name, value in (conf["env"] if isinstance(conf.get("env"), dict) else {}).items():
+        for ref in _ENV_REF.findall(str(value)):
+            asked |= {empty_ref(name, ref)} | ({missing_var(name)} if not os.environ.get(ref, "").strip() else set())
+    return [one for one in auth.problems() if one not in asked] + [why for why in [named_but_missing(auth, env)] if why]
 
 
-def _empty_credential(auth, env):
-    """Why no call with this sign-in may start: its env or its required_env names a credential that is empty here, so the agent
-    would use another one. "" for none, and when the trial gives another credential for the same way to sign in, or its type means a
-    saved login. env: what the trial gives."""
-    conf, kind, agent = getattr(auth, "conf", None), getattr(auth, "plugin_name", ""), agent_of(auth)
-    if not isinstance(conf, dict) or kind.endswith("-login") or agent == "codex" and kind not in ("env", "inherit"):   # openai-api: missing_key
-        return ""
-    required, own = conf.get("required_env") or (), conf.get("env") if isinstance(conf.get("env"), dict) else {}
-    taken = (*outranked(auth, env), *auth.unset())
+def only_there(auth, env):
+    """The names of required_env that this machine lacks and that the worker's container or other machine can have."""
+    conf = getattr(auth, "conf", None)
+    return [name for name in dict.fromkeys(isinstance(conf, dict) and conf.get("required_env") or ())
+            if _elsewhere(auth, name) and not str(env.get(name) or "").strip() and not os.environ.get(name, "").strip()]
 
-    def value(name, shell):
-        return str(env.get(name) or "").strip() or shell and os.environ.get(name, "").strip() or ""
-    ways = {}   # by the switch: more than one order can be of one way
-    for order in PAYERS.get(agent, ()):
-        ways.setdefault(_SIGNS_IN_WITH.get(order[0], ""), []).extend(order)
-    for by, order in sorted(ways.items()):
-        if by and not _is_on(value(by, not env_name_matches(by, taken))):
-            continue
-        names, empty = list(dict.fromkeys("|".join(order).split("|"))), {}
-        for name in (one for name in names for one in (name, _OTHER_HALF.get(name))):
-            refs = _ENV_REF.findall(own[name]) if isinstance(own.get(name), str) else []
-            refs = refs or [name] * (name in required and not _elsewhere(auth, name))
-            if refs and not value(name, name in required) and "_USE_" not in name and "_SKIP_" not in name:
-                empty[name] = refs
-        given = any(_is_on(value(name, name in required)) and _OTHER_HALF.get(name) not in empty for name in names)
-        if empty and not given and (kind != "claude-subscription" or PAYER_OF[kind] in empty):
-            return (f"auth {auth.profile} has no value for {', '.join(empty)}, so another sign-in could pay: set "
-                    f"{', '.join(dict.fromkeys(ref for refs in empty.values() for ref in refs))}, or take {', '.join(empty)} out of "
-                    f"[auth.{auth.profile}] to go on with what the agent finds by itself")
-    return ""
+
+def missing_var(name):
+    return f"missing env var {name}"
+
+
+def empty_ref(name, ref):
+    return f"env {name} references ${{{ref}}} which is empty in the caller's environment"
 
 
 def kept(auth, names):

@@ -147,34 +147,13 @@ func outranked(auth Auth, env map[string]string) (out []string) {
 	return out
 }
 
-// signsInWith: without this switch the order that begins with this name is not the agent's, and its variables can be for the task.
-var signsInWith = map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_VERTEX_AUTH": "CLAUDE_CODE_USE_VERTEX",
-	"ANTHROPIC_FOUNDRY_AUTH_TOKEN": "CLAUDE_CODE_USE_FOUNDRY", "GOOGLE_API_KEY": "GOOGLE_GENAI_USE_VERTEXAI"}
-
-var otherHalf = map[string]string{"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"} // no credential without it
-
-// NamedButMissing is why no call with this sign-in may start: it names a variable that is missing or empty here, so the agent would go
-// on with another account, address or setting. "" for none. env is what the trial gives. A credential is emptyCredential's to judge.
+// NamedButMissing is why no call with this sign-in may start: its table names a variable that has no value here, whatever it is for,
+// so a call or a command could act with another account, address or setting. "" for none. env is what the trial gives.
 func NamedButMissing(auth Auth, env map[string]string) string {
 	if auth == nil {
 		return ""
 	}
 	b, out := auth.Base(), []string{}
-	if why := emptyCredential(auth, env); why != "" {
-		out = append(out, why)
-	}
-	judged := map[string]bool{"AWS_SESSION_TOKEN": true} // a lasting key has none, and without it no other sign-in counts
-	for _, name := range strings.Split(strings.Join(slices.Concat(Payers[AgentOf(auth)]...), "|"), "|") {
-		if !strings.Contains(name, "_USE_") && !strings.Contains(name, "_SKIP_") {
-			judged[name], judged[otherHalf[name]] = true, true
-		}
-	}
-	if AgentOf(auth) == "codex" && (auth.Name() == "codex-chatgpt" || auth.Name() == "openai-api" && b.Harness == "codex" || env["CODEX_API_KEY"] != "" || env["CODEX_ACCESS_TOKEN"] != "") {
-		judged["OPENAI_API_KEY"] = true // it does not pay beside these, and openai-api asks for it itself
-	}
-	if b.Account != "" && b.AccountIn == "" {
-		judged["CODEX_HOME"] = true // codex_home counts
-	}
 	var missing, named []string
 	ask := func(name string, refs []string) {
 		for _, ref := range refs {
@@ -193,14 +172,16 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 	}
 	own := util.Map(b.Conf["env"])
 	for _, name := range util.SortedKeys(own) {
-		if !judged[name] || strings.TrimSpace(Resolve(own[name])) != "" { // not env: a call has its own CODEX_HOME there
+		if !mayBeMissing(auth, env, name) {
 			ask(name, EnvRefs(util.S(own[name])))
 		}
 	}
 	for _, arg := range util.List(b.Conf["args"]) {
 		ask("args", EnvRefs(util.S(arg)))
 	}
-	if b.AccountIn == "" {
+	if auth.Name() != "codex-chatgpt" { // as written: it has no effect
+		ask("codex_home", EnvRefs(util.S(b.Conf["codex_home"])))
+	} else if b.AccountIn == "" {
 		ask("codex_home", EnvRefs(b.Account))
 	}
 	for _, name := range util.Strings(b.Conf["required_env"]) {
@@ -208,7 +189,7 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 		if name == "CODEX_HOME" && auth.Name() == "codex-chatgpt" { // not env: a call has its own there
 			value = b.Account
 		}
-		if _, given := own[name]; !given && !judged[name] && !b.elsewhere(name) && strings.TrimSpace(value) == "" {
+		if _, given := own[name]; !given && !b.elsewhere(name) && strings.TrimSpace(value) == "" && !mayBeMissing(auth, env, name) {
 			ask(name, []string{name})
 		}
 	}
@@ -220,58 +201,56 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 	return strings.Join(out, "; ")
 }
 
+// mayBeMissing are the only names that a sign-in can go without: a lasting AWS key has no session token, codex_home counts before
+// CODEX_HOME, and of two credentials of one agent the one that it takes first, when the trial gives the next one too. The other way
+// round the agent would not use the missing one: it is there for the task.
+func mayBeMissing(auth Auth, env map[string]string, name string) bool {
+	b := auth.Base()
+	if name == "AWS_SESSION_TOKEN" || name == "CODEX_HOME" && b.Account != "" && b.AccountIn == "" {
+		return true
+	}
+	return !isSwitch(name) && slices.ContainsFunc(Payers[AgentOf(auth)], func(order []string) bool {
+		names := strings.Split(strings.Join(order, "|"), "|")
+		at := slices.Index(names, name)
+		return at >= 0 && slices.ContainsFunc(names[at+1:], func(next string) bool {
+			return !isSwitch(next) && (strings.TrimSpace(env[next]) != "" ||
+				util.Contains(util.Strings(b.Conf["required_env"]), next) && strings.TrimSpace(os.Getenv(next)) != "")
+		})
+	})
+}
+
+func isSwitch(name string) bool {
+	return strings.Contains(name, "_USE_") || strings.Contains(name, "_SKIP_")
+}
+
 func (a *AuthBase) elsewhere(name string) bool { return a.Elsewhere != nil && a.Elsewhere(name) }
 
-// Problems are what auth says itself, else what NamedButMissing says: a type can have questions of its own alone.
+// Problems are what auth asks itself and what NamedButMissing says: for each name of its table the same answer as a start gives.
 func Problems(auth Auth, env map[string]string) []string {
-	out := auth.Problems(nil)
-	if why := NamedButMissing(auth, env); why != "" && len(out) == 0 {
-		out = []string{why}
+	b := auth.Base()
+	asked := func(problem string) bool { // by NamedButMissing
+		for name, value := range util.Map(b.Conf["env"]) {
+			for _, ref := range EnvRefs(util.Str(value)) {
+				if problem == emptyRef(name, ref) || problem == missingVar(name) && strings.TrimSpace(os.Getenv(ref)) == "" {
+					return true
+				}
+			}
+		}
+		return slices.ContainsFunc(util.Strings(b.Conf["required_env"]), func(name string) bool { return problem == missingVar(name) })
+	}
+	out := slices.DeleteFunc(auth.Problems(nil), asked)
+	if why := NamedButMissing(auth, env); why != "" {
+		out = append(out, why)
 	}
 	return out
 }
 
-// emptyCredential is why no call with this sign-in may start: its env or required_env names a credential that is empty here. "" for
-// none, when env (what the trial gives) has another one for the same way to sign in, and for a type that means a saved login.
-func emptyCredential(auth Auth, env map[string]string) string {
-	if auth == nil || strings.HasSuffix(auth.Name(), "-login") || AgentOf(auth) == "codex" && !util.Contains([]string{"env", "inherit"}, auth.Name()) { // openai-api: MissingKey
-		return ""
-	}
-	b, kind, ways := auth.Base(), auth.Name(), map[string][]string{} // by the switch: more than one order can be of one way
-	required, own, taken := util.Strings(b.Conf["required_env"]), util.Map(b.Conf["env"]), append(outranked(auth, env), auth.Unset()...)
-	value := func(name string, shell bool) string {
-		if v := strings.TrimSpace(env[name]); v != "" || !shell {
-			return v
-		}
-		return strings.TrimSpace(os.Getenv(name))
-	}
-	for _, order := range Payers[AgentOf(auth)] {
-		ways[signsInWith[order[0]]] = append(ways[signsInWith[order[0]]], order...)
-	}
-	for _, by := range util.SortedKeys(ways) {
-		if by != "" && !isOn(value(by, !util.Dropped(by, taken))) {
-			continue
-		}
-		empty, set, given := []string{}, []string{}, false
-		for _, name := range util.Uniq(strings.Split(strings.Join(ways[by], "|"), "|")) {
-			before := len(empty)
-			for _, name := range []string{name, otherHalf[name]} {
-				refs, asked := EnvRefs(util.S(own[name])), util.Contains(required, name)
-				if len(refs) == 0 && asked && !b.elsewhere(name) {
-					refs = []string{name}
-				}
-				if len(refs) > 0 && value(name, asked) == "" && !strings.Contains(name, "_USE_") && !strings.Contains(name, "_SKIP_") {
-					empty, set = append(empty, name), append(set, refs...)
-				}
-			}
-			given = given || len(empty) == before && isOn(value(name, util.Contains(required, name)))
-		}
-		if len(empty) > 0 && !given && (kind != "claude-subscription" || util.Contains(empty, PayerOf[kind])) {
-			return fmt.Sprintf("auth %s has no value for %s, so another sign-in could pay: set %s, or take %[2]s out of [auth.%[1]s] to go on with what the agent finds by itself",
-				b.Profile, strings.Join(empty, ", "), strings.Join(util.Uniq(set), ", "))
-		}
-	}
-	return ""
+// OnlyThere are the names of required_env that this machine lacks and that the worker's container or other machine can have.
+func OnlyThere(auth Auth, env map[string]string) []string {
+	b := auth.Base()
+	return slices.DeleteFunc(util.Uniq(util.Strings(b.Conf["required_env"])), func(name string) bool {
+		return !b.elsewhere(name) || strings.TrimSpace(env[name]) != "" || strings.TrimSpace(os.Getenv(name)) != ""
+	})
 }
 
 // Kept are those of names that the shell has and the sign-in keeps from the agent.

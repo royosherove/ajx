@@ -20,7 +20,8 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 	}
 	const login = `{"auth_mode":"chatgpt","tokens":{"access_token":"made-up"}}`
 	for _, which := range []string{"go", "py"} {
-		for name, setting := range map[string]string{"CODEX_HOME": `env = { CODEX_HOME = "${WORK_CODEX}" }`, "codex_home": `codex_home = "${WORK_CODEX}"`} {
+		for name, setting := range map[string]string{"CODEX_HOME": `env = { CODEX_HOME = "${WORK_CODEX}" }`, "codex_home": `codex_home = "${WORK_CODEX}"`,
+			"OPENAI_API_KEY": `env = { OPENAI_API_KEY = "${WORK_CODEX}" }`} { // the last one is for the task
 			t.Run(which+"/"+name, func(t *testing.T) {
 				dir, err := filepath.EvalSymlinks(t.TempDir())
 				if err != nil {

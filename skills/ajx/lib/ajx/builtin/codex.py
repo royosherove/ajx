@@ -208,8 +208,11 @@ class CodexChatGPT(Auth):
     def withhold(self, spec, cell, state):
         """The caller's own key and token when there is a ChatGPT account that has to pay: Codex would take them before it.
         Who names no account and had none saved when the attempt began (an API key is none) goes on with the key."""
-        # A CODEX_HOME in some env can be there for its settings alone. ajx does not know a folder that only the attempt has.
+        # A CODEX_HOME in some env can be there for its settings alone, but not one that is not there. ajx does not know a folder
+        # that only the attempt has.
         home = str(((spec.get("auth") or {}).get(self.profile) or {}).get("codex_home") or "")
+        if not home and self.sign_in_source() and not self.sign_in_source().parent.exists():
+            home = str((self.conf.get("env") or {}).get("CODEX_HOME") or "").replace("${", "")
         named, copied = home and "{" not in _ENV_REF.sub("", home), state.get("sign_in_copied")
         if not self.sign_in_source():   # a plugin's own
             return ()
