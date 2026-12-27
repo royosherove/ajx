@@ -19,7 +19,7 @@ func TestParityDockerGuard(t *testing.T) {
 			Name, Setup, Check, Teardown, Held string
 			Files                              map[string]string
 			Left                               []string
-			Theirs, Off, Old                   bool
+			Theirs, Off, Old, Older            bool
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
@@ -54,11 +54,10 @@ func TestParityDockerGuard(t *testing.T) {
 				}
 				put(t, dir+"d/"+name, text)
 			}
-			if c.Off {
-				put(t, dir+"d/off", "")
-			}
-			if c.Old {
-				put(t, dir+"d/old", "")
+			for name, is := range map[string]bool{"off": c.Off, "old": c.Old, "older": c.Older} {
+				if is {
+					put(t, dir+"d/"+name, "")
+				}
 			}
 			out := typed(t, which, dir, "export PATH="+dir+"bin:$PATH; ajx run trial.toml --no-synthesis")
 			var left []string

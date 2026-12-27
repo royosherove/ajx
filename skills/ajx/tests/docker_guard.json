@@ -1,7 +1,7 @@
 {
- "docker": "#!/bin/sh\n# A docker for tests. HERE/d/c: containers (id, name, compose project, folder), HERE/d/v: volumes (name, project), HERE/d/calls: what it was asked.\nD=HERE/d\necho \"$*\" >>$D/calls\n[ ! -e $D/off ] || { echo \"Cannot connect to the Docker daemon\" >&2; exit 1; }\nwithout() { awk -F'\\t' -v n=\"$2\" -v k=\"$3\" '$k != n && $1 != n' \"$D/$1\" >\"$D/new\"; mv \"$D/new\" \"$D/$1\"; }\nwhile :; do\n  case $1 in\n  -H | --context | -c) shift 2 ;;\n  -*) shift ;;\n  *) break ;;\n  esac\ndone\nsay=$1.$2\ncase $say in\nps.*)\n  case \"$*\" in *no-trunc*) cat $D/c ;; *\"container {{\"*) awk -F'\\t' '{print \"container \" $2}' $D/c ;; esac\n  ;;\nvolume.ls) case \"$*\" in *\"volume {{\"*) awk -F'\\t' '{print \"volume \" $1}' $D/v ;; *) cat $D/v ;; esac ;;\nvolume.inspect) for v; do :; done; grep -q \"^$v\t\" $D/v && echo made ;;\ncontainer.inspect)\n  shift 4\n  for a; do awk -F'\\t' -v a=\"$a\" '$1 == a || $2 == a {print \"container /\" $2}' $D/c; done\n  ;;\nvolume.rm) shift 2; for a; do without v \"$a\" 1; done ;;\nrm.* | kill.* | stop.*) for a; do without c \"$a\" 2; done ;;\nrun.*) echo \"id-$$\t$4\t\t\" >>$D/c ;;\ncompose.*)\n  shift\n  p=$COMPOSE_PROJECT_NAME dry= dir=$PWD verb=\n  while [ \"$1\" ]; do\n    case $1 in\n    -p) p=$2; shift ;;\n    -p*) p=${1#-p} ;;\n    -f) case $2 in */*) dir=${2%/*} ;; esac; shift ;;\n    --progress | --ansi) shift ;;\n    --dry-run) [ ! -e $D/old ] || { echo \"unknown flag: --dry-run\" >&2; exit 16; }; dry=1 ;;\n    -*) ;;\n    *) verb=$1; break ;;\n    esac\n    shift\n  done\n  case $verb in\n  up)\n    without c \"$p-db-1\" 2\n    echo \"id-$$\t$p-db-1\t$p\t$dir\" >>$D/c\n    grep -q \"^${p}_data\t\" $D/v || echo \"${p}_data\t$p\" >>$D/v\n    ;;\n  ps) awk -F'\\t' -v p=\"$p\" '$3 == p {print $1}' $D/c ;;\n  down)\n    awk -F'\\t' -v p=\"$p\" '$3 == p {print \" Container \" $2 \" Removed \"}' $D/c >&2\n    awk -F'\\t' -v p=\"$p\" '$2 == p {print \" Volume \" $1 \" Removed \"}' $D/v >&2\n    [ \"$dry\" ] || { without c \"$p\" 3; without v \"$p\" 2; }\n    ;;\n  esac\n  ;;\n*)\n  printf '<%s>' \"$@\"\n  exit 7\n  ;;\nesac\nexit 0\n",
+ "docker": "#!/bin/sh\n# A docker for tests. HERE/d/c: containers (id, name, compose project, folder), HERE/d/v: volumes (name, project), HERE/d/calls: what it was asked.\nD=HERE/d\necho \"$*\" >>$D/calls\n[ ! -e $D/off ] || { echo \"Cannot connect to the Docker daemon\" >&2; exit 1; }\nwithout() { awk -F'\\t' -v n=\"$2\" -v k=\"$3\" '$k != n && $1 != n' \"$D/$1\" >\"$D/new\"; mv \"$D/new\" \"$D/$1\"; }\nwhile :; do\n  case $1 in\n  -H | --context | -c) shift 2 ;;\n  -*) shift ;;\n  *) break ;;\n  esac\ndone\nsay=$1.$2\ncase $say in\nps.*)\n  case \"$*\" in *no-trunc*) cat $D/c ;; *\"container {{\"*) awk -F'\\t' '{print \"container \" $2}' $D/c ;; esac\n  ;;\nvolume.ls) case \"$*\" in *\"volume {{\"*) awk -F'\\t' '{print \"volume \" $1}' $D/v ;; *) cat $D/v ;; esac ;;\nvolume.inspect) for v; do :; done; grep -q \"^$v\t\" $D/v && echo made ;;\ncontainer.inspect)\n  shift 4\n  for a; do awk -F'\\t' -v a=\"$a\" '$1 == a || $2 == a {print \"container /\" $2}' $D/c; done\n  ;;\nvolume.rm) shift 2; for a; do without v \"$a\" 1; done ;;\nrm.* | kill.* | stop.*) for a; do without c \"$a\" 2; done ;;\nrun.*) echo \"id-$$\t$4\t\t\" >>$D/c ;;\ncompose.*)\n  shift\n  p=$COMPOSE_PROJECT_NAME dry= dir=$PWD verb=\n  while [ \"$1\" ]; do\n    case $1 in\n    -p) p=$2; shift ;;\n    -p*) p=${1#-p} ;;\n    -f) case $2 in */*) dir=${2%/*} ;; esac; shift ;;\n    --ansi) shift ;;\n    --progress) [ ! -e $D/older ] || { echo \"unknown flag: --progress\" >&2; exit 16; }; shift ;;\n    --dry-run) [ ! -e $D/old ] || { echo \"unknown flag: --dry-run\" >&2; exit 16; }; dry=1 ;;\n    -*) ;;\n    *) verb=$1; break ;;\n    esac\n    shift\n  done\n  case $verb in\n  up)\n    without c \"$p-db-1\" 2\n    echo \"id-$$\t$p-db-1\t$p\t$dir\" >>$D/c\n    grep -q \"^${p}_data\t\" $D/v || echo \"${p}_data\t$p\" >>$D/v\n    ;;\n  ps) awk -F'\\t' -v p=\"$p\" '$3 == p {print $1}' $D/c ;;\n  down)\n    awk -F'\\t' -v p=\"$p\" '$3 == p {print \" Container \" $2 \" Removed \"}' $D/c >&2\n    awk -F'\\t' -v p=\"$p\" '$2 == p {print \" Volume \" $1 \" Removed \"}' $D/v >&2\n    [ \"$dry\" ] || { without c \"$p\" 3; without v \"$p\" 2; }\n    ;;\n  esac\n  ;;\n*)\n  printf '<%s>' \"$@\"\n  exit 7\n  ;;\nesac\nexit 0\n",
  "theirs": {
-  "c": "theirs-1\tshop-db-1\tshop\t/home/me/shop\n",
+  "c": "theirs-1\tshop-db-1\tshop\t/home/me/shop\ntheirs-2\tt1\t\t\n",
   "v": "shop_data\tshop\n"
  },
  "cases": [
@@ -10,6 +10,7 @@
    "teardown": "sh down.sh",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -23,6 +24,7 @@
    "teardown": "docker compose -p shop down -v >/dev/null 2>&1 || true",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -33,6 +35,7 @@
    "teardown": "docker rm -f theirs-1; docker volume rm shop_data",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -43,6 +46,7 @@
    "teardown": "docker compose down -v",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "",
@@ -54,6 +58,7 @@
    "teardown": "docker compose -p shop down -v",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -65,6 +70,7 @@
    "teardown": "true",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "",
@@ -90,6 +96,7 @@
    "teardown": "docker compose -p shop down -v",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "container shop-db-1, volume shop_data",
@@ -103,6 +110,17 @@
    "setup": "docker run -d --name t1"
   },
   {
+   "name": "its setup removes a container and makes one of the same name",
+   "teardown": "docker rm -f t1",
+   "left": [
+    "container shop-db-1",
+    "volume shop_data"
+   ],
+   "held": "",
+   "setup": "docker rm -f t1; docker run -d --name t1",
+   "theirs": true
+  },
+  {
    "name": "docker is off",
    "teardown": "docker compose down -v || true",
    "left": [],
@@ -110,10 +128,24 @@
    "off": true
   },
   {
+   "name": "a compose that knows --dry-run and not --progress",
+   "teardown": "docker compose down -v; docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "setup": "docker compose up -d",
+   "older": true,
+   "theirs": true
+  },
+  {
    "name": "a compose without --dry-run",
    "teardown": "docker compose -p shop down -v",
    "left": [
     "container shop-db-1",
+    "container t1",
     "volume shop_data"
    ],
    "held": "container shop-db-1",
@@ -174,6 +206,11 @@
   ],
   [
    "teardown",
+   "echo | docker compose -p shop -f - down -v",
+   "container shop-db-1, volume shop_data"
+  ],
+  [
+   "teardown",
    "docker volume prune -af --filter 'label=it'\\''s'",
    "volume shop_data"
   ],
@@ -181,6 +218,11 @@
    "teardown",
    "docker stack rm x",
    "container shop-db-1"
+  ],
+  [
+   "teardown",
+   "docker compose -p shop --file=/dev/stdin down </dev/null",
+   "container shop-db-1, volume shop_data"
   ],
   [
    "teardown",

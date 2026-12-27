@@ -101,9 +101,9 @@ def _look(run, first=False, brought=False):
     own, root = run.state.get("compose_project") or "", os.path.realpath(run.spec["trial"]["workspace_root"])
     found, whose, new = [], {}, set()
 
-    def tell(kind, name, is_theirs):
+    def tell(kind, name, key, is_theirs):
         if is_theirs:
-            theirs.add(_key(kind, name))
+            theirs.add(key)
             found.append(f"{kind} {name}")
         return is_theirs
     for ident, names, project, folder, *_ in containers:
@@ -112,9 +112,11 @@ def _look(run, first=False, brought=False):
         new.add(mine)
         made = brought and known is not None and mine not in known
         in_attempt = project and project == own or where.startswith(root + os.sep) and compose_name._IN_ATTEMPT.search(where)
-        if _key("container", name) not in theirs and made and not in_attempt:
+        # compose makes the person's container anew under its name and project; one of `docker run` is another one then
+        key = _key("container", name, project) if project else mine
+        if key not in theirs and made and not in_attempt:
             ours.add(mine)
-        is_theirs = tell("container", name, _key("container", name) in theirs or not in_attempt and mine not in ours and mine not in earlier and bool(first or folder))
+        is_theirs = tell("container", name, key, key in theirs or not in_attempt and mine not in ours and mine not in earlier and bool(first or folder))
         if project:
             whose[project] = whose.get(project) or is_theirs
     names_ours = {key.partition(" ")[0] for key in ours | earlier}
@@ -135,7 +137,7 @@ def _look(run, first=False, brought=False):
             is_theirs = whose.get(project, True) or not project or key in not_its
         else:
             is_theirs = bool(project) and whose.get(project, True)
-        tell("volume", name, key in theirs or is_theirs and not (mine and mine in ours | earlier))
+        tell("volume", name, key, key in theirs or is_theirs and not (mine and mine in ours | earlier))
     run.docker_known = new
     if seen != (now := {"theirs": sorted(theirs), "ours": sorted(ours)}):
         run.state["docker_seen"] = now

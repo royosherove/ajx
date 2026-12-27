@@ -67,26 +67,34 @@ if [ -e "$G/silent" ]; then
 fi
 
 if [ "$group" = compose ]; then # compose itself tells what it would do, with the same words and variables
-  : >"$t/in"
-  case " $* " in *" -f - "* | *" --file - "* | *=-" "* | *" -f- "*)
-    cat >"$t/in"
-    exec <"$t/in"
-    ;;
-  esac
-  j=0
+  j=0 plain= piped=
+  case " $* " in *" - "* | *"-f- "* | *"=- "* | */dev/fd/* | */dev/stdin*) piped=1 ;; esac # can be read only once: the real one gets it
+  case " $* " in *" --progress"*) plain=1 ;; esac # an older one has no such option
   (
+    export COMPOSE_PROGRESS=plain
+    file=
     for a; do
       j=$((j + 1))
       shift
-      [ $j != $n ] || set -- "$@" --dry-run --progress plain --ansi never
+      [ $j != $n ] || set -- "$@" --dry-run --ansi never ${plain:+--progress plain}
+      if [ "$piped" ] && [ $j -lt $n ]; then
+        case $file$a in
+        -f | --file) file=$a; continue ;;
+        -f- | --file- | --file=- | -f/dev/* | --file/dev/* | --file=/dev/*) file=; continue ;;
+        esac
+        [ ! "$file" ] || set -- "$@" "$file"
+        file=
+      fi
       set -- "$@" "$a"
     done
-    exec "$real" "$@" <"$t/in"
+    exec "$real" "$@" </dev/null
   ) >"$t/out" 2>&1
   code=$?
-  if [ $code != 0 ] && grep -qi 'dry-run\|^usage' "$t/out"; then # before 2.16
-    ids=$(ask $n "ps -a -q" "$@" 2>/dev/null <"$t/in" | tr '\n' ' ')
+  if [ $code != 0 ] && grep -qi 'unknown flag\|no such option\|dry-run\|^usage' "$t/out"; then # before 2.16
+    ids=$(ask $n "ps -a -q" "$@" 2>/dev/null </dev/null | tr '\n' ' ')
     [ ! "$ids" ] || ask $g "container inspect -f 'container {{.Name}}' $ids" "$@" >"$t/hit" 2>/dev/null </dev/null
+  elif [ $code != 0 ] && [ "$piped" ]; then
+    on "$@"
   elif [ $code != 0 ]; then
     cat "$t/out" >&2
     exit $code

@@ -173,7 +173,11 @@ func (r *Run) lookAtDocker(docker string, env []string, first, brought bool) (fo
 	for _, row := range containers {
 		names := strings.Split(row[1], ",")
 		name := names[max(0, slices.IndexFunc(names, func(each string) bool { return !strings.Contains(each, "/") }))]
-		mine, key, where := guardKey("container", row[0]), guardKey("container", name), ""
+		mine, where := guardKey("container", row[0]), ""
+		key := mine
+		if row[2] != "" { // compose makes the person's container anew under its name and project; one of `docker run` is another one then
+			key = guardKey("container", name, row[2])
+		}
 		if row[3] != "" {
 			where = resolvePath(row[3])
 		}
