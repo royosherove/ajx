@@ -107,6 +107,11 @@ func env(extra ...string) []string {
 
 func runCLI(t *testing.T, which, dir string, args ...string) result {
 	t.Helper()
+	return runCLIEnv(t, which, dir, nil, args...)
+}
+
+func runCLIEnv(t *testing.T, which, dir string, more []string, args ...string) result {
+	t.Helper()
 	var cmd *exec.Cmd
 	if which == "py" {
 		cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
@@ -114,7 +119,7 @@ func runCLI(t *testing.T, which, dir string, args ...string) result {
 		cmd = exec.Command(goBin, args...)
 	}
 	cmd.Dir = dir
-	cmd.Env = env()
+	cmd.Env = env(more...)
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()

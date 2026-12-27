@@ -1810,6 +1810,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = False  # see _protect
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -2113,6 +2114,7 @@ class Run(held_sign_in.Holder):
 
     def _begin(self, stage):
         """Mark a stage as running (Go Run.begin)."""
+        self.began_here = self.began_here or stage in ("prepare", "execute")
         try:
             if stage in project_files.COMMAND_STAGES:
                 self.project.opens(lambda: self.mark(stage, "running"))
@@ -3542,6 +3544,28 @@ class Run(held_sign_in.Holder):
         self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
         return f"ajx did not run this command: {stays}"
 
+    def _others_stack(self, ctx):
+        """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
+        and that this attempt may not have made. The person can have started it since."""
+        if self.began_here or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
+            return ""
+        cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
+        began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut
+        found, silent = compose_name.not_the_attempts(self.spec, self.cell, ctx["workspace"], began)
+        if not found and not silent:
+            return ""
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        if silent:
+            stays = ("docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "
+                     f"`ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
+        else:
+            stays = (f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}. Look at it with "
+                     f"`docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}, then `ajx run <trial> "
+                     f"--runs {self.run_id} --stages {retry}` (and --cleaned-by-hand when a command fails there because it is gone). If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command")
+        self.held_back = True
+        self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
+        return f"ajx did not run this command: {stays}"
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -3551,7 +3575,7 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            stays = self._protect(ctx)
+            stays = self._protect(ctx) or self._others_stack(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
