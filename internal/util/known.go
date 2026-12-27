@@ -499,7 +499,8 @@ type foundValue struct {
 }
 
 // spelled tells where text holds one of values, in any way of quoting. start,
-// end: it can begin, or end, inside one; that many bytes of it are enough.
+// end: it can begin, or end, inside one; that many bytes of it are enough. A start
+// below 0: nobody knows that something was cut there, so everyday words stay, see begun.
 func spelled(text string, values []needle, start, end int, broken bool) (spans []span) {
 	for _, value := range values {
 		if value.bare == "" {
@@ -526,10 +527,11 @@ func spelled(text string, values []needle, start, end int, broken bool) (spans [
 var beforeSecret = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://([^\s\v:/@?#]*:)?|[\w.-]+(?: [\w.-]+)?=|[\w-]+ |\{)`)
 
 // beginning is where in a value its secret begins; sure: `scheme://user:` before
-// it tells that it is a password.
+// it tells that it is a password; behind: how much stands behind its last secret.
 type beginning struct {
-	at   int
-	sure bool
+	at     int
+	sure   bool
+	behind int
 }
 
 // publicStart tells where in a value, without the signs, its secret begins: 0
@@ -541,28 +543,46 @@ func publicStart(value string, parts, words map[string]bool) beginning {
 	if form == nil {
 		return beginning{}
 	}
+	bare, last := unsigned(value), -1
 	first, password := -1, -1
 	if form[2] >= 0 && signInEnd.MatchString(value[form[1]:]) {
 		password = len(unsigned(value[:form[1]]))
 		first = password
+		last = len(unsigned(value[:strings.LastIndexByte(value, '@')]))
 	}
 	for _, some := range []map[string]bool{parts, words} {
 		for part := range some {
-			if at := strings.Index(unsigned(value), unsigned(part)); at >= 0 && (first < 0 || at < first) {
-				first = at
+			if at := strings.Index(bare, unsigned(part)); at >= 0 {
+				if first < 0 || at < first {
+					first = at
+				}
+				last = max(last, strings.LastIndex(bare, unsigned(part))+len(unsigned(part)))
 			}
 		}
 	}
-	if first = max(first, 0); first == password {
-		return beginning{first, true}
-	}
-	named := len(unsigned(namedFirst.FindString(value)))
-	for _, m := range alnums.FindAllStringIndex(unsigned(value)[:first], -1) {
-		if token := unsigned(value)[m[0]:m[1]]; m[0] >= named && len(token) >= LongSecret && mixed.MatchString(token) && !plainPart.MatchString(token) {
-			return beginning{at: m[0]}
+	named, token := len(unsigned(namedFirst.FindString(value))), -1
+	for _, m := range alnums.FindAllStringIndex(bare, -1) {
+		if one := bare[m[0]:m[1]]; m[0] >= named && len(one) >= LongSecret && mixed.MatchString(one) && !plainPart.MatchString(one) {
+			if token < 0 {
+				token = m[0]
+			}
+			if last >= 0 {
+				last = max(last, m[1])
+			}
 		}
 	}
-	return beginning{at: first}
+	behind := 0
+	if last >= 0 {
+		behind = len(bare) - last
+	}
+	first = max(first, 0)
+	if first == password {
+		return beginning{first, true, behind}
+	}
+	if token >= 0 && token < first {
+		first = token
+	}
+	return beginning{at: first, behind: behind}
 }
 
 var namedFirst = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?\s\v]*|[\w.-]+(?: [\w.-]+)?=[\s\S]*)`)
@@ -608,6 +628,9 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 				}
 			}
 			words := strings.Fields(signedPart(value.value, size)[len(signedPart(value.value, max(begin-at, 0))):]) // here a "+" is one
+			if a, b := len(signedPart(value.value, max(begin-at, 0))), len(signedPart(value.value, size)); !sure && isAlnum(bare[to]) && namesIn(value.value, a, b, -1) {
+				continue // newCheckoutForm, e2e-tests: no newCheckoutFlow, no e2e-test-password
+			}
 			inside := size >= LongSecret && insideWord.MatchString(value.bare[before:size+1]) && !isAlnum(bare[to])
 			if begin == at+before && (sure || inside) || len(words) > 0 && slices.ContainsFunc(alnums.FindAllString(words[len(words)-1], -1), func(part string) bool { return !plainPart.MatchString(part) }) {
 				out = append(out, foundValue{at, to, nil})
@@ -615,6 +638,42 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 		}
 	}
 	return out
+}
+
+// humps is newCheckoutFlow.
+var humps = regexp.MustCompile(`^[A-Za-z]?[a-z]{1,15}(?:[A-Z][a-z]{2,15}){1,5}[0-9]{0,4}$`)
+
+// namesIn: is each word of a value that text[a:b] touches one that a name can
+// have: newCheckoutFlow, e2e, test? cut: where an output begins in it, or -1;
+// newCheckoutFlow is no name when that is inside one of its words, and e2e is none.
+func namesIn(text string, a, b, cut int) bool {
+	for _, m := range alnums.FindAllStringIndex(text, -1) {
+		word := text[m[0]:m[1]]
+		if m[1] <= a || m[0] >= b || plainPart.MatchString(word) || cut < 0 && len(word) < 4 {
+			continue
+		}
+		if !humps.MatchString(word) || cut > m[0] && cut < m[1] && (text[cut] < 'A' || text[cut] > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// begun: can an output that begins with the last size bytes of a value have been
+// cut there? Not when these are everyday words (`2026`, `test`), but when they go
+// on inside a word that is not the last (`rrect-horse`), or the rest of an address
+// behind them tells that they are its password. What stands in the value behind
+// its secret does not count.
+func begun(value needle, size int) bool {
+	form := knownSecrets().public[value.bare]
+	if size < form.behind+4 {
+		return false
+	}
+	if form.sure && form.behind > 0 && size < len(value.bare)-form.at || size >= form.behind+LongSecret && insideWord.MatchString(value.bareBack[form.behind:min(size+1, len(value.bareBack))]) {
+		return true
+	}
+	from := func(size int) int { return len(value.value) - len(signedPart(value.valueBack, size)) }
+	return !namesIn(value.value, from(size), from(form.behind), from(size))
 }
 
 // spelledIn: depth is how often codes are read, one text inside another.
@@ -632,7 +691,7 @@ func spelledIn(text string, values []needle, start, end int, broken bool, depth 
 	if broken {
 		hits = append(hits, brokenOff(bare, values, hits)...)
 	}
-	if start > 0 {
+	if start != 0 {
 		if last := cutStart(text, values, start); last > 0 {
 			hits = append(hits, foundValue{0, last, nil})
 		}
@@ -1131,7 +1190,7 @@ func knownSecrets() secretLists {
 			}
 		}
 		maps.Copy(short, words)
-		if at := publicStart(v, parts, words); at.at > 0 {
+		if at := publicStart(v, parts, words); at != (beginning{}) {
 			for _, one := range needles(map[string]bool{v: true}, LongSecret) {
 				out.public[one.bare] = at
 			}
@@ -1713,9 +1772,11 @@ func hide(text string, start, end, line, broken bool) string {
 	if line {
 		values = append(slices.Clone(values), lists.lines...)
 	}
-	least, from, to := map[bool]int{true: 4}, 7, 7 // in base64 and hex a value can always be cut
+	least, first, from, to := map[bool]int{true: 4}, 0, 7, 7 // in base64 and hex a value can always be cut
 	if start {
-		from = 4
+		first, from = 4, 4
+	} else if broken {
+		first, from = -4, -4
 	}
 	if end {
 		to = 4
@@ -1725,16 +1786,19 @@ func hide(text string, start, end, line, broken bool) string {
 		if len(lists.keys) > 0 {
 			spans = append(spans, pieces(text, lists.keys)...)
 		}
-		whole := func(text string) []span { return spelled(text, lists.plain, least[start], least[end], false) }
-		spans = append(spans, spelled(text, values, least[start], least[end], broken)...)
+		whole := func(text string) []span { return spelled(text, lists.plain, first, least[end], false) }
+		spans = append(spans, spelled(text, values, first, least[end], broken)...)
 		spans = append(spans, through(text, offsets(text), whole)...)
 		return append(spans, through(text, lineEnds(text), whole)...)
 	})
 	if strings.Contains(text, "\x1b") { // a broken colour code: what looks like its end is the first letter of a value
 		text = without(text, spelled(text, values, 0, 0, false))
 	}
+	if line {
+		first = 0
+	}
 	return hidden(text, func(text string) []span {
-		return append(words(text, lists.short, lists.shortQuoted, least[start && !line], least[end && !line], broken), through(text, offsets(text), func(text string) []span { return words(text, lists.short, nil, 0, 0, false) })...)
+		return append(words(text, lists.short, lists.shortQuoted, first, least[end && !line], broken), through(text, offsets(text), func(text string) []span { return words(text, lists.short, nil, 0, 0, false) })...)
 	})
 }
 
@@ -1746,8 +1810,11 @@ var (
 // cut tells how many bytes, the signs not counted, at the end of told are the
 // start of a value; at least so many. code: it goes on with what is written as a
 // code, see anyCode; 0: it need not. only: the one of values to look
-// for, or -1. backwards: told and the values are read so.
+// for, or -1. backwards: told and the values are read so; then a least below 0 asks
+// begun too.
 func cut(told string, values []needle, only int, code int, least int, backwards bool) int {
+	asks := least < 0
+	least = max(least, -least)
 	bare, back, most := unsigned(told), reversed(told), least-1
 	quote := back != "" && strings.IndexByte("'\"`", back[0]) >= 0 && !(back[0] == '\'' && strings.HasSuffix(bare, "!")) // git writes '\!' for one sign
 	for i, one := range values {
@@ -1779,7 +1846,7 @@ func cut(told string, values []needle, only int, code int, least int, backwards 
 				size < LongSecret && at > 0 && lettersOnly.MatchString(bare[at-1:]) { // `host` in localhost
 				continue
 			}
-			if len(part) < len(text) && (!quote || own) && !plain && hasSigns(there, part) {
+			if len(part) < len(text) && (!quote || own) && !plain && hasSigns(there, part) && (!asks || begun(one, size)) {
 				most = size
 			}
 		}
@@ -1886,7 +1953,8 @@ var (
 // comes first, so that what is hidden cannot bring back what was dropped. A
 // command that was stopped, or a part of it that died, can end inside a value:
 // no exit code tells, so the end always counts as cut. And what
-// the next program printed can stand behind it: brokenOff.
+// the next program printed can stand behind it: brokenOff. The start can be cut by
+// the command itself (`tail -c 2000`): begun.
 func HideTail(text string, keep int) string {
 	kept := Tail(text, keep)
 	cut := len(text) - len(kept)
