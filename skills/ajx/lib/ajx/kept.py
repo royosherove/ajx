@@ -413,7 +413,7 @@ class _Copy:
                 whole = all(holds_nothing(name) or marks.get(name) == now[name] and (name, now[name]) in have for name in of)
                 last = max((_written_at(now[name]) for name in of if not holds_nothing(name)), default=0)
                 if whole and last > self.began - 2 * DISK_STEP:   # a disk counts times in steps: what was written again within one step, only the bytes tell
-                    time.sleep(max(0, last + DISK_STEP - time.time()))
+                    time.sleep(min(DISK_STEP, max(0, last + DISK_STEP - time.time())))   # the disk's clock can be ahead by hours
                     whole = all(holds_nothing(name) or _same(have[name, now[name]], f"{folder}/{name}") and _state_at(f"{folder}/{name}") == now[name] for name in of)
                 tries += 1
                 give_up = not whole and tries > 4 and time.time() - begun > 1

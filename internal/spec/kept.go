@@ -584,7 +584,7 @@ func (c *keptCopy) databases(skip func(string) bool) error {
 			}
 			for name, state := range of { // a disk counts times in steps: what was written again within one step, only the bytes tell
 				if whole && !holdsNothing(name) && writtenAt(state).After(c.began.Add(-2*diskStep)) {
-					time.Sleep(time.Until(writtenAt(state).Add(diskStep)))
+					time.Sleep(min(diskStep, time.Until(writtenAt(state).Add(diskStep)))) // the disk's clock can be ahead by hours
 					for name, state := range of {
 						st, err := os.Lstat(c.look.Folder + "/" + name)
 						whole = whole && (holdsNothing(name) || keptSame(c.k.have[[2]string{name, state}], c.look.Folder+"/"+name) && err == nil && fileState(st) == state)

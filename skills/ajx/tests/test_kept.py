@@ -265,6 +265,16 @@ class KeptTests(unittest.TestCase):
         self.assertRegex(line, r"move a\.db away, then copy back all from one place only \(the newest first; the last is from before the first loss\): "
                          r"from `\S+/a-r2-\w+/0`: a\.db; from `\S+/a-r1-\w+/0`: a\.db, a\.db-wal\.$")
 
+    def test_a_disk_whose_clock_is_ahead_holds_no_run_up(self):
+        self.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal")
+        self.trial("rm p/a.db p/a.db-wal")
+        slept = []
+        with mock.patch.object(kept, "time", mock.Mock(wraps=time, time=lambda: time.time() - 3600, sleep=slept.append)):
+            self.run_all()
+        self.assertTrue(slept)
+        self.assertLess(max(slept), 1)
+        self.assertIn("copy back from ", self.lines()[0])
+
     def test_a_repository_that_was_put_back_and_worked_in_is_back(self):
         git = "git -C p -c user.name=a -c user.email=a@example.com"
         self.sh(f"cd p; git init -q .; echo a > a; git add -A; cd ..; {git} commit -qm x; echo b > p/a; {git} stash -q; {git} stash pop -q; touch p/.git/AUTO_MERGE")
