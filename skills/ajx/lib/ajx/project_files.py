@@ -45,6 +45,8 @@ class Look:
         self.copies = {}   # the kept bytes, by name and state
         self.repos = {}   # each repository: its files, to be kept; since says nothing of them
         self.lost = []   # what since found changed or gone
+        self.quiet_gone = []   # and folders of tools that say nothing
+        self.beside, self.lacks = {}, []   # what is gone from below a repository, and those that miss commits (kept.py)
         self.own = []   # folders of ajx's own, of this trial or of another one in the project
 
     def quiet(self, name):
@@ -115,6 +117,8 @@ def look(spec, repos=False):
         base = os.path.basename(path)
         if stat.S_ISREG(info.st_mode):
             marks[name] = kept.state_of(info)
+            if base == ".git" and os.path.isdir(repo := kept.repository_named(path)) and not _inside(repo, folder):   # a worktree, or a submodule: ajx keeps no copy of that
+                found.repos[name] = {repo: kept.NO_COPY}
         elif stat.S_ISLNK(info.st_mode):
             marks[name] = "l "
             try:
@@ -147,6 +151,8 @@ def look(spec, repos=False):
                         info = os.lstat(f"{at}/{one}")
                         if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not one.endswith(".lock"):
                             files[name + at[len(path):] + "/" + one] = kept.state_of(info)
+                        elif stat.S_ISLNK(info.st_mode):
+                            files[name + at[len(path):] + "/" + one] = "l " + os.readlink(f"{at}/{one}")
         elif whole or not leaves(path, name):
             marks[name] = kept.state_of(info)
             walk(path, name + "/", whole)
@@ -229,7 +235,10 @@ def since(before, found):
             continue   # what the copy leaves out now, or cannot be seen
         if name not in under:
             say(name, "gone")
-        found.lost += [] if QUIET.search(name) else [name]
+        if not QUIET.search(name):
+            found.lost.append(name)
+        elif before.marks[name][0] == "d" and not QUIET.search(os.path.dirname(name)):
+            found.quiet_gone.append(name)
         while name := os.path.dirname(name):
             under.add(name)
     fresh = [name for name in found.marks if name not in before.marks]
@@ -279,10 +288,17 @@ def joined(lists):
 
 def _repos_as_one(files, count):
     """Names a repository that is gone as one thing, after the person's own files: its many files say nothing."""
-    own, repos = [], []
+    gone, own, repos = {item[:-7] for item in files if item.endswith(" (gone)")}, [], []
+
+    def whole(name):
+        """The outermost one that the name lies in and that is gone; what it is, its parts tell."""
+        for i in range(len(name)):
+            if name[i] == "/" and kept.repo_of(name[:i]) and all(f"{name[:i]}/{part}" in gone for part in kept.REPO_PARTS.get(os.path.basename(name[:i]), kept.REPO_PARTS[".git"])):
+                return name[:i]
+        return ""
     for item in files:
-        repo = item.endswith(" (gone)") and kept.repo_of(item[:-7])
-        if not repo or any(f"{repo}/{part} (gone)" not in files for part in kept.REPO_PARTS[os.path.basename(repo)]):
+        repo = whole(item[:-7]) if item.endswith(" (gone)") else ""
+        if not repo:
             own.append(item)
         elif f"{repo} (gone)" not in repos:
             repos.append(f"{repo} (gone)")
@@ -469,13 +485,13 @@ def stopped_says(spec, runs, log):
 def commits_gone(before, found):
     """The repositories that miss a commit which a branch, a tag or the stash named before. A branch that a person deletes
     keeps its commits until git cleans up."""
-    gone = []
-    for repo in sorted((name[:-5] for name, mark in found.marks.items() if name.endswith("/HEAD") and mark == "x"), key=os.fsencode):
-        if not {f"{repo}/objects", f"{repo}/refs"} <= set(found.marks):
-            continue   # it is told as a whole
-        files = {name: state for part in before.repos.values() for name, state in part.items() if name.startswith(repo + "/") and state[0] == "f"}
-        refs = [before.copies[name, state] for name, state in files.items() if kept.REFS.match(name[len(repo):]) and (name, state) in before.copies]
-        if not all(os.path.lexists(f"{found.folder}/{name}") for name in files) and kept.lacks_commits(f"{found.folder}/{repo}", refs):
+    gone, all_files = [], {name: state for part in before.repos.values() for name, state in part.items()}
+    for repo in sorted(kept.git_repos(all_files), key=os.fsencode):
+        place, files = f"{found.folder}/{repo}", [name for name, state in all_files.items() if name.startswith(repo + "/") and state[0] != "d"]
+        if all(os.path.lexists(f"{found.folder}/{name}") for name in files) or not kept.is_repo(place):
+            continue   # nothing is gone, or it is told as a whole
+        refs = [before.copies.get((name, all_files[name]), f"{found.folder}/{name}") for name in files if kept.REFS.match(name[len(repo):])]
+        if kept.lacks_commits(place, [path for path in refs if os.path.isfile(path)]):
             gone.append(repo)
     return gone
 
@@ -548,9 +564,9 @@ class Watch:
                 copies, no_copy = self.kept.lost(before, found, self.run.run_id)
             except OSError as exc:   # the disk is full, for one
                 stays = exc.strerror or str(exc)
-            before.copies = self.kept.have
-            if gone := commits_gone(before, found):
-                stays = f"Commits, or files in them, are gone from {inputfiles.listing([_plain(name) for name in gone])}"
+            files = sorted({*files, *(f"{_plain(name)} ({what})" for name, what in found.beside.items())}, key=os.fsencode)
+            if found.lacks:
+                stays = f"Commits, or files in them, are gone from {inputfiles.listing([_plain(name) for name in found.lacks])}"
         except (OSError, ValueError, RecursionError) as exc:
             why = stays = known_values.message(exc)
         stays = stays and not left and self.kept.hold() and {"why": stays, "in": self.kept.dir}
