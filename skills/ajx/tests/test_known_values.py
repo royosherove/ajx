@@ -7,12 +7,14 @@ import html
 import http.server
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -237,6 +239,46 @@ class KnownValuesTest(unittest.TestCase):
                            ("k RTg1+OnQuFS+3\nx\n", "k <redacted>\nx\n"), ("redis://shopUser:p7x%40Kd (stopped)", "<redacted> (stopped)")):
             self.assertEqual(known_values.hide_tail(text, 8000), want)
         self.assertEqual(known_values.hide_tail("postgres://app:Zq7made1Up9Kd8@127.0.0.1:9/other\n", 8000), "postgres://app:<redacted>@127.0.0.1:9/other\n")
+
+    def test_a_piece_of_a_secret_is_hidden_wherever_it_stands(self):   # echo "--- log"; tail -c 2000 app.log
+        password = "Zq7made1" + "Up9Kd8xW"
+        address = f"postgres://app:{password}@127.0.0.1:9/shop"
+        words = "redis://app:garden-" + "falcon-moon@127.0.0.1:9/0"
+        for name, value, secret in (("DB_PASSWORD", password, password), ("DATABASE_URL", address, password), ("REDIS_URL", words, "garden-" + "falcon-moon")):
+            known_values._values, known_values._sure, known_values._ready = set(), {}, None
+            known_values.note(name, value)
+            at = value.index(secret)
+            for n in range(1, len(secret) - 7):
+                for before, behind in (("--- log\n", "\nError: no table\n"), ("log ends with: ", " (cut)\n"), ("at x", "\n")):
+                    text = before + value[at + n:] + behind
+                    self.assertEqual((known_values.hide_tail(text, 8000), known_values.hide_line(text)), (before + "<redacted>" + behind,) * 2, text)
+        known_values._values, known_values._sure, known_values._ready = set(), {}, None
+        for name, value in (("DB_PASSWORD", password), ("DATABASE_URL", address), ("REDIS_URL", words), ("DEV_URL", "mysql://root:myroot@localhost:3306/app"), ("MODEL", "openai/gpt-4o"), ("ACCOUNT", "acme-prod-123456789012"),
+                            ("APP_KEY", "checkout-service-" + "k3y9Zq7m"), ("BUILD_KEY", "test7Kq2x" + "Lm4Rt9")):
+            known_values.note(name, value)
+        self.assertEqual(known_values.hide_tail(f"a {password[3:12]} b", 8000), "a <redacted> b")   # both ends are gone
+        for value in ('"b1c799d2-2fff-' + 'bca3-013e-b039b3a61c7a"', "$Hj5Vc!" + "8Nm3Qz", "Rk3H\"s8" + "Wd5Pz7"):   # printed without its own signs
+            known_values.note("GATE_PASSWORD", value)
+            self.assertEqual(known_values.hide_tail("is " + re.sub("[$\"]", "", value) + " ok\n", 8000), "is <redacted> ok\n")
+        known_values.note("WORDS_PASSWORD", '"harbor-lantern"')
+        self.assertEqual(known_values.hide_tail("harbor-lantern\n", 8000), "<redacted>\n")   # all of it, so words count too
+        known_values.note("LONG_PASSWORD", "aB3" * 1000)
+        began = time.monotonic()
+        self.assertEqual(known_values.hide_tail("x " + "aB3" * 2700 + " y\n", 8200), "x <redacted> y\n")
+        self.assertLess(time.monotonic() - began, 3)
+        known_values.note("ENV_FILE", "DB_PASSWORD=Xw4Tn8" + "Lq2Rk6\nLICENCE=65635d1c-a54f-" + "01cc-5933-a5658436870d\n")   # a second secret, under a name that says nothing
+        for text in ("LICENCE=65635d1c-a54f-" + "01cc-\nError: x\n", "01cc-" + "5933-a5658436870d\nok\n"):
+            self.assertEqual(known_values.hide_tail(text, 8000), "<redacted>\n" + text.partition("\n")[2])
+        known_values.note("FEED_URL", "https://api.example.test/v1?page=1&amp;size=20&amp;sort=asc&amp;password=g6pD" + "96mjTw")
+        self.assertEqual(known_values.hide_tail("https://a\nError: x\n", 8000), "https://a\nError: x\n")   # shorter when its codes are read
+        for name, value in (("DB_SECRET", json.dumps({"username": "shop1user", "password": "Tq5Rw8" + "Lz3Nv7Kc", "host": "shop-prod.c9akciq32rv1.db.example.test", "dbname": "orders2db"})),   # what stands beside a secret stays
+                            ("JDBC_URL", "jdbc:postgresql://main-prod.c8bkciq31rv7.db.example.test/shop?user=app&password=" + "Bf6Gk2" + "Mx9Dy4Ws"), ("GIT_REMOTE", "https://git:" + "Wd5Pz7Rk3Hs8" + "@git.example.test/acme2/checkout2go.git"),
+                            ("SIGNING_KEY", "arn:aws:kms:eu-west-1:2109" + "87654321:key/65b38268")):
+            known_values.note(name, value)
+        for text in ('no host "shop-prod.c9akciq32rv1.db.example.test"\n', "shop1user is not in orders2db\n", "lookup main-prod.c8bkciq31rv7.db.example.test: no such host\n", "in 'https://git.example.test/acme2/checkout2go.git/'\n", "a arn:aws:kms:eu-west-1:9999" + "99999999:alias/x\n",
+                     "it is made1Up here\n", "at 127.0.0.1:9/shop now\n", "user app:***@127.0.0.1:9/shop\n", "root@localhost:3306/app\n", "mysql://root:***@localhost:3306/other\n", "use gpt-4o-mini or gpt-4o\n",
+                     "in acme-prod-logs and prod-123456789012-logs\n", "the checkout-service-2 and checkout-service\n", "run test\nok\n", "the garden-falcon\n"):
+            self.assertEqual(known_values.hide_tail(text, 8000), text)
 
     def test_a_command_that_is_stopped_inside_a_value_keeps_nothing_of_it(self):
         known_values.note("DB_PASSWORD", "shop-Zq7made1Up9")
