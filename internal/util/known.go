@@ -61,12 +61,12 @@ type secretLists struct {
 	plain       []needle // without these
 	short       []string
 	shortQuoted []needle
-	short4      []string           // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
-	lines       []needle           // of the values that have more than one
-	quoted      []needle           // what a decoded text can hold in quotes
-	probes      map[string][]probe // of the long values, for decoded bytes
-	keys        map[string][]probe // of private keys, whose lines can be broken anew
-	public      map[string]int     // where in a value its first secret part begins, both without the signs
+	short4      []string             // those to look for in base64 and hex: no shorter one, "=x" stands in many a decoded byte
+	lines       []needle             // of the values that have more than one
+	quoted      []needle             // what a decoded text can hold in quotes
+	probes      map[string][]probe   // of the long values, for decoded bytes
+	keys        map[string][]probe   // of private keys, whose lines can be broken anew
+	public      map[string]beginning // of the secret in a value, both without the signs
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -525,18 +525,26 @@ func spelled(text string, values []needle, start, end int, broken bool) (spans [
 // beforeSecret is an address, with its user; settings; a kind of key; JSON.
 var beforeSecret = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://([^\s\v:/@?#]*:)?|[\w.-]+(?: [\w.-]+)?=|[\w-]+ |\{)`)
 
+// beginning is where in a value its secret begins; sure: `scheme://user:` before
+// it tells that it is a password.
+type beginning struct {
+	at   int
+	sure bool
+}
+
 // publicStart tells where in a value, without the signs, its secret begins: 0
 // when no form tells. A random key has parts too, and a part that secretsIn does
 // not know, a token in the path, looks like one: 8 characters or more, letters and
 // digits. The host, the user and the names of settings are none.
-func publicStart(value string, parts, words map[string]bool) int {
+func publicStart(value string, parts, words map[string]bool) beginning {
 	form := beforeSecret.FindStringSubmatchIndex(value)
 	if form == nil {
-		return 0
+		return beginning{}
 	}
-	first := -1
+	first, password := -1, -1
 	if form[2] >= 0 && signInEnd.MatchString(value[form[1]:]) {
-		first = len(unsigned(value[:form[1]]))
+		password = len(unsigned(value[:form[1]]))
+		first = password
 	}
 	for _, some := range []map[string]bool{parts, words} {
 		for part := range some {
@@ -545,19 +553,24 @@ func publicStart(value string, parts, words map[string]bool) int {
 			}
 		}
 	}
-	first = max(first, 0)
+	if first = max(first, 0); first == password {
+		return beginning{first, true}
+	}
 	named := len(unsigned(namedFirst.FindString(value)))
 	for _, m := range alnums.FindAllStringIndex(unsigned(value)[:first], -1) {
 		if token := unsigned(value)[m[0]:m[1]]; m[0] >= named && len(token) >= LongSecret && mixed.MatchString(token) && !plainPart.MatchString(token) {
-			return m[0]
+			return beginning{at: m[0]}
 		}
 	}
-	return first
+	return beginning{at: first}
 }
 
 var namedFirst = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?\s\v]*|[\w.-]+(?: [\w.-]+)?=[\s\S]*)`)
 
 var signInEnd = regexp.MustCompile(`^[^\s\v]*@`)
+
+// insideWord: a word or a number goes on, and it is not the first.
+var insideWord = regexp.MustCompile(`(?:[^A-Za-z][A-Za-z]{2,}|[^0-9][0-9]{2,})$`)
 
 // brokenOff finds the starts of a value that something else follows: a program was
 // stopped inside it, and the next one went on. A piece whose last word can be a
@@ -571,7 +584,10 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 		if value.eaten != "" || len(value.bare) < 5 {
 			continue
 		}
-		done, before := 0, public[value.bare]
+		done, before, sure, enough := 0, public[value.bare].at, public[value.bare].sure, 4
+		if sure {
+			enough = 1
+		}
 		for at := range places(bare, value.bare[:4]) {
 			if at < done {
 				continue
@@ -582,7 +598,7 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 			}
 			to := at + size
 			done = to
-			if size == len(value.bare) || to == len(bare) || size < before+4 || size < LongSecret && bare[to] != '\r' && bare[to] != '\n' {
+			if size == len(value.bare) || to == len(bare) || size < before+enough || size < LongSecret && bare[to] != '\r' && bare[to] != '\n' {
 				continue
 			}
 			begin := at + before
@@ -592,7 +608,8 @@ func brokenOff(bare string, values []needle, whole []foundValue) (out []foundVal
 				}
 			}
 			words := strings.Fields(signedPart(value.value, size)[len(signedPart(value.value, max(begin-at, 0))):]) // here a "+" is one
-			if len(words) > 0 && slices.ContainsFunc(alnums.FindAllString(words[len(words)-1], -1), func(part string) bool { return !plainPart.MatchString(part) }) {
+			inside := size >= LongSecret && insideWord.MatchString(value.bare[before:size+1]) && !isAlnum(bare[to])
+			if begin == at+before && (sure || inside) || len(words) > 0 && slices.ContainsFunc(alnums.FindAllString(words[len(words)-1], -1), func(part string) bool { return !plainPart.MatchString(part) }) {
 				out = append(out, foundValue{at, to, nil})
 			}
 		}
@@ -1093,7 +1110,7 @@ func knownSecrets() secretLists {
 		return known.lists
 	}
 	coded, plain, short, inner, whole, keys, lines, quoted := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	out := secretLists{public: map[string]int{}}
+	out := secretLists{public: map[string]beginning{}}
 	for v := range known.values {
 		whole[v] = true
 		if RuneLen(v) < LongSecret {
@@ -1114,7 +1131,7 @@ func knownSecrets() secretLists {
 			}
 		}
 		maps.Copy(short, words)
-		if at := publicStart(v, parts, words); at > 0 {
+		if at := publicStart(v, parts, words); at.at > 0 {
 			for _, one := range needles(map[string]bool{v: true}, LongSecret) {
 				out.public[one.bare] = at
 			}

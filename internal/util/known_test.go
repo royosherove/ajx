@@ -277,7 +277,12 @@ func TestAPieceOfAValueInTheMiddleOfAnOutputIsHidden(t *testing.T) {
 	NoteSecret("WIN_DSN", "Data Source=WIN2019SRV01;Initial Catalog=shop;User ID=sa;Password="+"Rk3Hs8"+"Wd5Pz7", 1)
 	NoteSecret("HOST_DSN", "Server=c9akciq32rgx.example.test;Database=shop;User Id=app;Password="+"Bf6Gk2"+"Mx9Dy4", 1)
 	NoteSecret("APP_SECRET", "RTg1+OnQuFS+3+"+"GO7xYbQ2mTzPwLrVnKdHsJcFgA", 1)
-	for text, want := range map[string]string{"Data Source=WIN2019SRV01;Initial Catalog=shop\n": "", "GET https://abc123xyz9.example.test/prod/orders 200\n": "", "Server=c9akciq32rgx.example.test;Database=shop\n": "", "GET https://gw.example.test/v1/8ya7lxlt\nx\n": "GET <redacted>\nx\n", "k o3COtSqf\nx\n": "k <redacted>\nx\n", "MySQL://shopUser:***@db": "", "401 redis://shopUser:***@db": "", "amqp://shopUser:***@db": "", "k JTWPWH413/9Q8A/gy\nx\n": "k <redacted>\nx\n",
+	for name, value := range map[string]string{"PW_A": "correct-horse-battery", "PW_B": "tiger2026", "PW_C": "postgres-local-1", "PW_D": "localdevpassword", "PW_URL": "ftp://app:garden" + "falcon@127.0.0.1:9/x"} {
+		NoteSecret(name+"_PASSWORD", value, 1)
+	}
+	for text, want := range map[string]string{"a correct-horse-bat\nx\n": "a <redacted>\nx\n", "a correct-horse-bat (stopped)": "a <redacted> (stopped)", "a tiger202\nx\n": "a <redacted>\nx\n", "a ftp://app:g\nx\n": "a <redacted>\nx\n",
+		"a ftp://app:gard (stopped)": "a <redacted> (stopped)", "correct-horse\n": "", "postgres\nx\n": "", "postgres-local\n": "", "localdev | up\n": "", "tiger\n": "", "ftp://app:***@127.0.0.1:9/x\n": "",
+		"Data Source=WIN2019SRV01;Initial Catalog=shop\n": "", "GET https://abc123xyz9.example.test/prod/orders 200\n": "", "Server=c9akciq32rgx.example.test;Database=shop\n": "", "GET https://gw.example.test/v1/8ya7lxlt\nx\n": "GET <redacted>\nx\n", "k o3COtSqf\nx\n": "k <redacted>\nx\n", "MySQL://shopUser:***@db": "", "401 redis://shopUser:***@db": "", "amqp://shopUser:***@db": "", "k JTWPWH413/9Q8A/gy\nx\n": "k <redacted>\nx\n",
 		"k RTg1+OnQuFS+3\nx\n": "k <redacted>\nx\n", "redis://shopUser:p7x%40Kd (stopped)": "<redacted> (stopped)",
 		"GET postgres://app:Zq7ma\nexit 124\n": "GET <redacted>\nexit 124\n", "GET postgres://app:Zq7mastop\nok\n": "GET <redacted>stop\nok\n",
 		"key sk-proj-Ab3xY and more": "key <redacted> and more", "p='it'\\''s7Q'\r\nok\n": "p='<redacted>'\r\nok\n", "u=postgres%3A%2F%2Fapp%3AZq7ma\nok\n": "u=<redacted>\nok\n",

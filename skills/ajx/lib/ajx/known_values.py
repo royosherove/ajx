@@ -176,14 +176,16 @@ _NAMED_FIRST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?\s]*|[\w.-]+(?: [\w.-]
 
 
 def _public(value, parts):
-    """Where in a value, without the signs, its secret begins: 0 when no form tells. A random key has parts too, and a part that _secrets_in does
+    """Where in a value, without the signs, its secret begins, and whether that is the password of an address: 0 when no form tells. A random key has parts too, and a part that _secrets_in does
     not know, a token in the path, looks like one: 8 characters or more, letters and digits. The host, the user and the names of settings are none."""
     bare = lambda text: text.encode("utf-8", "surrogateescape").translate(_AS_SPACE, _SIGNS)  # noqa: E731
     if not (form := _BEFORE_SECRET.match(value)):
-        return 0
+        return 0, False
     at = min([at for part in parts if (at := bare(value).find(bare(part))) >= 0] + [len(bare(form[0]))] * bool(form[1]), default=0)
     named = _NAMED_FIRST.match(value)
-    return next((m.start() for m in re.finditer(b"[A-Za-z0-9]{8,}", bare(value)[:at]) if m.start() >= len(bare(named[0] if named else "")) and _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])), at)
+    if form[1] and at == len(bare(form[0])):
+        return at, True
+    return next((m.start() for m in re.finditer(b"[A-Za-z0-9]{8,}", bare(value)[:at]) if m.start() >= len(bare(named[0] if named else "")) and _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])), at), False
 
 
 def _needles(values, least=LONG):
@@ -279,9 +281,13 @@ def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
     return spans if depth < 3 else [s for a, b, *needle in spans for s in _as_long(raw, a, b, *needle)]
 
 
+_INSIDE = re.compile(rb"(?:[^A-Za-z][A-Za-z]{2,}|[^0-9][0-9]{2,})\Z")   # a word or a number goes on, and it is not the first
+
+
 def _broken(bare, needles, hits):
     """The starts of a value that something else follows: a program was stopped inside it, and the next one went on. A piece whose
-    last word can be a name (`postgres`, `shop-app1`) is none; what is
+    last word can be a name (`postgres`, `shop-app1`) is none, but when it ends inside a word of the value that is not its first (`correct-horse-bat`), or when
+    `scheme://user:` before it tells that it is the password; what is
     hidden in it anyway does not count, and neither does what stands in the value before its secret (`postgres://shopUser:`)."""
     whole, starts, public = sorted((first, last) for first, last, _ in hits), {}, _compiled()[-1]
     for value, text, *_, eaten in needles:
@@ -289,18 +295,19 @@ def _broken(bare, needles, hits):
             continue
         if value[:4] not in starts:   # many keys begin alike
             starts[value[:4]] = [*_places(bare, value[:4])]
-        done, before = 0, public.get(value, 0)
+        done, (before, sure) = 0, public.get(value, (0, False))
         for at in starts[value[:4]]:
             if at < done or (near := bare[at + 4:at + LONG]) != value[4:LONG] and b"\n" not in near and b"\r" not in near:
                 continue
             size = bisect.bisect_left(range(len(value) + 1), True, 5, key=lambda size: not bare.startswith(value[:size], at)) - 1   # noqa: B023  (so much of it stands there)
             to = at + size
             done = to
-            if size == len(value) or to == len(bare) or size < before + 4 or size < LONG and bare[to] not in b"\r\n":
+            if size == len(value) or to == len(bare) or size < before + (1 if sure else 4) or size < LONG and bare[to] not in b"\r\n":
                 continue
             begin = max((last for _, last in itertools.takewhile(lambda hit: hit[0] < to, itertools.islice(whole, bisect.bisect_left(whole, (at,)), None)) if last <= to), default=at + before)
             word = _part(text, size)[len(_part(text, max(begin - at, 0))):].split()[-1:]   # here a "+" is one
-            if word and not all(map(_PLAIN_BYTES.fullmatch, re.findall(b"[A-Za-z0-9]+", word[0]))):
+            inside = size >= LONG and _INSIDE.search(value[before:size + 1]) and not bare[to:to + 1].isalnum()
+            if begin == at + before and (sure or inside) or word and not all(map(_PLAIN_BYTES.fullmatch, re.findall(b"[A-Za-z0-9]+", word[0]))):
                 yield at, to, None
 
 
@@ -498,7 +505,7 @@ def _compiled():
     """What _spelled looks for of the long values, with their base64 and hex; the short values, those of them that _spelled leaves out, and what it looks for of the others; the lines
     of values that have several; the _probes of the long values and the short ones as they stand in decoded bytes; the _probes
     of private keys, whose lines can be broken anew; the first without base64 and hex; what a decoded text can hold in quotes; and where
-    in a value its first secret part begins, both without the signs."""
+    in a value its first secret part begins, and whether the form says that it is a password, both without the signs."""
     global _ready
     with _lock:
         if _ready is None:
@@ -522,7 +529,7 @@ def _compiled():
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
                       _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}),
                       _needles(plain), _needles({v for v in values if re.search(r"(?a)[^\w.-]", v)}),
-                      {needle[0]: at for v, one in zip(whole, inside) if (at := _public(v, one[0] | one[1])) for needle in _needles({v})})
+                      {needle[0]: at for v, one in zip(whole, inside) if (at := _public(v, one[0] | one[1]))[0] for needle in _needles({v})})
         return _ready
 
 
