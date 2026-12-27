@@ -2,8 +2,10 @@ package spec
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -363,22 +365,22 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 		}
 		lines, whole := util.AskDocker(time.Until(end), docker, os.Environ(), args...)
 		if !whole { // one that is off refuses at once, and deletes nothing either
-			_, on := util.AskDocker(time.Until(end), docker, os.Environ(), "version", "--format", "{{.Server.MinAPIVersion}}") // podman has none, and answers other questions
-			silent = silent || on || words["sudo"] != "" && words["docker"] != "" || !time.Now().Before(end)
+			limit, stop := context.WithDeadline(context.Background(), end)
+			defer stop()
+			version := exec.CommandContext(limit, docker, "version", "--format", "{{.Server.MinAPIVersion}}") // podman has none, and answers other questions
+			version.WaitDelay = time.Second
+			said, err := version.CombinedOutput()
+			silent = silent || err == nil || !time.Now().Before(end) || words["sudo"] != "" && strings.Contains(string(said), "permission denied")
 			return nil
 		}
 		return lines
 	}
-	named := func(name string) string { // the file that names this project for sure
-		for _, s := range sure {
-			if s[0] == name {
-				return s[1]
-			}
-		}
-		return ""
+	named := map[string]string{} // the file that names this project for sure
+	for _, name := range slices.Backward(sure) {
+		named[name[0]] = name[1]
 	}
 	tell := func(name, kind, item, remove string, late bool) { // of this project
-		what, file := "compose project "+name, named(name)
+		what, file := "compose project "+name, named[name]
 		if file == "" && late {
 			file = words[name]
 		}
@@ -398,7 +400,7 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 		name, folder, _ := strings.Cut(part[0], " ")
 		made, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(part[1]), "", "", "")[:3], " "))
 		// a compose file of the trial gives its own folder, not the workspace, and `docker run` none
-		beside := folder == "" || !inside(Resolve(folder), fixture) || inside(trial, fixture)
+		beside := folder == "" || !inside(Resolve(folder), fixture) || inside(Resolve(folder), trial) && inside(trial, fixture)
 		if inAttempt.MatchString(folder) || beside && err == nil && ran(made, false) {
 			ours[name] = name != ""
 		} else {
@@ -407,7 +409,7 @@ func askDockerFor(sp M, sure [][2]string, words map[string]string, within time.D
 	}
 	var volumes []string
 	for _, line := range ask("volume", "ls", "--format", `{{.Label "`+project+`"}} {{.Name}}`) {
-		if name, volume, _ := strings.Cut(line, " "); named(name) != "" || words[name] != "" || words[strings.ToLower(volume)] != "" {
+		if name, volume, _ := strings.Cut(line, " "); named[name] != "" || words[name] != "" || words[strings.ToLower(volume)] != "" {
 			volumes = append(volumes, volume)
 		}
 	}

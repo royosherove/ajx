@@ -7,6 +7,7 @@ import functools
 import os
 import re
 import shutil
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -267,8 +268,12 @@ def ask_docker_for(spec, sure, words=None, within=2, since=0):
         only = ("--filter", f"label={_PROJECT}") if words is None and args[1] != "inspect" else ()
         lines, whole = compose_left.ask(docker, None, *args, *only, most=max(0.01, end - time.monotonic()))
         if not whole:   # one that is off refuses at once, and deletes nothing either
-            on = compose_left.ask(docker, None, "version", "--format", "{{.Server.MinAPIVersion}}", most=max(0.01, end - time.monotonic()))[1]   # podman has none
-            silent = silent or on or bool(words and "sudo" in words and "docker" in words) or time.monotonic() >= end
+            on = denied = False
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                said = subprocess.run([docker, "version", "--format", "{{.Server.MinAPIVersion}}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,   # podman has none
+                                      stderr=subprocess.STDOUT, timeout=max(0.01, end - time.monotonic()))
+                on, denied = said.returncode == 0, b"permission denied" in said.stdout and "sudo" in (words or ())
+            silent = silent or on or denied or time.monotonic() >= end
         return lines if whole else []
 
     def tell(name, kind, item, remove, made):   # of this project
@@ -284,7 +289,7 @@ def ask_docker_for(spec, sure, words=None, within=2, since=0):
         name, _, folder = labels.partition(" ")
         made, where = _seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z"), os.path.realpath(folder)
         # a compose file of the trial gives its own folder, not the workspace, and `docker run` none
-        beside = not folder or not specmod._inside(where, fixture) or specmod._inside(trial, fixture)
+        beside = not folder or not specmod._inside(where, fixture) or specmod._inside(where, trial) and specmod._inside(trial, fixture)
         if _IN_ATTEMPT.search(folder) or beside and made is not None and ran(made, False):
             ours.add(name)
         else:

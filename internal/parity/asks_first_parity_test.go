@@ -214,7 +214,9 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 		{"compose file above the trial", "reset.sh", script, "sh reset.sh", "shop HERE/../infra\tworked +0000 UTC\tshop-db-1\n", "", ""},
 		{"in [env]", "tasks.py", "", "docker rm -f $SHOP_DB || true; echo ran >> HERE/saw", theirs, "", "container shop-db-1 ([env])"},
 		{"in a setup command", "tasks.py", "", "echo ran >> HERE/saw; docker ps -aq --filter name=nothing | xargs true", theirs, "", "container shop-db-1 (a setup command)"},
-		{"only root may ask", "reset.sh", "sudo docker ps; true\n" + script, "sh reset.sh", "broken off", "", "silent"},
+		{"only root may ask", "reset.sh", "sudo docker ps; true\n" + script, "sh reset.sh", "broken off denied", "", "silent"},
+		{"docker is off, and sudo is used", "reset.sh", "sudo docker ps; true\n" + script, "sh reset.sh", "broken off", "", ""},
+		{"in the project, while the attempt ran", "reset.sh", script, "sh reset.sh", "shop HERE/fixture\tworked +0000 UTC\tshop-db-1\n", "", "compose project shop (reset.sh)"},
 		{"in .env, since", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", theirs, "", "compose project shop (.env)"},
 		{"in .env, before", ".env", "COMPOSE_PROJECT_NAME=shop\n", "sh reset.sh", before, "", ""},
 		{"in a compose file", "compose.yaml", "name: shop\nservices:\n  db:\n    image: pg\n", "sh reset.sh", theirs, "", "compose project shop (compose.yaml)"},
@@ -228,7 +230,7 @@ func TestParityWhoseStackIsIt(t *testing.T) {
 			volumes = "shop shop_db\n"
 		}
 		put(t, bin+"volumes", volumes)
-		put(t, bin+"docker", "#!/bin/sh\ngrep -q slow "+bin+"containers && exec sleep 30\ngrep -q off "+bin+"containers && exit 1\ngrep -q broken "+bin+"containers && [ \"$1\" != version ] && exit 1\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made) shop_db\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
+		put(t, bin+"docker", "#!/bin/sh\ngrep -q slow "+bin+"containers && exec sleep 30\ngrep -q denied "+bin+"containers && echo permission denied >&2\ngrep -q off "+bin+"containers && exit 1\ngrep -q broken "+bin+"containers && [ \"$1\" != version ] && exit 1\ncase \"$1 $2\" in\n*inspect*) echo \"shop $(cat "+bin+"made) shop_db\";;\nvolume*) cat "+bin+"volumes;;\n*) cat "+bin+"containers;;\nesac\n")
 		if err := os.Chmod(bin+"docker", 0o755); err != nil {
 			t.Fatal(err)
 		}
