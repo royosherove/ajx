@@ -58,6 +58,15 @@ class UnrunSetupTests(unittest.TestCase):
                     spec["trial"]["environment"], spec["environments"] = "box", {"box": {"backend": "container", "network": case["network"]}}
                 self.assertEqual(unrun_setup.only_its_own(spec, {"id": "a", "harness": "sh1"}, tmp), case["own"])
 
+    def test_which_checks_wait(self):
+        for case in SHARED["checks"]:
+            with self.subTest(case["run"]):
+                spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}}}
+                if "network" in case:
+                    spec["trial"]["environment"], spec["environments"] = "box", {"box": {"backend": "container", "network": case["network"]}}
+                check = {"type": case.get("type", "shell"), "run": case["run"], **({"location": case["location"]} if "location" in case else {})}
+                self.assertEqual(unrun_setup.check_reaches(spec, {"id": "a", "harness": "sh1"}, "/nowhere", check), case["waits"])
+
     def test_what_is_told_of_the_projects_own_settings(self):
         for case in SHARED["told"]:
             with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
