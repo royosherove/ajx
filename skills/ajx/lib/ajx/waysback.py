@@ -9,6 +9,7 @@ starts empty in the copy. What is written to (a place to install in, a preset's 
 Go CLI does the same (internal/spec/waysback.go)."""
 
 import collections
+import io
 import itertools
 import json
 import os
@@ -53,8 +54,14 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.hypothesis|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.angular|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|"
-    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|"
+    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|terminalOutput|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+# What a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it.
+NEXT_SERVER = re.compile(r"((?:.*/)?\.next)/(?:.*/)?server/.*\.js\Z")
+# Turborepo keeps what a build made, packed, and puts it back in these folders.
+PACKED_AGAIN = re.compile(r"(?:^|/)(?:\.next|dist|build|out|lib|\.output|\.svelte-kit|storybook-static)/")
+MAKES = re.compile(r"\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)\Z", re.I | re.A)   # not .rs: Cargo builds in target, and what lies elsewhere was put there by hand
+BUILD_FILES = re.compile(r"(?:(?:gnu)?makefile.*|.*\.(?:mk|gyp|gemspec|cabal|pro|sh|zig|nimble)|justfile|go\.mod|taskfile.*|rakefile|extconf\.rb|setup\.(?:py|cfg)|pyproject\.toml|(?:package|dune)[^/]*|build(?:\..*)?|meson\.build|cmakelists\.txt|sconstruct|\.?tup.*|wscript|.*_build\.py)\Z", re.I | re.A)
 # A folder that a tool makes anew, and so is target beside a MADE_BY. A folder that is only called cache can hold source.
 KNOWN_CACHE = re.compile(r"(?:^|/)(?:\.(?:cp|parcel-|sass-|babel-|webpack-|rpt2_|phpunit\.|php-cs-fixer\.)cache|(?:var|bootstrap|framework)/cache|target)\Z", re.A)
 MADE_BY = ("dbt_project.yml", "pom.xml", "build.sbt", "project.clj", "Cargo.toml")
@@ -72,10 +79,12 @@ GRADLE_PLACE = re.compile(r"^[ \t]*(?:systemProp\.)?org\.gradle\.projectcachedir
 QUIET_BINARIES = re.compile(
     r"\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|psd|heic|mp[34]|mov|wav|webm|avi|mkv|ogg|flac|ttf|otf|woff2?|eot|pdf|docx?|xlsx?|pptx?|od[tsp]|zip|t?gz|bz2|xz|zst|7z|rar|tar|jar|war|whl|egg|gem|nupkg|deb|rpm|dmg|iso"
     r"|pyc|pyo|elc|class|beam|hprof|heapsnapshot|trace|sw[op]|pdb|dwo|dwp|gcno|gcda|dll|exe|wasm|wandb|doctree)\Z|-(?:wal|shm|journal)\Z|(?:^|/)(?:labels\.cache|(?:\.?doctrees|\.gradle|\.kotlin)/.*|events\.out\.tfevents\.[^/]*|perf\.data[^/]*|core(?:\.\d+)?)\Z", re.I | re.A)
-# The name of a source file: assert() and the traces of an error have it in what they build or keep. shortcut: a test that finds its data beside its __FILE__ is not seen.
+# The name of a source file: assert() and the traces of an error have it in what they build or keep. shortcut: one that a program writes is not seen.
 COMPILED_FROM = rb"[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu|nim|cr|ad[bs]|pas|odin"
-SOURCE_NAME, COMPILED_NAME = (re.compile(rb"/[^\x00-\x20\x7f\"'`:;,()<>]*?\.(?:" + kinds + rb")(?:[^\w.-]|\Z)", re.A) for kinds in (
+SOURCE_NAME, COMPILED_NAME = (re.compile(rb"(/[^\x00-\x20\x7f\"'`:;,()<>]*?\.(?:" + kinds + rb"))(?:[^\w./-]|\Z)", re.A) for kinds in (
     COMPILED_FROM + rb"|pyi?|java|kts?|scala|clj|rb|php|exs?|[eh]rl|cs|fs|vb|jl|lua|[cm]?jsx?|[cm]?tsx?|vue|svelte", COMPILED_FROM))   # a program can start the script that it names
+C_SOURCE = re.compile(r"\.(?:[ch]|cc|cpp|cxx|hh|hpp|mm?)\Z")
+WITH_LINE = re.compile(r"__FILE__[\s\\]*,[\s\\]*__LINE__|^[ \t]*(?://|\*).*$", re.M | re.A)
 CONTROL = re.compile(r"[\x00-\x08\x0e-\x1a]")   # of a small binary file with no zero in it
 JOURNAL = re.compile(r"(?:^|/)\d{6}\.log\Z", re.A)   # of a database of the kind of LevelDB, not a log for people
 NEXTFLOW = re.compile(r"((?:.*/)?(?:\.nextflow(?=/)|[^/]+(?=/[0-9a-f]{2}/[0-9a-f]{30}/\.command\.)))", re.A)
@@ -114,6 +123,7 @@ def starting_files(spec, texts=True):
         return []
     look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]), texts, spec=spec)
     look.walk()
+    look.asked_where()
     look.say_names()
     look.say_running()
     if texts:
@@ -161,6 +171,79 @@ def take_out(spec, workspace):
                     handle.write(f"{NOTE} {f.own}: it leads to your own folder. Set it up again.\n")
 
 
+def _opened(path):
+    try:
+        return open(path if os.path.isfile(path) else os.devnull, "rb")
+    except OSError:
+        return io.BytesIO()
+
+
+def _length(handle):
+    return handle.seek(0, os.SEEK_END)
+
+
+def _pieces(handle, parts):
+    """All of the parts of a file, 4 MB at a time, with 2 bytes before it and some after it, and where what is new in it begins and ends."""
+    size = 4 << 20
+    for start, length in parts:
+        for at in range(0, length, size):
+            before = min(at, 2)
+            handle.seek(start + at - before)
+            try:
+                data = handle.read(min(before + size + 4096, length - at + before))
+            except OSError:
+                break
+            yield data, before, before + size
+
+
+def _has(handle, parts, word):
+    return any(word in data for data, _, _ in _pieces(handle, parts))
+
+
+def _compiled(handle, lines=False):
+    """Where a compiled program, library or object of this machine has what is in memory when it runs, None for another file. lines: with Go's line table.
+    shortcut: 64 bits, as all machines have that ajx runs on; what else is compiled says nothing."""
+    try:
+        return _loaded(handle, 0, _length(handle), True, lines)
+    except (OSError, struct.error, ValueError):
+        return []
+
+
+def _loaded(handle, start, size, alone, lines):
+    def read(at, length):
+        handle.seek(start + at)
+        return handle.read(max(0, min(length, size - at)))
+    head, out = read(0, 64), []
+    if alone and head.startswith(b"!<arch>\n"):
+        at = 8
+        while re.fullmatch(rb"[0-9]+ *`\n", (member := read(at, 60))[48:]):
+            length, name = int(member[48:58]), int(member[3:16]) if member.startswith(b"#1/") else 0   # on a Mac the name stands before the file
+            out += _loaded(handle, start + at + 60 + name, length - name, False, lines) or []
+            at += 60 + length + length % 2
+        return out
+    if head.startswith(b"\x7fELF"):
+        if head[4:6] != b"\2\1" or head[16] == 4:   # 4: what a crash left
+            return out
+        table, each, count, names = *struct.unpack_from("<Q", head, 40), *struct.unpack_from("<HHH", head, 58)
+        sections = [struct.unpack_from("<IIQQQQ", read(table + each * i, each)) for i in range(count)]
+        called = read(*sections[names][4:6]) if names < count else b""
+        left = (b".stab",) if lines else (b".gopclntab\0", b".stab")
+        return [(start + at, min(length, size - at)) for name, kind, flags, _, at, length in sections if flags & 6 == 2 and kind != 8 and not called.startswith(left, name)]   # 2: it is in memory, 4: as code; 8: it is empty
+    if head.startswith(b"\xcf\xfa\xed\xfe"):   # on a Mac
+        count, length = struct.unpack_from("<II", head, 16)
+        commands, at = read(32, length), 0
+        for _ in range(count):
+            kind, length = struct.unpack_from("<II", commands, at)
+            if kind == 0x19:
+                for i in range(struct.unpack_from("<I", commands, at + 64)[0]):
+                    name, segment, _, size_, place = struct.unpack_from("<16s16sQQI", commands, at + 72 + 80 * i)
+                    if place and not segment.startswith(b"__DWARF") and (lines or not name.startswith(b"__gopclntab")):
+                        out.append((start + place, min(size_, size - place)))
+            at += max(length, 8)
+        return [(start + 32, len(commands)), *out]   # the commands name the folders of its libraries
+    return None
+
+
 class _WaysBack:
     def __init__(self, fixture, root, copied, leave_out, setup, texts=False, was="", spec=None):
         self.fixture, self.typed = os.path.realpath(fixture), os.path.normpath(fixture)  # the person's folder
@@ -185,7 +268,9 @@ class _WaysBack:
         self.spelled = {name: person for person in (self.fixture, self.typed) if texts and person != "/" for plain in [json.dumps(person)[1:-1] if person.isprintable() and max(person) < "\U00010000" else person]
                         for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"), person.replace("%", "%25").replace(" ", "%20"))}
         self.caches = {}   # see cache_of
-        self.room = 256 << 20   # how many bytes of large files are still looked into
+        self.stems = set()  # the names of the sources and objects that are there
+        self.asking = []    # the source files that ask where they lie: runtime.Caller(0), __FILE__
+        self.unnamed = []   # compiled files that name no folder so far: see asked_where
         self.keys = {max(re.findall("[A-Za-z0-9]*", os.path.basename(person)), key=len) for person in (self.fixture, self.typed)}   # each way to write the folder has it
         self.binary = {}    # of the files that name the person's folder, the binary ones, and what to remove in the workspace: see way_out
         self.counted = []   # the data that coverage.py left
@@ -408,10 +493,12 @@ class _WaysBack:
     def names(self, path, rel, own=""):
         """A file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing."""
         self.seen(path, rel)
+        if self.texts and MAKES.search(rel):
+            self.stems.add(os.path.basename(rel).partition(".")[0])
         if self.texts and COVERAGE_DATA.search(rel) and not PAST_FILES.search(rel):
             self.counted.append(rel)
-        source = SOURCE_FILES.search(rel) and not self.links
-        if not source and (not self.texts or PAST_FILES.search(JOURNAL.sub("/", rel))) or rel in self.told or any(f.file == rel for f in self.found):
+        source, next_ = SOURCE_FILES.search(rel) and not self.links, NEXT_SERVER.match(rel) and not rel.endswith("manifest.js")
+        if not source and (not self.texts or PAST_FILES.search(JOURNAL.sub("/", rel)) and not next_) or rel in self.told or any(f.file == rel for f in self.found):
             return
         helper = helper_of(path)
         if server_of(path) and not in_git(path) or (helper or rel.endswith("/kernel.json") and kernel_env(small_text(path))) and not tracked(path):
@@ -439,6 +526,9 @@ class _WaysBack:
             if self.texts and not own:   # nobody can write another path into it
                 self.binaries(path, rel, text)
             return
+        # A program that is made of this source file can look for its data beside the file. A trace or a log has the line too, or only names the file.
+        if self.texts and (rel.endswith(".go") and "runtime.Caller(0)" in text or C_SOURCE.search(rel) and "__FILE__" in text and "__FILE__" in WITH_LINE.sub("", text)):
+            self.asking.append(rel)
         for name, person in () if source else self.spelled.items():
             text = text.replace(name, person)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
@@ -449,7 +539,8 @@ class _WaysBack:
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
             for m in re.finditer(r"(?:^|[^\w./-]|:///?|\\[nrt]|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
                 if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
-                        or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel):
+                        or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel) \
+                        or next_ and ("/node_modules/" in m[2] or m[0][0] != ":" and SOURCE_NAME.match(os.fsencode(m[2][len(person):]))):
                     continue
                 if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),
@@ -544,67 +635,35 @@ class _WaysBack:
         cache, had = bool(self.cache_of(rel)[1]), len(self.naming)
         if not os.path.isfile(path) or not cache and (QUIET_BINARIES.search(rel) or QUIET_STORES.search(rel) or text and not any(key in text for key in self.keys)):
             return
-        room = self.room
-        if text:   # a small file
-            self.room = 32 << 20
-        parts = None if cache else self.compiled(path)
-        self.room = room if text else self.room
-        data = os.fsencode(text) or self.head(path) if parts is None else b"\0".join(parts)
-        if (parts is None or not self.built) and (parts is not None and b".gcda\0" in data or not self.tool_made(path, rel, text)):   # built: that build is named, and nothing starts with it
+        with _opened(path) as handle:
+            parts = None if cache else _compiled(handle)
+            compiled = parts is not None
+            if compiled and self.built:   # that build is named, and nothing starts with it
+                return
+            parts = parts if compiled else [(0, _length(handle))]
             odd = text and "\0" not in text   # a text with an odd character: what it names, it can start
-            self.holds(rel, data, True, COMPILED_NAME if parts is not None else None if cache or odd else SOURCE_NAME)
-        if len(self.naming) > had:
-            self.binary[rel] = self.way_out(rel, data, parts is not None)
+            self.holds(rel, handle, parts, True, COMPILED_NAME if compiled else None if cache or odd else SOURCE_NAME, compiled)
+            if len(self.naming) == had:
+                self.unnamed += [(path, rel)] * compiled
+            elif self.tool_made(path, rel, text) and not (compiled and _has(handle, parts, b".gcda\0")):
+                del self.naming[had:]
+            else:
+                self.binary[rel] = self.way_out(rel, handle, parts, compiled)
 
-    def compiled(self, path):
-        """What a compiled program, library or object of this machine has in memory when it runs, None for another file.
-        shortcut: 64 bits, as all machines have that ajx runs on; what else is compiled says nothing."""
-        try:
-            with open(path, "rb") as handle:
-                return self.loaded(handle, 0, os.path.getsize(path), True)
-        except (OSError, struct.error, ValueError):
-            return []
+    def asked_where(self):
+        """Names the compiled files that have the full path of such a source file in them. In Go each program names all its sources."""
+        for path, rel in self.unnamed if self.asking else ():
+            with _opened(path) as handle:
+                parts = _compiled(handle, True) or []
+                if any(_has(handle, parts, os.fsencode(f"{person}/{source}\0")) for source in self.asking for person in {self.fixture, self.typed}) and not self.tool_made(path, rel, ""):
+                    self.naming.append((rel, self.fixture))
+                    self.binary[rel] = self.way_out(rel, handle, parts, True)
 
-    def loaded(self, handle, start, size, alone):
-        def read(at, length):
-            handle.seek(start + at)
-            data = handle.read(max(0, min(length, size - at, self.room)))
-            self.room -= len(data)
-            return data
-        head, out = read(0, 64), []
-        if alone and head.startswith(b"!<arch>\n"):
-            at = 8
-            while re.fullmatch(rb"[0-9]+ *`\n", (member := read(at, 60))[48:]):
-                length, name = int(member[48:58]), int(member[3:16]) if member.startswith(b"#1/") else 0   # on a Mac the name stands before the file
-                out += self.loaded(handle, start + at + 60 + name, length - name, False) or []
-                at += 60 + length + length % 2
-            return out
-        if head.startswith(b"\x7fELF"):
-            if head[4:6] != b"\2\1" or head[16] == 4:   # 4: what a crash left
-                return out
-            table, each, count, names = *struct.unpack_from("<Q", head, 40), *struct.unpack_from("<HHH", head, 58)
-            sections = [struct.unpack_from("<IIQQQQ", read(table + each * i, each)) for i in range(count)]
-            called = read(*sections[names][4:6]) if names < count else b""
-            return [read(at, length) for name, kind, flags, _, at, length in sections if flags & 6 == 2 and kind != 8 and not called.startswith((b".gopclntab\0", b".stab"), name)]   # 2: it is in memory, 4: as code; 8: it is empty
-        if head.startswith(b"\xcf\xfa\xed\xfe"):   # on a Mac
-            count, length = struct.unpack_from("<II", head, 16)
-            commands, at = read(32, length), 0
-            for _ in range(count):
-                kind, length = struct.unpack_from("<II", commands, at)
-                if kind == 0x19:
-                    for i in range(struct.unpack_from("<I", commands, at + 64)[0]):
-                        name, segment, _, size_, place = struct.unpack_from("<16s16sQQI", commands, at + 72 + 80 * i)
-                        if place and not segment.startswith(b"__DWARF") and not name.startswith(b"__gopclntab"):
-                            out.append(read(place, size_))
-                at += max(length, 8)
-            return [commands, *out]   # the commands name the folders of its libraries
-        return None
-
-    def way_out(self, rel, data, compiled):
+    def way_out(self, rel, handle, parts, compiled):
         """The first [[setup]] that takes a binary file out of the way, "" when only a person can tell."""
         if compiled:
             return f"rm -f {_shell_path(rel)}"
-        elif b"ducklake_" in data and os.path.isdir(f"{self.fixture}/{rel}.files") and not self.tracks(f"{rel}.files"):
+        elif not compiled and os.path.isdir(f"{self.fixture}/{rel}.files") and _has(handle, parts, b"ducklake_") and not self.tracks(f"{rel}.files"):
             return f"rm -rf {_shell_path(rel)} {_shell_path(rel + '.files')}"
         elif os.path.basename(rel) == "registry.db" and any(os.path.isfile(os.path.normpath(f"{self.fixture}/{rel}/{at}/feature_store.yaml")) for at in ("..", "../..", "../../..")):
             return f"rm -f {_shell_path(rel)}"
@@ -615,12 +674,29 @@ class _WaysBack:
         folder, remove = self.cache_of(rel)
         if folder:
             return remove, folder
+        if m := NEXT_SERVER.match(rel):
+            if m[1] not in self.caches:
+                self.caches[m[1]] = "" if self.tracks(m[1]) else f"rm -rf {_shell_path(m[1])}"
+            return self.caches[m[1]], m[1]
         if m := NEXTFLOW.match(rel):
             if m[1] not in self.caches:
                 own = m[1].endswith(".nextflow") or all(map(NEXTFLOW_MAKES.fullmatch, os.listdir(f"{self.fixture}/{m[1]}")))   # with -w it can be any folder
                 self.caches[m[1]] = f"rm -rf {_shell_path(m[1])}" if own and not self.tracks(m[1]) else ""
             return self.caches[m[1]], m[1]
         return self.binary.get(rel, ""), rel
+
+    def made(self, rel):
+        """A build of the project makes this compiled file: a source or an object of that name is there, or a build file on the way to it has the name."""
+        at, file = os.path.split(rel)
+        m = re.match(r"(lib)?([^.]+)", file)
+        if not m or file.endswith((".o", ".lo")) or m[2] in self.stems or m[0] in self.stems:
+            return True
+        while True:
+            if any(BUILD_FILES.match(name) and m[0] in small_text(os.path.join(self.fixture, at, name)) for name in os.listdir(os.path.join(self.fixture, at))):
+                return True
+            if not at:
+                return False
+            at = os.path.dirname(at)
 
     def cache_of(self, rel):
         """The outermost folder on the way to the file that a tool makes anew, "" for none, and the command that empties it, "" when git, that of
@@ -637,49 +713,41 @@ class _WaysBack:
             self.caches[top] = "" if lost else _empty_folder(top) if names else f"rm -rf {_shell_path(top)}"
         return top, self.caches.get(top, "")
 
-    def head(self, path):
-        """The first and the last 16 MB of a large file. shortcut: what stands between them, or after 256 MB of all such
-        files, is not seen, and not said: a line about each large file would tell nothing."""
-        try:
-            with open(path if os.path.isfile(path) else os.devnull, "rb") as handle:
-                data = handle.read(min(self.room, 16 << 20))
-                handle.seek(max(len(data), os.path.getsize(path) - (16 << 20)))
-                data += handle.read(min(self.room - len(data), 16 << 20))
-        except OSError:
-            return b""
-        self.room -= len(data)
-        return data
-
-    def holds(self, rel, data, strict, sources=None):
-        """A file with this data names the person's folder. strict: a longer path that ends so (com/app is not /app) is another one,
-        but one byte can be the length of the path; SQLite puts two texts together with nothing between. sources: such a name of a source file says nothing."""
-        for name, person in self.spelled.items():
-            name, at = os.fsencode(name), -1
-            while (at := data.find(name, at + 1)) >= 0:
-                after = data[at + len(name):at + len(name) + 1000]
-                longer = re.match(rb"[\w.-]+(/?)", after)   # app2/x is another folder; in app and a letter that can be the next thing in the file
-                if longer and (longer[1] or os.path.lexists(os.fsencode(person) + longer[0])) or sources and (sources.match(after) or data[max(0, at - 2):at] in (b"-I", b"-L")) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
-                    continue
-                self.naming.append((rel, person))
-                return
-        for person in self.spelled.values() if b"pathlib" in data else ():   # a pickle has a Path in parts. shortcut: a part that stands there a second time is only a number then
-            if re.search(rb"[\s\S]{1,9}".join(map(re.escape, os.fsencode(person)[1:].split(b"/"))) + rb"(?:[^\w.-]|q|\Z)", data) and person.count("/") > 2:
-                self.naming.append((rel, person))
-                return
+    def holds(self, rel, handle, parts, strict, sources=None, compiled=False):
+        """A file with these parts names the person's folder. strict: a longer path that ends so (com/app is not /app) is another one,
+        but one byte can be the length of the path; SQLite puts two texts together with nothing between. sources: such a name of a source file says nothing. compiled: Rust and Go put two texts together too."""
+        pickled, keys = False, [os.fsencode(key) for key in self.keys]
+        for data, start, end in _pieces(handle, parts):
+            pickled = pickled or b"pathlib" in data
+            if not any(key in data for key in keys):
+                continue
+            for name, person in self.spelled.items():
+                name, at = os.fsencode(name), start - 1
+                while 0 <= (at := data.find(name, at + 1)) < end:
+                    after = data[at + len(name):at + len(name) + 1000]
+                    longer = re.match(rb"[\w.-]+(/?)", after)   # app2/x is another folder; in app and a letter that can be the next thing in the file
+                    if longer and (longer[1] and not compiled or os.path.lexists(os.fsencode(person) + longer[0])) or sources and ((m := sources.match(after)) and not os.path.isdir(os.fsencode(person) + m[1]) or data[max(0, at - 2):at] in (b"-I", b"-L")) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
+                        continue
+                    self.naming.append((rel, person))
+                    return
+            for person in self.spelled.values() if pickled else ():   # a pickle has a Path in parts. shortcut: a part that stands there a second time is only a number then
+                if person.count("/") > 2 and re.search(rb"[\s\S]{1,9}".join(map(re.escape, os.fsencode(person)[1:].split(b"/"))) + rb"(?:[^\w.-]|q|\Z)", data):
+                    self.naming.append((rel, person))
+                    return
 
     def derby(self, folder, rel):
         """This database of Derby is the metastore of Spark or Hive, not one of a program. It has the full path of each table, in binary files."""
-        home, places, hive, room = "", {}, False, self.room
-        self.room = 256 << 20   # a large cache on the way here has used the other
+        home, places, hive = "", {}, False
         for path in (path for part in ("log", "seg0") for path in paths_in(f"{folder}/{part}")):
-            data = self.head(path)
-            hive = hive or b"Default Hive database" in data
-            for default, place in HIVE_PLACE.findall(data):
-                place = b"/" + os.path.normpath(place).lstrip(b"/")   # normpath leaves // at the start
-                places[place] = None
-                if default:   # of the default database, where each table without a place of its own lies
-                    home = os.fsdecode(place)
-        self.room = room
+            with _opened(path) as handle:
+                for data, _, end in _pieces(handle, [(0, _length(handle))]):
+                    hive = hive or b"Default Hive database" in data
+                    for m in HIVE_PLACE.finditer(data, 0, end + 1100):
+                        if m.start() < end:
+                            place = b"/" + os.path.normpath(m[2]).lstrip(b"/")   # normpath leaves // at the start
+                            places[place] = None
+                            if m[1]:   # of the default database, where each table without a place of its own lies
+                                home = os.fsdecode(place)
         inner = (os.path.realpath(place) for place in map(os.fsdecode, sorted(places)) if not (home and _inside(place, home)) and os.path.isdir(place))
         other = next((place[len(self.fixture) + 1:] for place in inner if place != self.fixture and _inside(place, self.fixture)), "")
         own = next((home[len(name) + 1:] for name in self.spelled if f"{home}/".startswith(f"{name}/")), None)   # Spark makes the folder my%20app beside "my app"
@@ -713,7 +781,10 @@ class _WaysBack:
                     f"{self.removal('-f', rel)}: MLflow then makes a new store in the workspace. "
                     "If the task needs the old runs, change the paths in the copy with [[setup]] instead (ajx says this all the same)")))
             return
-        self.holds(rel, data, False)
+        with _opened(path) as handle:
+            self.holds(rel, handle, [(0, _length(handle))], False)
+        if not any(rel == name for name, _ in self.naming):
+            self.holds(rel, io.BytesIO(data), [(0, len(data))], False)
 
     def artifacts(self, data):
         """The folder of the person's that an experiment in MLflow's store has its files in, "" for none. A row has the name of
@@ -764,13 +835,15 @@ class _WaysBack:
         self.naming.sort(key=lambda n: os.fsencode(n[0]))
         if self.binary and self.tracks(*sorted(self.binary, key=os.fsencode)[:1000]):
             self.binary = dict.fromkeys(self.binary, "")   # git would count that as work
+        self.binary = {rel: "" if way.startswith("rm -f ") and os.path.basename(rel) != "registry.db" and not self.made(rel) else way for rel, way in self.binary.items()}
         gone = {}
         for rel, _ in self.naming if self.setup else ():
             thing = self.way(rel)[1]
             for part in (thing, rel):
                 if part not in gone and not gone.get(thing):
                     gone[part] = self.gone("-rf", part)
-        self.naming = [n for n in self.naming if not gone.get(self.way(n[0])[1]) and not gone.get(n[0])]
+        packed = [folder.removesuffix("/cache") for folder in (".turbo/cache", "node_modules/.cache/turbo") if os.path.isdir(f"{self.fixture}/{folder}") and not self.cured(folder)]
+        self.naming = [n for n in self.naming if not gone.get(self.way(n[0])[1]) and not gone.get(n[0]) or packed and PACKED_AGAIN.search(n[0])]
         if not self.naming:
             return
         files = [rel for rel, _ in self.naming]
@@ -780,8 +853,10 @@ class _WaysBack:
         if len(files_only) > 40:   # nobody would type so many
             self.binary |= dict.fromkeys(files_only, "")
         ways = [way for rel in files if (way := self.way(rel)[0])]
+        left, others = packed and any(map(PACKED_AGAIN.search, files)), len(ways) < len(files)
+        ways += [f"rm -rf {' '.join(packed)}"] * bool(left)   # else the build puts the same files back
         cure = f"Add a first [[setup]] of its own with run = {self.first(_one_command(ways))}: the tool then makes that anew (build or load again what the task needs of it)" if ways else ""
-        if len(ways) < len(files):
+        if others:
             other = [rel for rel in files if not self.way(rel)[0]]
             cure += ". For the other files: " if ways else ""
             word = "let a first [[setup]] of its own remove there what can be made anew, and make again what the task needs of it" if all(rel in self.binary for rel in other) else \
@@ -789,6 +864,8 @@ class _WaysBack:
             cure += word if ways else word[0].upper() + word[1:]
             if model := next((at for rel in other if rel.endswith(".pt") for at in [os.path.dirname(os.path.dirname(rel))] if os.path.isfile(f"{self.fixture}/{at}/args.yaml")), ""):
                 cure += f". A YOLO training that goes on from the weights in {model} writes in the workspace with save_dir={_shell_path(model)} in its command"
+        if any(rel.endswith(".metadata.json") for rel in files):
+            cure += ". The *.avro files of an Iceberg table have the path too, packed: to change it in the other files is not enough, and what then removes old data of the table deletes yours. Remove the table in the copy and load it again"
         self.found.append(StartingFile(files[0], asks.first(
             f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             f"change or delete files there. Right work can then fail, and broken work can pass. {cure}")))
