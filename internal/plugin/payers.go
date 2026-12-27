@@ -141,15 +141,12 @@ var signsInWith = map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "CLAUDE_COD
 var otherHalf = map[string]string{"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"} // no credential without it
 
 // EmptyCredential is why no call with this sign-in may start: its env or required_env names a credential that is empty here. "" for
-// none, when env (what the trial gives) has another one of the same order, and for a type that means a saved login.
+// none, when env (what the trial gives) has another one for the same way to sign in, and for a type that means a saved login.
 func EmptyCredential(auth Auth, env map[string]string) string {
-	if auth == nil {
+	if auth == nil || strings.HasSuffix(auth.Name(), "-login") || AgentOf(auth) == "codex" && !util.Contains([]string{"env", "inherit"}, auth.Name()) { // openai-api: MissingKey
 		return ""
 	}
-	b, kind, agent := auth.Base(), auth.Name(), AgentOf(auth)
-	if strings.HasSuffix(kind, "-login") || agent == "codex" && kind != "env" && kind != "inherit" { // openai-api: MissingKey
-		return ""
-	}
+	b, kind, ways := auth.Base(), auth.Name(), map[string][]string{} // by the switch: more than one order can be of one way
 	required, own, taken := util.Strings(b.Conf["required_env"]), util.Map(b.Conf["env"]), append(outranked(auth, env), auth.Unset()...)
 	value := func(name string, shell bool) string {
 		if v := strings.TrimSpace(env[name]); v != "" || !shell {
@@ -157,13 +154,15 @@ func EmptyCredential(auth Auth, env map[string]string) string {
 		}
 		return strings.TrimSpace(os.Getenv(name))
 	}
-	for _, order := range Payers[agent] {
-		if by := signsInWith[order[0]]; by != "" && !isOn(value(by, !util.Dropped(by, taken))) {
+	for _, order := range Payers[AgentOf(auth)] {
+		ways[signsInWith[order[0]]] = append(ways[signsInWith[order[0]]], order...)
+	}
+	for _, by := range util.SortedKeys(ways) {
+		if by != "" && !isOn(value(by, !util.Dropped(by, taken))) {
 			continue
 		}
-		var empty, set []string
-		given := false
-		for _, name := range strings.Split(strings.Join(order, "|"), "|") {
+		empty, set, given := []string{}, []string{}, false
+		for _, name := range util.Uniq(strings.Split(strings.Join(ways[by], "|"), "|")) {
 			before := len(empty)
 			for _, name := range []string{name, otherHalf[name]} {
 				refs, asked := EnvRefs(util.S(own[name])), util.Contains(required, name)

@@ -256,16 +256,14 @@ func (c Call) onlyLogin() string {
 	return "auth " + c.Auth.Base().Profile + LoginAlone + notUsed(kept) + ". To use it, " + plugin.PayWith(c.Auth, kept[0])
 }
 
-// TokenFirst stands in what tokenFirst says.
-const TokenFirst = "ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY"
+const TokenFirst = "ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY" // stands in what tokenFirst says
 
-// tokenFirst: the type is for both, the shell has both, and the trial names neither.
-func (c Call) tokenFirst() string {
+func (c Call) tokenFirst() string { // the type is for both, the shell has both, and the trial names neither
 	if c.Auth == nil || c.Auth.Name() != "anthropic-api" || c.Boxed {
 		return ""
 	}
 	for _, name := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
-		if strings.TrimSpace(c.Env[name]) != "" || strings.TrimSpace(os.Getenv(name)) == "" || util.Dropped(name, c.Drop) {
+		if strings.TrimSpace(c.Env[name]) != "" || strings.TrimSpace(os.Getenv(name)) == "" || util.Dropped(name, c.Drop) || util.Contains(util.Strings(c.Auth.Base().Conf["required_env"]), name) {
 			return ""
 		}
 	}

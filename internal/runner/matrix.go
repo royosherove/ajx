@@ -101,7 +101,10 @@ func CheckStart(sp M, o MatrixOpts) error {
 			continue
 		}
 		begins = true
-		problems := append(spec.SettingProblems(sp, it.Cell), spec.MissingKeys(sp, it.Cell, o.Stages)...)
+		problems := spec.SettingProblems(sp, it.Cell)
+		if !o.DryRun {
+			problems = append(problems, spec.MissingKeys(sp, it.Cell, o.Stages)...)
+		}
 		if prepare == "done" || len(util.List(sp["setup"]))+len(util.List(sp["preflight"])) == 0 {
 			problems = append(problems, spec.MissingMounts(sp, it.Cell)...)
 		}

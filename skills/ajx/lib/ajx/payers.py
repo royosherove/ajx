@@ -117,7 +117,7 @@ _OTHER_HALF = {"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": 
 
 def empty_credential(auth, env):
     """Why no call with this sign-in may start: its env or its required_env names a credential that is empty here, so the agent
-    would use another one. "" for none, and when the trial gives another credential of the same order, or its type means a
+    would use another one. "" for none, and when the trial gives another credential for the same way to sign in, or its type means a
     saved login. env: what the trial gives."""
     conf, kind, agent = getattr(auth, "conf", None), getattr(auth, "plugin_name", ""), agent_of(auth)
     if not isinstance(conf, dict) or kind.endswith("-login") or agent == "codex" and kind not in ("env", "inherit"):   # openai-api: missing_key
@@ -127,11 +127,13 @@ def empty_credential(auth, env):
 
     def value(name, shell):
         return str(env.get(name) or "").strip() or shell and os.environ.get(name, "").strip() or ""
+    ways = {}   # by the switch: more than one order can be of one way
     for order in PAYERS.get(agent, ()):
-        by = _SIGNS_IN_WITH.get(order[0])
+        ways.setdefault(_SIGNS_IN_WITH.get(order[0], ""), []).extend(order)
+    for by, order in sorted(ways.items()):
         if by and not _is_on(value(by, not env_name_matches(by, taken))):
             continue
-        names, empty = "|".join(order).split("|"), {}
+        names, empty = list(dict.fromkeys("|".join(order).split("|"))), {}
         for name in (one for name in names for one in (name, _OTHER_HALF.get(name))):
             refs = _ENV_REF.findall(own[name]) if isinstance(own.get(name), str) else []
             refs = refs or [name] * (name in required)

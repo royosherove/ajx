@@ -1516,6 +1516,33 @@
    "missing": [
     "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
    ]
+  },
+  {
+   "name": "bedrock-an-empty-key-beside-a-profile",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_BEARER_TOKEN_BEDROCK=\"${MY_KEY}\",AWS_PROFILE=\"p\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "bedrock-an-empty-config-file-beside-keys",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_CONFIG_FILE=\"${MY_KEY}\",AWS_ACCESS_KEY_ID=\"i\",AWS_SECRET_ACCESS_KEY=\"s\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "bedrock-an-empty-profile-beside-a-config-file",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_PROFILE=\"${MY_KEY}\",AWS_CONFIG_FILE=\"/x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
   }
  ]
 }

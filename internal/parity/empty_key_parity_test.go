@@ -44,6 +44,7 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 			}
 			write("bin/claude", string(standin))
 			write("home/x", "")
+			write("standin/x", "")
 			write("task-prompt.md", "Make made.txt\n")
 			write("trial.toml", trial("a"))
 			command := func(names ...string) *exec.Cmd {
@@ -62,6 +63,24 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 					cmd.Env = append(cmd.Env, name+"="+value)
 				}
 				return cmd
+			}
+			begin := func(names ...string) *exec.Cmd { // up to the file began
+				t.Helper()
+				_ = os.Remove(at("began"))
+				write("hold", "")
+				cmd := command(names...)
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 1200; i++ {
+					if _, err := os.Stat(at("began")); err == nil {
+						return cmd
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				_ = cmd.Process.Kill()
+				t.Fatal("the held step never began")
+				return nil
 			}
 			ajx := func(names ...string) (code int, out string, calls [][]string) {
 				t.Helper()
@@ -93,17 +112,7 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 			}
 			// ajx was killed in the setup.
 			_ = os.RemoveAll(at("ajx-reports"))
-			write("hold", "")
-			killed := command("MY_KEY")
-			if err := killed.Start(); err != nil {
-				t.Fatal(err)
-			}
-			for i := 0; i < 600; i++ {
-				if _, err := os.Stat(at("began")); err == nil {
-					break
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
+			killed := begin("MY_KEY")
 			_ = killed.Process.Kill()
 			_ = killed.Wait()
 			_ = os.Remove(at("hold"))
@@ -113,6 +122,22 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 			}
 			if _, err := os.Stat(at("down")); err != nil {
 				t.Errorf("no cleanup without the key\n%s", out)
+			}
+
+			// Ctrl-C while the agent tells its journey, then a terminal without the key.
+			_ = os.RemoveAll(at("ajx-reports"))
+			write("trial.toml", strings.Replace(trial("a"), at("hold"), at("no"), 1))
+			_ = os.Rename(at("bin/claude"), at("standin/claude"))
+			write("bin/claude", "#!/bin/sh\ncase \"$*\" in *--resume*) [ -e '"+at("hold")+"' ] && { touch '"+at("began")+"'; exec sleep 60; };; esac\nexec '"+at("standin/claude")+"' \"$@\"\n")
+			stopped := begin("MY_KEY")
+			_ = stopped.Process.Signal(os.Interrupt)
+			_ = stopped.Wait()
+			_ = os.Remove(at("hold"))
+			if _, out, calls = ajx("ANTHROPIC_AUTH_TOKEN"); len(calls) != 0 || !strings.Contains(out, says) {
+				t.Errorf("after a stop in the journey: %d calls\n%s", len(calls), out)
+			}
+			if _, out, calls = ajx("MY_KEY"); len(calls) != 2 {
+				t.Errorf("with the key again: %d calls, want the journey and the asks\n%s", len(calls), out)
 			}
 
 			_ = os.RemoveAll(at("ajx-reports"))
