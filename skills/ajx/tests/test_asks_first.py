@@ -121,7 +121,7 @@ class AsksFirstTest(unittest.TestCase):
             (Path(there) / "backup.sh").write_text("docker run --network compose -d mongo mongosh -u root -p tiger\n")
             spec = {"path": f"{there}/trial.toml", "trial": {"output_dir": f"{there}/out", "workspace_root": f"{there}/ws"}, "task": {}, "setup": [], "preflight": [], "verify": [], "teardown": [{"run": "sh backup.sh"}]}
             said = compose_name.cleanup_deletes(spec, there)
-        self.assertIn("the compose project that backup.sh names", said)
+        self.assertIn("a compose project that backup.sh names", said)
         self.assertNotIn("tiger", said)
 
 

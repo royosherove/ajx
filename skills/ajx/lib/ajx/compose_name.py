@@ -88,10 +88,11 @@ _OF_CI = re.compile(r"(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|dro
 _SUDO_COMPOSE = re.compile(r"\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
 _IN_SOURCE = re.compile("docker|podman", re.I)
 # The name that code gives to docker compose. What follows it tells that it is only a part of one.
-_LITERAL = re.compile(r"""(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]`^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'`,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'`\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'`\\]*)([a-z0-9][\w-]*)([$\{%.(\[#:]|["'`]?[ \t]*\+)?""", re.A | re.I)
+_LITERAL = re.compile(r"""(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]`^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'`,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'`\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'`\\]*)([a-z0-9][\w-]*)([$\{%.(\[#]|:\d|["'`]?[ \t]*\+)?""", re.A | re.I)
 _VERB = re.compile(r"""[\s"'`,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'`,)]""", re.A | re.I)   # a -p after it is not the name
-# After the word with compose (compose-db-1, docker-compose.yml, compose = 'docker login) stands a command of its own, so the -p is not compose's.
-_OF_ANOTHER = re.compile(r"""^[\w./:@-]*(?:[\s"'`,\\]+|\s*:?=\s*["'`])[A-Za-z0-9][\w./:@-]*(?:[\s"'`\\]|\Z)""", re.A)
+# The word with compose is a container or network that compose named after a folder compose/ (compose-db-1, compose_default), so the -p is of
+# what runs there, but for a dc after it.
+_MADE_BY_COMPOSE = re.compile(r"^[-_](?:[\w-]+[-_][1-9]|default)(?:[^\w.-]|\Z)(?!.*\b[dD][cC]\b)", re.A | re.S)
 _IN_ATTEMPT = re.compile(r"/[0-9a-f]{10}(?:/|\Z)")   # a workspace, of this trial or of another
 _PROJECT = "com.docker.compose.project"
 _NO_CODE = re.compile(r"\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)\Z", re.A | re.I)   # read by people, or data
@@ -206,7 +207,7 @@ def _literal_names(text, file):
     if "compose" not in text and "COMPOSE" not in text:
         return []
     return [(m[3].lower(), file) for m in _LITERAL.finditer(_HASH_LINE.sub("", text))   # the default of a variable that ajx sets is not used
-            if not m[2] and not m[4] and "?=" not in m[0] and not any(kind.search(re.split("compose", m[1] or "", flags=re.I)[-1]) for kind in (_VERB, _OF_ANOTHER))]
+            if not m[2] and not m[4] and "?=" not in m[0] and not any(kind.search(re.split("compose", m[1] or "", flags=re.I)[-1]) for kind in (_VERB, _MADE_BY_COMPOSE))]
 
 
 def _read_by_cleanup(spec, cell, workspace):
@@ -239,7 +240,7 @@ def cleanup_deletes(spec, workspace):
     """That a cleanup in this workspace can delete a compose project that code or a script names, and where; "" for none. Not the name:
     docker is not asked here, so it can be another program's password."""
     for file in _read_by_cleanup(spec, None, workspace)[0].values():
-        return f"If docker still runs the compose project that {file} names, the cleanup deletes what is in it, also what you put there. "
+        return f"If docker still runs a compose project that {file} names, the cleanup deletes what is in it, also what you put there. "
     return ""
 
 

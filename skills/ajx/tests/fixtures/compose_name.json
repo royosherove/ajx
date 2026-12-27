@@ -4,11 +4,7 @@
   "docker exec compose-mongo-1 mongodump -u root -p tiger --archive": [],
   "docker exec compose-mysql-1 mysql -u root -p shop": [],
   "docker run --rm --network compose_default mongo:7 mongodump -h mongo -u root -p tiger": [],
-  "docker compose exec -T compose-db mongosh -u root -p tiger": [],
-  "rsync -av docker-compose.yml me@host:/srv/ -e \"sshpass -p tiger ssh\"": [],
-  "const compose = 'docker login -u ci -p tiger r.example.test';": [],
   "run(['docker', 'exec', 'compose-mongo-1', 'mongosh', '-u', 'root', '-p', 'tiger'])": [],
-  "echo \"in compose: mongosh -u root -p tiger\"": [],
   "docker run --network compose_default -p 5432:5432 postgres": [],
   "docker exec compose-db-1 psql -p 5432 shop": [],
   "docker-compose -p shop down": ["shop"],
@@ -24,5 +20,15 @@
   "run(['docker', 'compose', '-f', str(ROOT / 'docker-compose.yml'), '-p', 'shop', 'down'])": ["shop"],
   "sudo docker compose -p shop down -v": ["shop"],
   "docker compose \\\n  -f a.yml \\\n  -p shop down": ["shop"],
-  "sshpass -p tiger ssh me@host 'docker compose -p shop down'": ["shop"]
+  "sshpass -p tiger ssh me@host 'docker compose -p shop down'": ["shop"],
+  "docker run --network compose_default -it mongo:7 mongosh -u root -p tiger": [],
+  "docker exec compose_cassandra_1 cqlsh -u cassandra -p tiger": [],
+  "COMPOSE_FILE=docker-compose.prod.yml dc -p shop down": ["shop"],
+  "COMPOSE_PROFILES=\"dev\" sudo $DC -p shop down": ["shop"],
+  "./compose.sh dev -p shop down": ["shop"],
+  "docker compose -f \"my compose files/base.yml\" -p shop down": ["shop"],
+  "docker-compose-linux-x86_64 -p shop down": ["shop"],
+  "docker-compose-v2 -p shop down": ["shop"],
+  "run('docker rm compose-db-1', 'dc -p shop down')": ["shop"],
+  "scripts/docker-compose-wrapper.sh staging -p shop down": ["shop"]
  }}

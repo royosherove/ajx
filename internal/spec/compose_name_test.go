@@ -47,7 +47,7 @@ func TestAnotherProgramsPasswordIsNoComposeProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{}, "teardown": []any{M{"run": "sh backup.sh"}}}
-	if said := CleanupDeletes(sp, workspace); !strings.Contains(said, "the compose project that backup.sh names") || strings.Contains(said, "tiger") {
+	if said := CleanupDeletes(sp, workspace); !strings.Contains(said, "a compose project that backup.sh names") || strings.Contains(said, "tiger") {
 		t.Errorf("%q", said)
 	}
 }

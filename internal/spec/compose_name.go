@@ -127,8 +127,8 @@ var (
 	noCode       = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
 	ownAgain     = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
 	namesEnv     = regexp.MustCompile(`\.env\b|dotenv`)
-	literalName  = regexp.MustCompile(`(?i)(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]\x60^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'\x60,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'\x60\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'\x60\\]*)([a-z0-9][\w-]*)([$\{%.(\[#:]|["'\x60]?[ \t]*\+)?`) // the name that code gives to docker compose; what follows it tells that it is only a part of one
-	composeVerb  = regexp.MustCompile(`(?i)[\s"'\x60,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'\x60,)]`)                                                                                                                                                                                                                                               // a -p after it is not the name
+	literalName  = regexp.MustCompile(`(?i)(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]\x60^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'\x60,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'\x60\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'\x60\\]*)([a-z0-9][\w-]*)([$\{%.(\[#]|:\d|["'\x60]?[ \t]*\+)?`) // the name that code gives to docker compose; what follows it tells that it is only a part of one
+	composeVerb  = regexp.MustCompile(`(?i)[\s"'\x60,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'\x60,)]`)                                                                                                                                                                                                                                                  // a -p after it is not the name
 	composeWord  = regexp.MustCompile(`(?i)compose`)
 	inAttempt    = regexp.MustCompile(`/[0-9a-f]{10}(?:/|$)`) // a workspace, of this trial or of another
 	commandEnd   = regexp.MustCompile(`&&|\|\||[;|\n]|&(?:[ \t]|$)`)
@@ -277,8 +277,10 @@ func fixedNames(sp M, read func(file, text string)) (found, volumes []string, te
 	return found, volumes, texts, users, code
 }
 
-// ofAnotherProgram: after the word with compose (compose-db-1, docker-compose.yml, compose = 'docker login) stands a command of its own, so the -p is not compose's
-var ofAnotherProgram = regexp.MustCompile(`^[\w./:@-]*(?:[\s"'\x60,\\]+|\s*:?=\s*["'\x60])[A-Za-z0-9][\w./:@-]*(?:[\s"'\x60\\]|$)`)
+// madeByCompose: the word with compose is a container or network that compose named after a folder compose/ (compose-db-1, compose_default),
+// so the -p is of what runs there, but for a dc after it.
+var madeByCompose = regexp.MustCompile(`^[-_](?:[\w-]+[-_][1-9]|default)(?:[^\w.-]|$)`)
+var dcWord = regexp.MustCompile(`(?i)\bdc\b`)
 
 // literalNames are the names that the text of this file gives to docker compose, as it looks. One can be the password behind another
 // program's -p, so such a name is only told when docker has a project of it.
@@ -287,7 +289,7 @@ func literalNames(text, file string) (names [][2]string) {
 		for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
 			words := composeWord.Split(m[1], -1)
 			after := words[len(words)-1]
-			if m[2] == "" && m[4] == "" && !strings.Contains(m[0], "?=") && !composeVerb.MatchString(after) && !ofAnotherProgram.MatchString(after) { // the default of a variable that ajx sets is not used
+			if m[2] == "" && m[4] == "" && !strings.Contains(m[0], "?=") && !composeVerb.MatchString(after) && (!madeByCompose.MatchString(after) || dcWord.MatchString(after)) { // the default of a variable that ajx sets is not used
 				names = append(names, [2]string{strings.ToLower(m[3]), file})
 			}
 		}
@@ -341,7 +343,7 @@ func CleanupDeletes(sp M, workspace string) string {
 	if len(sure) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("If docker still runs the compose project that %s names, the cleanup deletes what is in it, also what you put there. ", sure[0][1])
+	return fmt.Sprintf("If docker still runs a compose project that %s names, the cleanup deletes what is in it, also what you put there. ", sure[0][1])
 }
 
 // dockerSilent stands before the files that give the names when docker gave no answer about them in time.
