@@ -57,9 +57,11 @@ PAST_FILES = re.compile(
     r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|"
     r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|terminalOutput|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # What a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it.
-NEXT_SERVER = re.compile(r"((?:.*/)?\.next)/(?:.*/)?server/.*\.js\Z")
-CACHE_DIR = re.compile(r'"cacheDir"\s*:\s*"(?:\./)?([^"]+?)/?"', re.A)
+NEXT_SERVER = re.compile(r"((?:.*?/)?\.next)/(?:.*/)?server/.*\.js\Z")
+TURBO_PACK = re.compile(r"(?:.*/)?[0-9a-f]{16}\.tar\.zst\Z")
 PATHLIB = re.compile(b"pathlib")   # far faster than `in`
+RUST_SOURCE = re.compile(r"/rustc/[0-9a-f]{40}/|/\.cargo/registry/|[^/]library/(?:std|core|alloc)/")
+TAKES_FOLDER = re.compile(r'path\.(?:Dir|Split)\(|"\.\.["/]')
 CALLS_ITSELF = re.compile(r"^(?:[^/\n]|/[^/\n])*\bruntime\.Caller\(0\)", re.M | re.A)   # not in a comment
 MAKES = re.compile(r"\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)\Z", re.I | re.A)
 LIBRARY = re.compile(r"(lib)?([^.]+).*\.(?:so|a|dylib)(?:\.[\d.]+)?\Z", re.A)
@@ -176,17 +178,8 @@ def _underscored(name):
 
 
 def _glued(person, name):
-    """name, which stands behind the folder person, is a file or folder of it and the next text right behind that, as Rust puts them: data.txt and src/main.rs."""
-    at, rest = person, name[1:]
-    while True:
-        part, more, after = rest.partition("/")
-        if more and os.path.isdir(f"{at}/{part}"):
-            at, rest = f"{at}/{part}", after
-        elif os.path.exists(f"{at}/{part}"):
-            return bool(more)
-        else:
-            nexts = [rest[len(entry):] for entry in (os.listdir(at) if os.access(at, os.R_OK) else ()) if rest.startswith(entry)]
-            return any(text.startswith("library/") or os.path.isfile(f"{person}/{text}") for text in nexts)
+    """name, which stands behind the folder person, is no source file but the name of another one and the next text right behind it, as Rust puts them: data.txt and src/main.rs."""
+    return not os.path.lexists(person + name) and bool(RUST_SOURCE.search(name) or any("/" not in name[i - 1:i + 1] and os.path.isfile(f"{person}/{name[i:]}") for i in range(1, len(name))))
 
 
 def _opened(path):
@@ -287,6 +280,7 @@ class _WaysBack:
                         for name in (person, plain, person.replace("/", "\\/"), plain.replace("/", "\\/"), urllib.parse.quote(os.fsencode(person), safe="/$&+,:;=@~"), person.replace("%", "%25").replace(" ", "%20"))}
         self.caches = {}   # see cache_of
         self.stems = set()  # the names of the sources and objects that are there
+        self.packs = set()  # the folders where Turborepo keeps what it built
         self.asking = set()   # the Go sources that ask where they lie
         self.unnamed = []   # compiled files that name no folder so far: see asked_where
         self.keys = {max(re.findall("[A-Za-z0-9]*", os.path.basename(person)), key=len) for person in (self.fixture, self.typed)}   # each way to write the folder has it
@@ -511,6 +505,8 @@ class _WaysBack:
     def names(self, path, rel, own=""):
         """A file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing."""
         self.seen(path, rel)
+        if self.texts and TURBO_PACK.match(rel):
+            self.packs.add(os.path.dirname(rel))
         if self.texts and MAKES.search(rel):
             self.stems.add(_underscored(os.path.basename(rel).partition(".")[0]))
         if self.texts and COVERAGE_DATA.search(rel) and not PAST_FILES.search(rel):
@@ -544,7 +540,7 @@ class _WaysBack:
             if self.texts and not own:   # nobody can write another path into it
                 self.binaries(path, rel, text)
             return
-        if self.texts and rel.endswith(".go") and "/vendor/" not in f"/{rel}" and CALLS_ITSELF.search(text) and "path.Dir(" in text:   # of path or filepath: a log takes the name alone
+        if self.texts and rel.endswith(".go") and "/vendor/" not in f"/{rel}" and CALLS_ITSELF.search(text) and TAKES_FOLDER.search(text):   # of path or filepath: a log takes the name alone
             self.asking.add(rel)
         for name, person in () if source else self.spelled.items():
             text = text.replace(name, person)
@@ -557,7 +553,7 @@ class _WaysBack:
             for m in re.finditer(r"(?:^|[^\w./-]|:///?|\\[nrt]|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
                 if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
                         or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel) \
-                        or next_ and ("/node_modules/" in m[2] or m[0][0] != ":" and SOURCE_NAME.match(os.fsencode(m[2][len(person):]))):
+                        or next_ and (m[0][0] != ":" or "/node_modules/" in m[2]):
                     continue
                 if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),
@@ -733,7 +729,7 @@ class _WaysBack:
 
     def holds(self, rel, handle, parts, strict, sources=None, compiled=False):
         """A file with these parts names the person's folder. strict: a longer path that ends so (com/app is not /app) is another one,
-        but one byte can be the length of the path; SQLite puts two texts together with nothing between. sources: such a name of a source file says nothing. compiled: Rust puts two texts together too, as the folder and data/x."""
+        but one byte can be the length of the path; SQLite puts two texts together with nothing between. sources: such a name of a source file says nothing. compiled: Rust puts two texts together too, as the folder and data/x; a longer name of a folder goes on with 2 or -old mostly."""
         pickled = None
         for data, start, end in _pieces(handle, parts):
             pickled = pickled or PATHLIB.search(data)
@@ -742,7 +738,7 @@ class _WaysBack:
                 while 0 <= (at := data.find(name, at + 1)) < end:
                     after = data[at + len(name):at + len(name) + 1000]
                     longer = re.match(rb"[\w.-]+(/?)", after)   # app2/x is another folder; in app and a letter that can be the next thing in the file
-                    if longer and (os.path.lexists(os.fsencode(person) + longer[0]) or longer[1] and not (compiled and os.path.lexists(os.path.join(os.fsencode(person), longer[0])))) or sources and ((m := sources.match(after)) and not os.path.isdir(os.fsencode(person) + m[1]) and not (compiled and _glued(person, os.fsdecode(m[1]))) or data[max(0, at - 2):at] in (b"-I", b"-L")) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
+                    if longer and (os.path.lexists(os.fsencode(person) + longer[0]) or longer[1] and not (compiled and re.match(rb"[A-Za-z]", longer[0]))) or sources and ((m := sources.match(after)) and not os.path.isdir(os.fsencode(person) + m[1]) and not (compiled and _glued(person, os.fsdecode(m[1]))) or data[max(0, at - 2):at] in (b"-I", b"-L")) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
                         continue
                     self.naming.append((rel, person))
                     return
@@ -858,16 +854,11 @@ class _WaysBack:
             for part in (thing, rel):
                 if part not in gone and not gone.get(thing):
                     gone[part] = self.gone("-rf", part)
-        turbo = "".join(small_text(f"{self.fixture}/{name}") for name in ("turbo.json", "turbo.jsonc"))
-        folders = [".turbo/cache", "node_modules/.cache/turbo", *CACHE_DIR.findall(turbo)[:1]]
-        packed = [_shell_path(folder.removesuffix("/cache")) for folder in folders if os.path.isdir(f"{self.fixture}/{folder}") and not self.cured(folder)]
+        packed = [_shell_path(folder) for folder in sorted(self.packs, key=os.fsencode) if folder and not self.cured(folder) and not self.tracks(folder)]
 
         def packed_again(rel):
-            """Turborepo keeps what a build made in the folders that turbo.json names, and puts it back."""
-            texts, at = turbo, os.path.dirname(rel)
-            while at:
-                texts, at = texts + small_text(f"{self.fixture}/{at}/turbo.json"), os.path.dirname(at)
-            return any(f"{folder}/" in texts or f'{folder}"' in texts for folder in os.path.dirname(rel).split("/") if folder)
+            """Turborepo keeps what a build made, and puts it back; that is not in git."""
+            return not self.tracks(rel)
         self.naming = [n for n in self.naming if not gone.get(self.way(n[0])[1]) and not gone.get(n[0]) or packed and packed_again(n[0])]
         if not self.naming:
             return

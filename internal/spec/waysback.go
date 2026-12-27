@@ -103,8 +103,8 @@ var (
 	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.hypothesis|\.next|\.nuxt|\.nx/(?:workspace-data|cache/terminalOutputs)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info|\.gocache|\.zig-cache|bootsnap|storage/framework/views)/|` +
 		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|terminalOutput|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
 	// nextServer is what a Next.js build runs. Each one has the full names of its sources for itself; what a program looks up beside them has file:// before it.
-	nextServer = regexp.MustCompile(`^((?:.*/)?\.next)/(?:.*/)?server/.*\.js$`)
-	cacheDir   = regexp.MustCompile(`"cacheDir"\s*:\s*"(?:\./)?([^"]+?)/?"`)
+	nextServer = regexp.MustCompile(`^((?:.*?/)?\.next)/(?:.*/)?server/.*\.js$`)
+	turboPack  = regexp.MustCompile(`(?:^|/)[0-9a-f]{16}\.tar\.zst$`)
 	library    = regexp.MustCompile(`^(lib)?([^.]+).*\.(?:so|a|dylib)(?:\.[\d.]+)?$`)
 	makes      = regexp.MustCompile(`(?i)\.(?:c|cc|cpp|cxx|mm?|s|asm|f\d*|go|pyx|swift|hs|ml|zig|ll|nim|cr|pas|odin|l?o)$`)
 	buildFiles = regexp.MustCompile(`(?i)^(?:(?:gnu)?makefile.*|.*\.(?:mk|gyp|gemspec|cabal|pro|sh|zig|nimble)|justfile|go\.mod|taskfile.*|rakefile|extconf\.rb|setup\.(?:py|cfg)|pyproject\.toml|(?:cargo|package|dune)[^/]*|build(?:\..*)?|meson\.build|cmakelists\.txt|sconstruct|\.?tup.*|wscript|.*_build\.py)$`)
@@ -129,6 +129,9 @@ var (
 	compiledName  = regexp.MustCompile(pathTo + compiledFrom + `))(?:[^\w./-]|$)`) // a program can start the script that it names
 	journal       = regexp.MustCompile(`(?:^|/)\d{6}\.log$`)                       // of a database of the kind of LevelDB, not a log for people
 	nextflow      = regexp.MustCompile(`^((?:.*/)?\.nextflow)/|^((?:.*/)?[^/]+)/[0-9a-f]{2}/[0-9a-f]{30}/\.command\.`)
+	rustSource    = regexp.MustCompile(`/rustc/[0-9a-f]{40}/|/\.cargo/registry/|[^/]library/(?:std|core|alloc)/`)
+	startsText    = regexp.MustCompile(`^[A-Za-z]`)
+	takesFolder   = regexp.MustCompile(`path\.(?:Dir|Split)\(|"\.\.["/]`)
 	callsItself   = regexp.MustCompile(`(?m)^(?:[^/\n]|/[^/\n])*\bruntime\.Caller\(0\)`) // not in a comment
 	wordPart      = regexp.MustCompile(`[A-Za-z0-9]+`)
 	member        = regexp.MustCompile(`^[0-9]+ *\x60\n$`)
@@ -161,7 +164,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, early: firstCommands(sp), sp: sp, caches: map[string]string{}, binary: map[string]string{}, stems: map[string]bool{}, asking: map[string]bool{}, packs: map[string]bool{}}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -314,6 +317,7 @@ type waysBack struct {
 	spelled        [][2]string       // the person's folder as a tool can write it (a\/b in JSON, a%20b in an address), and as it is
 	caches         map[string]string // see cacheOf
 	stems          map[string]bool   // the names of the sources and objects that are there
+	packs          map[string]bool   // the folders where Turborepo keeps what it built
 	asking         map[string]bool   // the Go sources that ask where they lie
 	unnamed        [][2]string       // compiled files that name no folder so far: see askedWhere
 	keys           []string          // each way to write the folder has one of these
@@ -768,6 +772,9 @@ func (b *waysBack) names(path, rel, own string) {
 	if b.seen != nil {
 		b.seen(path, rel)
 	}
+	if b.texts && turboPack.MatchString(rel) {
+		b.packs[filepath.Dir(rel)] = true
+	}
 	if b.texts && makes.MatchString(rel) {
 		stem, _, _ := strings.Cut(filepath.Base(rel), ".")
 		b.stems[underscored(stem)] = true
@@ -810,7 +817,7 @@ func (b *waysBack) names(path, rel, own string) {
 		}
 		return
 	}
-	if b.texts && strings.HasSuffix(rel, ".go") && !strings.Contains("/"+rel, "/vendor/") && callsItself.MatchString(text) && strings.Contains(text, "path.Dir(") { // of path or filepath: a log takes the name alone
+	if b.texts && strings.HasSuffix(rel, ".go") && !strings.Contains("/"+rel, "/vendor/") && callsItself.MatchString(text) && takesFolder.MatchString(text) { // of path or filepath: a log takes the name alone
 		b.asking[rel] = true
 	}
 	for i := 0; i < len(b.spelled) && !source; i++ {
@@ -831,7 +838,7 @@ func (b *waysBack) names(path, rel, own string) {
 		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|:///?|\\[nrt]|(-[A-Za-z]+))(` + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
 			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) || folder[0] == '~' && strings.ContainsAny(m[0][:1], "\"'`") && aliasFiles.MatchString(rel) ||
-				next && (strings.Contains(m[2], "/node_modules/") || m[0][0] != ':' && sourceName.MatchString(m[2][len(folder):])) {
+				next && (m[0][0] != ':' || strings.Contains(m[2], "/node_modules/")) {
 				continue
 			}
 			if !source || m[1] != "" || !filepath.IsAbs(folder) {
@@ -985,7 +992,7 @@ func has(parts []*io.SectionReader, word string) bool {
 }
 
 // holds: a file with these parts names the person's folder. strict: a longer path that ends so is another one; SQLite puts two texts together with nothing between.
-// sources: such a name of a source file says nothing. compiled: Rust puts two texts together too, as the folder and data/x.
+// sources: such a name of a source file says nothing. compiled: Rust puts two texts together too, as the folder and data/x; a longer name of a folder goes on with 2 or -old mostly.
 func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sources *regexp.Regexp, compiled bool) {
 	inParts := map[string]*regexp.Regexp{}
 	aPathIn := func(data, person string) bool { // looks only around the last part, for that is far faster
@@ -1017,7 +1024,7 @@ func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sou
 				if longer := longerName.FindStringSubmatch(after); longer != nil { // app2/x is another folder; in app and a letter that can be the next thing in the file
 					if _, err := os.Lstat(name[1] + longer[0]); err == nil {
 						continue
-					} else if _, err := os.Lstat(filepath.Join(name[1], longer[0])); longer[1] != "" && (!compiled || err != nil) {
+					} else if longer[1] != "" && !(compiled && startsText.MatchString(longer[0])) {
 						continue
 					}
 				}
@@ -1046,24 +1053,17 @@ func (b *waysBack) holds(rel string, parts []*io.SectionReader, strict bool, sou
 	})
 }
 
-// glued: name, which stands behind the folder person, is a file or folder of it and the next text right behind that, as Rust puts them: data.txt and src/main.rs.
+// glued: name, which stands behind the folder person, is no source file but the name of another one and the next text right behind it, as Rust puts them: data.txt and src/main.rs.
 func glued(person, name string) bool {
-	at, rest := person, name[1:]
-	for {
-		part, after, more := strings.Cut(rest, "/")
-		st, err := os.Stat(filepath.Join(at, part))
-		if err == nil && more && st.IsDir() {
-			at, rest = filepath.Join(at, part), after
-			continue
-		} else if err == nil {
-			return more
-		}
-		entries, _ := os.ReadDir(at)
-		return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-			next, is := strings.CutPrefix(rest, e.Name())
-			return is && (strings.HasPrefix(next, "library/") || isFile(filepath.Join(person, next)))
-		})
+	if _, err := os.Lstat(person + name); err == nil {
+		return false
 	}
+	for i := 1; i < len(name); i++ {
+		if name[i-1] != '/' && name[i] != '/' && isFile(person+"/"+name[i:]) {
+			return true
+		}
+	}
+	return rustSource.MatchString(name)
 }
 
 // askedWhere names the Go programs that look for something beside one of their sources. Each has the full names of all its sources, so that alone says nothing.
@@ -1493,25 +1493,12 @@ func (b *waysBack) sayNames() {
 		}
 	}
 	gone, packed := map[string]bool{}, ""
-	turbo := smallText(filepath.Join(b.fixture, "turbo.json")) + smallText(filepath.Join(b.fixture, "turbo.jsonc"))
-	dirs := []string{".turbo/cache", "node_modules/.cache/turbo"}
-	if m := cacheDir.FindStringSubmatch(turbo); m != nil {
-		dirs = append(dirs, m[1])
-	}
-	for _, dir := range dirs {
-		if isDir(filepath.Join(b.fixture, dir)) && !b.cured(dir) {
-			packed += " " + shellPath(strings.TrimSuffix(dir, "/cache"))
+	for _, dir := range slices.Sorted(maps.Keys(b.packs)) {
+		if dir != "." && !b.cured(dir) && !b.tracks(dir) {
+			packed += " " + shellPath(dir)
 		}
 	}
-	packedAgain := func(rel string) bool { // Turborepo keeps what a build made in the folders that turbo.json names, and puts it back
-		texts := turbo
-		for at := filepath.Dir(rel); at != "."; at = filepath.Dir(at) {
-			texts += smallText(filepath.Join(b.fixture, at, "turbo.json"))
-		}
-		return slices.ContainsFunc(strings.Split(filepath.Dir(rel), "/"), func(dir string) bool {
-			return strings.Contains(texts, dir+"/") || strings.Contains(texts, dir+`"`)
-		})
-	}
+	packedAgain := func(rel string) bool { return !b.tracks(rel) } // Turborepo keeps what a build made, and puts it back; that is not in git
 	b.naming = slices.DeleteFunc(b.naming, func(n [2]string) bool {
 		_, thing := b.way(n[0])
 		for _, part := range []string{thing, n[0]} {

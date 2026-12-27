@@ -125,11 +125,11 @@ class WaysBackTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cc"), "no C compiler")
     def test_a_library_that_nothing_makes_is_not_removed(self):
-        """A library that no build file makes is not in the command that removes. Rust puts two texts together: the folder and data/x.txt, data.txt and src/main.rs."""
+        """A library that no build file makes is not in the command that removes. Rust puts two texts together: the folder and data/x.txt, data.txt and the name of a source."""
         for command, says in (("""mkdir -p proj/lib proj/data && echo 'const char *a(void) { return ROOT; }' > a.c && cc -shared -fPIC -DROOT='"'$PWD'/projdata/x.txt"' a.c -o proj/lib/libfoo.so && echo 'app: ; cc a.c -Llib -lfoo' > proj/Makefile""", "broken work can pass. Let a first [[setup]]"),
-                              ("echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", 'run = "rm -f lib/libfoo.so"'), ("mkdir projdata", ""), ("rm -r projdata proj/data", ""),
-                              ("""mkdir proj/src && echo > proj/src/main.rs && echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txtsrc/main.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
-                              ("rm proj/data.txt", "")):
+                              ("echo 'lib/libfoo.so: ; cc -o $@' > proj/Makefile", 'run = "rm -f lib/libfoo.so"'), ("mkdir projdata", ""), ("""rm -r projdata proj/data && cc -shared -fPIC -DROOT='"'$PWD'/proj-data/x.txt"' a.c -o proj/lib/libfoo.so""", ""),
+                              ("""echo > proj/data.txt && cc -shared -fPIC -DROOT='"'$PWD'/proj/data.txt{}/rustc/0123456789012345678901234567890123456789/x.rs"' a.c -o proj/lib/libfoo.so""", 'run = "rm -f lib/libfoo.so"'),
+                              ("""cc -shared -fPIC -DROOT='"'$PWD'/proj/gone/src/x.rs"' a.c -o proj/lib/libfoo.so""", "")):
             with self.subTest(command):
                 subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
                 found = self.lines()
