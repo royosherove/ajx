@@ -83,8 +83,28 @@ class UnrunSetupTests(unittest.TestCase):
                     left.after()
                 spec = {"task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
                         "setup": [{"run": run} for run in case["setup"]], "teardown": [{"run": "make reset"}]}
-                said = unrun_setup.own_settings_left(spec, {"id": "a", "harness": "sh1"}, left, str(workspace), str(project))
+                said, _ = unrun_setup.own_settings_left(spec, {"id": "a", "harness": "sh1"}, left, str(workspace), str(project))
                 self.assertTrue(said.startswith(case["says"]) and bool(said) == bool(case["says"]), said)
+
+    def test_the_calm_line_where_no_file_is_named(self):
+        for case in SHARED["notes"]:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
+                project, workspace = Path(tmp) / "proj", Path(tmp) / "ws"
+                for folder in (project, workspace):
+                    folder.mkdir()
+                    put(folder, case["files"])
+                spec = {"path": f"{tmp}/trial.toml", "task": {"fixture_dir": str(project)}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
+                        "setup": [{"run": run} for run in case["setup"]], "teardown": [{"run": run} for run in case.get("teardown", ["make reset"])]}
+                cell = {"id": "a", "harness": "sh1"}
+                self.assertEqual("".join(unrun_setup.own_notes(spec, [(cell, 1)])), case["before"])
+                left = unrun_setup.Left(str(workspace), str(project), "t0k", "salt")
+                for run in case["setup"]:
+                    subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
+                    left.after()
+                self.assertEqual(unrun_setup.own_settings_left(spec, cell, left, str(workspace), str(project))[1], case["after"])
+                self.assertEqual([unrun_setup.first_told(spec) for _ in range(2)], [True, False])
+                spec["teardown"][0]["run"] += " now"
+                self.assertEqual([unrun_setup.first_told(spec) for _ in range(2)], [True, False])
 
     def test_a_record_that_is_not_whole(self):
         whole = {"files": {".env": [False, {"id": "a"}]}, "names": []}

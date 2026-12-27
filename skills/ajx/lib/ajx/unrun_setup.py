@@ -9,8 +9,9 @@ import re
 import shlex
 import stat
 import time
+from pathlib import Path
 
-from . import asks, compose_name, root_inside, spec as specmod, waysback
+from . import asks, compose_name, inputfiles, root_inside, spec as specmod, waysback
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
@@ -131,7 +132,9 @@ def changed(left, workspace, fixture, token, salt):
                  for name, line in was.get("last", {}).items()):
             out[rel] = "gives a name of a [[setup]] another value further down"
         elif code:
-            if was.get("token") and texts & set(new["quoted"]):
+            # `git checkout` and one more edit: the old text is back and the setup's is out. One of the two alone can be right work.
+            before = {mark for state in had for mark in state.get("quoted", ())}
+            if texts & set(new["quoted"]) and (was.get("token") or set(was.get("quoted", ())) - before - set(new["quoted"])):
                 out[rel] = "has a text again that a [[setup]] had taken out"
         elif not quiet:
             fresh, lost = {mark: name for mark, name in its.items() if mark not in mine}, set(mine) - set(its)
@@ -174,14 +177,46 @@ def own_settings(spec, plan):
     return _own_settings(cmd, sorted({*([] if spec["setup"] else files), *differ}), differ)
 
 
+def own_notes(spec, plan):
+    """The calm line for a [[teardown]] that can reach more than the attempt's own, where own_settings has no file to name: validate, doctor
+    and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change, and is not said when one uses the run token."""
+    fixture = spec["task"].get("fixture_dir")
+    cmd = next((found for cell, _ in plan if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) and (found := _reaches(spec, cell, fixture))), "") if fixture else ""
+    if not cmd or "AJX_RUN_TOKEN" in "".join(one.get("run") or "" for one in spec["setup"]) or own_settings(spec, plan):
+        return []
+    return [_own_note(cmd, spec["setup"])]
+
+
+def _own_note(cmd, changed):
+    return (f"The cleanup `{' '.join(cmd.split())[:80]}` works with your project's own settings{', unless a [[setup]] changes them' if changed else ''}. "
+            "What they lead to (a database, a server) is not a copy.")
+
+
+def first_told(spec):
+    """Whether a run says the calm line for the first time for this trial, with these commands. The mark lies beside the console's own."""
+    path = Path(spec["path"]).resolve()
+    texts = [path.name, *("\0".join([key, *(cmd.get("run") or "" for cmd in spec.get(key) or ())]) for key in ("setup", "teardown"))]
+    key = inputfiles.settings_key(path, True)   # a command can hold a password
+    try:
+        folder = path.parent / ".ajx-console" / "seen"
+        folder.mkdir(exist_ok=True)
+        os.close(os.open(folder / f"own-settings.{inputfiles.keyed_digest(key, chr(1).join(texts))[:16]}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def own_settings_left(spec, cell, left, workspace, fixture):
-    """The same after the last [[setup]], for the files that were not told before: "" when one of them put settings of the attempt somewhere,
-    the run token or a place that no file of the project had. A .env that is a copy of .env.example is the project's own still."""
-    if not spec["setup"] or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
-        return ""
+    """The same after the last [[setup]], for the files that were not told before: (the warning, else the calm line). Neither when one of them put
+    settings of the attempt somewhere, the run token or a place that no file of the project had. A .env that is a copy of .env.example is the
+    project's own still."""
+    if not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
+        return "", ""
     root, files = os.path.realpath(workspace), _settings_of(workspace, fixture or workspace)
     if any(left.token and left.token in _text(root, rel) for rel in left.was):
-        return ""
+        return "", ""
     if moved := [rel for rel in files if rel in left.was]:
         known = {value for rel in _dates(os.path.realpath(fixture)) if not _quiet(rel) for value in _VALUE.findall(_text(fixture, rel))} if fixture else set()
         names = {name for name, _ in known}
@@ -189,10 +224,11 @@ def own_settings_left(spec, cell, left, workspace, fixture):
             places = _places(text)
             whole = any(_ADDRESS.match(place) for place in places)
             if any((name, value) not in known and (value in places or not whole and name in names) for name, value in _VALUE.findall(text)):
-                return ""
+                return "", ""
     env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
     files = [rel for rel in files if (os.path.basename(rel) in setups or not _differ(root, rel, env))]
-    return "".join(_own_settings(cmd, files, {}))
+    said = "".join(_own_settings(cmd, files, {})) if spec["setup"] else ""   # without one it was told before the start
+    return said, "" if said or not fixture or own_settings(spec, [(cell, 1)]) else _own_note(cmd, left.was)
 
 
 def _own_settings(cmd, files, differ):
