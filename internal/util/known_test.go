@@ -256,6 +256,37 @@ func TestHideTailOfAValueCutAtTheEnd(t *testing.T) {
 	}
 }
 
+// The same as in skills/ajx/tests/test_known_values.py: timeout 5 app | sed ...; echo done
+func TestAPieceOfAValueInTheMiddleOfAnOutputIsHidden(t *testing.T) {
+	forgetSecrets(t)
+	NoteSecret("DATABASE_URL", "postgres://app:Zq7made1Up9Kd8@127.0.0.1:9/shop", 1)
+	NoteSecret("API_KEY", "sk-proj-"+"Ab3xY"+"7Qm2"+"TzPw9", 1)
+	NoteSecret("DB_PASSWORD", "it's7Qm'x", 1)
+	NoteSecret("DATABASE_URL", "mysql://shopUser:Kd8made2Up7Zq7@127.0.0.1:9/shop", 1)
+	NoteSecret("API_URL", "https://api.example.test/v1beta2/items?key=Xw4Tn"+"8Lq2Rk6", 1)
+	if got := HideLine("mysql://shopUser:Kd8m (stopped)"); got != "<redacted> (stopped)" {
+		t.Error(got)
+	}
+	NoteSecret("DB_URL", "redis://shopUser:p7x%40Kd8%2FwV4q@127.0.0.1:9/0", 1)
+	NoteSecret("DEV_URL", "amqp://shopUser:changeme@127.0.0.1:9/x", 1)
+	NoteSecret("SIGNING_KEY", "JTWPWH413/"+"9Q8A/gy+7igSYoZCn8Q2OmVN3jinIY", 1)
+	NoteSecret("GATE_URL", "https://gw.example.test/v1/8ya7lxlt3syepnkqmg9b/Zq7made1Up9Kd8xWv4Rt6Bn", 1)
+	NoteSecret("SPACE_KEY", "o3COtSqfMlL"+" ZIPgRVOwKE8H1", 1)
+	NoteSecret("BIG_URL", "MySQL://shopUser:Hj5Vc8Nm3Qz@127.0.0.1:9/shop", 1)
+	NoteSecret("APP_SECRET", "RTg1+OnQuFS+3+"+"GO7xYbQ2mTzPwLrVnKdHsJcFgA", 1)
+	for text, want := range map[string]string{"GET https://gw.example.test/v1/8ya7lxlt\nx\n": "GET <redacted>\nx\n", "k o3COtSqf\nx\n": "k <redacted>\nx\n", "MySQL://shopUser:***@db": "", "401 redis://shopUser:***@db": "", "amqp://shopUser:***@db": "", "k JTWPWH413/9Q8A/gy\nx\n": "k <redacted>\nx\n",
+		"k RTg1+OnQuFS+3\nx\n": "k <redacted>\nx\n", "redis://shopUser:p7x%40Kd (stopped)": "<redacted> (stopped)",
+		"GET postgres://app:Zq7ma\nexit 124\n": "GET <redacted>\nexit 124\n", "GET postgres://app:Zq7mastop\nok\n": "GET <redacted>stop\nok\n",
+		"key sk-proj-Ab3xY and more": "key <redacted> and more", "p='it'\\''s7Q'\r\nok\n": "p='<redacted>'\r\nok\n", "u=postgres%3A%2F%2Fapp%3AZq7ma\nok\n": "u=<redacted>\nok\n",
+		"Engine(mysql://shopUser:***@127.0.0.1:9/shop)": "", "GET https://api.example.test/v1beta2/items 200": "", "mysql://shopUser:Kd8m (stopped)": "<redacted> (stopped)",
+		"postgres\npostgres://app\nsk-proj\nok\n": "", "postgres://app:other@127.0.0.1:9/shop\n": "", "sk-proj-1 and sk-proj-other\n": "",
+		"postgres://app:Zq7made1Up9Kd8@127.0.0.1:9/other\n": "postgres://app:<redacted>@127.0.0.1:9/other\n"} {
+		if got := HideTail(text, 8000); got != cmp.Or(want, text) {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}
+
 func TestACommandThatIsStoppedInsideAValueKeepsNothingOfIt(t *testing.T) {
 	forgetSecrets(t)
 	NoteSecret("DB_PASSWORD", "shop-Zq7made1Up9", 1)
