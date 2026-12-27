@@ -1162,6 +1162,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		probs := pythonAuthProblems(auth)
 		if !offline {
 			probs = plugin.Problems(auth, spec.WorkerEnv(sp, cell, auth))
+			for _, name := range plugin.OnlyThere(auth, spec.WorkerEnv(sp, cell, auth)) {
+				r.uncheck(util.Str(cell["id"]), "required_env", "variable "+name+" where the worker runs", name, "It has no value on this machine. "+whyElsewhere)
+			}
 		}
 		probs = append(probs, pythonPluginProblems(sp, cell)...)
 		dropped, lateMounts := spec.SettingProblems(sp, cell), spec.MissingMounts(sp, cell)
