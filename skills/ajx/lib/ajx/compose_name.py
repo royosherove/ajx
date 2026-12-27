@@ -52,7 +52,7 @@ def warnings(spec, cell, fixed):
             asks.first(out[-1])
     if fixed()[4].startswith(_SILENT):
         out.append(asks.first("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "
-                   f"{fixed()[4][len(_SILENT):]}. If it is, an attempt that runs such a command works on it, and `down -v` deletes its data. Check again when docker "
+                   f"look at {fixed()[4][len(_SILENT):]}. If it is, an attempt that runs such a command works on it, and `down -v` deletes its data. Check again when docker "
                    "answers, or take the name out of the code: each attempt has one of its own"))
     elif fixed()[4]:
         out.append(asks.first(f"docker has containers or volumes now of a compose project that your code names: {fixed()[4]}. If an attempt runs such a command, it "
@@ -88,8 +88,10 @@ _OF_CI = re.compile(r"(?:^|/)(?:\.(?:github|gitlab|circleci|buildkite|travis|dro
 _SUDO_COMPOSE = re.compile(r"\bsudo(?:[ \t]|\\\r?\n)+(?:(?:-u(?:[ \t]|\\\r?\n)+\S+|--user[= \t]\S+|-[nHSkb]+|\w+=\S*|env)(?:[ \t]|\\\r?\n)+)*(?:[\w./-]*/)?(?:docker|podman)(?:-compose\b|(?:[ \t]|\\\r?\n)+compose\b)", re.A)   # then also the name that compose takes from a subfolder is the person's
 _IN_SOURCE = re.compile("docker|podman", re.I)
 # The name that code gives to docker compose. What follows it tells that it is only a part of one.
-_LITERAL = re.compile(r"""(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]`^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'`,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'`\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'`\\]*)([a-z0-9][\w-]*)([$\{%.(\[#]|["'`]?[ \t]*\+)?""", re.A | re.I)
+_LITERAL = re.compile(r"""(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]`^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'`,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'`\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'`\\]*)([a-z0-9][\w-]*)([$\{%.(\[#:]|["'`]?[ \t]*\+)?""", re.A | re.I)
 _VERB = re.compile(r"""[\s"'`,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'`,)]""", re.A | re.I)   # a -p after it is not the name
+# After the word with compose (compose-db-1, docker-compose.yml, compose = 'docker login) stands a command of its own, so the -p is not compose's.
+_OF_ANOTHER = re.compile(r"""^[\w./:@-]*(?:[\s"'`,\\]+|\s*:?=\s*["'`])[A-Za-z0-9][\w./:@-]*(?:[\s"'`\\]|\Z)""", re.A)
 _IN_ATTEMPT = re.compile(r"/[0-9a-f]{10}(?:/|\Z)")   # a workspace, of this trial or of another
 _PROJECT = "com.docker.compose.project"
 _NO_CODE = re.compile(r"\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)\Z", re.A | re.I)   # read by people, or data
@@ -199,11 +201,12 @@ def fixed_names(spec, read=lambda file, text: None):
 
 
 def _literal_names(text, file):
-    """The names that the text of this file gives to docker compose."""
+    """The names that the text of this file gives to docker compose, as it looks. One can be the password behind another program's -p, so
+    such a name is only told when docker has a project of it."""
     if "compose" not in text and "COMPOSE" not in text:
         return []
     return [(m[3].lower(), file) for m in _LITERAL.finditer(_HASH_LINE.sub("", text))   # the default of a variable that ajx sets is not used
-            if not m[2] and not m[4] and "?=" not in m[0] and not _VERB.search(re.split("compose", m[1] or "", flags=re.I)[-1])]
+            if not m[2] and not m[4] and "?=" not in m[0] and not any(kind.search(re.split("compose", m[1] or "", flags=re.I)[-1]) for kind in (_VERB, _OF_ANOTHER))]
 
 
 def _read_by_cleanup(spec, cell, workspace):
@@ -233,9 +236,10 @@ def _read_by_cleanup(spec, cell, workspace):
 
 
 def cleanup_deletes(spec, workspace):
-    """Which compose project that code or a script names a cleanup in this workspace can delete; "" for none."""
-    for name, file in _read_by_cleanup(spec, None, workspace)[0].items():
-        return f"If docker still runs the compose project {name} ({file}), the cleanup deletes what is in it, also what you put there. "
+    """That a cleanup in this workspace can delete a compose project that code or a script names, and where; "" for none. Not the name:
+    docker is not asked here, so it can be another program's password."""
+    for file in _read_by_cleanup(spec, None, workspace)[0].values():
+        return f"If docker still runs the compose project that {file} names, the cleanup deletes what is in it, also what you put there. "
     return ""
 
 
@@ -244,14 +248,14 @@ def not_the_attempts(spec, cell, workspace, since):
     return ask_docker_for(spec, *_read_by_cleanup(spec, cell, workspace), 10, since)
 
 
-_SILENT = "?"   # stands before the names when docker gave no answer about them in time
+_SILENT = "?"   # stands before the files that give the names when docker gave no answer about them in time
 
 
 def in_reach(spec, code):
-    """The names of code of which docker has now what no attempt made, for warnings."""
+    """The names of code of which docker has now what no attempt made, for warnings. When it is silent only the files: a name can be a password."""
     found, silent = ask_docker_for(spec, dict(reversed(code)))
-    names = code if silent else [(what.removeprefix("compose project "), file) for what, file, _ in found]
-    return (_SILENT if silent else "") + ", ".join(list(dict.fromkeys(f"{name} ({file})" for name, file in names))[:3])
+    told = [file for _, file in code] if silent else [f"{what.removeprefix('compose project ')} ({file})" for what, file, _ in found]
+    return (_SILENT if silent else "") + ", ".join(list(dict.fromkeys(told))[:3])
 
 
 def ask_docker_for(spec, sure, words=None, within=2, since=0):

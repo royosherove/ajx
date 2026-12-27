@@ -74,8 +74,8 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string, tex
 		}
 	}
 	_, volumes, texts, _, inReach := fixedNames()
-	if names, silent := strings.CutPrefix(inReach, dockerSilent); silent {
-		out = append(out, util.AsksFirst("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: "+names+". If it is, an attempt that runs such "+
+	if files, silent := strings.CutPrefix(inReach, dockerSilent); silent {
+		out = append(out, util.AsksFirst("docker did not answer in two seconds, so ajx cannot tell whether your own stack of a compose project that your code names is there: look at "+files+". If it is, an attempt that runs such "+
 			"a command works on it, and `down -v` deletes its data. Check again when docker answers, or take the name out of the code: each attempt has one of its own"))
 	} else if inReach != "" {
 		out = append(out, util.AsksFirst("docker has containers or volumes now of a compose project that your code names: "+inReach+". If an attempt runs such a command, it works on them, not on its own, and `down -v` deletes "+
@@ -127,8 +127,8 @@ var (
 	noCode       = regexp.MustCompile(`(?i)\.(?:mdx?|rst|adoc|txt|html?|s?css|less|svg|csv|tsv|log|map|ipynb|png|jpe?g|gif|ico|webp|woff2?|pdf|zip|gz|jar|so|pyc|class|sql)$`) // read by people, or data
 	ownAgain     = regexp.MustCompile(`(?:COMPOSE_PROJECT_NAME["']?[ \t]*[:=]|-p\b|--project-name\b)[ \t=]*["']?\$(?:COMPOSE_PROJECT_NAME\b|\{COMPOSE_PROJECT_NAME\})`)        // passes ajx's name on
 	namesEnv     = regexp.MustCompile(`\.env\b|dotenv`)
-	literalName  = regexp.MustCompile(`(?i)(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]\x60^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'\x60,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'\x60\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'\x60\\]*)([a-z0-9][\w-]*)([$\{%.(\[#]|["'\x60]?[ \t]*\+)?`) // the name that code gives to docker compose; what follows it tells that it is only a part of one
-	composeVerb  = regexp.MustCompile(`(?i)[\s"'\x60,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'\x60,)]`)                                                                                                                                                                                                                                              // a -p after it is not the name
+	literalName  = regexp.MustCompile(`(?i)(?:(?:compose|\bdc\b)((?:[^\n;|&]|[,()\[\]\x60^\\][ \t\r]*\n|\r?\n[ \t]*-){0,200}?)(?:[\s"'\x60,\[(]|["'][ \t\r]*\n[ \t]*["'])(?:-p|--project-name)(?:[\s=,"'\x60\\]|\)\s*\.\w+\(|\n[ \t]*-[ \t])+|((?:get|getenv|fetch|default)\(\s*\\?["'])?COMPOSE_PROJECT_NAME[\\"'\])]*\s*(?:[?+:|]*=>?|:|,|->|to\b)[\s"'\x60\\]*)([a-z0-9][\w-]*)([$\{%.(\[#:]|["'\x60]?[ \t]*\+)?`) // the name that code gives to docker compose; what follows it tells that it is only a part of one
+	composeVerb  = regexp.MustCompile(`(?i)[\s"'\x60,(](?:exec|run|up|down|build|pull|push|logs|ps|start|stop|restart|rm|kill|create|config|cp|images|ls)[\s"'\x60,)]`)                                                                                                                                                                                                                                               // a -p after it is not the name
 	composeWord  = regexp.MustCompile(`(?i)compose`)
 	inAttempt    = regexp.MustCompile(`/[0-9a-f]{10}(?:/|$)`) // a workspace, of this trial or of another
 	commandEnd   = regexp.MustCompile(`&&|\|\||[;|\n]|&(?:[ \t]|$)`)
@@ -277,12 +277,17 @@ func fixedNames(sp M, read func(file, text string)) (found, volumes []string, te
 	return found, volumes, texts, users, code
 }
 
-// literalNames are the names that the text of this file gives to docker compose.
+// ofAnotherProgram: after the word with compose (compose-db-1, docker-compose.yml, compose = 'docker login) stands a command of its own, so the -p is not compose's
+var ofAnotherProgram = regexp.MustCompile(`^[\w./:@-]*(?:[\s"'\x60,\\]+|\s*:?=\s*["'\x60])[A-Za-z0-9][\w./:@-]*(?:[\s"'\x60\\]|$)`)
+
+// literalNames are the names that the text of this file gives to docker compose, as it looks. One can be the password behind another
+// program's -p, so such a name is only told when docker has a project of it.
 func literalNames(text, file string) (names [][2]string) {
 	if strings.Contains(text, "compose") || strings.Contains(text, "COMPOSE") {
 		for _, m := range literalName.FindAllStringSubmatch(hashLine.ReplaceAllString(text, ""), -1) {
 			words := composeWord.Split(m[1], -1)
-			if m[2] == "" && m[4] == "" && !strings.Contains(m[0], "?=") && !composeVerb.MatchString(words[len(words)-1]) { // the default of a variable that ajx sets is not used
+			after := words[len(words)-1]
+			if m[2] == "" && m[4] == "" && !strings.Contains(m[0], "?=") && !composeVerb.MatchString(after) && !ofAnotherProgram.MatchString(after) { // the default of a variable that ajx sets is not used
 				names = append(names, [2]string{strings.ToLower(m[3]), file})
 			}
 		}
@@ -329,16 +334,17 @@ func readByCleanup(sp, cell M, workspace string) (sure [][2]string, words map[st
 	return sure, words
 }
 
-// CleanupDeletes says which compose project that code or a script names a cleanup in this workspace can delete; "" for none.
+// CleanupDeletes says that a cleanup in this workspace can delete a compose project that code or a script names, and where; "" for none.
+// Not the name: docker is not asked here, so it can be another program's password.
 func CleanupDeletes(sp M, workspace string) string {
 	sure, _ := readByCleanup(sp, M{}, workspace)
 	if len(sure) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("If docker still runs the compose project %s (%s), the cleanup deletes what is in it, also what you put there. ", sure[0][0], sure[0][1])
+	return fmt.Sprintf("If docker still runs the compose project that %s names, the cleanup deletes what is in it, also what you put there. ", sure[0][1])
 }
 
-// dockerSilent stands before the names when docker gave no answer about them in time.
+// dockerSilent stands before the files that give the names when docker gave no answer about them in time.
 const dockerSilent = "?"
 
 // Found is a compose project, a container or a volume that docker has, the file that names it, and the command that removes it.
