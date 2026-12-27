@@ -374,8 +374,9 @@ without. Setup, checks and cleanup still get it, and `ajx doctor` says that it i
   (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), an address (`ANTHROPIC_BASE_URL`), a `--profile` or the key of your own `[adapters.*]` command never falls back to
   another one. `run` ends with exit code 2 and no call, `ajx doctor` says `NOT READY`, `ajx ci` ends as `not_ready` (when doctor is not skipped), and `validate` warns. A value that is
   empty on purpose is written out: `NAME = ""`. A value that only some machines have goes into a second `[auth.*]` table; `AWS_SESSION_TOKEN` alone may be missing.
-  A worker behind `[runner] type = "docker"`, or behind a prefix that passes nothing on such as `ssh`, can have a `required_env` name on its own side (the
-  image, `-e`): there `run` only warns. The reporter and an `[environments.*]` profile get it from this machine alone.
+  A worker behind `[runner] type = "docker"`, or behind a prefix that begins with `ssh`, `docker`, `podman` or `kubectl`, can have a `required_env` name on
+  its own side (the image, `-e NAME=value`): there `run` only warns, but for `openai-api`, which hands the key over itself. `-e NAME` fetches it from this
+  machine, so it has to be here. The reporter and an `[environments.*]` profile get it from this machine alone.
 - **`anthropic-api` without a name in the table** is for the key and for the token. When your shell has both, Claude Code takes `ANTHROPIC_AUTH_TOKEN`,
   and `validate` and `run` say so in one line.
 - **What the trial gives** stays, wherever it stands. To pay with the variable of your shell, name it:

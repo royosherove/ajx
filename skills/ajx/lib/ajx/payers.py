@@ -173,7 +173,7 @@ def named_but_missing(auth, env):
 
 
 def _elsewhere(auth, name):
-    """The worker's docker runner or prefix can have this variable on its own side."""
+    """The worker's container or other machine can have this variable on its own side."""
     return bool(asks := getattr(auth, "elsewhere", None)) and asks(name)
 
 

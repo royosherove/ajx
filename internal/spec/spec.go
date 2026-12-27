@@ -1339,15 +1339,8 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	b.Profile = ref
 	b.Account, b.AccountIn = account, accountIn
 	worker := slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) // the reporter is on this machine
-	if worker && typ != "codex-chatgpt" && EnvironmentFor(spec, cell) == nil {
-		b.Elsewhere = func(name string) bool {
-			rn, err := RunnerFor(spec, cell)
-			if err != nil || rn.Name() == "local" {
-				return false
-			}
-			prefix, err := wrapperPrefix(spec, cell)
-			return rn.Name() != "wrapper" || err == nil && prefix != nil && prefix.KeepsBack(name) != ""
-		}
+	if worker && cid != "reporter" && typ != "codex-chatgpt" && EnvironmentFor(spec, cell) == nil { // a cell can be called so too
+		b.Elsewhere = func(name string) bool { return onAnotherSide(spec, cell, name) }
 	}
 	b.Harness = harnessName
 	b.Execute = util.Strings(util.Get(spec, "adapters", harnessName, "execute"))
@@ -1373,6 +1366,19 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 	}
 	return auth, nil
+}
+
+// onAnotherSide: the worker runs in a container or on another machine, which can have this variable by itself. Not when the
+// runner names it without a value: it is then fetched from here. Any other prefix can hand on what this machine has.
+func onAnotherSide(spec, cell M, name string) bool {
+	conf, _ := util.Or(cell["runner"], spec["runner"]).(M)
+	words, prefix := strings.Join(util.Strings(conf["args"]), " "), util.Strings(conf["prefix"])
+	if conf["type"] == "wrapper" && len(prefix) > 0 && util.Contains([]string{"ssh", "docker", "podman", "kubectl"}, filepath.Base(prefix[0])) {
+		words = strings.Join(prefix, " ")
+	} else if !ownDocker(conf) {
+		return false
+	}
+	return !strings.Contains(strings.ReplaceAll(words, name+"=", ""), name)
 }
 
 var (

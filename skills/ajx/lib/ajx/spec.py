@@ -736,9 +736,9 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.account = account
-    worker = any(one["id"] == cell["id"] for one in spec["cells"])   # the reporter is on this machine
-    if worker and cls.plugin_name != "codex-chatgpt" and not environment_for(spec, cell):
-        auth.elsewhere = lambda name: runner_type(spec, cell) not in ("local", "wrapper") or bool(_keeps_back(spec, cell, (name,)))
+    worker = any(one["id"] == cell["id"] for one in spec.get("cells") or ())   # the reporter is on this machine
+    if worker and cell["id"] != "reporter" and cls.plugin_name != "codex-chatgpt" and not environment_for(spec, cell):   # a cell can be called so too
+        auth.elsewhere = lambda name: _on_another_side(spec, cell, name)
     auth.harness = cell["harness"]
     execute = ((spec.get("adapters") or {}).get(cell["harness"]) or {}).get("execute")
     auth.execute = [word for word in execute if isinstance(word, str)] if isinstance(execute, list) else []
@@ -777,12 +777,25 @@ def _names_address(part):
         for name in _ADDRESS_NAME.findall(part)))
 
 
-def _keeps_back(spec, cell, names=("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")):
+def _on_another_side(spec, cell, name):
+    """The worker runs in a container or on another machine, which can have this variable by itself. Not when the runner names it
+    without a value: it is then fetched from here. Any other prefix can hand on what this machine has."""
+    conf = cell.get("runner") or spec.get("runner") or {}
+    conf = conf if isinstance(conf, dict) else {}
+    kind, words, prefix = conf.get("type"), conf.get("args"), conf.get("prefix")
+    if kind == "wrapper" and isinstance(prefix, list) and prefix and os.path.basename(str(prefix[0])) in ("ssh", "docker", "podman", "kubectl"):
+        words = prefix
+    elif kind != "docker":
+        return False
+    return name not in " ".join(map(str, words if isinstance(words, list) else [])).replace(f"{name}=", "")
+
+
+def _keeps_back(spec, cell):
     """The program in the worker's runner.prefix that takes away what Codex needs beside an address, or may do so; "" for none.
     The reporter has no prefix."""
     from .builtin.generic import WrapperRunner
     runner = runner_for(spec, cell) if any(one["id"] == cell["id"] for one in spec["cells"]) else None
-    return runner.prefix().keeps_back(names) if isinstance(runner, WrapperRunner) else ""
+    return runner.prefix().keeps_back(("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")) if isinstance(runner, WrapperRunner) else ""
 
 
 def _lost_address(spec, cell, auth):
