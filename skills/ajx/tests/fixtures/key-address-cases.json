@@ -2333,6 +2333,44 @@
   ]
  },
  {
+  "name": "pays-account-folder-in-env-that-is-not-there",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\nenv={CODEX_HOME=\"~/.codex-wrok\"}\n",
+  "says": [
+   "the trial names the Codex account in ~/.codex-wrok, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-wrok && CODEX_HOME=~/.codex-wrok codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/.codex-wrok, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p ~/.codex-wrok && CODEX_HOME=~/.codex-wrok codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-account-folder-in-env-with-a-dollar",
+  "want": "stop",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {},
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\nenv={CODEX_HOME=\"~/$WORK_CODEX\"}\n",
+  "says": [
+   "the trial names the Codex account in ~/$WORK_CODEX, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p '~/$WORK_CODEX' && CODEX_HOME='~/$WORK_CODEX' codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }",
+   "reporter: the trial names the Codex account in ~/$WORK_CODEX, but no sign-in is saved there, and CODEX_API_KEY in your shell is not that account. Sign in with `mkdir -p '~/$WORK_CODEX' && CODEX_HOME='~/$WORK_CODEX' codex login`, or use the key: auth = \"key\", and [auth.key] with type = \"openai-api\" and env = { OPENAI_API_KEY = \"${CODEX_API_KEY}\" }"
+  ]
+ },
+ {
+  "name": "pays-folder-in-env-for-its-settings-alone",
+  "want": "go",
+  "shell": {
+   "CODEX_API_KEY": "ownkey-made-up-0002"
+  },
+  "files": {
+   ".codex-work/config.toml": ""
+  },
+  "trial": "[reporter]\nharness=\"codex\"\nauth=\"work\"\n[[cells]]\nid=\"c\"\nharness=\"codex\"\nauth=\"work\"\n[auth.work]\ntype=\"codex-chatgpt\"\nenv={CODEX_HOME=\"~/.codex-work\"}\n",
+  "says": []
+ },
+ {
   "name": "pays-named-account-nobody-signed-in-token",
   "want": "stop",
   "shell": {

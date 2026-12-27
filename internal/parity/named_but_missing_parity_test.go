@@ -20,7 +20,8 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 	}
 	const login = `{"auth_mode":"chatgpt","tokens":{"access_token":"made-up"}}`
 	for _, which := range []string{"go", "py"} {
-		for name, setting := range map[string]string{"CODEX_HOME": `env = { CODEX_HOME = "${WORK_CODEX}" }`, "codex_home": `codex_home = "${WORK_CODEX}"`} {
+		for name, setting := range map[string]string{"CODEX_HOME": `env = { CODEX_HOME = "${WORK_CODEX}" }`, "codex_home": `codex_home = "${WORK_CODEX}"`,
+			"OPENAI_API_KEY": `env = { OPENAI_API_KEY = "${WORK_CODEX}" }`} { // the last one is for the task
 			t.Run(which+"/"+name, func(t *testing.T) {
 				dir, err := filepath.EvalSymlinks(t.TempDir())
 				if err != nil {
@@ -71,6 +72,9 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 					if code, out, calls := ajx(c.verb); code != c.code || calls != 0 || c.verb != "ci" && !strings.Contains(out, says) {
 						t.Errorf("%s: exit %d, %d calls, want %d and none, and the line\n%s", c.verb, code, calls, c.code, out)
 					}
+				}
+				if code, out, _ := ajx("run", "STAGES=prepare"); code != 2 || !strings.Contains(out, says) { // the setup would get it too
+					t.Errorf("--stages prepare: exit %d\n%s", code, out)
 				}
 				_ = os.RemoveAll(at("ajx-reports"))
 
