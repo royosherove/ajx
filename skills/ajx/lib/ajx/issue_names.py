@@ -535,7 +535,8 @@ def _words(text, start, end, near, spans):
             continue
         slashes = word.count("/")
         path = slashes > 1 or word[0] in "/.~" or (slashes and "." in word)
-        if slashes and near and len(word) >= 40 and _LONG_WORD.fullmatch(word) and random_word(word.replace("/", "").replace("+", "")):
+        plain = word.replace("/", "").replace("+", "").rstrip("=") if slashes and len(word) >= 24 else ""
+        if plain and _LONG_WORD.fullmatch(word) and (random_word(plain) or near and _shuffled(plain)):
             spans.append((at, at + len(word)))
             continue
         before = ""
@@ -590,7 +591,7 @@ def nearby(text, named):
         begin = low.rfind("\n", 0, start) + 1
         stop = low.find("\n", start)
         rest = low[match.end():len(low) if stop < 0 else stop].strip(" \t.!;\"'")
-        if not bare or (bare[0] in "-$" and not (value[0] == "'" and _stands_alone(text[start + 1:match.end() - 1], True))) or _PLAIN.fullmatch(bare) or _ORDINARY.fullmatch(bare) or _DATE.fullmatch(bare) or ("tokens" in match.group() and _COUNT.fullmatch(bare)) or _BEFORE_WORD.search(low[max(begin, match.start() - 30):match.start()]):
+        if not bare or (bare[0] in "-$" and not (value[0] == "'" and stands_alone(text[start + 1:match.end() - 1], True))) or _PLAIN.fullmatch(bare) or _ORDINARY.fullmatch(bare) or _DATE.fullmatch(bare) or ("tokens" in match.group() and _COUNT.fullmatch(bare)) or _BEFORE_WORD.search(low[max(begin, match.start() - 30):match.start()]):
             continue
         if _odd(bare) or (passes and quoted) or ((not rest or low[match.end():match.end() + 1] in (",", ".")) and passes and (linked or len(_BLANKS.findall(low[begin:start])) < 3)) or (
                 not rest and _LINE_OF_NAME.fullmatch(low[begin:start])):
@@ -687,12 +688,12 @@ def _unescaped(text):
     return _ESCAPED.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(2), text)
 
 
-def _stands_alone(word, quoted):
+def stands_alone(word, quoted):
     """A secret by its own look, so that hiding it wherever it stands takes no everyday word with it."""
     if not _FEWEST <= len(word) <= _MOST or "://" in word or (word[:2] == "//" and "@" in word) or any(c in word for c in "\n\ue000\ue001\ue002\ue003") or _MARKER.search(word):
         return False
     if " " in word or "\t" in word:
-        return quoted and any("/" not in part and _stands_alone(part, True) for part in _BLANKS.findall(word))
+        return quoted and any("/" not in part and stands_alone(part, True) for part in _BLANKS.findall(word))
     core = word.strip(_EDGES)
     if _shuffled(core) and core[1:3] != ":\\":   # C:\\ begins a path
         return True
@@ -726,7 +727,7 @@ def _in_its_string(text, at, word):
     if line_end and any(before.count(quote) % 2 for quote in before):
         word = word[:line_end.start()]
     front = _BEHIND.sub("", word)
-    return front if _stands_alone(front, False) else word   # P@ssw0rd is no P at the host ssw0rd
+    return front if stands_alone(front, False) else word   # P@ssw0rd is no P at the host ssw0rd
 
 
 def whole_values(text, start, end):
@@ -775,7 +776,7 @@ def whole_values(text, start, end):
                     first = _FIRST_PART.match(core)
                     forms += [core, first.group() if first and core[first.end():first.end() + 1] != "(" else ""]   # f2(x) is code
                 for form in forms:
-                    if form not in out and _stands_alone(form, quoted):
+                    if form not in out and stands_alone(form, quoted):
                         out.append(form)
             word = _unescaped(word)
     return out
