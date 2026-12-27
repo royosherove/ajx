@@ -73,7 +73,7 @@ QUIET_BINARIES = re.compile(
     r"\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|psd|heic|mp[34]|mov|wav|webm|avi|mkv|ogg|flac|ttf|otf|woff2?|eot|pdf|docx?|xlsx?|pptx?|od[tsp]|zip|t?gz|bz2|xz|zst|7z|rar|tar|jar|war|whl|egg|gem|nupkg|deb|rpm|dmg|iso"
     r"|pyc|pyo|elc|class|beam|hprof|heapsnapshot|trace|sw[op]|pdb|dwo|dwp|gcno|gcda|dll|exe|wasm|wandb|doctree)\Z|-(?:wal|shm|journal)\Z|(?:^|/)(?:labels\.cache|(?:\.?doctrees|\.gradle|\.kotlin)/.*|events\.out\.tfevents\.[^/]*|perf\.data[^/]*|core(?:\.\d+)?)\Z", re.I | re.A)
 # The name of a source file: assert() and the traces of an error have it in what they build or keep. shortcut: a test that finds its data beside its __FILE__ is not seen.
-COMPILED_FROM = rb"[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu"
+COMPILED_FROM = rb"[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu|nim|cr|def|ad[bs]|pas|odin|rl|lex|in|gen|x"
 SOURCE_NAME, COMPILED_NAME = (re.compile(rb"/[^\x00-\x20\x7f\"'`:;,()<>]*?\.(?:" + kinds + rb")(?:[^\w.-]|\Z)", re.A) for kinds in (
     COMPILED_FROM + rb"|pyi?|java|kts?|scala|clj|rb|php|exs?|[eh]rl|cs|fs|vb|jl|lua|[cm]?jsx?|[cm]?tsx?|vue|svelte", COMPILED_FROM))   # a program can start the script that it names
 CONTROL = re.compile(r"[\x00-\x08\x0e-\x1a]")   # of a small binary file with no zero in it
@@ -551,7 +551,8 @@ class _WaysBack:
         self.room = room if text else self.room
         data = os.fsencode(text) or self.head(path) if parts is None else b"\0".join(parts)
         if (parts is None or not self.built) and (parts is not None and b".gcda\0" in data or not self.tool_made(path, rel, text)):   # built: that build is named, and nothing starts with it
-            self.holds(rel, data, True, None if cache else SOURCE_NAME if parts is None else COMPILED_NAME)
+            odd = text and "\0" not in text   # a text with an odd character: what it names, it can start
+            self.holds(rel, data, True, COMPILED_NAME if parts is not None else None if cache or odd else SOURCE_NAME)
         if len(self.naming) > had:
             self.binary[rel] = self.way_out(rel, data, parts is not None)
 
@@ -603,7 +604,7 @@ class _WaysBack:
         """The first [[setup]] that takes a binary file out of the way, "" when only a person can tell."""
         if compiled:
             return f"rm -f {_shell_path(rel)}"
-        elif b"ducklake_" in data and os.path.isdir(f"{self.fixture}/{rel}.files"):
+        elif b"ducklake_" in data and os.path.isdir(f"{self.fixture}/{rel}.files") and not self.tracks(f"{rel}.files"):
             return f"rm -rf {_shell_path(rel)} {_shell_path(rel + '.files')}"
         elif os.path.basename(rel) == "registry.db" and any(os.path.isfile(os.path.normpath(f"{self.fixture}/{rel}/{at}/feature_store.yaml")) for at in ("..", "../..", "../../..")):
             return f"rm -f {_shell_path(rel)}"
@@ -657,12 +658,12 @@ class _WaysBack:
             while (at := data.find(name, at + 1)) >= 0:
                 after = data[at + len(name):at + len(name) + 1000]
                 longer = re.match(rb"[\w.-]+(/?)", after)   # app2/x is another folder; in app and a letter that can be the next thing in the file
-                if longer and (longer[1] or os.path.lexists(os.fsencode(person) + longer[0])) or sources and sources.match(after) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
+                if longer and (longer[1] or os.path.lexists(os.fsencode(person) + longer[0])) or sources and (sources.match(after) or data[max(0, at - 2):at] in (b"-I", b"-L")) or strict and person.count("/") < 3 and re.search(rb"[\w./-][\w.-]\Z", data[max(0, at - 2):at]):
                     continue
                 self.naming.append((rel, person))
                 return
-        for person in self.spelled.values() if b"pathlib" in data else ():   # a pickle has a Path in parts
-            if re.search(rb"[\s\S]{1,9}".join(map(re.escape, os.fsencode(person)[1:].split(b"/"))), data):
+        for person in self.spelled.values() if b"pathlib" in data else ():   # a pickle has a Path in parts. shortcut: a part that stands there a second time is only a number then
+            if re.search(rb"[\s\S]{1,9}".join(map(re.escape, os.fsencode(person)[1:].split(b"/"))) + rb"(?:[^\w.-]|q|\Z)", data) and person.count("/") > 2:
                 self.naming.append((rel, person))
                 return
 
@@ -793,18 +794,24 @@ class _WaysBack:
 
     def say_coverage(self):
         """coverage.py adds what it left before to what it measures: with parallel = true or -p at `coverage combine`, else with -a."""
-        runs = "".join(f"{command.get('run') or ''}\n" for command in [*self.spec["setup"], *(self.spec.get("verify") or [])])
-        folders = dict.fromkeys(["", *map(os.path.dirname, self.counted)])
-        said, tasks = ("\n".join(small_text(os.path.join(self.fixture, at, name)) for at in folders for name in names) for names in ((".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py"), ("Makefile", "justfile")))
-        texts = f"{runs}\n{said}\n{tasks}"
-        parallel, erase, first = re.search(r"(?mi)^[ \t]*parallel[ \t]*=[ \t]*(?:true|1|yes|on)\b", texts), re.search(r"\bcoverage[ \t]+erase\b", runs), re.search(r"\bcoverage[ \t]+(?:run|combine)\b|\bpytest\b", runs)
-        apart = re.search(r"\bcoverage[ \t]+combine\b", texts) or parallel and "--cov" not in texts   # pytest-cov erases it first
-        added = re.search(r"--cov-append\b|\bcoverage[ \t]+run[ \t](?:[^\n;&|]*[ \t])?(?:-a|--append)\b", texts)
-        erased, files, remove = re.search(r"\bcoverage[ \t]+erase\b", said) or erase and (not first or erase.start() < first.start()), [], {}
+        checks, setup = "".join(f"{command.get('run') or ''}\n" for command in self.spec.get("verify") or []), OTHER_FOLDER.sub("", self.setup)
+        texts = [checks, *(small_text(os.path.join(self.fixture, at, name)) for at in dict.fromkeys(["", *map(os.path.dirname, self.counted)])
+                           for name in (".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "Makefile", "justfile"))]
+        every, files, remove = "\n".join(texts) + self.setup, [], {}
+        parallel, combines = re.search(r"(?mi)^[ \t]*parallel[ \t]*=[ \t]*(?:true|1|yes|on)\b", every), r"\bcoverage[ \t]+combine\b|--cov-append\b"
+
+        def first(cure):
+            """In a [[setup]], or before the check measures."""
+            at, start = re.search(cure, checks), re.search(r"\bcoverage[ \t]+(?:run|combine)\b|\bpytest\b", checks)
+            return re.search(cure, setup) or at and (not start or at.start() < start.start())
         for rel in self.counted:
             own, folder = os.path.basename(rel) == ".coverage", rel[:-len(os.path.basename(rel))]
-            gone = re.search(r"""\brm[ \t](?:[^\n;&|]*[ \t])?["']?(?:\./)?""" + re.escape(folder) + r"\.coverage" + (r"""(?:\*|[\s;&|"')])""" if own else r"\.?\*"), runs)
-            if (added if own else apart) and not (erased and (own or parallel)) and not gone:
+            how = r"--cov-append\b|\bcoverage[ \t]+(?:run|combine)[ \t](?:[^\n;&|]*[ \t])?(?:-a|--append)\b" if own else combines
+            there, erase = r"(?:\./)?" + re.escape(folder) + r"\.coverage", r"\bcoverage[ \t]+erase\b"
+            adds = (not own and parallel and "--cov" not in every and not re.search(combines, every)   # pytest-cov erases it first
+                    or any(re.search(how, text) and not ((own or parallel) and i and re.search(erase, text)) for i, text in enumerate(texts)))
+            if adds and not ((own or parallel) and first(erase)) and not first(
+                    r"(?m)(?:^|[;&|(])[ \t]*rm[ \t](?:[^\n;&|]*[ \t])?(?:[\"']" + there + r"[\"']|" + there + ")" + (r"(?:\*|[\s;&|)]|$)" if own else r"\.?\*")):
                 files.append(rel)
                 remove[_shell_path(folder + ".coverage") + ".*" * (not own)] = None
         if not files:

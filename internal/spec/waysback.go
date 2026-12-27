@@ -88,13 +88,10 @@ var (
 )
 
 const (
-	emptied   = "# ajx took out what was in"
-	distclean = "as make distclean does; make clean is not enough"
-)
-
-const (
+	emptied      = "# ajx took out what was in"
+	distclean    = "as make distclean does; make clean is not enough"
 	pathTo       = "^/[^\\x00-\\x20\\x7f\"'`:;,()<>]*?\\.(?:"
-	compiledFrom = `[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu`
+	compiledFrom = `[chsdmlSCH]|cc|cpp|cxx|c\+\+|hh|hpp|hxx|inl|inc|ipp|tcc|mm|asm|f\d*|rs|go|pyx|pxd|swift|hs|mli?|zig|y|yy|ll|cu|nim|cr|def|ad[bs]|pas|odin|rl|lex|in|gen|x`
 )
 
 const leadsThere = ": a build, a test or an install in a copy would use or change files there, not the worker's"
@@ -131,9 +128,9 @@ var (
 	control       = regexp.MustCompile(`[\x00-\x08\x0e-\x1a]`) // of a small binary file with no zero in it
 	longerName    = regexp.MustCompile(`^[\w.-]+(/?)`)
 	nextflowMakes = regexp.MustCompile(`^(?:[0-9a-f]{2}|stage-.*|tmp|collect-file|conda|singularity)$`)
-	combines      = regexp.MustCompile(`\bcoverage[ \t]+combine\b`)
+	combines      = regexp.MustCompile(`\bcoverage[ \t]+combine\b|--cov-append\b`)
 	inParallel    = regexp.MustCompile(`(?mi)^[ \t]*parallel[ \t]*=[ \t]*(?:true|1|yes|on)\b`)
-	appends       = regexp.MustCompile(`--cov-append\b|\bcoverage[ \t]+run[ \t](?:[^\n;&|]*[ \t])?(?:-a|--append)\b`)
+	appends       = regexp.MustCompile(`--cov-append\b|\bcoverage[ \t]+(?:run|combine)[ \t](?:[^\n;&|]*[ \t])?(?:-a|--append)\b`)
 	erases        = regexp.MustCompile(`\bcoverage[ \t]+erase\b`)
 	measures      = regexp.MustCompile(`\bcoverage[ \t]+(?:run|combine)\b|\bpytest\b`)
 	// madeFiles are what CMake and configure write among the source when they build there.
@@ -943,16 +940,16 @@ func (b *waysBack) holds(rel, data string, strict bool, sources *regexp.Regexp) 
 					continue
 				}
 			}
-			if sources != nil && sources.MatchString(after) || strict && strings.Count(name[1], "/") < 3 && longerPath.MatchString(before) {
+			if sources != nil && (sources.MatchString(after) || before == "-I" || before == "-L") || strict && strings.Count(name[1], "/") < 3 && longerPath.MatchString(before) {
 				continue
 			}
 			b.naming = append(b.naming, [2]string{rel, name[1]})
 			return
 		}
 	}
-	for i := 0; i < len(b.spelled) && strings.Contains(data, "pathlib"); i++ { // a pickle has a Path in parts
+	for i := 0; i < len(b.spelled) && strings.Contains(data, "pathlib"); i++ { // a pickle has a Path in parts. shortcut: a part that stands there a second time is only a number then
 		person := b.spelled[i][1]
-		if regexp.MustCompile(strings.ReplaceAll(literal(person[1:]), "/", `[\s\S]{1,9}`)).MatchString(data) {
+		if regexp.MustCompile(strings.ReplaceAll(literal(person[1:]), "/", `[\s\S]{1,9}`)+`(?:[^\w.-]|q|$)`).MatchString(data) && strings.Count(person, "/") > 2 {
 			b.naming = append(b.naming, [2]string{rel, person})
 			return
 		}
@@ -995,6 +992,8 @@ func (b *waysBack) binaries(path, rel, text string) {
 		sources = nil
 	} else if data, compiled = b.compiled(path, text != ""); compiled {
 		sources = compiledName
+	} else if text != "" && !strings.Contains(text, "\x00") { // a text with an odd character: what it names, it can start
+		sources = nil
 	}
 	if !compiled && text == "" {
 		data = b.head(path)
@@ -1031,9 +1030,9 @@ func (b *waysBack) loaded(f *io.SectionReader, alone bool) (out [][]byte, is boo
 	switch {
 	case alone && strings.HasPrefix(head, "!<arch>\n"):
 		for at, about := int64(8), b.part(f, 8, 60); len(about) == 60 && member.Match(about[48:]); about = b.part(f, at, 60) {
-			length, name := arNumber(about[48:58]), int64(0)
-			if bytes.HasPrefix(about, []byte("#1/")) { // on a Mac the name stands before the file
-				name = arNumber(about[3:16])
+			var length, name int64
+			if _, _ = fmt.Sscan(string(about[48:58]), &length); bytes.HasPrefix(about, []byte("#1/")) { // on a Mac the name stands before the file
+				_, _ = fmt.Sscan(string(about[3:16]), &name)
 			}
 			parts, _ := b.loaded(io.NewSectionReader(f, at+60+name, length-name), false)
 			out = append(out, parts...)
@@ -1068,16 +1067,11 @@ func (b *waysBack) loaded(f *io.SectionReader, alone bool) (out [][]byte, is boo
 	return out, true
 }
 
-func arNumber(text []byte) int64 {
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
-	return n
-}
-
 // wayOut is the first [[setup]] that takes a binary file out of the way, "" when only a person can tell.
 func (b *waysBack) wayOut(rel, data string, compiled bool) string {
 	above := func(at string) bool { return isFile(filepath.Join(b.fixture, rel, at, "feature_store.yaml")) }
 	feast := filepath.Base(rel) == "registry.db" && slices.ContainsFunc([]string{"..", "../..", "../../.."}, above)
-	if !compiled && strings.Contains(data, "ducklake_") && isDir(filepath.Join(b.fixture, rel)+".files") {
+	if !compiled && strings.Contains(data, "ducklake_") && isDir(filepath.Join(b.fixture, rel)+".files") && !b.tracks(rel+".files") {
 		return "rm -rf " + shellPath(rel) + " " + shellPath(rel+".files")
 	} else if compiled || feast {
 		return "rm -f " + shellPath(rel)
@@ -1407,40 +1401,45 @@ func (b *waysBack) sayNames() {
 
 // sayCoverage: coverage.py adds what it left before to what it measures: with parallel = true or -p at `coverage combine`, else with -a.
 func (b *waysBack) sayCoverage() {
-	runs, said, tasks, folders := "", "", "", []string{"."}
-	for _, cmd := range append(util.Maps(b.sp["setup"]), util.Maps(b.sp["verify"])...) {
-		runs += util.S(cmd["run"]) + "\n"
+	checks, folders := "", []string{"."}
+	for _, cmd := range util.Maps(b.sp["verify"]) {
+		checks += util.S(cmd["run"]) + "\n"
 	}
 	for _, rel := range b.counted {
 		folders = append(folders, filepath.Dir(rel))
 	}
+	texts := []string{checks}
 	for _, at := range util.Uniq(folders) {
-		for _, name := range []string{".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py"} {
-			said += smallText(filepath.Join(b.fixture, at, name)) + "\n"
+		for _, name := range []string{".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "Makefile", "justfile"} {
+			texts = append(texts, smallText(filepath.Join(b.fixture, at, name)))
 		}
-		tasks += smallText(filepath.Join(b.fixture, at, "Makefile")) + "\n" + smallText(filepath.Join(b.fixture, at, "justfile")) + "\n"
 	}
-	texts := runs + said + tasks
-	parallel, erase, first := inParallel.MatchString(texts), erases.FindStringIndex(runs), measures.FindStringIndex(runs)
-	apart := combines.MatchString(texts) || parallel && !strings.Contains(texts, "--cov") // pytest-cov erases it first
-	erased := erases.MatchString(said) || erase != nil && (first == nil || erase[0] < first[0])
+	all := strings.Join(texts, "\n") + b.setup
+	parallel := inParallel.MatchString(all)
+	first := func(cure *regexp.Regexp) bool { // in a [[setup]], or before the check measures
+		at, from := cure.FindStringIndex(checks), measures.FindStringIndex(checks)
+		return cure.MatchString(otherFolder.ReplaceAllString(b.setup, "")) || at != nil && (from == nil || at[0] < from[0])
+	}
 	var files, remove []string
 	for _, rel := range b.counted {
 		folder, own := strings.TrimSuffix(rel, filepath.Base(rel)), filepath.Base(rel) == ".coverage"
-		name, ends := shellPath(rel), `(?:\*|[\s;&|"')])`
-		if !own {
-			name, ends = shellPath(folder+".coverage")+".*", `\.?\*`
+		how, name, ends := combines, shellPath(folder+".coverage")+".*", `\.?\*`
+		if own {
+			how, name, ends = appends, shellPath(rel), `(?:\*|[\s;&|)]|$)`
 		}
-		gone := regexp.MustCompile(`\brm[ \t](?:[^\n;&|]*[ \t])?["']?(?:\./)?` + literal(folder) + `\.coverage` + ends)
-		if (own && appends.MatchString(texts) || !own && apart) && !(erased && (own || parallel)) && !gone.MatchString(runs) {
+		there := `(?:\./)?` + literal(folder) + `\.coverage`
+		adds := !own && parallel && !strings.Contains(all, "--cov") && !combines.MatchString(all) // pytest-cov erases it first
+		for i, text := range texts {
+			adds = adds || how.MatchString(text) && !((own || parallel) && i > 0 && erases.MatchString(text))
+		}
+		if adds && !((own || parallel) && first(erases)) && !first(regexp.MustCompile(`(?m)(?:^|[;&|(])[ \t]*rm[ \t](?:[^\n;&|]*[ \t])?(?:["']`+there+`["']|`+there+`)`+ends)) {
 			files, remove = append(files, rel), append(remove, name)
 		}
 	}
-	if len(files) == 0 {
-		return
+	if len(files) > 0 {
+		b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: your own test runs left %s, and coverage.py adds that to what it measures in the workspace: "+
+			"right work can miss the bar, and code without a test can pass it. Add a [[setup]] with run = %s (`coverage erase` does the same where your settings say parallel = true)", someOf(files), tomlText("rm -f "+strings.Join(util.Uniq(remove), " ")))})
 	}
-	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: your own test runs left %s, and coverage.py adds that to what it measures in the workspace: "+
-		"right work can miss the bar, and code without a test can pass it. Add a [[setup]] with run = %s (`coverage erase` does the same where your settings say parallel = true)", someOf(files), tomlText("rm -f "+strings.Join(util.Uniq(remove), " ")))})
 }
 
 // environment: a Python environment whose editable install leads out of the
