@@ -37,7 +37,8 @@ RECORDS = (
 # A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
 PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
-_STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)", re.A)   # ./stop.sh, sh bin/stop, make stop
+OTHER_FOLDER = re.compile(r"""(?m)^(?:.*[\s;&|()\\"'`])?(?:cd|pushd)(?:[ \t;&|)<>\\$].*)?$""", re.A)   # a command, not a name: ci-cd/a
+_STOPS_SERVERS = re.compile(r"(?:^|[;&|(])[ \t]*(?:(?:sudo|exec|xargs|if|then|else|do|source|\.|(?:ba|z)?sh|g?make|just|task|(?:npm|pnpm|yarn|bun)(?:[ \t]+run)?)[ \t]+(?:-\S+[ \t]+)*)?(?:[\w./-]*/)?(?:(?:p|fuser[ \t]+-)?kill|[\w-]*stop[\w-]*(?:\.\w+)?)(?:[\s;&|)]|$)", re.A)   # ./stop.sh, sh bin/stop, make stop
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -171,7 +172,7 @@ class _WaysBack:
         self.caches = {}   # see cache_of
         self.room = 256 << 20   # how many bytes of large files are still looked into
         self.seen = lambda path, rel: None  # gets each file, for real_things
-        self.inner = None   # with copied: also what a link in the workspace leads to in it, by the link's name; behind other links where this says so
+        self.inner = None   # with copied: also what a link in the workspace leads to in it, by the link's name, where this says so
 
     def walk(self):
         self.visit(self.root, ".")
@@ -200,7 +201,7 @@ class _WaysBack:
                     self.packages(entry.path, name)
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
-            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and (not self.links or len(self.links) < 3 and self.inner(name)):
+            elif self.inner and entry.is_symlink() and _inside(to := os.path.realpath(entry.path), self.root) and not _inside(entry.path, to) and len(self.links) < 3 and self.inner(name):
                 if entry.is_dir():
                     self.links.append(to)
                     self.visit(entry.path, name)
@@ -465,12 +466,13 @@ class _WaysBack:
         if commands is None:
             commands = ""
             for line in self.setup.split("\n"):
-                if re.search(r"\b(?:cd|pushd)\b", line, re.A):
+                if OTHER_FOLDER.search(line):
                     continue
-                if _STOPS_SERVERS.search(line) and not self.removed(rel, commands + line):
-                    break   # it reads the note before that is gone
-                commands += f"{line}\n"
-        setup = re.sub(r"(?m)^(?:.*[\s;&|(])?(?:cd|pushd)[ \t].*$", "", commands, flags=re.A)
+                for part in re.split("[;&|]", line):
+                    if _STOPS_SERVERS.search(part):   # it reads the note, if that is not gone by now
+                        return self.removed(rel, commands)
+                    commands += f"{part}\n"
+        setup = OTHER_FOLDER.sub("", commands)
         at = rel
         while "/" in at:
             folder, name = at.rsplit("/", 1)

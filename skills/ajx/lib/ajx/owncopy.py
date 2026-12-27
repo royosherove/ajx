@@ -800,7 +800,7 @@ def ask_git(top, until, given, *args):
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top), "LC_ALL": "C"}
     try:
-        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given.encode(), capture_output=True,
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given if isinstance(given, bytes) else given.encode(), capture_output=True,
                               timeout=20 if until is None else max(0, until - time.monotonic()))
     except subprocess.TimeoutExpired as slow:
         return os.fsdecode(slow.stdout or b""), "time"

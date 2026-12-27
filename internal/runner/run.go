@@ -59,6 +59,7 @@ type Run struct {
 	workerRan       bool     // by this process
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
+	heldBack        bool     // see protect
 	cleanedByHand   bool     // MatrixOpts.CleanedByHand
 	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
@@ -2000,12 +2001,9 @@ func (r *Run) nothingStarted() bool {
 		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
 }
 
-// protect is why no [[teardown]] command may run, "" when they may: the attempt ended before a [[setup]] that takes the way to
-// the person's own things out of the workspace, and it still leads there. ajx runs no [[setup]] in a cleanup.
+// protect is why no [[teardown]] command may run, "" when they may: a [[setup]] was to take the way to the person's own
+// things out of the workspace, and it still leads there: the attempt ended before that, or git brought the file back. ajx runs no [[setup]] in a cleanup.
 func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
-	if r.done("prepare") {
-		return ""
-	}
 	var done []string
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "setup.json"), nil)
 	for _, rec := range util.Maps(saved) {
@@ -2014,12 +2012,25 @@ func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
 		}
 	}
 	since, _ := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
-	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, done)
+	var ended time.Time
+	if r.done("prepare") {
+		st, err := os.Stat(filepath.Join(r.RunDir, "setup.json")) // written as the last one ended
+		if err != nil {
+			return ""
+		}
+		ended = st.ModTime()
+	}
+	undone := spec.StillLeads(r.Spec, r.Cell, ctx.Workspace, since, ended, done)
 	if len(undone) == 0 {
 		return ""
 	}
-	stays := fmt.Sprintf("%s in the workspace still leads to your own servers or data, for the attempt ended before its [[setup]] had changed that. %s, then `ajx run <trial> --runs %s --stages %s`. "+
-		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, spec.StepFor(undone, ctx.Workspace, ctx.RunToken), r.RunID, retry)
+	r.heldBack = true
+	why := "for the attempt ended before its [[setup]] had changed that"
+	if r.done("prepare") {
+		why = "though a [[setup]] was to change that: the worker or git can have brought it back, or that command changed another file"
+	}
+	stays := fmt.Sprintf("%s in the workspace still leads to your own servers or data, %s. %s, then `ajx run <trial> --runs %s --stages %s`. "+
+		"Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", undone[0].File, why, spec.StepFor(undone, ctx.Workspace, ctx.RunToken), r.RunID, retry)
 	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
 	return "ajx did not run this command: " + stays
 }
@@ -2232,6 +2243,9 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	if summary["status"] != "ok" {
+		if r.heldBack {
+			summary["held_back"] = true // its way on is in the workspace: that stays
+		}
 		summary["ended_well"], summary["each_ended_well"] = anyList(r.endedWellOnce()), len(teardown) > 0 && len(r.notEndedWell(teardown, nil)) == 0
 	}
 	r.State["teardown"] = summary
