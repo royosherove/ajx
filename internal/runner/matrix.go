@@ -406,6 +406,18 @@ func InputsSinceFor(sp M, skills bool) *spec.InputCheck {
 	return c
 }
 
+// howBack points at the way back when ajx kept files of the person that are not as before.
+func howBack(sp M, out string, paths []string) string {
+	states := make([]M, len(paths))
+	for i, path := range paths {
+		states[i] = util.ReadMap(path)
+	}
+	if !slices.ContainsFunc(NotBack(sp, make([]string, len(states)), states, false), func(part M) bool { return part["kept"] != "" }) {
+		return ""
+	}
+	return ". ajx kept files of yours that a command of the trial may have changed: `ajx status " + util.ShellQuote(out) + "` says how to bring them back"
+}
+
 func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	recovery := util.Truthy(sp["_cleanup_only"])
 	if recovery && !CleanupOnly(o.Stages) {
@@ -470,8 +482,8 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if len(inputs.Changed) > 0 {
 			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
 				"the worker may depend on them, so the recorded results are not today's, and nothing was run or checked again; use a new "+
-				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts",
-				spec.InputList(inputs.Changed))
+				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts%s",
+				spec.InputList(inputs.Changed), howBack(sp, out, states))
 		}
 		if len(inputs.Doubt) > 0 {
 			return nil, spec.Errorf("it is not known whether the attempts in this output folder are about today's files: an older ajx made them "+
@@ -665,6 +677,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
 	}
+	if !o.DryRun {
+		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
+	}
 	var checked *matrixInspection
 	problem, err := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err })
 	if err != nil {
@@ -761,6 +776,15 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			for _, n := range spec.CheckPlaceNotes(sp, starts) {
 				log("NOTE " + n)
 			}
+			ids, states := make([]string, len(runs)), make([]M, len(runs))
+			for i, run := range runs {
+				ids[i], states[i] = run.RunID, run.State
+			}
+			for _, part := range NotBack(sp, ids, states, true) {
+				if part["earlier"] == true && len(starts) > 0 { // the worker gets the folder as it is now
+					log("NOTE " + ProjectLine(part))
+				}
+			}
 		}
 	}
 	if !recovery {
@@ -856,6 +880,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))
 		}
 	}
+	if err != nil {
+		stoppedSays(sp, runs, log)
+	}
 	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
@@ -873,12 +900,14 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
 		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
 		ChangedSince: since.Since()}); err != nil {
+		stoppedSays(sp, runs, log)
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}
 		return meta, err
 	}
 	if ctx.Err() != nil {
+		stoppedSays(sp, runs, log)
 		return meta, &interruptError{}
 	}
 	return meta, nil

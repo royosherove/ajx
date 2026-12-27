@@ -98,13 +98,21 @@ func (k *keptTrial) tree() map[string]string {
 	return found
 }
 
-func (k *keptTrial) putBack(said string) {
+// putBack types the commands that ajx printed, and gives what ajx says to that.
+func (k *keptTrial) putBack(said string) (answers string) {
 	k.t.Helper()
-	m := regexp.MustCompile("(?s)back: `(.*?)`\\.").FindStringSubmatch(said)
+	m := regexp.MustCompile("(?s)over nothing: `(.*?)`\\.").FindStringSubmatch(said)
 	if m == nil {
 		k.t.Fatalf("no command in %q", said)
 	}
-	k.sh(m[1])
+	for _, folder := range strings.Split(strings.TrimSuffix(k.sh("ajx() { [ \"$1 $#\" = 'put-back 2' ] && printf '%s\\0' \"$2\"; }; "+m[1]), "\x00"), "\x00") {
+		answer, err := spec.PutBack(folder)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		answers += answer
+	}
+	return answers
 }
 
 func TestEachLossComesBackWithThePrintedCommand(t *testing.T) {
@@ -113,7 +121,8 @@ func TestEachLossComesBackWithThePrintedCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	var shared struct {
-		Cases []struct {
+		Sentences map[string]string
+		Cases     []struct {
 			Name, Before, Run, After string
 			Words                    *string
 			Still                    []string
@@ -121,6 +130,16 @@ func TestEachLossComesBackWithThePrintedCommand(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) < 11 {
 		t.Fatal(err, len(shared.Cases))
+	}
+	words := func(short string) string {
+		return regexp.MustCompile(`<(\w+) ([^>]*)>`).ReplaceAllStringFunc(short, func(one string) string {
+			name, files, _ := strings.Cut(strings.Trim(one, "<>"), " ")
+			said := shared.Sentences[name]
+			for _, part := range strings.Split(files, "|") {
+				said = strings.Replace(said, "%", part, 1)
+			}
+			return said
+		})
 	}
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -130,14 +149,14 @@ func TestEachLossComesBackWithThePrintedCommand(t *testing.T) {
 			record := k.run(k.trial(c.Run, 1), false, "prepare", "execute", "verify", "teardown", "render")
 			said, expect := spec.KeptWords(record), "^$"
 			if folders := util.Strings(record["kept"]); c.Words != nil {
-				expect = "^" + strings.ReplaceAll(regexp.QuoteMeta(strings.NewReplacer("@", k.root, "K", append(folders, "")[0]).Replace(*c.Words)), `\*`, `.+`) + "$"
+				expect = "^" + strings.ReplaceAll(regexp.QuoteMeta(strings.NewReplacer("@", k.root, "K", append(folders, "")[0]).Replace(words(*c.Words))), `\*`, `.+`) + "$"
 			}
 			if !regexp.MustCompile(expect).MatchString(said) {
 				t.Fatalf("%q is not %s", said, expect)
 			}
-			if strings.Contains(said, "To put it back") {
+			if strings.Contains(said, "put-back") {
 				k.putBack(said)
-				if said = spec.KeptWords(record); strings.Contains(said, "To put it back") {
+				if said = spec.KeptWords(record); strings.Contains(said, "put-back") {
 					t.Error("it is back, and ajx says", said)
 				}
 			}
@@ -174,7 +193,7 @@ func TestEitherCLIPutsAsideWhatTheOtherKept(t *testing.T) {
 		t.Run(first, func(t *testing.T) {
 			k := newKeptTrial(t)
 			k.sh("echo a > p/a; echo b > p/b; ln -s ../o p/l; mkdir o; echo c > o/c; cd p; git init -q .")
-			path := k.trial("echo bad > p/a; rm p/b o/c; rm -r p/.git", 1)
+			path := k.trial("rm p/a p/b o/c; rm -r p/.git", 1)
 			py := func(stages string) {
 				cmd := exec.Command(python[0], append(slices.Clone(python[1:]), "run", path, "--stages", stages)...)
 				if out, err := cmd.CombinedOutput(); err != nil {
@@ -230,35 +249,219 @@ func TestEitherCLIPutsAsideWhatTheOtherKept(t *testing.T) {
 	}
 }
 
-func TestSeveralAttemptsHaveOneCommandAndReportsThatGoTakeNoCopyAlong(t *testing.T) {
-	stages := []string{"prepare", "execute", "verify", "teardown", "render"}
-	k := newKeptTrial(t)
-	k.sh("echo a > p/a; echo b > p/b; echo c > p/c")
-	before := k.tree()
-	path := k.trial("echo x >> n; case $(wc -l < n | tr -d ' ') in 1) echo z1 > p/a;; 2) echo z2 > p/a; echo z2 > p/b;; 3) echo z3 > p/a; rm p/c;; esac", 3)
-	k.run(path, false, stages...)
-	said := func() string {
-		var ids []string
-		var states []M
-		runs, _ := filepath.Glob(util.S(util.Get(loadSpec(t, path), "trial", "output_dir")) + "/runs/*/state.json")
-		for _, file := range runs {
-			ids, states = append(ids, filepath.Base(filepath.Dir(file))), append(states, util.ReadMap(file))
+func earlierPart(sp M, states ...M) M {
+	for _, part := range NotBack(sp, make([]string, len(states)), states, false) {
+		if part["earlier"] == true {
+			return part
 		}
-		return strings.Join(ProjectLines(ids, states, make([]bool, len(ids))), "\n")
 	}
-	if text := said(); !strings.Contains(text, "(3 files)") || strings.Contains(text, "\n") {
-		t.Fatal(text)
-	}
-	k.putBack(said())
-	k.sh("rm n")
-	if now := k.tree(); fmt.Sprint(now) != fmt.Sprint(before) || strings.Contains(said(), "back") {
-		t.Error(now, said())
-	}
+	return nil
+}
 
+// A fresh output folder has no report of what an attempt took from the project before, and says it all the same.
+func TestAFreshOutputFolderSaysWhatIsStillGone(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a; echo b > p/b; mkdir q; echo q > q/a")
+	path := k.trial("rm p/a; echo bad > p/b", 1)
+	record := k.run(path, false, allStages...)
+	k.trial("true", 1)
+	sp := loadSpec(t, path)
+	if part := earlierPart(sp, M{"project_folder": record}); part != nil {
+		t.Error("an attempt at hand says it", part)
+	}
+	if said := k.sh("git init -q state; git -C state add -A; git -C state ls-files; rm -r state/.git"); said != "" {
+		t.Error("a home that is a repository takes the copies", said)
+	}
+	part := earlierPart(sp)
+	if part == nil || !strings.HasPrefix(util.S(part["who"]), "An earlier attempt on this project, a-r1 in ") || !strings.Contains(ProjectLine(part), "is gone now: a. ") ||
+		!strings.Contains(ProjectLine(part), "for you to decide: b. ") {
+		t.Fatal(part)
+	}
+	k.putBack(ProjectLine(part))
+	k.sh("rm p/a") // a run that was at work meanwhile
+	if said := ProjectLine(earlierPart(sp)); !strings.Contains(said, "is gone now: a. ") {
+		t.Error(said)
+	}
+	k.putBack(ProjectLine(part))
+	if said := ProjectLine(earlierPart(sp)); strings.Contains(said, "put-back") || !strings.Contains(said, "for you to decide: b. ") {
+		t.Error(said)
+	}
+	k.sh("echo b > p/b")
+	if part := earlierPart(sp); part != nil {
+		t.Error("all is back", part)
+	}
+	again := k.trial("rm -f p/b", 1)
+	k.sh("sed -i.old 's/^repetitions/output_dir = \"other\"\\n&/' trial/trial.toml")
+	k.run(again, false, allStages...)
+	util.MapOr(sp["task"])["fixture_dir"] = k.root + "/q"
+	if part := earlierPart(sp); part != nil {
+		t.Error("another project", part)
+	}
+	util.MapOr(sp["task"])["fixture_dir"] = k.root + "/p"
+	if part = earlierPart(sp); part == nil {
+		t.Fatal("silent")
+	}
+	k.sh(strings.NewReplacer("When your folder is as you want it, or it was you, delete `", "rm -r '", "` and `", "' '", "`, and ajx says no more of this.", "'").Replace(util.S(part["end"])))
+	if part := earlierPart(sp); part != nil {
+		t.Error("the person said that it is well", part)
+	}
+}
+
+func TestCopiesWithoutAReportAndBehindANewLink(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("mkdir p/d; echo a > p/d/a")
+	path := k.trial("cp -r p/d cache; rm -r p/d; ln -s ../cache p/d", 1)
+	k.run(path, false, allStages...)
+	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "d/a") {
+		t.Error("it is seen through the link, but is not in its place", said)
+	}
+	sp := loadSpec(t, path)
+	out := k.root + "/trial/killed"
+	look, err := spec.LookAtProject(sp, true)
+	if err == nil {
+		err = spec.KeptFor(out).Keep(look, "", func(string) {}, func() bool { return false })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range NotBack(sp, nil, nil, false) {
+		if strings.Contains(ProjectLine(part), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in `") {
+			return
+		}
+	}
+	t.Error(NotBack(sp, nil, nil, false))
+}
+
+// Two attempts each write other content to one file, and the person puts back what stood there first.
+func TestTheOriginalThatIsBackIsNamedSo(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo good > p/a; echo 0 > n")
+	path := k.trial("echo x >> n; cat n > p/a", 2)
+	k.run(path, false, allStages...)
+	if said := strings.Join(k.lines(), "\n"); strings.Count(said, "for you to decide: a. ") != 2 {
+		t.Fatal(said)
+	}
+	k.sh("echo good > p/a")
+	sp := loadSpec(t, path)
+	util.Map(sp["trial"])["output_dir"] = k.root + "/fresh"
+	if said := ProjectLine(earlierPart(sp)); !strings.Contains(said, "for you to decide: a (now as it was before an earlier attempt). ") {
+		t.Error(said)
+	}
+	// but an attempt that itself brings an older version of the file took the person's work
 	k = newKeptTrial(t)
+	k.sh("echo good > p/a")
+	k.run(k.trial("echo bad > p/a", 1), false, allStages...)
+	k.sh("echo work > p/a")
+	again := k.trial("echo good > p/a", 1)
+	k.sh("sed -i.old 's/^repetitions/output_dir = \"other\"\\n&/' trial/trial.toml")
+	k.run(again, false, allStages...)
+	if said := k.lines(); !strings.Contains(said[len(said)-1]+said[0], "for you to decide: a. ") {
+		t.Error(said)
+	}
+}
+
+// An ajx was killed after its last command and before it looked: the next run looks, also when it then refuses to go on.
+func TestTheNextRunLooksForAKilledOne(t *testing.T) {
+	k := newKeptTrial(t)
 	k.sh("echo a > p/a")
-	record := k.run(k.trial("echo bad > p/a; rm -rf trial/ajx-reports", 1), false, "prepare", "execute") // git clean, for one
-	k.putBack(spec.KeptWords(record))
+	path := k.trial("true", 1)
+	sp := loadSpec(t, path)
+	k.run(path, false, allStages...)
+	r := newRun(t, sp, nil)
+	look, err := spec.LookAtProject(sp, true)
+	if err == nil {
+		err = spec.KeptFor(r.OutDir).Keep(look, "", r.Log, r.interrupted)
+	}
+	if err == nil {
+		err = look.Save(filepath.Join(r.RunDir, projectFile))
+	}
+	util.Map(r.State["project_folder"])["not_looked"] = stoppedBefore
+	if err == nil {
+		err = r.save()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.KeptFor(r.OutDir).Closes("")
+	k.sh("rm p/a")
+	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "The next `ajx run` of this trial looks") {
+		t.Error(said)
+	}
+	fresh := loadSpec(t, path) // a fresh output folder: nobody goes back to that run
+	util.Map(fresh["trial"])["output_dir"] = k.root + "/fresh"
+	if part := earlierPart(fresh); part == nil || part["unseen"] != true || !strings.Contains(ProjectLine(part), "The next `ajx run` of this trial looks") {
+		t.Fatal(part)
+	}
+	if owed := spec.LooksOwed(k.root + "/p"); len(owed) != 1 {
+		t.Fatal(owed)
+	}
+	looksAgain(fresh, k.root+"/fresh", func(string) {})
+	if part := earlierPart(fresh); part == nil || !strings.Contains(ProjectLine(part), "is gone now: a. ") {
+		t.Fatal(part)
+	}
+	_, err = RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Log: func(string) {}})
+	if err == nil || !strings.Contains(err.Error(), "says how to bring them back") {
+		t.Error("it refuses, and says where the way back is:", err)
+	}
+	if said := strings.Join(k.lines(), ""); !strings.Contains(said, "is gone now: a. ") || strings.Contains(said, "could not see") {
+		t.Error(said)
+	}
+}
+
+// lines are what `ajx status` says of each attempt.
+func (k *keptTrial) lines() []string {
+	var lines []string
+	for _, file := range strings.Fields(k.sh("find trial -name state.json | sort")) {
+		lines = append(lines, ProjectLines(nil, []string{"a"}, []M{util.ReadMap(k.root + "/" + file)}, false)...)
+	}
+	return lines
+}
+
+var allStages = []string{"prepare", "execute", "verify", "teardown", "render"}
+
+// Each attempt's loss is told with its place, whatever came before it, and no command takes away what the person did since.
+func TestTheCommandTakesNoWorkAwayWhenItIsTypedAgain(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo good > p/a; echo b > p/b; cd p; git init -q .")
+	k.run(k.trial("echo bad > p/a; rm p/b", 1), false, allStages...)
+	k.putBack(k.lines()[0])
+	k.sh("echo work > p/a; git -C p -c user.name=a -c user.email=a@example.com commit -qm x --allow-empty")
+	other := func(name, worker string) {
+		path := k.trial(worker, 1)
+		k.sh("sed -i.old 's/^repetitions/output_dir = \"" + name + "\"\\n&/' trial/trial.toml")
+		k.run(path, false, allStages...)
+	}
+	other("other", "rm -rf p/a p/.git p/b")
+	said := k.lines()
+	if len(said) != 2 || !strings.Contains(said[0], "is gone now: a, b. ") || !strings.Contains(said[1], "is gone now: .git, a, b. ") {
+		t.Fatalf("%q", said)
+	}
+	k.putBack(said[1])
+	if text := k.sh("cat p/a p/b; git -C p log --format=%s"); text != "work\nb\nx\n" {
+		t.Error(text)
+	}
+	k.sh("echo more > p/a; echo mine > p/b; git -C p -c user.name=a -c user.email=a@example.com commit -qm y --allow-empty; git -C p pack-refs --all")
+	before := k.tree()
+	for _, one := range said {
+		if answer := k.putBack(one); fmt.Sprint(k.tree()) != fmt.Sprint(before) || !strings.Contains(answer, "Nothing to bring back") {
+			t.Error(answer)
+		}
+	}
+	if said := strings.Join(k.lines(), "\n"); strings.Contains(said, "put-back") || strings.Count(said, "What stood there before lies") != 2 {
+		t.Error(said)
+	}
+	other("third", "true")
+	if runs, _ := filepath.Glob(k.root + "/state/ajx/kept/*/runs/*"); len(runs) != 2 {
+		t.Error("a copy that is not in the project went", runs)
+	}
+}
+
+func TestReportsThatGoTakeNoCopyAlong(t *testing.T) {
+	stages := allStages
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a")
+	path := k.trial("rm -rf p/a trial/ajx-reports", 1) // git clean, for one
+	k.putBack(spec.KeptWords(k.run(path, false, "prepare", "execute")))
 
 	k = newKeptTrial(t) // a second part of the attempt goes on saying it
 	k.sh("mkdir p/d; echo a > p/d/a")
@@ -288,5 +491,80 @@ func TestSeveralAttemptsHaveOneCommandAndReportsThatGoTakeNoCopyAlong(t *testing
 	m := regexp.MustCompile("NOTE an earlier run of this trial ended .* lie in `(.*?)`").FindStringSubmatch(strings.Join(k.said, "\n"))
 	if m == nil || k.sh("cat "+m[1]+"/a") != "a\n" {
 		t.Error(k.said)
+	}
+}
+
+func TestAfterAStopInTheCopyTheAttemptBeginsAnew(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a")
+	path := k.trial("echo worked > seen", 1)
+	k.sh("printf '[[setup]]\\nrun = \"echo setup >> %s/seen-setup\"\\n[[teardown]]\\nrun = \"echo no > %s/seen-teardown\"\\n' '" + k.root + "' '" + k.root + "' >> trial/trial.toml")
+	sp, ctx, stop := loadSpec(t, path), context.Context(nil), context.CancelFunc(nil)
+	ctx, stop = context.WithCancel(context.Background())
+	_, err := RunMatrix(ctx, sp, MatrixOpts{Stages: allStages, Log: func(line string) {
+		if k.said = append(k.said, line); strings.HasSuffix(line, "stage prepare: running") {
+			stop()
+		}
+	}})
+	state := util.ReadMap(util.S(util.Get(sp, "trial", "output_dir")) + "/runs/a-r1/state.json")
+	if !util.Interrupted(err) || len(util.Map(state["stages"])) != 0 || !strings.Contains(strings.Join(k.said, "\n"), "before any command of prepare: the next `ajx run` begins it anew") {
+		t.Fatal(err, state["stages"], k.said)
+	}
+	k.run(path, false, allStages...)
+	if text := k.sh("cat seen-setup seen seen-teardown; ls state/ajx/kept"); text != "setup\nworked\nno\n" || len(k.lines()) != 0 {
+		t.Error(text, k.lines())
+	}
+}
+
+func TestAStopTellsTheLossOfEachAttemptAtOnce(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a")
+	path := k.trial("rm p/a trial/trial.toml", 2)
+	sp := loadSpec(t, path)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	_, err := RunMatrix(ctx, sp, MatrixOpts{Stages: allStages, Log: func(line string) {
+		if k.said = append(k.said, line); strings.HasSuffix(line, "[a-r2] stage prepare: running") {
+			stop()
+		}
+	}})
+	said := strings.Join(k.said, "\n")
+	again := "\n`ajx status " + util.S(util.Get(sp, "trial", "output_dir")) + "` says this again. " + path + " is gone too: `ajx run` goes on only when it is back."
+	if !util.Interrupted(err) || !strings.Contains(said, " is gone now: a. ") || !strings.HasSuffix(said, again) {
+		t.Fatal(err, said)
+	}
+}
+
+func TestWorkSinceAKillIsWhatComesBack(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a")
+	path := k.trial("true", 1)
+	k.sh("printf '[[teardown]]\\nrun = \"rm -r %s/p/a %s/p/new\"\\n' '" + k.root + "' '" + k.root + "' >> trial/trial.toml")
+	k.run(path, false, "prepare", "execute")
+	r := newRun(t, loadSpec(t, path), nil)
+	look, err := spec.LookAtProject(r.Spec, true)
+	if err == nil { // as a kill leaves it
+		err = spec.KeptFor(r.OutDir).Keep(look, "", r.Log, r.interrupted)
+	}
+	if err == nil {
+		err = look.Save(filepath.Join(r.RunDir, projectFile))
+	}
+	util.Map(r.State["project_folder"])["not_looked"] = stoppedBefore
+	if err == nil {
+		err = r.save()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.KeptFor(r.OutDir).Closes("")
+	k.sh("echo work > p/a; echo work > p/new")
+	k.run(path, true, "teardown", "render")
+	said := strings.Join(k.lines(), "\n")
+	if !strings.Contains(said, "a (gone). ") || !strings.Contains(said, " is gone now: a, new. ") {
+		t.Fatal(said)
+	}
+	k.putBack(said)
+	if text := k.sh("cat p/a p/new"); text != "work\nwork\n" || !strings.Contains(strings.Join(k.lines(), ""), "for you to decide: a. ") {
+		t.Error(text, k.lines())
 	}
 }

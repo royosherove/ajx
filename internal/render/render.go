@@ -174,19 +174,12 @@ func CleanupWay(state M, command string) string {
 	case TeardownGone(state):
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
 	case why != "":
-		or := util.S(rec(rec(state["teardown"])["held_back"])["or"])
-		if own, known := rec(rec(state["teardown"])["held_back"])["own"]; known { // the way that leaves the person's own there comes first
-			mine := ""
-			if own != "" {
-				mine = " (" + util.S(own) + " removes what has the attempt's own name)"
-			}
-			return step + ". If it is yours, leave it there: remove only what the attempt made" + mine + ", and type " + hand + ": no teardown runs then. " +
-				"Only if nothing in it is yours, " + or + ", then `" + command + "`. When a command fails there because it is gone, add --cleaned-by-hand" + OtherConsole()
+		first, others := HeldSteps(state, command)
+		if _, known := rec(rec(state["teardown"])["held_back"])["own"]; known {
+			first[2] += ", then `" + command + "`. When a command fails there because it is gone, add --cleaned-by-hand"
+			return strings.Join(first, ". ")
 		}
-		if or != "" {
-			or = " " + or + "."
-		}
-		return step + ", then `" + command + "`." + or + " Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then" + OtherConsole()
+		return step + ", then `" + command + "`. " + strings.Join(append(others, first[1:]...), ". ")
 	case ByHand(state) != "":
 		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
 			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand
@@ -197,6 +190,31 @@ func CleanupWay(state M, command string) string {
 			"yourself and type " + hand + ": no teardown runs then, and what you did not remove stays"
 	}
 	return "`" + command + "`"
+}
+
+// HeldSteps are what a person does before a held cleanup is repeated, in this order, and the other ways out of it.
+func HeldSteps(state M, command string) (first, others []string) {
+	why, step := Held(state)
+	if why == "" || TeardownGone(state) {
+		return nil, nil
+	}
+	first = append(first, step)
+	if says := strings.TrimPrefix(OtherConsole(), ". "); says != "" {
+		first = append(first, says)
+	}
+	or := util.S(rec(rec(state["teardown"])["held_back"])["or"])
+	if own, known := rec(rec(state["teardown"])["held_back"])["own"]; known { // the way that leaves the person's own there comes first
+		mine := ""
+		if own != "" {
+			mine = " (" + util.S(own) + " removes what has the attempt's own name)"
+		}
+		return slices.Insert(first, 1, "If it is yours, leave it there: remove only what the attempt made"+mine+", and type `"+command+" --cleaned-by-hand`: no teardown runs then",
+			"Only if nothing in it is yours, "+or), nil
+	}
+	if or != "" {
+		others = append(others, or)
+	}
+	return first, append(others, "Or remove yourself what the attempt made, and type `"+command+" --cleaned-by-hand`: no teardown runs then")
 }
 
 // Follows puts a CleanupWay behind a sentence: the bare command after words, else a sentence of its own.

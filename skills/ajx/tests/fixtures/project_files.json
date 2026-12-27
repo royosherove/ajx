@@ -30,7 +30,7 @@
   {"record": {"count": 1, "files": ["a (new)"]}, "one": "Your project's folder changed while this attempt ran: a (new). If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace.",
    "several": "Your project's folder changed while these attempts ran: a (new). If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace."},
   {"record": {"count": 9, "files": ["a (new)", "b (new)", "c (new)", "d (new)", "e (new)", "f (new)"], "paused": true}, "one": "Your project's folder changed while this attempt ran: a (new), b (new), c (new), d (new), e (new) and 4 more. If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace. ajx was stopped in between, so this counts what changed in the pause too.", "several": null},
-  {"record": {"count": 0, "files": [], "not_looked": "it was stopped before it looked again"}, "one": "ajx could not see whether your project's folder changed while this attempt ran: it was stopped before it looked again. When it is finished or cleaned up, ajx names what changed, and how to put it back.", "several": null}
+  {"record": {"count": 0, "files": [], "not_looked": "it was stopped before it looked again"}, "one": "ajx could not see whether your project's folder changed while this attempt ran: it was stopped before it looked again. The next `ajx run` of this trial looks, and names what changed and how to put it back.", "several": null}
  ],
  "merged": [
   {"before": ["a (new)", "b (new)", "c (gone)", "d (changed)", "e (x) (new)"], "after": ["a (changed)", "b (gone)", "c (new)", "d (gone)", "f (new)"], "both": ["a (new)", "c (changed)", "d (gone)", "e (x) (new)", "f (new)"]}

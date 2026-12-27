@@ -91,6 +91,7 @@ type Run struct {
 	lookOwed        *spec.Left         // how it was before a [[setup]] that ended well, when the look after that was stopped
 	lookAt          int                // the number of that [[setup]]
 	left            M                  // what setup-left.json has, for a command of the trial can remove that
+	notBegun        bool               // a stop came before the first command of the stage
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full

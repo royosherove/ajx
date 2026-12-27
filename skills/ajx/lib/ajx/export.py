@@ -138,6 +138,10 @@ def rewrite_paths(text, rules, counts=None):
     return pattern.sub(sub, text)
 
 
+# The home folder in a command of ajx's own: no shell opens a ~ that stands in quotes.
+_HOME_IN_QUOTES = re.compile(r"(\bajx [a-z-]+ )('|&#x27;)~/", re.ASCII)
+
+
 def rewrite_html_links(text):
     """Brand link without href; list items and links that lead outside the bundle reduced to text;
     pretty-journey.html links renamed."""
@@ -219,7 +223,7 @@ def export_run(run_dir, dest, *, home=None):
             text = (run_dir / src).read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
             raise ExportError(f"{run_dir / src} is not UTF-8 text: {exc}") from exc
-        text = rewrite_paths(unmark_page(text), rules, counts)
+        text = _HOME_IN_QUOTES.sub(r"\1~/\2", rewrite_paths(unmark_page(text), rules, counts))
         text = rewrite_markdown_links(text) if dst.endswith(".md") else rewrite_html_links(text)
         outputs.append((dst, mark_page(text)))
     make_dest(run_dir, dest)
