@@ -14,10 +14,16 @@ var EnvRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // CodexHome is the folder of the Codex account that a trial names: codexHome of
 // the auth profile, else the first of envs (CODEX_HOME of the profile's env, of
 // the cell's and of [env]) that is there. "" when the trial names none: the
-// account is then the person's own (OwnCodexHome).
+// account is then the person's own (OwnCodexHome). A variable without a value
+// stays as text: a folder that is not there, never another account's.
 func CodexHome(codexHome any, envs ...any) (string, error) {
 	resolve := func(value any) string {
-		home := EnvRef.ReplaceAllStringFunc(Str(value), func(m string) string { return os.Getenv(m[2 : len(m)-1]) })
+		home := EnvRef.ReplaceAllStringFunc(Str(value), func(m string) string {
+			if value := os.Getenv(m[2 : len(m)-1]); strings.TrimSpace(value) != "" {
+				return value
+			}
+			return m
+		})
 		if home == "~" || strings.HasPrefix(home, "~/") {
 			home = Home() + home[1:]
 		}

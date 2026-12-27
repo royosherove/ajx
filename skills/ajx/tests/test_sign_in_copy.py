@@ -433,12 +433,12 @@ timeout = 100
     def test_the_folder_of_the_codex_account(self):
         with mock.patch.dict(os.environ, {"HOME": "/h", "WORK": "/w"}):
             for values, want in (((None, None), ""), (("", None), ""), (("~/x", "/y"), "/h/x"), ((None, None, "/y/"), "/y"),
-                                 (("${WORK}/a",), "/w/a"), ((None, "", "/y"), "/h/.codex"), ((None, "${NOT_SET_HERE}"), "/h/.codex"),
+                                 (("${WORK}/a",), "/w/a"), ((None, "", "/y"), "/h/.codex"), ((None, "${NOT_SET_HERE}"), os.path.abspath("${NOT_SET_HERE}")),
+                                 (("${NOT_SET_HERE}",), os.path.abspath("${NOT_SET_HERE}")),   # no account of another
                                  (("x",), os.path.abspath("x"))):
                 self.assertEqual(util.codex_home(*values), want)
-            for value in ("~other/x", "${NOT_SET_HERE}"):
-                with self.assertRaisesRegex(ValueError, "names no folder"):
-                    util.codex_home(value)
+            with self.assertRaisesRegex(ValueError, "names no folder"):
+                util.codex_home("~other/x")
 
     def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
         """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import asks, closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
-from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, empty_credential, signs_in
+from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -719,7 +719,13 @@ def auth_for(spec, cell, override=None):
         cls, conf = plugins.get("auth", ref), {}
     _need("*" in cls.harnesses or cell["harness"] in cls.harnesses or cell["harness"] in (spec.get("adapters") or {}),
           f"cell {cell['id']}: auth type {cls.plugin_name!r} is for {cls.harnesses}, not {cell['harness']}")
+    account = "", ""   # the folder of the Codex account as the trial writes it, and where, when that is not this profile
     if cls.plugin_name == "codex-chatgpt":   # worker, reporter and doctor: one account
+        if str(conf.get("codex_home") or ""):
+            account = str(conf["codex_home"]), ""
+        elif (conf.get("env") or {}).get("CODEX_HOME") is None:   # named_but_missing asks for the profile's env
+            account = next(((str(home), place) for holder, place in ((cell, f"the env of cell {cell['id']}"), (spec, "[env]"))
+                            if (home := (holder.get("env") or {}).get("CODEX_HOME")) is not None), account)
         try:
             home = codex_home(conf.get("codex_home"), *((holder.get("env") or {}).get("CODEX_HOME") for holder in (conf, cell, spec)),
                               "" if "CODEX_HOME" in (conf.get("unset") or ()) else None)   # the person's own does not count
@@ -729,6 +735,10 @@ def auth_for(spec, cell, override=None):
             conf = {**conf, "codex_home": home}
     auth = cls(conf)
     auth.profile = ref
+    auth.account = account
+    worker = any(one["id"] == cell["id"] for one in spec.get("cells") or ())   # the reporter is on this machine
+    if worker and cell["id"] != "reporter" and cls.plugin_name != "codex-chatgpt" and not environment_for(spec, cell):   # a cell can be called so too
+        auth.elsewhere = lambda name: _on_another_side(spec, cell, name)
     auth.harness = cell["harness"]
     execute = ((spec.get("adapters") or {}).get(cell["harness"]) or {}).get("execute")
     auth.execute = [word for word in execute if isinstance(word, str)] if isinstance(execute, list) else []
@@ -738,7 +748,7 @@ def auth_for(spec, cell, override=None):
         auth.codex = isinstance(harness, Codex)
         auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
-        if any(one["id"] == cell["id"] for one in spec["cells"]):   # not the reporter
+        if worker:
             auth.cell_args = (*(cell.get("args") or ()), *(cell.get("permission_args") or ()))
         auth.keeps_back = lambda: _keeps_back(spec, cell)
         auth.unsure = lambda: _lost_address(spec, cell, auth)
@@ -765,6 +775,19 @@ def _names_address(part):
     return isinstance(part, str) and ("--env-file" in part or any(
         name.upper() == "OPENAI_BASE_URL" or name == "base_url"
         for name in _ADDRESS_NAME.findall(part)))
+
+
+def _on_another_side(spec, cell, name):
+    """The worker runs in a container or on another machine, which can have this variable by itself. Not when the runner names it
+    without a value: it is then fetched from here. Any other prefix can hand on what this machine has."""
+    conf = cell.get("runner") or spec.get("runner") or {}
+    conf = conf if isinstance(conf, dict) else {}
+    kind, words, prefix = conf.get("type"), conf.get("args"), conf.get("prefix")
+    if kind == "wrapper" and isinstance(prefix, list) and prefix and os.path.basename(str(prefix[0])) in ("ssh", "docker", "podman", "kubectl"):
+        words = prefix
+    elif kind != "docker":
+        return False
+    return name not in " ".join(map(str, words if isinstance(words, list) else [])).replace(f"{name}=", "")
 
 
 def _keeps_back(spec, cell):
@@ -828,10 +851,13 @@ def _auth_problems(spec, cell, ask, stages=None):
 
 
 def missing_keys(spec, cell, stages=None):
-    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api, and a credential that a sign-in
-    names."""
+    """What a start lacks and `ajx validate` only warns of: the key or another variable that a sign-in names."""
     from .builtin.codex import OpenAIApi
-    out = _auth_problems(spec, cell, lambda auth, env: auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else empty_credential(auth, env), stages)
+
+    def lacks(auth, env):
+        why = auth.missing_key({}, auth.unset()) if isinstance(auth, OpenAIApi) else ""
+        return why or ("" if isinstance(auth, OpenAIApi) and auth.refusal() else named_but_missing(auth, env))   # setting_problems says that one
+    out = _auth_problems(spec, cell, lacks, stages)
     return [why for why in out if why.removeprefix("reporter: ") == why or why.removeprefix("reporter: ") not in out]   # once for both
 
 

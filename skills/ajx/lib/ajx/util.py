@@ -1154,9 +1154,10 @@ _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 def codex_home(named, *envs):
     """The folder of the Codex account that a trial names: `named` (codex_home of the auth profile), else the first of
     envs (CODEX_HOME of the profile's env, of the cell's and of [env]) that is there. "" when the trial names none: the
-    account is then the person's own (own_codex_home)."""
+    account is then the person's own (own_codex_home). A variable without a value stays as text: a folder that is not there,
+    never another account's."""
     def resolve(value):
-        home = _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(value))
+        home = _ENV_REF.sub(lambda m: value if (value := os.environ.get(m.group(1), "")).strip() else m.group(), str(value))
         return str(Path.home()) + home[1:] if home == "~" or home.startswith("~/") else home
     if named is not None and str(named) != "":
         home = resolve(named)

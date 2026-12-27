@@ -1302,7 +1302,16 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 		typ = ref
 	}
+	account, accountIn := "", ""
 	if typ == "codex-chatgpt" { // worker, reporter and doctor: one account
+		if home := util.Str(conf["codex_home"]); conf["codex_home"] != nil && home != "" {
+			account = home
+		} else if util.Get(conf, "env", "CODEX_HOME") != nil { // NamedButMissing asks for the profile's env
+		} else if home := util.Get(cell, "env", "CODEX_HOME"); home != nil {
+			account, accountIn = util.Str(home), "the env of cell "+cid
+		} else if home := util.Get(spec, "env", "CODEX_HOME"); home != nil {
+			account, accountIn = util.Str(home), "[env]"
+		}
 		var unset any
 		if util.Contains(util.Strings(conf["unset"]), "CODEX_HOME") {
 			unset = "" // the person's own CODEX_HOME does not count
@@ -1328,12 +1337,17 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		return nil, err
 	}
 	b.Profile = ref
+	b.Account, b.AccountIn = account, accountIn
+	worker := slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) // the reporter is on this machine
+	if worker && cid != "reporter" && typ != "codex-chatgpt" && EnvironmentFor(spec, cell) == nil { // a cell can be called so too
+		b.Elsewhere = func(name string) bool { return onAnotherSide(spec, cell, name) }
+	}
 	b.Harness = harnessName
 	b.Execute = util.Strings(util.Get(spec, "adapters", harnessName, "execute"))
 	b.Named = override != "" || util.Str(cell["auth"]) != ""
 	if a, ok := auth.(*builtin.OpenAIAPI); ok {
 		_, a.Codex = h.(*builtin.Codex)
-		if slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) { // the reporter has no prefix
+		if worker { // the reporter has no prefix
 			a.CellArgs = append(util.Strings(cell["args"]), util.Strings(cell["permission_args"])...)
 			if prefix, err := wrapperPrefix(spec, cell); err == nil && prefix != nil {
 				a.KeepsBack = prefix.KeepsBack("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")
@@ -1352,6 +1366,19 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 	}
 	return auth, nil
+}
+
+// onAnotherSide: the worker runs in a container or on another machine, which can have this variable by itself. Not when the
+// runner names it without a value: it is then fetched from here. Any other prefix can hand on what this machine has.
+func onAnotherSide(spec, cell M, name string) bool {
+	conf, _ := util.Or(cell["runner"], spec["runner"]).(M)
+	words, prefix := strings.Join(util.Strings(conf["args"]), " "), util.Strings(conf["prefix"])
+	if conf["type"] == "wrapper" && len(prefix) > 0 && util.Contains([]string{"ssh", "docker", "podman", "kubectl"}, filepath.Base(prefix[0])) {
+		words = strings.Join(prefix, " ")
+	} else if !ownDocker(conf) {
+		return false
+	}
+	return !strings.Contains(strings.ReplaceAll(words, name+"=", ""), name)
 }
 
 var (

@@ -524,7 +524,7 @@ func doctorCodexSignIns(sp util.M, r *report) {
 			continue // doctorCells reports it
 		}
 		copier, ok := auth.(plugin.SignInCopier)
-		if !ok {
+		if !ok || plugin.NamedButMissing(auth, auth.Env()) != "" {
 			continue
 		}
 		file, id := copier.SignInSource(), util.Str(cell["id"])
@@ -770,7 +770,7 @@ func onlyEnvironments(sp util.M) bool {
 // onlySavedSignInMissing: Problems is about a file that a sign-in writes, not
 // about the configuration.
 func onlySavedSignInMissing(auth plugin.Auth) bool {
-	return auth.Base().StagesSignIn && len(auth.Base().Problems(nil)) == 0
+	return auth.Base().StagesSignIn && len(plugin.Problems(auth.Base(), auth.Env())) == 0
 }
 
 // savedSignInMissing: the missing file is still among problems, which may hold
@@ -1046,7 +1046,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		r.skip("reporter", "model_identity", "model identity", nil)
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
-		reporterProblems = reporterAuth.Problems(nil)
+		reporterProblems = plugin.Problems(reporterAuth, reporterAuth.Env())
 		h, err := spec.HarnessFor(sp, util.S(rep["harness"]))
 		if err != nil {
 			return false, err
@@ -1161,7 +1161,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		probs := pythonAuthProblems(auth)
 		if !offline {
-			probs = auth.Problems(nil)
+			probs = plugin.Problems(auth, spec.WorkerEnv(sp, cell, auth))
 		}
 		probs = append(probs, pythonPluginProblems(sp, cell)...)
 		dropped, lateMounts := spec.SettingProblems(sp, cell), spec.MissingMounts(sp, cell)

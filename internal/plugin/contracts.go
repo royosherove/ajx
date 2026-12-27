@@ -154,7 +154,7 @@ type RunOpts struct {
 func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, error) {
 	drop := append(append([]string{}, b.StripEnv...), ctx.UnsetEnv...)
 	env := util.MergeEnv(ctx.Env, o.ExtraEnv)
-	if why := EmptyCredential(ctx.Auth, env); why != "" {
+	if why := NamedButMissing(ctx.Auth, env); why != "" {
 		return nil, errors.New(why)
 	}
 	drop = append(drop, WithheldFrom(ctx, env)...)
@@ -595,6 +595,9 @@ type AuthBase struct {
 	Stop             context.Context // cancelled by a stop: ends an identity command that still runs (nil: none)
 	identityProbe    *CommandProbe
 	IdentityDry      bool // AsksIdentity: record the question, run nothing
+	// The folder of the Codex account as the trial writes it (spec.AuthFor), and where, when that is not this profile.
+	Account, AccountIn string
+	Elsewhere          func(name string) bool // the worker's container or other machine can have this variable on its own side; nil: no
 }
 
 // NewAuthBase builds the defaults for conf (Python Auth.__init__).

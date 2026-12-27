@@ -41,7 +41,7 @@ class PayersTest(unittest.TestCase):
     @contextlib.contextmanager
     def loaded(self, case):
         """The trial of a case, in a shell that has nothing but what the case names."""
-        names = {name for orders in payers.PAYERS.values() for order in orders for rank in order for name in rank.split("|")} | {"MY_KEY"}
+        names = {name for orders in payers.PAYERS.values() for order in orders for rank in order for name in rank.split("|")} | {"MY_KEY", "CODEX_HOME", "SHOP_TOKEN"}
         with self.subTest(case["name"]), tempfile.TemporaryDirectory(prefix="ajx-payers-") as temp, mock.patch.dict(os.environ):
             for name in names:
                 os.environ.pop(name, None)

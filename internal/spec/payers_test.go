@@ -48,7 +48,9 @@ func TestPayers(t *testing.T) {
 				}
 			}
 			t.Setenv("HOME", home)
-			t.Setenv("MY_KEY", "")
+			for _, name := range []string{"MY_KEY", "CODEX_HOME", "SHOP_TOKEN"} {
+				t.Setenv(name, "")
+			}
 			for _, name := range c.Shell {
 				t.Setenv(name, "made-up")
 			}

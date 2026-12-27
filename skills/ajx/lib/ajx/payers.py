@@ -128,7 +128,61 @@ _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _OTHER_HALF = {"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"}
 
 
-def empty_credential(auth, env):
+def named_but_missing(auth, env):
+    """Why no call with this sign-in may start: it names a variable that is missing or empty here, so the agent would go on with
+    another account, address or setting. "" for none. env: what the trial gives. A credential is _empty_credential's to judge."""
+    conf = getattr(auth, "conf", None)
+    if not isinstance(conf, dict):
+        return ""
+    out = [why for why in [_empty_credential(auth, env)] if why]
+    own = conf.get("env") if isinstance(conf.get("env"), dict) else {}
+    judged = {"AWS_SESSION_TOKEN"}   # a lasting key has none, and without it no other sign-in counts
+    for name in "|".join(rank for order in PAYERS.get(agent_of(auth), ()) for rank in order).split("|"):
+        if "_USE_" not in name and "_SKIP_" not in name:
+            judged |= {name, _OTHER_HALF.get(name)}
+
+    if agent_of(auth) == "codex" and (
+            auth.plugin_name == "codex-chatgpt" or auth.plugin_name == "openai-api" and auth.harness == "codex"
+            or env.get("CODEX_API_KEY") or env.get("CODEX_ACCESS_TOKEN")):
+        judged.add("OPENAI_API_KEY")   # it does not pay beside these, and openai-api asks for it itself
+    account, place = getattr(auth, "account", ("", ""))
+    if account and not place:
+        judged.add("CODEX_HOME")   # codex_home counts
+
+    def ask(name, text):
+        refs = _ENV_REF.findall(text) if isinstance(text, str) else []
+        return [(name, ref) for ref in refs if not os.environ.get(ref, "").strip()]
+
+    def filled(text):   # not env: a call has its own CODEX_HOME there
+        return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(text)).strip()
+
+    def say(found, place):
+        what, named = (", ".join(sorted({one[at] for one in found})) for at in (1, 0))
+        out.append(f"auth {auth.profile} has no value for {what}, so its calls could use another account, address or setting: "
+                   f"set {what}, or take {named} out of {place}")
+    found = [one for name in own if name not in judged or filled(own[name]) for one in ask(name, own[name])]
+    found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", account) if not place else [])
+    given = {**env, "CODEX_HOME": account} if auth.plugin_name == "codex-chatgpt" else env   # not env: a call has its own there
+    found += [(name, name) for name in conf.get("required_env") or () if name not in own and name not in judged and not _elsewhere(auth, name)
+              and not str(given.get(name) or "").strip() and not os.environ.get(name, "").strip()]
+    if found:
+        say(found, f"[auth.{auth.profile}]")
+    if place and ask("CODEX_HOME", account):
+        say(ask("CODEX_HOME", account), place)
+    return "; ".join(out)
+
+
+def _elsewhere(auth, name):
+    """The worker's container or other machine can have this variable on its own side."""
+    return bool(asks := getattr(auth, "elsewhere", None)) and asks(name)
+
+
+def problems(auth, env):
+    """What auth says itself, else what named_but_missing says: a type can have questions of its own alone."""
+    return auth.problems() or [why for why in [named_but_missing(auth, env)] if why]
+
+
+def _empty_credential(auth, env):
     """Why no call with this sign-in may start: its env or its required_env names a credential that is empty here, so the agent
     would use another one. "" for none, and when the trial gives another credential for the same way to sign in, or its type means a
     saved login. env: what the trial gives."""
@@ -149,7 +203,7 @@ def empty_credential(auth, env):
         names, empty = list(dict.fromkeys("|".join(order).split("|"))), {}
         for name in (one for name in names for one in (name, _OTHER_HALF.get(name))):
             refs = _ENV_REF.findall(own[name]) if isinstance(own.get(name), str) else []
-            refs = refs or [name] * (name in required)
+            refs = refs or [name] * (name in required and not _elsewhere(auth, name))
             if refs and not value(name, name in required) and "_USE_" not in name and "_SKIP_" not in name:
                 empty[name] = refs
         given = any(_is_on(value(name, name in required)) and _OTHER_HALF.get(name) not in empty for name in names)

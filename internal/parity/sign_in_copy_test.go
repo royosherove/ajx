@@ -304,7 +304,7 @@ func TestParityOneCodexAccount(t *testing.T) {
 		{name: "codex_home before CODEX_HOME", own: "work", auth: `codex_home = "~/.codex"`, want: "home/.codex"},
 		{name: "a variable", auth: `codex_home = "${HOME}/work"`, want: "home/work"},
 		{name: "env of the trial", trialEnv: "work", want: "home/work"},
-		{name: "a variable of the caller that is not set", trialEnv: "${CODEX_HOME}", want: "home/.codex"},
+		{name: "a variable of the caller that is not set", trialEnv: "${CODEX_HOME}"}, // the account of another shell: none is taken in its place
 		{name: "a variable of the caller", own: "work", trialEnv: "${CODEX_HOME}", want: "home/work"},
 		{name: "an empty CODEX_HOME", own: "work", trialEnv: "none", want: "home/.codex"},
 		{name: "unset by the auth profile", own: "work", auth: `unset = ["CODEX_HOME"]`, want: "home/.codex"},
@@ -375,6 +375,14 @@ auth = "a"
 						return cmd.ProcessState.ExitCode(), string(out)
 					}
 					code, out := ajx("doctor")
+					if c.want == "" && c.trialEnv != "" {
+						_, ran := ajx("run")
+						const line = "auth a has no value for CODEX_HOME, so its calls could use another account"
+						if _, err := os.Stat(at("who")); code != 1 || err == nil || !strings.Contains(out, line) || !strings.Contains(ran, line) {
+							t.Errorf("doctor: exit %d, calls: %v\n%s\n%s", code, err == nil, out, ran)
+						}
+						return
+					}
 					if c.want == "" {
 						if code != 2 || !strings.Contains(out, `codex_home "~other/work" names no folder`) {
 							t.Errorf("doctor: exit %d %s", code, out)
