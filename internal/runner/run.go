@@ -61,7 +61,8 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	guardFolder     string   // see guardDocker, and the next two
+	guardFolder     string   // see guardDocker, and the next six
+	guardFiles      map[string]string
 	dockerKnown     map[string]bool
 	dockerHangs     bool
 	dockerWaits     time.Duration
@@ -613,6 +614,7 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 		location = defaultLocation
 	}
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
+	r.beforeCommand()
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
 		return res, util.ErrInterrupted
@@ -1077,11 +1079,7 @@ func (r *Run) stagePrepare() error {
 		r.State["shell_values"] = values
 	}
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
-	unguard, err := r.guardDocker(ctx, "prepare")
-	if err != nil {
-		return err
-	}
-	defer unguard()
+	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
 		r.State["commands_started"] = true
@@ -1680,11 +1678,7 @@ func (r *Run) stageVerify() (err error) {
 		delete(ctx.CheckEnv, spec.ComposeName)
 	}
 	r.checksRan = true
-	unguard, err := r.guardDocker(ctx, "verify")
-	if err != nil {
-		return err
-	}
-	defer unguard()
+	defer r.guardDocker(ctx, "verify")()
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
 		// The worker was there, and git would start what it left in its repository.
 		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
@@ -1740,6 +1734,7 @@ func (r *Run) stageVerify() (err error) {
 			before, asked = r.ports(check), true
 			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
+			r.beforeCommand()
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -2269,11 +2264,7 @@ func (r *Run) stageTeardown() error {
 			stays = r.othersStack(ctx)
 		}
 		if stays == "" {
-			unguard, err := r.guardDocker(ctx, "teardown")
-			if err != nil {
-				return r.teardownNotRun(err)
-			}
-			defer unguard()
+			defer r.guardDocker(ctx, "teardown")()
 		}
 		for _, cmd := range teardown {
 			var res M

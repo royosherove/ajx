@@ -159,6 +159,55 @@
    "worker": "sleep 2"
   },
   {
+   "name": "a cleanup command removes the guard",
+   "teardown": "rm -rf HERE/own/runs/a-r1/docker-guard",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "more": "[[teardown]]\nrun = 'docker compose -p shop down -v'\n",
+   "theirs": true
+  },
+  {
+   "name": "a setup removes the reports",
+   "teardown": "docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "setup": "rm -rf HERE/own",
+   "theirs": true
+  },
+  {
+   "name": "a worker removes the reports",
+   "teardown": "docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "worker": "rm -rf HERE/own",
+   "theirs": true
+  },
+  {
+   "name": "no guard can be made for the checks",
+   "teardown": "docker compose -p shop down -v",
+   "left": [
+    "container shop-db-1",
+    "container t1",
+    "volume shop_data"
+   ],
+   "held": "container shop-db-1, volume shop_data",
+   "setup": "rm -rf HERE/own/runs/a-r1/docker-guard; echo x >HERE/own/runs/a-r1/docker-guard",
+   "theirs": true,
+   "says": "ajx cannot stand before docker"
+  },
+  {
    "name": "docker is off",
    "teardown": "docker compose down -v || true",
    "left": [],

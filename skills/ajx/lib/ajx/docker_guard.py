@@ -42,8 +42,15 @@ def attempt(method):
         finally:
             after(run)
             run.guard_folder = None
-            shutil.rmtree(run.run_dir / "docker-guard", ignore_errors=True)   # also that of an ajx that was killed
+            _remove(run.run_dir / "docker-guard")   # also that of an ajx that was killed
     return run_attempt
+
+
+def _remove(folder):
+    with contextlib.suppress(OSError):   # a command can have closed it, or put something else there
+        folder.chmod(0o700)
+        folder.is_dir() or folder.unlink()
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def stands(run, ctx, at):
@@ -61,19 +68,37 @@ def stands(run, ctx, at):
     if theirs is None and not run.docker_hangs and "podman" in " ".join(compose_left.ask(shutil.which("docker", path=path), None, "--version", most=2)[0]):
         return   # one that does not know these questions
     if not run.guard_folder:
-        shutil.rmtree(folder, ignore_errors=True)   # of an ajx that was killed
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "list").write_text("".join(line + "\n" for line in theirs or ()), encoding="utf-8")
-    os.replace(folder / "list", folder / "theirs")   # a command in the background can ask now
-    if theirs is None:
-        (folder / "silent").touch()
-    else:
-        (folder / "silent").unlink(missing_ok=True)
-    for name in names:
-        (folder / name).write_text(f"#!/bin/sh\nG={shlex.quote(str(folder))} AT={at} OWN={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-        (folder / name).chmod(0o755)
-    ctx["check_env"] = {**(ctx.get("check_env") or {}), "PATH": str(folder) + os.pathsep + path}
+        _remove(folder)   # of an ajx that was killed
     run.guard_folder = folder
+    script = f"#!/bin/sh\nG={shlex.quote(str(folder))} AT={at} OWN={shlex.quote(run.state.get('compose_project') or '?')}\n" + _SCRIPT.read_text(encoding="utf-8")
+    run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None, **{name: script for name in names}}
+    if _make(run):
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), "PATH": str(folder) + os.pathsep + path}
+
+
+def _make(run):
+    """Writes the folder. Where that cannot be done the commands run as ever: what this ajx knows without it decides."""
+    folder = run.guard_folder
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in run.guard_files.items():
+            if text is None:
+                (folder / name).unlink(missing_ok=True)
+                continue
+            (folder / "new").write_text(text, encoding="utf-8")
+            (folder / "new").chmod(0o755)
+            os.replace(folder / "new", folder / name)   # a command in the background can ask now
+        return True
+    except OSError as exc:
+        run.log(f"[{run.run_id}] WARNING ajx cannot stand before docker in this attempt, so a command that removes your own container or volume is not stopped: {exc}")
+        run.guard_folder = None
+        return False
+
+
+def before(run):
+    """Before a command: an earlier one can have removed the reports, and the folder in them."""
+    if run.guard_folder and not (run.guard_folder / "docker").exists():
+        _make(run)
 
 
 def held(run):

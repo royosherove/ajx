@@ -17,10 +17,10 @@ func TestParityDockerGuard(t *testing.T) {
 		Docker string
 		Theirs map[string]string
 		Cases  []struct {
-			Name, Setup, Worker, Check, Teardown, Held string
-			Files                                      map[string]string
-			Left                                       []string
-			Theirs, Off, Old, Older                    bool
+			Name, Setup, Worker, Check, Teardown, More, Held, Says string
+			Files                                                  map[string]string
+			Left                                                   []string
+			Theirs, Off, Old, Older                                bool
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
@@ -33,9 +33,9 @@ func TestParityDockerGuard(t *testing.T) {
 	for _, c := range table.Cases {
 		var ways [2]string
 		for i, which := range []string{"py", "go"} {
-			more := ""
+			more := c.More
 			if c.Setup != "" {
-				more = "[[setup]]\nrun = '''" + c.Setup + "'''\n"
+				more += "[[setup]]\nrun = '''" + c.Setup + "'''\n"
 			}
 			dir := printedTrial(t, cmp.Or(c.Worker, "true"), cmp.Or(c.Check, "true"), c.Teardown, more)
 			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
@@ -75,6 +75,9 @@ func TestParityDockerGuard(t *testing.T) {
 			_, held, _ := strings.Cut(text, "did not make: ")
 			if !slices.Equal(left, c.Left) || c.Held != "?" && (held != c.Held || (teardown["status"] == "ok") != (c.Held == "") || strings.Contains(out, "CLEANUP NOT CONFIRMED") != (c.Held != "")) {
 				t.Errorf("%s: %s: left %v, held %q, cleanup %v\n%s", which, c.Name, left, held, teardown["status"], out)
+			}
+			if !strings.Contains(out, c.Says) || strings.Contains(out, "Traceback") || strings.Contains(out, "panic:") {
+				t.Errorf("%s: %s: not %q\n%s", which, c.Name, c.Says, out)
 			}
 			if stays, _ := filepath.Glob(dir + "own/runs/a-r1/docker-guard*"); len(stays) > 0 {
 				t.Errorf("%s: %s: %v stays", which, c.Name, stays)

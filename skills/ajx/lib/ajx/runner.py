@@ -1813,7 +1813,7 @@ class Run(held_sign_in.Holder):
     cleaned_by_hand = False  # see run_matrix
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
-    guard_folder = docker_known = None   # see docker_guard.py
+    guard_folder = guard_files = docker_known = None   # see docker_guard.py
     docker_hangs, docker_waits = False, 2
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -2288,6 +2288,7 @@ class Run(held_sign_in.Holder):
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
+        docker_guard.before(self)
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
 
@@ -2829,6 +2830,7 @@ class Run(held_sign_in.Holder):
                 git_log.read()
                 try:
                     specmod.note_workspace(self.spec, ctx["workspace"])
+                    docker_guard.before(self)
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
