@@ -686,7 +686,7 @@ class _Lost:
         lost |= {name: sum(mark[:2] == "f " and other.startswith(name + "/") for other, mark in self.before.marks.items()) for name in self.found.quiet_gone}
         for name, files in lost.items():
             up = name
-            while name not in self.no_repo and (up := os.path.dirname(up)) not in ("", "/") and up not in holds and not there(up):
+            while name[0] != "/" and name not in self.no_repo and (up := os.path.dirname(up)) and up not in holds and not there(up):
                 name = up
             count[name] = count.get(name, 0) + files
         count |= {name: 0 for name in count if name in self.no_repo}   # 0: a repository
