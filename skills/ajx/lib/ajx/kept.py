@@ -653,8 +653,9 @@ class _Lost:
         self.found.lacks = commits_gone(self.before, self.found)
         beside = self.beside()
         self.found.beside = {name: "changed" if self.there(name) else "gone" for name in beside if f"{name}/HEAD" not in marks}   # else since names it
-        self.missing += [name for name in self.in_repos if name[0] == "/" and not os.path.lexists(name)]
-        self.found.beside |= {name: "gone" for name in self.missing if name[0] == "/"}
+        away = [name.removeprefix(self.before.folder + "/") for name in self.in_repos if name[0] == "/" and not os.path.lexists(name)]
+        self.missing += away
+        self.found.beside |= dict.fromkeys(away, "gone")
         for name, state in self.repos.items():   # Mercurial and Subversion
             if state[0] == "f" and STAYS.search(name) and not self.there(name):
                 torn.add(repo_of(name))
@@ -802,6 +803,7 @@ class _Lost:
 
 
 BESIDE_IT = re.compile(r"-(?:wal|shm|journal|mj[0-9A-F]+)|\.wal")   # SQLite, DuckDB
+IN_LEVELDB = re.compile(r"CURRENT|LOCK|LOG(?:\.old.*)?|IDENTITY|(?:MANIFEST|OPTIONS)-\d+|\d+\.(?:log|ldb|sst|blob|dbtmp)")   # RocksDB, too
 
 
 def databases_in(marks, head):
@@ -811,7 +813,7 @@ def databases_in(marks, head):
     found, files = {}, {name for name, mark in marks.items() if mark[:2] == "f "}
     folders = {os.path.dirname(name): name for name in files if os.path.basename(name) == "CURRENT" and head(name).startswith(b"MANIFEST-")}
     for name in files:
-        if first := folders.get(os.path.dirname(name)):
+        if (first := folders.get(os.path.dirname(name))) and IN_LEVELDB.fullmatch(os.path.basename(name)):
             found.setdefault(first, set()).add(name)
             continue
         for i in range(name.rfind("/") + 2, len(name)):

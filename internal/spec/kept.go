@@ -1047,6 +1047,7 @@ func (l *lostFiles) find() {
 	}
 	for name, state := range l.inRepos {
 		if name[0] == '/' && !lexistsThere(name) {
+			name = strings.TrimPrefix(name, l.before.Folder+"/")
 			l.missing, l.now.Beside = append(l.missing, name), append(l.now.Beside, ProjectName(name)+" (gone)")
 		} else if state[0] == 'f' && neverGoes.MatchString(name) && !l.there(name) {
 			torn[repoOf(name)] = true
@@ -1111,7 +1112,7 @@ func databasesIn(marks map[string]string, head func(name string) string) map[str
 	for name, mark := range marks {
 		if mark[0] != 'f' {
 			continue
-		} else if first := folders[filepath.Dir(name)]; first != "" {
+		} else if first := folders[filepath.Dir(name)]; first != "" && inLevelDB.MatchString(filepath.Base(name)) {
 			of[name] = first
 			continue
 		}
@@ -2130,7 +2131,8 @@ var (
 		regexp.MustCompile(`^/(?:HEAD|index|packed-refs|config|config\.worktree|description|commondir|gitdir|logs/HEAD|reftable/tables\.list)$`)}
 	// these decide what git does: only the person brings them back
 	repoSettings = regexp.MustCompile(`(?s)/(?:config|config\.worktree|info/[^/]*|hooks(?:/.*)?)$`)
-	besideIt     = regexp.MustCompile(`(?:-(?:wal|shm|journal|mj[0-9A-F]+)|\.wal)$`) // SQLite, DuckDB
+	besideIt     = regexp.MustCompile(`(?:-(?:wal|shm|journal|mj[0-9A-F]+)|\.wal)$`)                                                          // SQLite, DuckDB
+	inLevelDB    = regexp.MustCompile(`^(?:CURRENT|LOCK|LOG(?:\.old.*)?|IDENTITY|(?:MANIFEST|OPTIONS)-\d+|\d+\.(?:log|ldb|sst|blob|dbtmp))$`) // RocksDB, too
 	namesRepo    = regexp.MustCompile(`^gitdir: ([^\r\n]+)`)
 )
 
