@@ -2263,7 +2263,7 @@ def since(trial, cursor=0, touch=True):
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call",
                                                    "index", "pending_reports", "unstarted", "to_start", "start_calls",
-                                                   "run_again")},
+                                                   "run_again", "unsure")},
         "left_cleanups": snap["left_cleanups"], "own_files": own,
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),

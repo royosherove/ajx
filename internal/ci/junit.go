@@ -233,6 +233,11 @@ func JUnit(result util.M) string {
 			break
 		}
 	}
+	for _, r := range byCode["inputs_changed"] { // the verdict is about older files; as a warning it is none
+		if evaluation.errorTag[0] == "" && r["severity"] == SevInconclusive {
+			evaluation.errorTag = [2]string{"inputs_changed", util.S(r["message"])}
+		}
+	}
 	acc.cases = append(acc.cases, evaluation)
 
 	var b strings.Builder

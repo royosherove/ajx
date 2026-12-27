@@ -241,7 +241,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"]), "note": util.S(ready["note"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call", "index",
-			"pending_reports", "unstarted", "to_start", "start_calls", "run_again"),
+			"pending_reports", "unstarted", "to_start", "start_calls", "run_again", "unsure"),
 		"left_cleanups": snap["left_cleanups"],
 		"own_files":     own,
 		"runs":          runs,

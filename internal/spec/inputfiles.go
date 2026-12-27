@@ -86,6 +86,7 @@ type InputCheck struct {
 	Record   M            // the record the attempts were made with, nil when there is none
 	Started  bool         // the output folder holds attempts
 	now      M
+	readBy   sync.Map // the answers of StartingReadBy
 	starting []string // the paths of those of Changed that are only starting files: the trial folder does not hold them
 	ended    M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
 }
@@ -1671,7 +1672,11 @@ func (c *InputCheck) OnlyStarting() bool {
 // StartingReadBy: a command of these tables of the trial ("verify") names a changed starting file, or a folder that holds it,
 // where it lies and not in the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change.
 // shortcut: what a script reads by itself is not seen; the run says so before it goes on.
-func (c *InputCheck) StartingReadBy(sp M, table string) bool {
+func (c *InputCheck) StartingReadBy(sp M, table string) (reads bool) {
+	if known, asked := c.readBy.Load(table); asked { // of each attempt, and by a page each second
+		return known.(bool)
+	}
+	defer func() { c.readBy.Store(table, reads) }()
 	typed, fixture := filepath.Dir(util.S(sp["path"])), Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
 	trial, text := Resolve(typed), ""
 	for _, command := range util.Maps(sp[table]) {
@@ -1684,12 +1689,14 @@ func (c *InputCheck) StartingReadBy(sp M, table string) bool {
 	for _, path := range c.starting {
 		for ; text != "" && !asked[path] && inside(path, fixture); path = filepath.Dir(path) {
 			asked[path] = true
-			names := []string{regexp.QuoteMeta(path)}
+			names := []string{path}
 			if rel, err := filepath.Rel(trial, path); err == nil {
-				names = append(names, regexp.QuoteMeta(rel))
+				names = append(names, rel)
 			}
-			if regexp.MustCompile(`(^|[^\w.-])(` + strings.Join(names, "|") + `)(/\.?)?($|[^\w./@%+-])`).MatchString(text) {
-				return true
+			for _, name := range names { // asked first without a pattern: there can be 20,000 files
+				if strings.Contains(text, name) && regexp.MustCompile(`(^|[^\w.-])`+regexp.QuoteMeta(name)+`(/\.?)?($|[^\w./@%+-])`).MatchString(text) {
+					return true
+				}
 			}
 		}
 	}

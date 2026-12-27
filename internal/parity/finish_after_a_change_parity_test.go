@@ -70,6 +70,19 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 			text, _ := os.ReadFile(filepath.Join(trial, "trial.toml"))
 			write(t, filepath.Join(trial, "trial.toml"), strings.Replace(string(text), "test -f made.txt", "test -s made.txt", 1))
 		}},
+		{name: "the folder is gone", fixture: beside, want: "make an empty one there, and the same command finishes that attempt", change: func(t *testing.T, _, trial string) {
+			if err := os.RemoveAll(filepath.Join(trial, beside)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "an empty folder is there", fixture: beside, ends: true, want: noted + "fixture/.env (gone), fixture/.next/cache/a (gone)", change: func(t *testing.T, _, trial string) {
+			if err := os.RemoveAll(filepath.Join(trial, beside)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(trial, beside), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "an attempt to start", fixture: inside, toml: "repetitions = 2\n", first: []string{"--runs", "c-r1"}, want: " can be finished as it is: `ajx run TRIAL --runs c-r1`"},
 		{name: "that one alone", fixture: inside, toml: "repetitions = 2\n", first: []string{"--runs", "c-r1"}, args: []string{"--runs", "c-r1"}, ends: true, want: noted},
 		{name: "a cleanup makes the checks first", fixture: inside, first: []string{"--stages", "prepare,execute"}, args: []string{"--stages", "teardown,render"}, ends: true, want: "the checks come first"},
@@ -118,6 +131,11 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 					c.change(t, proj, trial)
 				} else {
 					write(t, filepath.Join(trial, c.fixture, ".next", "cache", "a"), "2\n")
+				}
+				if c.name == "a check that reads the copy" { // whoever starts it from the console hears of the change before
+					if said, _ := ajx(two, false, "console", "since", toml); !strings.Contains(said, `"blocker": null`) || !strings.Contains(said, "Starting files changed since: ../../src/a.txt (changed)") {
+						t.Error(said)
+					}
 				}
 				out, code := ajx(two, false, append([]string{"run", toml}, c.args...)...)
 				want := strings.Replace(c.want, "TRIAL", util.ShellQuote(toml), 1)
@@ -184,6 +202,9 @@ func TestCIFinishesAndDoesNotPassOlderFiles(t *testing.T) {
 		if cmd.ProcessState.ExitCode() != 4 || !strings.Contains(result, "Their verdict is not about today's files") || !strings.Contains(string(out), "NOTE Starting files changed since: ") {
 			t.Errorf("exit %d\n%s\n%s", cmd.ProcessState.ExitCode(), out, result)
 		}
+	}
+	if junit, _ := os.ReadFile(at("out/junit.xml")); !strings.Contains(string(junit), `<error type="inputs_changed"`) {
+		t.Error(string(junit))
 	}
 	rec, _ := os.ReadFile(at("rec"))
 	if n := strings.Count(string(rec), `"prompt": "Make made.txt`); n != 1 {

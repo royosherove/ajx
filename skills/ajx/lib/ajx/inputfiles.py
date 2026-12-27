@@ -60,6 +60,7 @@ class InputCheck:
         self.out = None       # the output folder
         self.notes = None     # attempt -> its starting_files, read once
         self.starting = []    # the paths of those of changed that are only starting files: the trial folder does not hold them
+        self.read_by = {}     # the answers of starting_read_by
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
 
     def started_from(self, spec):
@@ -125,6 +126,12 @@ class InputCheck:
         return 0 < len(self.starting) == len(self.refused())
 
     def starting_read_by(self, spec, table):
+        """_starting_read_by, asked once: each attempt asks, and a page does each second."""
+        if table not in self.read_by:
+            self.read_by[table] = self._starting_read_by(spec, table)
+        return self.read_by[table]
+
+    def _starting_read_by(self, spec, table):
         """A command of this table of the trial ("verify") names a changed starting file, or a folder that holds it, where it
         lies and not in the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change.
         shortcut: what a script reads by itself is not seen; the run says so before it goes on."""
@@ -139,9 +146,9 @@ class InputCheck:
         for path in self.starting:
             while text and path not in asked and specmod._inside(path, fixture):
                 asked.add(path)
-                names = f"{re.escape(path)}|{re.escape(os.path.relpath(path, trial))}"
-                if re.search(rf"(^|[^\w.-])({names})(/\.?)?($|[^\w./@%+-])", text, re.ASCII):
-                    return True
+                for name in (path, os.path.relpath(path, trial)):   # asked first without a pattern: there can be 20,000 files
+                    if name in text and re.search(rf"(^|[^\w.-]){re.escape(name)}(/\.?)?($|[^\w./@%+-])", text, re.ASCII):
+                        return True
                 path = os.path.dirname(path)
         return False
 
