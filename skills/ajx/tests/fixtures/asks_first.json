@@ -20,6 +20,7 @@
   "A check that stops or removes that project reaches your own stack": "an attempt of an older ajx without a docker compose name",
   "it work with your files, not the workspace's": "a path that the worker's shell sets again",
   "lands in it, so in your own, and other attempts can meet it there": "a jj or Mercurial repository elsewhere",
+  "ajx cannot tell whether your own stack of a compose project that your code names is there": "a docker compose name in code, while docker gives no answer",
   "docker has containers or volumes now of a compose project that your code names": "a docker compose name in code, while docker has that project",
   "a stop script that reads it in a workspace ends them": "the number of a running server that stays in the copy",
   "in an attempt empties your own local database": "the local Supabase stack",

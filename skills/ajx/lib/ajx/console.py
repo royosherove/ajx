@@ -994,17 +994,26 @@ def other_check(trial):
 _CHECKS = []  # the checks of this process: a console waits for their end
 
 
-def check(trial, actor="user", plan=None, env=None, stop=None):
+def check(trial, actor="user", plan=None, env=None, stop=None, kept=None):
     """`ajx validate` then `ajx doctor`, recorded for the plan they checked. `env` is added to what the two get.
-    The event `stop` ends it, and what it runs."""
+    The event `stop` ends it, and what it runs. `kept`: the last check, passed for this plan and shell. A plan does not
+    hold what docker, git or the PATH have now, so validate always runs anew: when it warns of the same things, `kept`
+    still counts and doctor is not repeated."""
     _CHECKS.append(trial)
     try:
-        return _check(trial, actor, plan, env, stop or threading.Event())
+        return _check(trial, actor, plan, env, stop or threading.Event(), kept)
     finally:
         _CHECKS.pop()
 
 
-def _check(trial, actor, plan, env, stop):
+def _warned(step):
+    """What a step of a check warned of: the lines it marked (a long output is cut) and its warnings."""
+    marked = step.get("asks")
+    return [*(marked if isinstance(marked, list) else []),
+            *(line for line in re.split("\r\n|\r|\n", str(step.get("output"))) if line.startswith("WARNING "))]
+
+
+def _check(trial, actor, plan, env, stop, kept):
     trial = trial_file(trial)
     other_check(trial)
     spec, _ = load(trial)
@@ -1012,7 +1021,8 @@ def _check(trial, actor, plan, env, stop):
     checking = {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid(),
                 "started": worker_owner.process_start(os.getpid())[0]}
     _write_private(_readiness_path(trial), checking)
-    record(trial, actor, "check_started", plan=plan[:12])
+    if not kept:
+        record(trial, actor, "check_started", plan=plan[:12])
     steps, ok, unchecked, marked = [], True, False, {}
     for name, timeout in (("validate", 120), ("doctor", 300)):
         res = _run_cli([name, str(trial)], timeout, trial.parent, {**(env or {}), asks.ENV: "1"}, stop, lambda pid: _write_private(
@@ -1022,7 +1032,14 @@ def _check(trial, actor, plan, env, stop):
             _readiness_path(trial).unlink(missing_ok=True)
             record(trial, "console", "check_stopped", plan=plan[:12])
             raise Closing
-        marked.update(dict.fromkeys(res.pop("asks", ())))
+        if kept:
+            before = kept.get("steps")
+            if isinstance(before, list) and before and isinstance(before[0], dict) and res["exit_code"] == 0 and _warned(before[0]) == _warned(res):
+                _write_private(_readiness_path(trial), kept)
+                return _with_own(trial, kept)
+            kept = None
+            record(trial, actor, "check_started", plan=plan[:12])
+        marked.update(dict.fromkeys(res.get("asks", ())))
         steps.append({"name": name, **res})
         if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
             unchecked = True
@@ -2368,8 +2385,8 @@ def _approve_and_launch(trial, current, ready, actor, via, quote, accept_warning
 
 def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None, gate=None,
           stop=None, seen=None):
-    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`. `gate`
-    and the event `stop` are of the console that starts it. `seen`: the own_things that the page showed when
+    """Check readiness (when a check counts for this exact plan, only the part that can have changed since), record
+    approval, launch `ajx run`. `gate` and the event `stop` are of the console that starts it. `seen`: the own_things that the page showed when
     accept_warnings was ticked; None: those of the last check.
     The run itself refuses to start if the plan changes after approval (--expect-plan). On a task that
     acts in an account, readiness warnings must be accepted explicitly."""
@@ -2378,8 +2395,10 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         _, current = preflight_start(trial, plan)
         ready = readiness(trial, current)
         known = _known_own(ready, seen)
+        kept = read_json(_readiness_path(trial), {})
         if not (ready["current"] and ready.get("status") == "ready" and ready.get("shell") == _shell_id() and "asks" in ready):   # an older ajx marked no line
-            ready = check(trial, actor, stop=stop)
+            kept = None
+        ready = check(trial, actor, current, stop=stop, kept=kept)
         _may_start(ready, accept_warnings, known, via)
         with gate or contextlib.nullcontext():
             if plan_sha(trial, load(trial)[0]) != current:
