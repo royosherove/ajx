@@ -766,6 +766,11 @@ func status(path string, tail int, skills bool) (int, error) {
 		if row.note != "" {
 			outln("  " + name(onlyCleansUp(row.note, d, trial, refused)))
 		}
+		if trial != nil && row.liveness != "running" && row.liveness != "unknown" {
+			if text := runner.WaitsForVariable(trial, filepath.Base(d)); text != "" {
+				outln("  WAITS " + name(text))
+			}
+		}
 		if text := neverStarted(trial, row, refused); text != "" {
 			outln("  " + text)
 		}

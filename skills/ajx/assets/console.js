@@ -3423,6 +3423,7 @@
         body.push(h("span", { class: "muted", text: (r.execute.interrupted || stale(r)) && !now ? "Not run: the run was stopped before the checks."
           : r.execute.status && r.execute.status !== "running" ? "Waiting to run." : "Runs after the worker stops." }));
       }
+      if (r.waits_for) body.push(h("div", { class: "small rs-doubt" }, r.waits_for.split("`").map((text, i) => i % 2 ? h("code", { text }) : text)));
       const host = all - inside, verb = now ? "Running" : v ? "Ran" : "Runs";
       const where = [host ? `${verb} on your machine` : "", inside ? `${C.plural(inside, "check")} inside its environment` : ""].filter(Boolean).join("; ");
       return h("div", { class: "mini" }, h("h3", { text: "Verification" }), body,

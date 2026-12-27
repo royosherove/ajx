@@ -703,11 +703,17 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
 	}
 	first, others := runner.HeldSteps(st, d)
-	for i := range others { // to be typed as it stands
-		others[i] = strings.ReplaceAll(others[i], "<trial>", util.ShellQuote(trialPath(sp, out)))
+	for _, texts := range [][]string{first, others} { // to be typed as they stand
+		for i := range texts {
+			texts[i] = strings.ReplaceAll(texts[i], "<trial>", util.ShellQuote(trialPath(sp, out)))
+		}
+	}
+	waitsFor := ""
+	if planned && (abandoned != nil || current == nil) {
+		waitsFor = runner.WaitsForVariable(sp, rid)
 	}
 	return M{
-		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
+		"id": rid, "waits_for": waitsFor, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "to_start": toStart, "after_stop": afterStop, "current": current,
 		"report_calls": reportCalls,
 		"stages":       stageViews,

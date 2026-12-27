@@ -1721,6 +1721,8 @@ def cmd_status(args):
                 what = f"its workspace is not in the reports. To try that again: `ajx run <trial> --runs {d.name} --stages archive,render`. All that is left of it" if stayed else "what changed, or may have changed, in its workspace after ajx had worked there"
                 print(named(f"  {d.name}: {what} is in {' and '.join(places)}; "
                       "keep what you need of it, then delete that folder"))
+        if spec and stopped and (text := leftover.waits_for_variable(spec, d.name)):
+            print(named(f"  WAITS {text}"))
         if trial and not left and not older_worker and stopped:
             for cell, rep in specmod.run_plan(trial):
                 if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused()))):
@@ -1788,7 +1790,7 @@ def _repair(left, path, out, run_id, spec, image):
             full["trial"]["output_dir"] = os.path.abspath(out)
             runner.refuse_output(full)
             refused = image()
-        except runner.ProcessRecoveryError:
+        except (runner.ProcessRecoveryError, runner.WaitsForVariable):
             pass   # the trial did not change: an attempt waits for a person, and says so itself
         except (specmod.SpecError, render.ForeignFileError, OSError, ValueError):
             refused = "The trial"

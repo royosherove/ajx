@@ -29,6 +29,7 @@ func TestPayers(t *testing.T) {
 			Shell, Kept, Reporter           []string
 			Files                           map[string]string
 			Missing                         []string // of "empty"
+			HoldsCleanup                    []string `json:"holds_cleanup"`
 		}
 	}
 	if err := json.Unmarshal(data, &fixture); err != nil {
@@ -91,6 +92,9 @@ func TestPayers(t *testing.T) {
 				auth, err := AuthFor(sp, util.Maps(sp["cells"])[0], "")
 				if err != nil {
 					t.Fatal(err)
+				}
+				if got := plugin.CommandsMiss(auth, WorkerEnv(sp, util.Maps(sp["cells"])[0], auth)); strings.Join(got, " ") != strings.Join(c.HoldsCleanup, " ") {
+					t.Errorf("the checks and the cleanup miss %q, want %q", got, c.HoldsCleanup)
 				}
 				for _, said := range plugin.Problems(auth, WorkerEnv(sp, util.Maps(sp["cells"])[0], auth)) { // doctor names a missing variable only when a start does
 					if (strings.Contains(said, "MY_KEY") || strings.Contains(said, "SHOP_TOKEN")) && !slices.Contains(c.Missing, said) {
