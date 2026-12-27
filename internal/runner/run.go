@@ -1178,8 +1178,9 @@ func (r *Run) stagePrepare() error {
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		ended := i == len(util.Maps(r.Spec["setup"]))-1
-		after, err := util.While(r.goctx, func() M {
-			after := util.DeepCopy(leads).(M) // a stop leaves the first as it is
+		after := util.DeepCopy(leads).(M) // a stop leaves the first as it is
+		leads["owed"] = ended             // the look after this [[setup]]: a stop leaves it to the cleanup, see protect
+		_, err = util.While(r.goctx, func() M {
 			spec.LeadsAfter(r.Spec, r.Cell, after, ctx.Workspace, ctx.RunToken)
 			after["ended"] = ended
 			after["files"] = spec.Leads(r.Spec, r.Cell, util.List(after["files"]), after, ctx.Workspace, ctx.RunToken) // what it made can lead there too
@@ -1188,6 +1189,7 @@ func (r *Run) stagePrepare() error {
 		if err != nil {
 			return err
 		}
+		delete(leads, "owed")
 		maps.Copy(leads, after)
 		if err := r.save(); err != nil {
 			return err
@@ -2064,7 +2066,13 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 			one["gone"], one["overridden"] = util.Or(util.Get(r.State, "stages", "prepare", "started_at"), util.Get(r.State, "stages", "prepare", "at")), strings.Contains(fmt.Sprint(setups), "override")
 		}
 	}
-	if leads["ended"] != true { // what the last [[setup]] left
+	if ended, owed := leads["owed"]; owed { // a stop came after a [[setup]] had ended well
+		leads = util.DeepCopy(leads).(M)
+		delete(leads, "owed")
+		spec.LeadsAfter(r.Spec, r.Cell, leads, ctx.Workspace, ctx.RunToken)
+		leads["ended"] = ended
+		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
+	} else if leads["ended"] != true { // what the last [[setup]] left
 		leads["files"] = spec.Leads(r.Spec, r.Cell, util.List(leads["files"]), leads, ctx.Workspace, ctx.RunToken)
 	}
 	r.State["leads"] = leads

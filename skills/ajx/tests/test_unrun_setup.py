@@ -93,6 +93,7 @@ class UnrunSetupTests(unittest.TestCase):
                 "addresses.json": "".join(f'"https://img{i}.shop.io/{i}",' for i in range(size // 32)),
                 "databases.json": "postgres" + "".join(f'{{"host":"h{i}.shop.io","name":"db{i}"}},' for i in range(size // 44)),
                 "values.env": "".join(f"DB_X{i}_HOST=h{i}.shop.io DB_NAME{i}=n{i} " for i in range(size // 48)),
+                ".env": "".join(f"DB_NAME=a{i} DB_HOST=h{i}.io PORT={i}\n" for i in range(size // 40)),
                 "quotes.js": head + '"' * size, "word.js": head + "a" * size, "keys.js": head + "passkey" * (size // 7), "dots.js": head + "a." * (size // 2) + "://x",
             }.items():
                 with self.subTest(name):

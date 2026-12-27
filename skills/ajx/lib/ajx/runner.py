@@ -2461,9 +2461,11 @@ class Run(held_sign_in.Holder):
                     if res["exit_code"] != 0:
                         left = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
+                    noted["owed"] = i == len(self.spec["setup"])   # the look after this [[setup]]: a stop leaves it to the cleanup, see _protect
                     unrun_setup.leads_after(self.spec, self.cell, noted, str(ctx["workspace"]), ctx["run_token"] or "")
                     noted["ended"] = i == len(self.spec["setup"])
                     noted["files"] = util.say_when_slow()(unrun_setup.leads)(self.spec, self.cell, noted["files"], noted, str(ctx["workspace"]), ctx["run_token"] or "")   # what it made can lead there too
+                    del noted["owed"]
                     self.save()
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -3546,7 +3548,11 @@ class Run(held_sign_in.Holder):
             stage = self.state["stages"].get("prepare", {})
             for one in noted["files"]:
                 one.update(gone=stage.get("started_at") or stage.get("at"), overridden="override" in str(setups))
-        if not noted["ended"]:   # what the last [[setup]] left
+        if "owed" in noted:   # a stop came after a [[setup]] had ended well
+            unrun_setup.leads_after(self.spec, self.cell, noted, workspace, token)
+            noted["ended"] = noted.pop("owed")
+            noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)
+        elif not noted["ended"]:   # what the last [[setup]] left
             noted["files"] = unrun_setup.leads(self.spec, self.cell, noted["files"], noted, workspace, token)
         self.state["leads"] = noted
         held = unrun_setup.still_leads(self.spec, self.cell, noted, workspace, token)

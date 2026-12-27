@@ -60,7 +60,7 @@ def leads(spec, cell, known, start, at, salt):
     look.ways.leave_out = lambda folder, names: [name for name in names if waysback.PAST_FILES.search(os.path.relpath(f"{folder}/{name}", look.ways.root) + "/") or waysback.KNOWN_CACHE.search(f"{folder}/{name}")]
     look.ways.walk()
     if start["ended"]:
-        del _LED_NOWHERE[at, salt]
+        _LED_NOWHERE.pop((at, salt), None)
     return out
 
 
@@ -281,7 +281,11 @@ class _Line:
 
     @cached_property
     def ports(self):
-        return [port for port in self.of_file.ports if _has(LIST["store"], port)] if self.given else [m[0] for m in re.finditer(LIST["ports"], self.around(False), re.A)]
+        return self.of_file.store_ports if self.given else [m[0] for m in re.finditer(LIST["ports"], self.around(False), re.A)]
+
+    @cached_property
+    def store_ports(self):
+        return [port for port in self.ports if _has(LIST["store"], port)]
 
     def around(self, far):   # the lines around it, but not for NAME=value; if not far, only those of its own block
         text, begin, end = self.file, self.begin, self.begin + len(self.text)

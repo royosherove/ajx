@@ -159,6 +159,7 @@ func TestAMegabyteOnOneLineTakesSeconds(t *testing.T) {
 		"addresses.json": many(`"https://img#.shop.io/#",`, 32),
 		"databases.json": "postgres" + many(`{"host":"h#.shop.io","name":"db#"},`, 44),
 		"values.env":     many("DB_X#_HOST=h#.shop.io DB_NAME#=n# ", 48),
+		".env":           many("DB_NAME=a# DB_HOST=h#.io PORT=#\n", 40),
 		"engines.py":     many("'ENGINE': 'django.db.backends.mysql', ", 38),
 		"quotes.js":      head + strings.Repeat(`"`, size), "word.js": head + strings.Repeat("a", size), "keys.js": head + strings.Repeat("passkey", size/7),
 	} {
