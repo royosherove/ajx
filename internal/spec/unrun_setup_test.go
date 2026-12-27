@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/royosherove/ajx/internal/util"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -169,6 +171,20 @@ func TestAMegabyteOnOneLineTakesSeconds(t *testing.T) {
 		l.text(path)
 		if took := time.Since(began); took > 30*time.Second {
 			t.Errorf("%s: %s", name, took)
+		}
+	}
+}
+
+func TestTheFasterFormFindsTheSameHosts(t *testing.T) {
+	pick := rand.New(rand.NewSource(5))
+	parts := []string{"host", "HOST", "name", "server", "s", "source", "addr", "ess", "contact", "-", "points", "node", "broker", ":", "=", ",", "=>", "||", " ", `"`, "'", "(", ")", "f(", "localhost", "127.0.0.1", "db", ".", "shop.io", "/var/run/x", "\\\\SQL", "(local)", "1"}
+	for range 20000 {
+		line := ""
+		for range pick.Intn(25) {
+			line += parts[pick.Intn(len(parts))]
+		}
+		if got, want := hostsIn(line, lower(line)), realThings().StoreHost.FindAllStringSubmatchIndex(line, -1); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: %v, not %v", line, got, want)
 		}
 	}
 }

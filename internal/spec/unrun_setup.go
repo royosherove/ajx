@@ -360,7 +360,12 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 		for _, begin := range slices.Sorted(maps.Keys(lines)) {
 			end := lineEnd(text, begin)
 			line := text[begin:end]
-			all := pattern.FindAllStringSubmatchIndex(line, -1)
+			all := [][]int{}
+			if pattern == list.StoreHost {
+				all = hostsIn(line, small[begin:end])
+			} else {
+				all = pattern.FindAllStringSubmatchIndex(line, -1)
+			}
 			if len(all) == 0 || said.MatchString(line) {
 				continue
 			}
@@ -484,6 +489,37 @@ func (l *leading) stores(text, rel string, whole bool) (out []string) {
 	}
 	return out
 }
+
+// hostsIn is what StoreHost finds in the line; small is the line in small letters. It looks only where one of its words stands, for the
+// pattern is slow and most lines with a word have no host.
+func hostsIn(line, small string) (found [][]int) {
+	begins, end := []int{}, 0
+	for _, word := range realThings().Words["host"] {
+		for at := 0; ; at += len(word) {
+			next := strings.Index(small[at:], word)
+			if next < 0 {
+				break
+			}
+			at += next
+			begins = append(begins, at)
+		}
+	}
+	slices.Sort(begins)
+	for _, begin := range begins {
+		if begin < end {
+			continue
+		}
+		if m := hostHere().FindStringSubmatchIndex(line[begin:]); m != nil {
+			for i := range m {
+				m[i] += begin // no group is without a find
+			}
+			found, end = append(found, m), m[1]
+		}
+	}
+	return found
+}
+
+var hostHere = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile("^(?:" + realThings().StoreHost.String() + ")") })
 
 // storeLine is a line with an address, and what stands around it, each looked for when it is first asked.
 type storeLine struct {
