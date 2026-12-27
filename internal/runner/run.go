@@ -90,6 +90,7 @@ type Run struct {
 	projectOpen     bool               // see projectOpens
 	lookOwed        *spec.Left         // how it was before a [[setup]] that ended well, when the look after that was stopped
 	lookAt          int                // the number of that [[setup]]
+	left            M                  // what setup-left.json has, for a command of the trial can remove that
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -2082,6 +2083,7 @@ func (r *Run) salt(create bool) (salt, sign string) {
 func (r *Run) noteLeft(left *spec.Left) error {
 	record := left.Record()
 	_, record["key"] = r.salt(true)
+	r.left = record
 	return r.writeJSON("setup-left.json", record)
 }
 
@@ -2089,6 +2091,9 @@ func (r *Run) noteLeft(left *spec.Left) error {
 // wants it only when every [[setup]] ended well and what they left there is there still. ajx runs no [[setup]] in a cleanup.
 func (r *Run) protect(ctx *plugin.Ctx) string {
 	setups, left := util.MapOr(r.State["setups"]), util.ReadMap(filepath.Join(r.RunDir, "setup-left.json"))
+	if r.left != nil { // this process wrote it
+		left = r.left
+	}
 	if spec.StaysAsItIs(ctx.Workspace) {
 		r.State["teardown_may_run"] = true // its own commands can write in the folder
 	}

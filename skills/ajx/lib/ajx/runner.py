@@ -1813,6 +1813,7 @@ class Run(held_sign_in.Holder):
     cleaned_by_hand = False  # see run_matrix
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
+    _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_files = docker_known = None   # see docker_guard.py
     docker_hangs, docker_waits = False, 2
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -3560,7 +3561,8 @@ class Run(held_sign_in.Holder):
         return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
 
     def _note_left(self, left):
-        write_record(self.run_dir / "setup-left.json", {**left.record(), "key": self._salt(True)[1]})
+        self._left = {**left.record(), "key": self._salt(True)[1]}
+        write_record(self.run_dir / "setup-left.json", self._left)
 
     def _protect(self, ctx):
         """Why no [[teardown]] command may run, "" when they may. It works on whatever the workspace leads to. That is as the trial wants it
@@ -3578,7 +3580,7 @@ class Run(held_sign_in.Holder):
             return ""
         told, (salt, key) = None, self._salt(False)   # no notes: they are lost, or an older ajx made the attempt
         try:
-            left = read_json(self.run_dir / "setup-left.json", None)
+            left = self._left or read_json(self.run_dir / "setup-left.json", None)   # a command of the trial can remove the file
             told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token, salt) if unrun_setup.has_notes(left) and left.get("key") == key else None
         except (OSError, ValueError, TypeError, AttributeError, LookupError):
             pass
