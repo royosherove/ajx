@@ -159,6 +159,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             cached = Path(paths["home_dir"]) / ".synthetic"
             cached.mkdir(exist_ok=True)
             (cached / "credentials.json").write_text("synthetic cached credential")
+            run.state["teardown_may_run"] = True   # as after the person's `touch`: a cut [[setup]] is asked about first
             raise interruption
         return interrupt
 
@@ -179,6 +180,8 @@ class EnvironmentLifecycleTests(unittest.TestCase):
         with mock.patch.object(run, "_command", side_effect=KeyboardInterrupt("synthetic coordinator crash")):
             with self.assertRaises(KeyboardInterrupt):
                 run.stage_prepare()
+        run.state["teardown_may_run"] = True   # as after the person's `touch`
+        run.save()
         self.assertEqual(run.status("prepare"), "running")
         self.assertEqual((Path(run.state["paths"]["config_dir"]) / "auth.json").read_text(), source.read_text())
         (Path(run.state["paths"]["workspace"]) / "partial-evidence.txt").write_text("keep preparation evidence")
@@ -775,7 +778,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
 
     def test_prepare_failure_releases_owned_state_without_starting_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
-            spec = trial_at(tmp, setup="exit 9")
+            spec = trial_at(tmp, setup="touch -t 0102030405 .; exit 9")
             run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
             with mock.patch.object(EnvironmentProbe, "execute", side_effect=AssertionError("worker must not start")):
                 run.go()
@@ -807,7 +810,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
 
     def test_teardown_cut_after_its_last_command_passed_is_not_repeated(self):
         with tempfile.TemporaryDirectory() as tmp:
-            spec = trial_at(tmp, setup="exit 9")
+            spec = trial_at(tmp, setup="touch -t 0102030405 .; exit 9")
             count = Path(tmp) / "teardowns"
             spec["teardown"][0].update(run=f"echo x >> {shlex.quote(str(count))}", location="host")
             run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
@@ -822,7 +825,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
     def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec, run, source = self.copied_auth_run(tmp)
-            spec["setup"][0]["run"] = 'test -f "$HOME/../"*/auth.json && exit 9'
+            spec["setup"][0]["run"] = 'touch -t 0102030405 .; test -f "$HOME/../"*/auth.json && exit 9'
             spec["teardown"][0]["run"] = f"test -f {shlex.quote(tmp)}/fixed"
             run.go()
             self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 9)  # the copied login was there
@@ -1074,7 +1077,7 @@ class ContainerTeardownStopTests(unittest.TestCase):
         for first in (self.REMOVED, self.KEPT):  # removed at once, or by the rerun (or by hand before it)
             with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
                 spec = trial_at(tmp)
-                spec["setup"][0]["run"] = "exit 9"
+                spec["setup"][0]["run"] = "touch -t 0102030405 .; exit 9"
                 run, _ = self.in_box(spec)
                 self.assertEqual(self.cut(run, [dict(first)]), 1)
                 self.assertEqual((run.status("teardown"), run.status("execute")), ("interrupted", None))

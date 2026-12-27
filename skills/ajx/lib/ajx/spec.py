@@ -1055,7 +1055,7 @@ def _token_warning(spec, cell):
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, adapters in which a shell may read the task text, and workspaces that stay open to other users, each with its cells."""
-    from . import compose_name, cut_docker
+    from . import compose_name, cut_docker, unrun_setup
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
@@ -1079,7 +1079,7 @@ def runner_warnings(spec, plan):
                                    *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
-    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()] + real_things(spec, plan)
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()] + real_things(spec, plan) + unrun_setup.own_settings(spec, plan)
 
 
 def root_problem(spec, plan):

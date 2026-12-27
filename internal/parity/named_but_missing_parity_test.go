@@ -32,7 +32,7 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 				for file, text := range map[string]string{"bin/codex": string(standin), "home/.codex/auth.json": login, "work/auth.json": login, "task-prompt.md": "Make made.txt\n",
 					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n[reporter]\nharness = \"codex\"\nauth = \"a\"\n" +
 						"[auth.a]\ntype = \"codex-chatgpt\"\n" + setting + "\n[[verify]]\nname = \"made\"\nrun = \"test -f made.txt\"\n" +
-						"[[setup]]\nname = \"s\"\nrun = \"test ! -e " + at("hold") + " || { touch " + at("began") + "; sleep 60; }\"\n[[teardown]]\nname = \"t\"\nrun = \"echo down >> " + at("down") + "\"\n[[cells]]\nid = \"c\"\nharness = \"codex\"\nauth = \"a\"\n"} {
+						"[[setup]]\nname = \"s\"\nrun = \"touch -t 0102030405 .; test ! -e " + at("hold") + " || { touch " + at("began") + "; sleep 60; }\"\n[[teardown]]\nname = \"t\"\nrun = \"echo down >> " + at("down") + "\"\n[[cells]]\nid = \"c\"\nharness = \"codex\"\nauth = \"a\"\n"} {
 					if err := os.MkdirAll(filepath.Dir(at(file)), 0o755); err != nil {
 						t.Fatal(err)
 					}

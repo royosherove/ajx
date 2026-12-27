@@ -332,13 +332,23 @@ func allDirs(paths M) bool {
 	return true
 }
 
+// mayRun is what the person's `touch` does after a [[setup]] that did not end well (see protect).
+func mayRun(r *Run) {
+	r.State["teardown_may_run"] = true
+	_ = r.save()
+}
+
+// touched is a [[setup]] that says so itself, for a trial that is run in one go.
+const touched = spec.Stays + " .; "
+
 // interruptAt arranges for stage to be interrupted with evidence written.
 func interruptAt(t *testing.T, r *Run, stage, source string, cancel context.CancelFunc) {
 	hit := interruptWithEvidence(t, r, source, cancel)
 	switch stage {
 	case "prepare":
-		commandHook = func(*Run, M) error {
+		commandHook = func(r *Run, _ M) error {
 			commandHook = nil // one interruption; allow cleanup commands to run
+			mayRun(r)
 			return hit()
 		}
 		t.Cleanup(func() { commandHook = nil })
@@ -761,7 +771,7 @@ func interruptedPrepare(t *testing.T, root string) (M, *Run, string) {
 	if err := r.mark("prepare", "running", nil); err != nil {
 		t.Fatal(err)
 	}
-	commandHook = func(*Run, M) error { return util.ErrInterrupted }
+	commandHook = func(r *Run, _ M) error { mayRun(r); return util.ErrInterrupted }
 	err := r.stagePrepare()
 	commandHook = nil
 	if !util.Interrupted(err) || r.Status("prepare") != "running" {
@@ -1166,7 +1176,7 @@ func TestCleanupTakesTheCellThatRanAndNeverAnotherEnvironment(t *testing.T) {
 
 func TestPrepareFailureReleasesOwnedStateWithoutStartingWorker(t *testing.T) {
 	root := resolvePath(t.TempDir())
-	sp := envTrial(t, root, "exit 9", "")
+	sp := envTrial(t, root, touched+"exit 9", "")
 	r := freshRun(t, sp)
 	probeOf(t, r).execute = func(*envProbe, *plugin.Ctx) (M, error) { t.Error("worker must not start"); return M{}, nil }
 	if _, err := r.Go(context.Background(), nil, false); err != nil {

@@ -24,7 +24,7 @@ GROUPS = json.loads((HERE / "fixtures" / "asks_first.json").read_text(encoding="
 # These make such lines and nearly nothing else: each of their sentences counts. Elsewhere those of functions with such a name,
 # and every sentence about what happens to the person's own things.
 MAKERS = {"closed_folder", "compose_name", "git_checks", "image_user", "local_things", "outside_links", "own_server", "real_things",
-          "root_inside", "waysback"}
+          "root_inside", "unrun_setup", "waysback"}
 NAMED = re.compile(r"warning|_says|_notes?\b|older_checks|_workspace_in_repository")
 SENTENCE = re.compile(r"(?:[\w`'(),.:-]+ ){7}")
 HARM = re.compile(r"\b(?:overwrit\w+|delet\w+|empt(?:y|ies)|remov\w+|stops?|ends?|kills?|replaces?|chang\w+|writes?|works? (?:on|in|with)|reach\w*|lands?|uses?)\b[^.;]{0,60}\byours?\b", re.I)

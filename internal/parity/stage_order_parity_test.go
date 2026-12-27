@@ -109,7 +109,7 @@ func TestParityAFailedPreflightInAnEnvironmentIsCleanedUp(t *testing.T) {
 		dir, trial := orderTrial(t)
 		data, _ := os.ReadFile(trial)
 		text := strings.Replace(string(data), "[[preflight]]", "[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\nisolates_config = true\n[[preflight]]", 1)
-		text = strings.Replace(text, `run = "echo preflight`, `run = ": $AJX_RUN_TOKEN; false || ! echo preflight`, 1)
+		text = strings.Replace(text, `run = "echo preflight`, `run = ": $AJX_RUN_TOKEN; touch -t 0102030405 .; false || ! echo preflight`, 1)
 		text = strings.Replace(text, "[adapters.quick]\n", "[adapters.quick]\nversion = [\"true\"]\n", 1) + "environment = \"dev\"\nauth = \"none\"\n"
 		os.WriteFile(trial, []byte(text), 0o644)
 		for range 2 {
@@ -158,7 +158,8 @@ harness = "quick"
 // the trial can stop its ajx: it does so when WORLD/stop-<its name> is there.
 // (Exit 1 of a whole run is its journey: this trial has no reporter.)
 func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
-	const stop = `rm WORLD/stop-NAME && kill -INT $PPID && sleep 30; `
+	// The touch says what the person says after a stop in a [[setup]]: its cleanup may run.
+	const stop = `touch -t 0102030405 .; rm WORLD/stop-NAME && kill -INT $PPID && sleep 30; `
 	const expired = `{ echo "An error occurred (ExpiredToken) when calling HeadBucket" >&2; exit 254; }`
 	noCleanup := func(s string) string { return s[:strings.Index(s, "[[teardown]]")] + s[strings.Index(s, "[[cells]]"):] }
 	noSetup := func(s string) string {

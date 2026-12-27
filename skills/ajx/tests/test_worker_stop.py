@@ -545,13 +545,28 @@ class ParallelStopTest(unittest.TestCase):
 
     def test_a_stop_that_cuts_a_setup_command_short_still_tears_down(self):
         began = time.monotonic()
-        states = self.stop_in_setup('[[setup]]\nrun = "echo setup >> setup-began; sleep 55 | cat"\n')
+        states = self.stop_in_setup('[[setup]]\nrun = "mkdir b; touch -t 0102030405 .; echo setup >> b/setup-began; sleep 55 | cat"\n')
         self.assertLess(time.monotonic() - began, 40, "the stop waited for the setup command")
         self.assert_torn_down_and_not_resumed(states)
 
+    def test_a_stop_in_a_setup_asks_before_the_teardown_and_its_last_words_say_so(self):
+        proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=2, extra='[[setup]]\nrun = "echo setup >> setup-began; sleep 55 | cat"\n'))
+        deadline = time.monotonic() + LIMIT
+        while len(list(self.tmp.glob("ws/**/setup-began"))) < 2:
+            self.assertLess(time.monotonic(), deadline, "the setup commands did not start")
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGINT)
+        code, out, _ = self.finish(proc)
+        self.assertEqual((code, (self.tmp / "teardown-ran").exists()), (130, False))
+        for attempt in ("c0-r1", "c1-r1"):
+            said = [line for line in out.splitlines() if f"[{attempt}] what its [[setup]] commands had started can still be there" in line]
+            self.assertEqual(len(said), 1, out)
+            self.assertIn(f"`touch -t 0102030405 ", said[0])
+            self.assertIn(f"`ajx run <trial> --runs {attempt} --stages teardown,render`", said[0])
+
     def test_a_stop_that_cuts_the_setup_of_a_single_run_short_tears_down_too(self):
         proc = self.start(_trial(self.tmp, self.pids, parallel=1, cells=1,
-                                 extra='[[setup]]\nrun = "echo setup >> setup-began; sleep 55 | cat"\n'))
+                                 extra='[[setup]]\nrun = "mkdir b; touch -t 0102030405 .; echo setup >> b/setup-began; sleep 55 | cat"\n'))
         deadline = time.monotonic() + LIMIT
         while not list(self.tmp.glob("ws/**/setup-began")):
             self.assertLess(time.monotonic(), deadline, "the setup command did not start")

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -155,6 +156,7 @@ func TestCutTeardownAfterAStoppedSetup(t *testing.T) {
 			inBox(t, r, boxKept)
 		}
 		commandHook = func(r *Run, cmd M) error { // the setup, then the teardown
+			mayRun(r)
 			if c.box {
 				util.Map(r.State["environment"])["name"] = boxName
 			}
@@ -231,7 +233,7 @@ func TestTeardownCutAfterAFailedSetupRemovesItsContainer(t *testing.T) {
 
 func cutAfterFailedSetup(t *testing.T, first M) {
 	t.Helper()
-	sp := envTrial(t, resolvePath(t.TempDir()), "exit 9", "")
+	sp := envTrial(t, resolvePath(t.TempDir()), touched+"exit 9", "")
 	r := freshRun(t, sp)
 	s, _ := inBox(t, r, first)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -274,6 +276,7 @@ func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
 	_, logs := inBox(t, r, boxKept)
 	r.Runner = &mutedBox{r.Runner.(*boxRunner)}
 	commandHook = func(r *Run, cmd M) error { // the setup; the teardown goes to Docker
+		mayRun(r)
 		util.Map(r.State["environment"])["name"] = boxName
 		commandHook = nil
 		return util.ErrInterrupted
@@ -298,5 +301,54 @@ func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
 	}
 	if util.Get(again.State, "teardown", "status") != "ok" || s.releases != 1 || !cleanupConfirmed(again.State) {
 		t.Fatalf("releases=%d %v %v", s.releases, statuses(again.State), again.State["teardown"])
+	}
+}
+
+// A stop while ajx looks at the workspace before the teardown: no command starts after it.
+func TestAStopInTheLookBeforeTheTeardownStartsNothing(t *testing.T) {
+	tmp := t.TempDir()
+	sp := loadSpec(t, writeTrial(t, tmp, "[[teardown]]\nrun = \"touch "+tmp+"/ran\"\n", ""))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newRun(t, sp, func(line string) {
+		if strings.Contains(line, "stage teardown: running") {
+			cancel()
+		}
+	})
+	if _, err := r.Go(ctx, []string{"prepare", "teardown"}, true); !util.Interrupted(err) {
+		t.Fatalf("not an interruption: %v", err)
+	}
+	if exists(tmp+"/ran") || r.Status("teardown") != "interrupted" {
+		t.Fatalf("it ran: %v %v", exists(tmp+"/ran"), statuses(r.State))
+	}
+}
+
+// A stop in the look after a [[setup]] that had ended well: that one counts, also in the cleanup that follows at once. After the
+// last one all ended well, and its teardown runs; after another one it asks.
+func TestAStopInTheLookAfterASetup(t *testing.T) {
+	for _, c := range []struct {
+		setups int
+		ran    bool
+	}{{1, true}, {2, false}} {
+		tmp := t.TempDir()
+		sp := loadSpec(t, writeTrial(t, tmp, strings.Repeat("[[setup]]\nrun = \"mkdir -p d; for i in $(seq 3000); do echo a: $i > d/$i.yml; done\"\n", c.setups)+"[[teardown]]\nrun = \"touch "+tmp+"/ran\"\n", ""))
+		ctx, cancel := context.WithCancel(context.Background())
+		r := newRun(t, sp, nil)
+		go func() { // the first [[setup]] is on record when it has ended, and then ajx looks
+			for range 6000 {
+				if exists(filepath.Join(r.RunDir, "setup.json")) {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			cancel()
+		}()
+		_, err := r.Go(ctx, nil, true)
+		if !util.Interrupted(err) || exists(tmp+"/ran") != c.ran || util.Int(util.Get(r.State, "setups", "ended"), 0) != 1 || exists(filepath.Join(r.RunDir, "setup-left.json")) != c.ran {
+			t.Errorf("%d: %v, ran %v, %v", c.setups, err, exists(tmp+"/ran"), r.State["setups"])
+		}
+		if why := util.S(r.heldBack["why"]); !c.ran && !strings.HasPrefix(why, "[[setup]] 2 of 2 did not end well") {
+			t.Errorf("%d: %q", c.setups, why)
+		}
 	}
 }

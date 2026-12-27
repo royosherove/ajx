@@ -290,7 +290,7 @@ func TestFailedSetupRunsTeardownAndNeverReplaysSetup(t *testing.T) {
 		t.Run(fmt.Sprint("cleanup-fails-", failCleanup), func(t *testing.T) {
 			root := resolvePath(t.TempDir())
 			resource, count, allow := filepath.Join(root, "resource"), filepath.Join(root, "setup-count"), filepath.Join(root, "allow")
-			setup := fmt.Sprintf("echo x >> %s; touch %s; exit 9", util.ShellQuote(count), util.ShellQuote(resource))
+			setup := fmt.Sprintf(touched+"echo x >> %s; touch %s; exit 9", util.ShellQuote(count), util.ShellQuote(resource))
 			teardown := "rm -f " + util.ShellQuote(resource)
 			if failCleanup {
 				teardown = "test -f " + util.ShellQuote(allow) + " && " + teardown
@@ -332,7 +332,7 @@ func TestFailedSetupRunsTeardownAndNeverReplaysSetup(t *testing.T) {
 func TestSignalDuringTeardownAfterFailedSetup(t *testing.T) {
 	root := resolvePath(t.TempDir())
 	started, fast := filepath.Join(root, "started"), filepath.Join(root, "fast")
-	body := fmt.Sprintf("[[setup]]\nrun = \"exit 9\"\n[[teardown]]\nrun = %q\n",
+	body := fmt.Sprintf("[[setup]]\nrun = \""+touched+"exit 9\"\n[[teardown]]\nrun = %q\n",
 		"touch "+util.ShellQuote(started)+"; test -f "+util.ShellQuote(fast)+" || sleep 60")
 	sp := loadSpec(t, writeTrial(t, root, body, ""))
 	r := newRun(t, sp, nil)
@@ -369,7 +369,7 @@ func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
 	root := resolvePath(t.TempDir())
 	ready, made := filepath.Join(root, "ready"), filepath.Join(root, "made")
 	body := fmt.Sprintf("[[preflight]]\nname = \"p\"\nrun = %q\n[[setup]]\nrun = %q\n[[teardown]]\nrun = %q\n",
-		"test -f "+util.ShellQuote(ready), "touch "+util.ShellQuote(made)+"; exit 9", "rm -f "+util.ShellQuote(made))
+		touched+"test -f "+util.ShellQuote(ready), touched+"touch "+util.ShellQuote(made)+"; exit 9", "rm -f "+util.ShellQuote(made))
 	sp := loadSpec(t, writeTrial(t, root, body, ""))
 	for step, stages := range [][]string{nil, {"teardown", "render"}, nil, nil} {
 		run := newRun(t, sp, nil)

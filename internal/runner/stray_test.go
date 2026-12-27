@@ -169,7 +169,7 @@ func TestAFailedTeardownRunsAgainBeforeThePersonConfirms(t *testing.T) {
 	for _, flagAlone := range []bool{true, false} {
 		tmp := t.TempDir()
 		free := filepath.Join(tmp, "free")
-		sp := loadSpec(t, writeTrial(t, tmp, "[[setup]]\nrun = \"exit 3\"\n[[teardown]]\nrun = \"mkdir "+tmp+"/once\"\n[[teardown]]\nrun = \"test -e "+free+"\"\n", ""))
+		sp := loadSpec(t, writeTrial(t, tmp, "[[setup]]\nrun = \""+touched+"exit 3\"\n[[teardown]]\nrun = \"mkdir "+tmp+"/once\"\n[[teardown]]\nrun = \"test -e "+free+"\"\n", ""))
 		var logs []string
 		next := func(byHand bool, stages ...string) M {
 			r := newRun(t, sp, func(s string) { logs = append(logs, s) })
