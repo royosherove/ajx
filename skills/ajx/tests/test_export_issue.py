@@ -49,7 +49,7 @@ KNOWN_TOKENS = [prefix + tail for prefix, tail in (
     ("glsa" + "_", FAKE40[:32] + "_0a0a0a0a"), ("NRAK" + "-", FAKE40.upper()), ("PMAK" + "-", FAKE_HEX[:24] + "-" + FAKE_HEX[:34]), ("lin" + "_api_", FAKE40),
     ("ATATT" + "3", FAKE40), ("pul" + "-", FAKE_HEX), ("dp" + ".pt.", FAKE40), ("pscale" + "_tkn_", FAKE40),
     ("sbp" + "_", FAKE_HEX), ("ntn" + "_", FAKE40), ("gsk" + "_", FAKE40), ("xai" + "-", FAKE40), ("r8" + "_", FAKE40),
-    ("pplx" + "-", FAKE40))]
+    ("pplx" + "-", FAKE40), ("12345678" + "9:AA", FAKE40[:33]))]
 
 
 def _tool(eid, command, output, failed):
@@ -340,6 +340,9 @@ class AskIssueTest(unittest.TestCase):
             self.assertEqual(export_issue.mask("see " + token + " here"), "see <secret removed> here", token[:8])
         self.assertEqual(export_issue.mask("POST https://hooks.sl" + "ack.com/services/T00FAKE00/B00FAKE00/" + FAKE40[:24]),
                          "POST https://hooks.slack.com/services/<secret removed>")
+        self.assertEqual(export_issue.mask("curl https://api.telegram.org/bot" + KNOWN_TOKENS[-1] + "/getMe"), "curl https://api.telegram.org/bot<secret removed>/getMe")
+        for value in ("aB3/dE5gH7+K9mN1pQ3sT5uV7wX/9yZ1", "aB3/dE5gH7+K9mN1pQ3sT5uV7wX9yZ1bC3dE5g/7jI="):   # openssl rand -base64
+            self.assertIn(export_issue.mask(value + "\n"), ("<secret removed>\n", "<secret removed>=\n"))
         for text in ("shelf_life half_time MSG.txt SG.short.one", "pip install pypi-server-configuration-file-2024.toml npm_config_registry",
                      "sk_live_mode hf_hub_download task_do_v1_x network_test_connection1 glsa_grafana_service_account_name", "xapp-1 ya29.x dapi0a0a pul-request"):
             self.assertEqual(export_issue.mask(text), text)
@@ -471,6 +474,19 @@ class AskIssueTest(unittest.TestCase):
             self.assertEqual(got, issue["want"])
             self.assertFalse([text for text in got if issue["value"] in text], issue["texts"][0])
 
+    def test_what_no_rule_hides_is_named(self):
+        """The list is shared with the Go CLI's TestWhatNoRuleHidesIsNamed."""
+        for case in json.loads((HERE / "fixtures" / "issue-left.json").read_text(encoding="utf-8")):
+            got = export_issue.issue_left.words_left("a\n" + case["text"])
+            self.assertEqual([item["word"] for item in got], case["want"], case["text"])
+            self.assertTrue(all(item["lines"] == [2] for item in got), got)
+        twice = export_issue.issue_left.words_left("Falcon2019!\nx\nit was **Falcon2019!**.")
+        self.assertEqual(export_issue.issue_left.told(twice, "x.md").split("\n")[1:], ["  line 1, 3: Falcon2019!"])
+        self.assertEqual(export_issue.issue_left.told(export_issue.issue_left.words_left("x" + "aB3" * 40), "x.md")[-85:], ": x" + ("aB3" * 40)[:79] + "...")
+        many = export_issue.issue_left.words_left("\n".join(f"q{n}w{n}e{n}r{n} and Falcon{n}" for n in range(10, 32)) + "\nx" + "aB3" * 40)
+        told = export_issue.issue_left.told(many, "x.md").split("\n")
+        self.assertEqual((told[1], told[2], told[-1], len(told)), ("  line 1: Falcon10", "  line 2: Falcon11", "  and 25 more: read all of the text", 22))
+
     def test_the_middle_of_a_very_long_text_is_left_out_before_the_mask(self):
         got = export_issue.shorten("a b" * 30000)
         self.assertLess(len(got), 41000)
@@ -513,7 +529,7 @@ class AskIssueTest(unittest.TestCase):
         for text in ("x" * 200000, "-" * 200000, "token" * 40000, "a.b" * 60000 + "@", "ab://" * 40000, "\\" * 200000,
                      "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
                      ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000,
-                     " login" * 30000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
+                     " login" * 30000, "login: " + "ab_" * 190 + "\n" + "password: x " + "aa_" * 40000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
                      "echo " * 4000, "echo x" * 3000 + "|", '","' * 7000, 'login","' * 2500, '\\"' * 10000,
                      "--password\"," * 1600, "login <<<" * 2200, "docker login\",\"" * 700, "stdin<<" * 3000,
                      "sshpass\",\"-P" * 1600, "printf %s " * 2000, "-key" * 5000, "echo '" * 3300,
@@ -574,11 +590,16 @@ class ExportAskCliTest(unittest.TestCase):
             self.assertIn("masked by pattern: 0 values (this does not mean that the text holds no secret)\n", stderr)
             self.assertIn("Read ASK-001-issue.md before you paste it anywhere: AJX masks by pattern only", stderr)
             self.assertIn("It can miss a secret", stderr)
+            self.assertIn("AJX names no other word in ASK-001-issue.md.", stderr)
             self.assertEqual([p.name for p in share.iterdir()], ["ASK-001-issue.md"])
             code, _, stderr = _run_cli(base + ["--ask", "ASK-001", "--format", "issue"])
             self.assertEqual(code, 1)
             self.assertIn("/ASK-001-issue.md exists; pass --force to overwrite it", stderr)
-            self.assertEqual(_run_cli(base + ["--ask", "ASK-001", "--format", "issue", "--force"])[0], 0)
+            asks = out / "runs" / "baseline-codex-r1" / "asks.json"
+            asks.write_text(asks.read_text(encoding="utf-8").replace('"how_observed": "', '"how_observed": "It took Falcon2019! and ', 1), encoding="utf-8")
+            code, _, stderr = _run_cli(base + ["--ask", "ASK-001", "--format", "issue", "--force"])
+            self.assertEqual(code, 0)
+            self.assertRegex(stderr, "Still in ASK-001-issue.md, .*post:\n  line [0-9]+: Falcon2019!\n")
             for args, want in (
                     (["--ask", "ASK-001"], "export: --ask needs --format issue\n"),
                     (["--format", "issue"], "export: --format issue needs --ask with an ask id such as ASK-001\n"),

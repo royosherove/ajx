@@ -639,7 +639,7 @@ var (
 		"glsa" + "_" + fake40[:32] + "_0a0a0a0a", "NRAK" + "-" + strings.ToUpper(fake40), "PMAK" + "-" + fakeHex[:24] + "-" + fakeHex[:34], "lin" + "_api_" + fake40,
 		"ATATT" + "3" + fake40, "pul" + "-" + fakeHex, "dp" + ".pt." + fake40, "pscale" + "_tkn_" + fake40,
 		"sbp" + "_" + fakeHex, "ntn" + "_" + fake40, "gsk" + "_" + fake40, "xai" + "-" + fake40, "r8" + "_" + fake40,
-		"pplx" + "-" + fake40,
+		"pplx" + "-" + fake40, "12345678" + "9:AA" + fake40[:33],
 	}
 )
 
@@ -653,6 +653,14 @@ func TestKnownTokenShapesAreMasked(t *testing.T) {
 	hook := "POST https://hooks.sl" + "ack.com/services/T00FAKE00/B00FAKE00/" + fake40[:24]
 	if got := Mask(hook, nil); got != "POST https://hooks.slack.com/services/<secret removed>" {
 		t.Errorf("Mask(webhook) = %q", got)
+	}
+	if got := Mask("curl https://api.telegram.org/bot"+"12345678"+"9:AA"+fake40[:33]+"/getMe", nil); got != "curl https://api.telegram.org/bot<secret removed>/getMe" {
+		t.Errorf("Mask(bot) = %q", got)
+	}
+	for _, value := range []string{"aB3/dE5gH7+K9mN1pQ3sT5uV7wX/9yZ1", "aB3/dE5gH7+K9mN1pQ3sT5uV7wX9yZ1bC3dE5g/7jI="} { // openssl rand -base64
+		if got := Mask(value+"\n", nil); strings.TrimRight(got, "=\n") != "<secret removed>" {
+			t.Errorf("Mask(base64) = %q", got)
+		}
 	}
 	for _, text := range []string{"shelf_life half_time MSG.txt SG.short.one", "pip install pypi-server-configuration-file-2024.toml npm_config_registry",
 		"sk_live_mode hf_hub_download task_do_v1_x network_test_connection1 glsa_grafana_service_account_name", "xapp-1 ya29.x dapi0a0a pul-request"} {
@@ -915,6 +923,33 @@ func TestHiddenOnceIsHiddenEverywhere(t *testing.T) {
 			if got := second.quotedOutput(text, false); got != issue.Want[i] || strings.Contains(got, issue.Value) {
 				t.Errorf("%q: got %q, want %q", text, got, issue.Want[i])
 			}
+		}
+	}
+}
+
+// TestWhatNoRuleHidesIsNamed: the list is shared with the Python CLI.
+func TestWhatNoRuleHidesIsNamed(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(paritytest.Root(), "skills", "ajx", "tests", "fixtures", "issue-left.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Text string
+		Want []string
+	}
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) < 20 {
+		t.Fatal(err, len(cases))
+	}
+	for _, c := range cases {
+		got := []string{}
+		for _, word := range wordsLeft("a\n" + c.Text) {
+			got = append(got, word.word)
+			if len(word.lines) != 1 || word.lines[0] != int64(2) {
+				t.Errorf("%q: lines %v", c.Text, word.lines)
+			}
+		}
+		if strings.Join(got, "\n") != strings.Join(c.Want, "\n") {
+			t.Errorf("%q: got %q, want %q", c.Text, got, c.Want)
 		}
 	}
 }

@@ -774,9 +774,12 @@ func wordsLikeSecrets(text string, start, end int, near bool, spans [][2]int) []
 		}
 		slashes := strings.Count(word, "/")
 		path := slashes > 1 || oneOf(word, 0, "/.~") || (slashes > 0 && strings.Contains(word, "."))
-		if slashes > 0 && near && len(word) >= 40 && aLongWordRe.MatchString(word) && randomWord(strings.NewReplacer("/", "", "+", "").Replace(word)) {
-			spans = append(spans, [2]int{at, at + len(word)})
-			continue
+		if slashes > 0 && len(word) >= 24 && aLongWordRe.MatchString(word) { // base64
+			plain := strings.TrimRight(strings.NewReplacer("/", "", "+", "").Replace(word), "=")
+			if randomWord(plain) || near && shuffled(plain) {
+				spans = append(spans, [2]int{at, at + len(word)})
+				continue
+			}
 		}
 		before := ""
 		for _, p := range splitRe.FindAllStringIndex(word, -1) {
