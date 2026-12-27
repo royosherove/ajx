@@ -288,7 +288,7 @@ class KnownValuesTest(unittest.TestCase):
         """internal/envcheck/settings_secrets_test.go has the same."""
         project = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (project / ".claude").mkdir()
-        (project / ".claude/settings.json").write_bytes(b'{"env": {"HELLO_KEY": "hello there \\ud83d", "NOTE": "caf\xe9", "E_TOKEN": "Made7UpEmoji"}}')
+        (project / ".claude/settings.json").write_bytes(b'{"env": {"HELLO_KEY": "hello there \\ud83d\\u0000", "NOTE": "caf\xe9", "E_TOKEN": "Made7UpEmoji"}}')
         specmod.note_secrets({"env": {}, "cells": [], "reporter": {}, "task": {"fixture_dir": str(project)}})
         self.assertEqual(known_values.hide("it is Made7UpEmoji now"), "it is <redacted> now")
 

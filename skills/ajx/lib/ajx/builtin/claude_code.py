@@ -24,8 +24,8 @@ def _settings_file_env(path):
         env = json.loads(Path(path).read_text(encoding="utf-8-sig", errors="replace")).get("env") if Path(path).is_file() else None
     except (OSError, ValueError, AttributeError, RecursionError):
         return {}
-    # half an emoji (\ud83d) is no text, and no command takes it
-    return {re.sub("[\ud800-\udfff]", "\ufffd", str(k)): re.sub("[\ud800-\udfff]", "\ufffd", str(v)) for k, v in env.items()} if isinstance(env, dict) else {}
+    # half an emoji (\ud83d) and a NUL are no text, and no command takes them
+    return {re.sub("[\0\ud800-\udfff]", "\ufffd", str(k)): re.sub("[\0\ud800-\udfff]", "\ufffd", str(v)) for k, v in env.items()} if isinstance(env, dict) else {}
 
 
 def _inventory_entry(item):

@@ -74,7 +74,7 @@ func TestASettingsFileWithHalfAnEmojiOrAnotherEncodingIsRead(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(project, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(project, ".claude", "settings.json"), []byte("{\"env\": {\"HELLO_KEY\": \"hello there \\ud83d\", \"NOTE\": \"caf\xe9\", \"E_TOKEN\": \"Made7UpEmoji\"}}"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(project, ".claude", "settings.json"), []byte("{\"env\": {\"HELLO_KEY\": \"hello there \\ud83d\\u0000\", \"NOTE\": \"caf\xe9\", \"E_TOKEN\": \"Made7UpEmoji\"}}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	spec.NoteSecrets(M{"env": M{}, "cells": []any{}, "reporter": M{}, "task": M{"fixture_dir": project}})
