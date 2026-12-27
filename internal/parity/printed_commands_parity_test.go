@@ -157,7 +157,7 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 		{"cache", "[trial]\n", "[trial]\ncache = \"shared\"\n", "", "trial.cache changed since"},
 		{"sign-in kind", tables, strings.NewReplacer(`auth = "gw"`, `auth = "inherit"`, "[auth.gw]", "[auth.old]").Replace(tables), "", "of a changed since"},
 		{"no key", "[trial]\n", "[trial]\n# note\n", "", "the key to compare its [env] and [auth] values with is gone"},
-		{"setup failed", `"one"`, `"two"`, "[[setup]]\nrun = \"false\"\n", "the [env] values of a changed since"},
+		{"setup failed", `"one"`, `"two"`, "[[setup]]\nrun = \"touch -t 0102030405 .; false\"\n", "the [env] values of a changed since"},
 	} {
 		for _, first := range []string{"py", "go"} {
 			t.Run(c.name+" "+first, func(t *testing.T) {
@@ -228,6 +228,12 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 				put(t, dir+"trial.toml", string(data))
 				r := runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
 				if putBack(t, r.stderr) { // not when its setup failed: then the files were never moved
+					if c.name == "no key" { // the marks of what the setups left cannot be read without it either, so the cleanup asks
+						workspace, _ := readJSON(dir + "own/runs/a-r1/state.json")["paths"].(map[string]any)["workspace"].(string)
+						if err := os.Chtimes(workspace, time.Now(), time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)); err != nil {
+							t.Fatal(err)
+						}
+					}
 					r = runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
 				}
 				if here(dir+"res-one-me") || !here(dir+"res-two-me") {

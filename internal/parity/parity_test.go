@@ -2770,7 +2770,7 @@ prompt_file = "task-prompt.md"
 [adapters.quick]
 execute = ["/bin/sh", "-c", "touch `+at("worker")+`"]
 [[setup]]
-run = "echo x >> `+at("setups")+`; touch `+at("made")+`"
+run = "touch -t 0102030405 .; echo x >> `+at("setups")+`; touch `+at("made")+`"
 [[setup]]
 run = "exit 3"
 [[teardown]]

@@ -109,7 +109,7 @@ func TestParityAFailedPreflightInAnEnvironmentIsCleanedUp(t *testing.T) {
 		dir, trial := orderTrial(t)
 		data, _ := os.ReadFile(trial)
 		text := strings.Replace(string(data), "[[preflight]]", "[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\nisolates_config = true\n[[preflight]]", 1)
-		text = strings.Replace(text, `run = "echo preflight`, `run = ": $AJX_RUN_TOKEN; false || ! echo preflight`, 1)
+		text = strings.Replace(text, `run = "echo preflight`, `run = ": $AJX_RUN_TOKEN; touch -t 0102030405 .; false || ! echo preflight`, 1)
 		text = strings.Replace(text, "[adapters.quick]\n", "[adapters.quick]\nversion = [\"true\"]\n", 1) + "environment = \"dev\"\nauth = \"none\"\n"
 		os.WriteFile(trial, []byte(text), 0o644)
 		for range 2 {
