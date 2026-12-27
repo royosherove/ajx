@@ -2464,6 +2464,10 @@ def _again_preflight(trial, mode, plan):
         _refuse_output(_with_reps(spec, reps))
     elif inside := specmod.root_problem(spec, specmod.run_plan(spec)):   # before a restart stops the run
         raise ConsoleError(inside)
+    else:
+        for cell in spec["cells"]:
+            if missing := specmod.missing_keys(spec, cell):
+                raise ConsoleError(f"cell {cell['id']}: {'; '.join(missing)}")
     return current, file_sha, rest
 
 

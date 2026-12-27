@@ -1338,9 +1338,9 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	}
 	b.Profile = ref
 	b.Account, b.AccountIn, b.Given = account, accountIn, map[string]bool{}
-	for _, holder := range append(util.List(spec["cells"]), spec) {
+	for i, holder := range append([]any{spec}, util.List(spec["cells"])...) {
 		for name, value := range util.MapOr(util.MapOr(holder)["env"]) {
-			if strings.TrimSpace(util.Str(value)) != "" && name != "CODEX_HOME" { // that is for each call its own
+			if strings.TrimSpace(util.Str(value)) != "" && (i == 0 || cid == "reporter" && name != "CODEX_HOME") { // a cell's account is its own
 				b.Given[name] = true
 			}
 		}

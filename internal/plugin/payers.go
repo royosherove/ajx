@@ -169,8 +169,8 @@ func NamedButMissing(auth Auth, env map[string]string) string {
 			judged[name], judged[otherHalf[name]] = true, true
 		}
 	}
-	if AgentOf(auth) == "codex" && (auth.Name() == "codex-chatgpt" || env["CODEX_API_KEY"] != "" || env["CODEX_ACCESS_TOKEN"] != "") {
-		judged["OPENAI_API_KEY"] = true // it does not pay beside these
+	if AgentOf(auth) == "codex" && (auth.Name() == "codex-chatgpt" || auth.Name() == "openai-api" && b.Harness == "codex" || env["CODEX_API_KEY"] != "" || env["CODEX_ACCESS_TOKEN"] != "") {
+		judged["OPENAI_API_KEY"] = true // it does not pay beside these, and openai-api asks for it itself
 	}
 	if b.Account != "" && b.AccountIn == "" {
 		judged["CODEX_HOME"] = true // codex_home counts

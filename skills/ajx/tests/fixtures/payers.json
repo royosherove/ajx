@@ -1829,6 +1829,26 @@
    "missing": [
     "reporter: auth a has no value for CODEX_HOME, so its calls could use another account, address or setting: set CODEX_HOME, or take CODEX_HOME out of [auth.a]"
    ]
+  },
+  {
+   "name": "required-name-that-another-cell-gives",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "",
+   "more": "[[cells]]\nid=\"d\"\nharness=\"claude-code\"\nenv={SHOP_TOKEN=\"t\"}\n",
+   "shell": [],
+   "missing": [
+    "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
+  },
+  {
+   "name": "required-folder-that-the-trial-gives",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nrequired_env=[\"CODEX_HOME\"]\n",
+   "cell": "",
+   "more": "[env]\nCODEX_HOME=\"~/work\"\n",
+   "shell": [],
+   "missing": []
   }
  ]
 }

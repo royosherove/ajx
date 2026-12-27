@@ -5461,7 +5461,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
     plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
     inside = [text for text in [root_problem(spec, plan)] if text]
     if inside or found:
-        cleanup = [f"what began is not cleaned up by this: for that, run with --runs {','.join(began)}"] if began and not inside else []
+        cleanup = [f"to clean up what began, run with --runs {','.join(began)}"] if began and not inside else []
         raise specmod.SpecError("; ".join(inside + sorted(set(found)) + cleanup))
 
 

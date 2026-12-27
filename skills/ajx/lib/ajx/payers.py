@@ -141,8 +141,10 @@ def named_but_missing(auth, env):
         if "_USE_" not in name and "_SKIP_" not in name:
             judged |= {name, _OTHER_HALF.get(name)}
 
-    if agent_of(auth) == "codex" and (auth.plugin_name == "codex-chatgpt" or env.get("CODEX_API_KEY") or env.get("CODEX_ACCESS_TOKEN")):
-        judged.add("OPENAI_API_KEY")   # it does not pay beside these
+    if agent_of(auth) == "codex" and (
+            auth.plugin_name == "codex-chatgpt" or auth.plugin_name == "openai-api" and auth.harness == "codex"
+            or env.get("CODEX_API_KEY") or env.get("CODEX_ACCESS_TOKEN")):
+        judged.add("OPENAI_API_KEY")   # it does not pay beside these, and openai-api asks for it itself
     account, place = getattr(auth, "account", ("", ""))
     if account and not place:
         judged.add("CODEX_HOME")   # codex_home counts
