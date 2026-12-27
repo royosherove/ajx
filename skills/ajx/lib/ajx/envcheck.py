@@ -30,6 +30,7 @@ from pathlib import Path
 from . import asks, compose_name, doctor_compose, erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe, withheld_from
+from .payers import named_but_missing
 from .util import child_env, env_name_matches, one_line, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
@@ -421,7 +422,7 @@ def stages_sign_in(auth):
 
 def only_the_saved_sign_in_is_missing(auth):
     """problems() is about a file that a sign-in writes, not about the configuration."""
-    return stages_sign_in(auth) and not Auth.problems(auth)
+    return stages_sign_in(auth) and not Auth.problems(auth) and not named_but_missing(auth, auth.env())
 
 
 def auth_probe_failure(probe):

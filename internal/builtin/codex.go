@@ -385,7 +385,7 @@ func (a *CodexChatGPT) Withhold(sp, cell, state M) []string {
 // there, and until now a key of the caller's paid in its place.
 func (a *CodexChatGPT) noAccount(c Call) string {
 	name := withheldKey(c.Env, a.Unset())
-	if name == "" || !util.Contains(c.withheld, name) || a.signedIn() || c.State["sign_in_copied"] == true {
+	if name == "" || !util.Contains(c.withheld, name) || a.signedIn() || c.State["sign_in_copied"] == true || plugin.NamedButMissing(a, c.Env) != "" {
 		return ""
 	}
 	home := filepath.Dir(a.SignInSource())
@@ -533,7 +533,11 @@ func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
 
 func (a *CodexChatGPT) Problems(env map[string]string) []string {
 	src, out := a.SignInSource(), a.Missing(util.MergeEnv(util.Environ(), a.Env()))
-	if _, err := os.Stat(src); err != nil {
+	if why := plugin.NamedButMissing(a, a.Env()); why != "" {
+		if len(out) == 0 {
+			out = []string{why}
+		}
+	} else if _, err := os.Stat(src); err != nil {
 		out = append(out, fmt.Sprintf("no codex login found at %s (run `codex login`)", src))
 	}
 	return out

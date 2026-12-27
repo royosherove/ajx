@@ -18,6 +18,7 @@ from pathlib import Path
 from ..base import _ENV_REF, auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event, withheld_from
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
+from ..payers import named_but_missing
 from ..plugins import register
 from .own_address import _codex_args, _codex_provider, _codex_setting, _own_settings, _saved_key, _strings, _toml, call_of, callers_drop, key_stays
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
@@ -224,7 +225,7 @@ class CodexChatGPT(Auth):
         its place."""
         name = withheld_key(call.env, self.unset())
         if (not name or name not in call.withheld or self._signed_in() or call.state.get("sign_in_copied")
-                or type(self).prepare is not CodexChatGPT.prepare):   # a plugin's own sign-in
+                or named_but_missing(self, call.env) or type(self).prepare is not CodexChatGPT.prepare):   # a plugin's own sign-in
             return ""
         home = str(self.sign_in_source().parent)
         return (f"the trial names the Codex account in {home}, but no sign-in is saved there, and {name} in your shell is not that account. "
@@ -254,8 +255,10 @@ class CodexChatGPT(Auth):
             copied.unlink()
 
     def problems(self):
-        src = self.sign_in_source()
-        return self.missing({**os.environ, **self.env()}) + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
+        src, out = self.sign_in_source(), self.missing({**os.environ, **self.env()})
+        if why := named_but_missing(self, self.env()):
+            return out or [why]
+        return out + ([] if src.exists() else [f"no codex login found at {src} (run `codex login`)"])
 
 
 _LOCAL_PROVIDER = re.compile(r"--(oss|local-provider)(=|\Z)")

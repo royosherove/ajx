@@ -1251,7 +1251,9 @@
    "cell": "",
    "more": "",
    "shell": [],
-   "missing": []
+   "missing": [
+    "auth a has no value for SHOP_TOKEN, so its calls could use another account, address or setting: set SHOP_TOKEN, or take SHOP_TOKEN out of [auth.a]"
+   ]
   },
   {
    "name": "the-type-alone",
@@ -1392,7 +1394,9 @@
    "shell": [
     "AWS_BEARER_TOKEN_BEDROCK"
    ],
-   "missing": []
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take AWS_REGION out of [auth.a]"
+   ]
   },
   {
    "name": "foundry-key",
@@ -1505,7 +1509,7 @@
    ]
   },
   {
-   "name": "a-command-of-no-known-agent-but-the-reporter",
+   "name": "a-command-of-no-known-agent",
    "harness": "mine",
    "auth": "type=\"env\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
    "cell": "",
@@ -1514,6 +1518,7 @@
     "ANTHROPIC_AUTH_TOKEN"
    ],
    "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a]",
     "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
    ]
   },
@@ -1543,6 +1548,220 @@
    "more": "",
    "shell": [],
    "missing": []
+  },
+  {
+   "name": "codex-folder",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\ncodex_home=\"${MY_KEY}\"\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take codex_home out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-folder-in-part",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\ncodex_home=\"~/${MY_KEY}/acct\"\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take codex_home out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-folder-in-env",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nenv={CODEX_HOME=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_HOME out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-folder-in-env-in-part",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nenv={CODEX_HOME=\"${MY_KEY}/acct\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_HOME out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-folder-that-is-set",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nenv={CODEX_HOME=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "MY_KEY"
+   ],
+   "missing": []
+  },
+  {
+   "name": "codex-folder-written-empty",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nenv={CODEX_HOME=\"\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "codex-folder-of-the-cell",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\n",
+   "cell": "env={CODEX_HOME=\"${MY_KEY}\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_HOME out of the env of cell c"
+   ]
+  },
+  {
+   "name": "codex-folder-of-the-cell-beside-a-named-one",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\ncodex_home=\"~/work\"\n",
+   "cell": "env={CODEX_HOME=\"${MY_KEY}\"}\n",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "codex-folder-of-the-trial",
+   "harness": "codex",
+   "auth": "codex-chatgpt",
+   "cell": "",
+   "more": "[env]\nCODEX_HOME=\"${MY_KEY}\"\n",
+   "shell": [],
+   "missing": [
+    "auth codex-chatgpt has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CODEX_HOME out of [env]"
+   ]
+  },
+  {
+   "name": "codex-folder-by-name",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nrequired_env=[\"CODEX_HOME\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for CODEX_HOME, so its calls could use another account, address or setting: set CODEX_HOME, or take CODEX_HOME out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-argument",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nargs=[\"--profile\",\"${MY_KEY}\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take args out of [auth.a]"
+   ]
+  },
+  {
+   "name": "codex-provider-argument",
+   "harness": "codex",
+   "auth": "type=\"codex-provider\"\nargs=[\"-c\",\"model_provider=${MY_KEY}\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take args out of [auth.a]"
+   ]
+  },
+  {
+   "name": "claude-folder",
+   "harness": "claude-code",
+   "auth": "type=\"claude-subscription\"\nenv={CLAUDE_CONFIG_DIR=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CLAUDE_CONFIG_DIR out of [auth.a]"
+   ]
+  },
+  {
+   "name": "claude-argument",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nargs=[\"--settings\",\"${MY_KEY}\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take args out of [auth.a]"
+   ]
+  },
+  {
+   "name": "gateway",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"k\",ANTHROPIC_BASE_URL=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_BASE_URL out of [auth.a]"
+   ]
+  },
+  {
+   "name": "key-and-gateway",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\",ANTHROPIC_BASE_URL=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself; auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_BASE_URL out of [auth.a]"
+   ]
+  },
+  {
+   "name": "switch-of-another-provider",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={CLAUDE_CODE_USE_BEDROCK=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take CLAUDE_CODE_USE_BEDROCK out of [auth.a]"
+   ]
+  },
+  {
+   "name": "a-value-in-part",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\nenv={ANTHROPIC_CUSTOM_HEADERS=\"team: ${MY_KEY}\",ANTHROPIC_MODEL=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take ANTHROPIC_CUSTOM_HEADERS, ANTHROPIC_MODEL out of [auth.a]"
+   ]
+  },
+  {
+   "name": "a-value-of-env-that-is-text",
+   "harness": "claude-code",
+   "auth": "type=\"inherit\"\n",
+   "cell": "env={CLAUDE_CONFIG_DIR=\"${MY_KEY}\"}\n",
+   "more": "[env]\nSHOP=\"${MY_KEY}\"\n",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "own-command-with-a-setting-of-its-own",
+   "harness": "mine",
+   "auth": "type=\"env\"\nenv={MYAGENT_KEY=\"${MY_KEY}\"}\nargs=[\"--account\",\"${MY_KEY}\"]\n",
+   "cell": "",
+   "more": "[adapters.mine]\nexecute=[\"other\",\"{prompt}\"]\n",
+   "shell": [],
+   "missing": [
+    "auth a has no value for MY_KEY, so its calls could use another account, address or setting: set MY_KEY, or take MYAGENT_KEY, args out of [auth.a]"
+   ]
   }
  ]
 }

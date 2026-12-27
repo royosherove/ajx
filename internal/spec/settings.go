@@ -12,7 +12,7 @@ import (
 )
 
 // authProblems is what the worker's sign-in and the reporter's lack, for the
-// stages that use it: the key that it names (keys), or a setting of openai-api.
+// stages that use it: what it names (keys), or a setting of openai-api.
 func authProblems(sp, cell M, stages []string, keys bool) (out []string) {
 	reporter := util.Copy(util.MapOr(sp["reporter"]))
 	reporter["id"] = "reporter"
@@ -25,14 +25,18 @@ func authProblems(sp, cell M, stages []string, keys bool) (out []string) {
 		}
 		if made, err := AuthFor(sp, of.cell, ""); err == nil { // whoever needs it says the error
 			why := ""
-			if auth, ok := made.(*builtin.OpenAIAPI); ok && keys {
+			auth, openai := made.(*builtin.OpenAIAPI)
+			if openai && keys {
 				why = auth.MissingKey(nil, auth.Unset())
-			} else if ok {
+			} else if openai {
 				why = auth.Refusal()
-			} else if keys && of.who == "" {
-				why = plugin.EmptyCredential(made, WorkerEnv(sp, cell, made))
-			} else if keys {
-				why = plugin.EmptyCredential(made, made.Env())
+			}
+			if keys && why == "" && (!openai || auth.Refusal() == "") { // SettingProblems says that one
+				env := made.Env()
+				if of.who == "" {
+					env = WorkerEnv(sp, cell, made)
+				}
+				why = plugin.NamedButMissing(made, env)
 			}
 			if why != "" && !(keys && util.Contains(out, why)) { // a key: once for both
 				out = append(out, of.who+why)
@@ -42,8 +46,8 @@ func authProblems(sp, cell M, stages []string, keys bool) (out []string) {
 	return out
 }
 
-// MissingKeys is what a start lacks and `ajx validate` does not ask for: the
-// key that a sign-in names.
+// MissingKeys is what a start lacks and `ajx validate` only warns of: the key
+// or another variable that a sign-in names.
 func MissingKeys(sp, cell M, stages []string) []string {
 	return authProblems(sp, cell, stages, true)
 }

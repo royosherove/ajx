@@ -880,7 +880,7 @@ class ProfileTests(unittest.TestCase):
         self.probe.stop()
         for harness in (Codex(), ClaudeCode(), KiroCli()):
             for mode in ("none", "selected"):
-                with self.subTest(harness=harness.name, mode=mode):
+                with self.subTest(harness=harness.name, mode=mode), mock.patch.dict(os.environ, {"KIRO_API_KEY": "made-up"}):
                     ctx = self.ctx(harness)
                     backend = FakeEnvironmentRunner()
                     ctx.update(runner=backend, environment_profile={"backend": "container"},

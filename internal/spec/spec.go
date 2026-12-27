@@ -1302,7 +1302,16 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 		typ = ref
 	}
+	account, accountIn := "", ""
 	if typ == "codex-chatgpt" { // worker, reporter and doctor: one account
+		if home := util.Str(conf["codex_home"]); conf["codex_home"] != nil && home != "" {
+			account = home
+		} else if util.Get(conf, "env", "CODEX_HOME") != nil { // NamedButMissing asks for the profile's env
+		} else if home := util.Get(cell, "env", "CODEX_HOME"); home != nil {
+			account, accountIn = util.Str(home), "the env of cell "+cid
+		} else if home := util.Get(spec, "env", "CODEX_HOME"); home != nil {
+			account, accountIn = util.Str(home), "[env]"
+		}
 		var unset any
 		if util.Contains(util.Strings(conf["unset"]), "CODEX_HOME") {
 			unset = "" // the person's own CODEX_HOME does not count
@@ -1328,6 +1337,7 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		return nil, err
 	}
 	b.Profile = ref
+	b.Account, b.AccountIn = account, accountIn
 	b.Harness = harnessName
 	b.Execute = util.Strings(util.Get(spec, "adapters", harnessName, "execute"))
 	b.Named = override != "" || util.Str(cell["auth"]) != ""

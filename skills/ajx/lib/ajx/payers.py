@@ -128,7 +128,45 @@ _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _OTHER_HALF = {"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"}
 
 
-def empty_credential(auth, env):
+def named_but_missing(auth, env):
+    """Why no call with this sign-in may start: it names a variable that is missing or empty here, so the agent would go on with
+    another account, address or setting. "" for none. env: what the trial gives. A credential is _empty_credential's to judge."""
+    conf = getattr(auth, "conf", None)
+    if not isinstance(conf, dict):
+        return ""
+    out = [why for why in [_empty_credential(auth, env)] if why]
+    own = conf.get("env") if isinstance(conf.get("env"), dict) else {}
+    judged = {"AWS_SESSION_TOKEN"}   # a lasting key has none, and without it no other sign-in counts
+    for name in "|".join(rank for order in PAYERS.get(agent_of(auth), ()) for rank in order).split("|"):
+        if "_USE_" not in name and "_SKIP_" not in name:
+            judged |= {name, _OTHER_HALF.get(name)}
+
+    def ask(name, text):
+        refs = _ENV_REF.findall(text) if isinstance(text, str) else []
+        return [(name, ref) for ref in refs if not os.environ.get(ref, "").strip()]
+
+    def say(found, place):
+        what, named = (", ".join(sorted({one[at] for one in found})) for at in (1, 0))
+        out.append(f"auth {auth.profile} has no value for {what}, so its calls could use another account, address or setting: "
+                   f"set {what}, or take {named} out of {place}")
+    account, place = getattr(auth, "account", ("", ""))
+    found = [one for name in own if name not in judged or str(env.get(name) or "").strip() for one in ask(name, own[name])]
+    found += [one for arg in conf.get("args") or () for one in ask("args", arg)] + (ask("codex_home", account) if not place else [])
+    found += [(name, name) for name in conf.get("required_env") or ()
+              if name not in own and name not in judged and not str(env.get(name) or os.environ.get(name) or "").strip()]
+    if found:
+        say(found, f"[auth.{auth.profile}]")
+    if place and ask("CODEX_HOME", account):
+        say(ask("CODEX_HOME", account), place)
+    return "; ".join(out)
+
+
+def problems(auth, env):
+    """What auth says itself, else what named_but_missing says: a type can have questions of its own alone."""
+    return auth.problems() or [why for why in [named_but_missing(auth, env)] if why]
+
+
+def _empty_credential(auth, env):
     """Why no call with this sign-in may start: its env or its required_env names a credential that is empty here, so the agent
     would use another one. "" for none, and when the trial gives another credential for the same way to sign in, or its type means a
     saved login. env: what the trial gives."""
