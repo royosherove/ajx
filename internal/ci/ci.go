@@ -986,7 +986,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				r.ID+": the report was not completed ("+strings.Join(r.ReportProblems, "; ")+")", util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 	}
-	for _, line := range runner.ProjectLines(ids, looks, make([]bool, len(ids))) {
+	for _, line := range runner.ProjectLines(nil, ids, looks, false) {
 		reasons = append(reasons, reason("project_folder_changed", SevWarning, line, nil))
 	}
 	// An attempt that the trial no longer plans has no verdict here, but it can still owe its cleanup.

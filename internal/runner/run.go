@@ -89,6 +89,7 @@ type Run struct {
 	dockerTook      time.Duration      // what the questions of dockerList took
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
+	notBegun        bool               // a stop came before the first command of the stage
 	lookOwed        *bool              // the look after a [[setup]] was stopped; whether that was the last one
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix

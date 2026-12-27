@@ -702,6 +702,12 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if abandoned == nil && prepared == "running" {
 		afterStop = !ownedEnv && (!util.Truthy(st["setup_started"]) || st["preflight_made"] == true)
 	}
+	first, others := runner.HeldSteps(st, d)
+	for _, texts := range [][]string{first, others} { // to be typed as they stand
+		for i := range texts {
+			texts[i] = strings.ReplaceAll(texts[i], "<trial>", util.ShellQuote(trialPath(sp, out)))
+		}
+	}
 	waitsFor := ""
 	if planned && (abandoned != nil || current == nil) {
 		waitsFor = runner.WaitsForVariable(sp, rid)
@@ -740,7 +746,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
 		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")), "teardown_note": envcheck.NotRun(util.MapOr(st["teardown"])),
-		"cleanup_way": cleanupWay(st, d), "teardown_held": heldWhy(st),
+		"cleanup_way": cleanupWay(st, d), "teardown_held": heldWhy(st), "held_steps": M{"first": lines(first), "others": lines(others)},
 	}
 }
 
@@ -956,6 +962,12 @@ func inputsSince(sp M, out string) *spec.InputCheck {
 	return check
 }
 
+// What a person does when the inputs changed; with files of theirs that ajx kept, the other.
+const (
+	freshOrUndo      = "Use a fresh output folder, or undo the change: put a changed or missing file back, move a new one away."
+	bringBackOrFresh = "Bring your own files back first: this page and ajx status say how. A fresh output folder gets your folder as it is now."
+)
+
 func outputView(sp M, out string, runs []M) M {
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
 	var started, planned, done []M
@@ -1023,7 +1035,7 @@ func outputView(sp M, out string, runs []M) M {
 		case len(since.Refused()) > 0:
 			kind = "changed"
 			blocker = "This changed after this output folder was started: " + spec.InputList(since.Refused()) +
-				". The worker or a check may depend on it, so the recorded results are not today's. Use a fresh output folder, or undo the change."
+				". The worker or a check may depend on it, so the recorded results are not today's. " + freshOrUndo
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
 			blocker = "Every planned attempt in this output folder has finished. Add another attempt (same folder, " +
@@ -1684,7 +1696,17 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
 	lastTries(runs, entries)
+	each, own := ownFiles(sp, out)
+	for _, r := range runs {
+		r["own_files"] = nil
+		if part := each[util.S(r["id"])]; part != nil {
+			r["own_files"] = part
+		}
+	}
 	output := outputView(sp, out, runs)
+	if output["blocker_kind"] == "changed" && len(own) > 0 {
+		output["blocker"] = strings.Replace(util.S(output["blocker"]), freshOrUndo, bringBackOrFresh, 1)
+	}
 	_, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)
 	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh}
@@ -1755,6 +1777,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		"start_dropped": startDropped(entries),
 		"start_waits":   startWaits(trial, entries),
 		"left_cleanups": foldersLeft(trial, out, entries),
+		"own_files":     own,
 		"locks":         M{"prompt": lockReason, "settings": settingsLock, "kind": lockKind},
 		"plan_model":    planModel,
 		"plan_options":  planOptions,

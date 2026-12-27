@@ -288,6 +288,9 @@ func cmdResults(ns *Namespace) (int, error) {
 	outln(util.S(doc["summary"]))
 	runs := util.Maps(doc["runs"])
 	if len(runs) == 0 {
+		for _, line := range util.Strings(doc["project_changed"]) {
+			outln(line)
+		}
 		return code, nil
 	}
 	if left := util.S(doc["left_worker"]); left != "" {

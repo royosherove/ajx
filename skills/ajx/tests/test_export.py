@@ -291,6 +291,12 @@ class ExportRunTest(unittest.TestCase):
             write_page(page, "seven\n")
             self.assertEqual((target.read_text(), unmark_page(page.read_text())), ("theirs", "seven\n"))
 
+    def test_the_home_in_a_quoted_command_stays_one_that_a_shell_opens(self):
+        for text, want in (("<code>ajx put-back &#x27;~/a b/c&#x27;</code>", "<code>ajx put-back ~/&#x27;a b/c&#x27;</code>"),
+                           ("ajx put-back '~/a b' && ajx put-back '~/c d'", "ajx put-back ~/'a b' && ajx put-back ~/'c d'"),
+                           ("the worker typed ls '~/x'", "the worker typed ls '~/x'")):
+            self.assertEqual(export._HOME_IN_QUOTES.sub(r"\1~/\2", text), want)
+
     def test_boundaries_keep_longer_names_intact(self):
         rules = export.replacement_rules({"workspace": "/w/root/8b41708955"}, "/srv/people/me")
         text = ("/srv/people/me/x /srv/people/meredith/x /srv/people/me.bak /srv/people/me. -srv-people-me-y -srv-people-meredith "

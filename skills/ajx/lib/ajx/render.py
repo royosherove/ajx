@@ -379,12 +379,11 @@ def cleanup_way(state, command):
         return f"Remove what is left yourself, then type {hand}: no teardown runs then"
     why, step = held(state)
     if why:
-        other = state["teardown"]["held_back"].get("or")
-        if (own := state["teardown"]["held_back"].get("own")) is not None:   # the way that leaves the person's own there comes first
-            mine = f" ({own} removes what has the attempt's own name)" if own else ""
-            return (f"{step}. If it is yours, leave it there: remove only what the attempt made{mine}, and type {hand}: no teardown runs then. "
-                    f"Only if nothing in it is yours, {other}, then `{command}`. When a command fails there because it is gone, add --cleaned-by-hand{other_console()}")
-        return f"{step}, then `{command}`.{f' {other}.' if other else ''} Or remove yourself what the attempt made, and type {hand}: no teardown runs then{other_console()}"
+        first, others = held_steps(state, command)
+        if "own" in state["teardown"]["held_back"]:
+            first[2] += f", then `{command}`. When a command fails there because it is gone, add --cleaned-by-hand"
+            return ". ".join(first)
+        return f"{step}, then `{command}`. {'. '.join(others + first[1:])}"
     if by_hand(state):
         if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
             return f"A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: {hand}"
@@ -393,6 +392,21 @@ def cleanup_way(state, command):
         return (f"First end what may still run (a container that only stopped still holds its network and volumes: remove it). Then `{command}` runs the teardown again and names the last step. Only if it cannot end well, remove what "
                 f"is left yourself and type {hand}: no teardown runs then, and what you did not remove stays")
     return f"`{command}`"
+
+
+def held_steps(state, command):
+    """What a person does before a held cleanup is repeated, in this order, and the other ways out of it."""
+    why, step = held(state)
+    if not why or teardown_gone(state):
+        return [], []
+    other, own = (state["teardown"]["held_back"].get(key) for key in ("or", "own"))
+    first = [text for text in (step, other_console().removeprefix(". ")) if text]
+    if own is not None:   # the way that leaves the person's own there comes first
+        mine = f" ({own} removes what has the attempt's own name)" if own else ""
+        return [first[0], f"If it is yours, leave it there: remove only what the attempt made{mine}, and type `{command} --cleaned-by-hand`: no teardown runs then",
+                f"Only if nothing in it is yours, {other}", *first[1:]], []
+    return first, [*([other] if other else []), "Or remove yourself what the attempt made, and "
+                                                                        f"type `{command} --cleaned-by-hand`: no teardown runs then"]
 
 
 def follows(words, way):

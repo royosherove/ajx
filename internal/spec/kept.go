@@ -80,6 +80,7 @@ type Kept struct {
 	mu       sync.Mutex
 	have     map[[2]string]string // name and state -> the copy
 	begun    bool
+	held     bool // also when that cannot be written down
 	told     sync.Map
 	noClone  map[uint64]bool
 	open     map[string]bool // attempts that have not looked again
@@ -139,6 +140,9 @@ func (k *Kept) begin(say func(string)) error {
 			return err
 		}
 	}
+	if err := os.WriteFile(k.dir+"/.gitignore", []byte("*\n"), 0o600); err != nil { // the home can be a repository, and a copy a .env
+		return err
+	}
 	if err := util.WriteJSON(k.dir+"/of", []any{1, encoded(k.out)}); err != nil {
 		return err
 	}
@@ -171,26 +175,15 @@ func (k *Kept) begin(say func(string)) error {
 		return err
 	}
 	for _, e := range runs {
-		if strings.HasSuffix(e.Name(), ".tmp") || keptName.MatchString(e.Name()) && !lexistsThere(k.dir+"/runs/"+e.Name()+"/to") {
+		st, err := e.Info() // .put: an ajx put-back makes something there now, or was killed
+		if strings.HasSuffix(e.Name(), ".tmp") || strings.HasSuffix(e.Name(), ".put") && err == nil && time.Since(st.ModTime()) > 24*time.Hour || keptName.MatchString(e.Name()) && !lexistsThere(k.dir+"/runs/"+e.Name()+"/to") {
 			dropKept(k.dir + "/runs/" + e.Name())
 		}
 	}
-	mine, back, roots := keptRuns(k.dir), true, []string{}
-	for _, folder := range mine {
-		_, own, _, _ := readKept(folder)
-		roots = append(roots, own...)
-	}
-	for _, folder := range allKeptRuns() { // not one by one: what an older one holds tells about a newer one, also of another trial
-		_, own, _, _ := readKept(folder)
-		if slices.Contains(mine, folder) || slices.ContainsFunc(own, func(root string) bool { return slices.Contains(roots, root) }) {
-			_, _, _, _ = keptTodo(folder)
-			settled, _ := os.ReadFile(folder + "/back")
-			back = back && strings.HasPrefix(string(settled), "all")
-		}
-	}
-	for _, folder := range mine {
-		if back {
-			k.DropRun(folder)
+	for _, folder := range keptRuns(k.dir) {
+		units, err := readKept(folder)
+		if err == nil && !slices.ContainsFunc(util.SortedKeys(units), func(place string) bool { return !units[place].isBack(place, true) }) {
+			k.DropRun(folder) // the same bytes stand in the project
 		}
 	}
 	k.begun = true
@@ -291,6 +284,7 @@ func (k *Kept) Hold() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	alls := allsIn(k.dir)
+	k.held = true
 	for _, name := range alls {
 		_ = os.WriteFile(k.dir+"/"+name+"/held", nil, 0o600)
 	}
@@ -304,7 +298,7 @@ func (k *Kept) Hold() string {
 func (k *Kept) Finish() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if !k.begun || len(k.open) > 0 || k.waits() {
+	if !k.begun || k.held || len(k.open) > 0 || k.waits() {
 		return
 	}
 	k.have, k.begun = map[[2]string]string{}, false
@@ -338,10 +332,9 @@ func ownerOf(st fs.FileInfo) int {
 	return -1
 }
 
-// untouched: a file of a repository only has to be there, for each commit changes some.
 func untouched(path, state string) bool {
 	st, err := os.Stat(path)
-	return err == nil && (fileState(st) == state || strings.Contains(path, "/.git/"))
+	return err == nil && fileState(st) == state
 }
 
 // keptRuns are the folders of attempts in a store.
@@ -351,15 +344,6 @@ func keptRuns(store string) (runs []string) {
 		if keptName.MatchString(e.Name()) {
 			runs = append(runs, store+"/runs/"+e.Name())
 		}
-	}
-	return runs
-}
-
-// allKeptRuns are those of all stores.
-func allKeptRuns() (runs []string) {
-	stores, _ := os.ReadDir(KeptHome())
-	for _, e := range stores {
-		runs = append(runs, keptRuns(KeptHome()+"/"+e.Name())...)
 	}
 	return runs
 }
@@ -399,6 +383,7 @@ func dropKept(path string) {
 
 func dropEmptyKept(folder string) {
 	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 {
+		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
 		_ = os.Remove(folder)
@@ -415,7 +400,13 @@ func sweepKept(place, mine string) {
 			continue // none of ajx's
 		}
 		old := func(path, reports string) {
-			if st, err := os.Lstat(path); err == nil && !isDir(reports) && time.Since(st.ModTime()) > keptForgotten {
+			if st, err := os.Lstat(path); err != nil || !st.IsDir() {
+				return
+			} else if isDir(reports) {
+				_ = os.Remove(path + "/gone")
+			} else if st, err := os.Stat(path + "/gone"); err != nil {
+				_ = os.WriteFile(path+"/gone", nil, 0o600) // the days are counted from now on
+			} else if time.Since(st.ModTime()) > keptForgotten {
 				dropKept(path)
 			}
 		}
@@ -461,6 +452,20 @@ func contentState(mark string) string {
 
 func linkText(mark string) string { return stateTail.ReplaceAllString(mark[2:], "") }
 
+// diskStep: a kernel stamps files at most every 10 ms.
+const diskStep = 12 * time.Millisecond
+
+// stepLeft is at most one step: the disk's clock can be ahead by hours.
+func stepLeft(written time.Time) time.Duration {
+	return min(diskStep, time.Until(written.Add(diskStep)))
+}
+
+// writtenAt is when a file was last changed.
+func writtenAt(state string) time.Time {
+	n, _ := strconv.ParseInt(strings.Split(state+"    ", " ")[4], 10, 64)
+	return time.Unix(0, n)
+}
+
 func stateSize(state string) int64 {
 	if parts := strings.Split(state, " "); parts[0] == "f" && len(parts) > 2 {
 		n, _ := strconv.ParseInt(parts[2], 10, 64)
@@ -483,9 +488,11 @@ type keptCopy struct {
 	marks        [][2]string
 	left         []sized
 	room, copied int64
+	began        time.Time
 }
 
 func (c *keptCopy) run() (err error) {
+	c.began = time.Now()
 	defer func() {
 		if err != nil {
 			for _, pair := range c.marks {
@@ -497,17 +504,16 @@ func (c *keptCopy) run() (err error) {
 		}
 	}()
 	made := c.madeAgain()
-	var want []sized
-	for name, mark := range c.look.marks {
-		state := contentState(mark)
-		if state == "" || c.k.have[[2]string{name, state}] != "" || quietFiles.MatchString(name) {
-			continue
-		}
-		again := false
+	skip := func(name string) bool {
+		again := quietFiles.MatchString(name)
 		for dir := filepath.Dir(name); len(made) > 0 && !again && dir != "."; dir = filepath.Dir(dir) {
 			again = made[dir]
 		}
-		if !again {
+		return again
+	}
+	var want []sized
+	for name, mark := range c.look.marks {
+		if state := contentState(mark); state != "" && c.k.have[[2]string{name, state}] == "" && !skip(name) {
 			want = append(want, sized{stateSize(state), name, state})
 		}
 	}
@@ -529,6 +535,9 @@ func (c *keptCopy) run() (err error) {
 			c.look.marks[one.name] = strings.TrimSuffix(mark, one.state) + now
 		}
 	}
+	if err := c.databases(skip); err != nil {
+		return err
+	}
 	for _, repo := range util.SortedKeys(c.look.repos) {
 		if err := c.repo(repo, c.look.repos[repo]); err != nil {
 			return err
@@ -538,6 +547,83 @@ func (c *keptCopy) run() (err error) {
 		return nil
 	}
 	return writeRecords(c.dir+"/marks", []any{1, encoded(c.look.Folder), len(c.marks)}, c.marks) // last: only now it counts
+}
+
+// databases sees to it that the files of a database are of one moment: none changed between the first copy and the last.
+func (c *keptCopy) databases(skip func(string) bool) error {
+	marks, head := c.look.marks, func(name string) string { return headOf(c.look.Folder + "/" + name) }
+	bases := databasesIn(marks, head)
+	for _, base := range util.SortedKeys(bases) {
+		if bases[base] != base || skip(base) {
+			continue
+		}
+		dir := strings.TrimSuffix(base, filepath.Base(base))
+		for begun, try := time.Now(), 0; ; try++ {
+			if c.stopped() {
+				return util.ErrInterrupted
+			}
+			now, of := map[string]string{}, map[string]string{}
+			entries, _ := os.ReadDir(c.look.Folder + "/" + dir)
+			for _, e := range entries {
+				if st, err := e.Info(); err == nil && st.Mode().IsRegular() {
+					now[dir+e.Name()] = fileState(st)
+				}
+			}
+			for name, first := range databasesIn(now, head) {
+				if first == base {
+					of[name] = now[name]
+				}
+			}
+			if now[base] != "" { // alone, when its program ended just now
+				of[base] = now[base]
+			}
+			for name, first := range bases {
+				if first == base && now[name] == "" {
+					delete(marks, name) // gone since the look
+				}
+			}
+			whole, size := true, int64(0)
+			for name, state := range of {
+				whole = whole && (holdsNothing(name) || marks[name] == state && c.k.have[[2]string{name, state}] != "")
+				size += stateSize(state)
+			}
+			for name, state := range of { // a disk counts times in steps: what was written again within one step, only the bytes tell
+				if whole && !holdsNothing(name) && writtenAt(state).After(c.began.Add(-2*diskStep)) {
+					time.Sleep(stepLeft(writtenAt(state)))
+					for name, state := range of {
+						st, err := os.Lstat(c.look.Folder + "/" + name)
+						whole = whole && (holdsNothing(name) || keptSame(c.k.have[[2]string{name, state}], c.look.Folder+"/"+name) && err == nil && fileState(st) == state)
+					}
+					break
+				}
+			}
+			if whole {
+				c.left = slices.DeleteFunc(c.left, func(one sized) bool { return of[one.name] != "" })
+				break
+			}
+			last := try > 3 && time.Since(begun) > time.Second
+			for name := range of {
+				pair := [2]string{name, contentState(marks[name])}
+				if at := slices.Index(c.marks, pair); at >= 0 {
+					_ = os.Remove(c.k.have[pair])
+					c.marks = slices.Delete(c.marks, at, at+1)
+				}
+				if delete(c.k.have, pair); last {
+					continue
+				}
+				if state, _, err := c.put(name, false); err != nil {
+					return err
+				} else if state != "" {
+					marks[name] = state
+				}
+			}
+			if last {
+				c.left = append(slices.DeleteFunc(c.left, func(one sized) bool { return of[one.name] != "" }), sized{size: size, name: base})
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // madeAgain are folders whose maker says that it makes them again: an install, a virtual environment, a cache.
@@ -637,8 +723,10 @@ func (c *keptCopy) put(name string, link bool) (state string, fits bool, err err
 	if !fits && err == nil {
 		return "", false, nil
 	}
-	if st, err := os.Lstat(source); err == nil { // not gone: closed to this person, or written all the time
+	if st, err := os.Lstat(source); err == nil { // closed to this person, or written all the time
 		c.left = append(c.left, sized{size: st.Size(), name: name})
+	} else if !link {
+		delete(c.look.marks, name) // gone since the look, so no command of the trial took it
 	}
 	return "", true, nil
 }
@@ -760,10 +848,7 @@ func (l *lostFiles) add(at [2]string, item lostItem) {
 }
 
 func (l *lostFiles) file(name, state string, at [2]string) {
-	if st, err := os.Lstat(at[0] + "/" + at[1]); err == nil && fileState(st) == state {
-		return // only the way to it is another one
-	}
-	if kept := l.k.have[[2]string{name, state}]; kept != "" {
+	if kept := l.k.have[[2]string{name, state}]; lexistsThere(kept) { // a command of the trial can have removed it
 		l.add(at, lostItem{name, "f", kept})
 	} else {
 		l.missing = append(l.missing, name)
@@ -771,20 +856,43 @@ func (l *lostFiles) file(name, state string, at [2]string) {
 }
 
 func (l *lostFiles) find() {
-	torn := map[string]bool{}
+	marks, torn, databases := l.before.marks, map[string]bool{}, map[string]bool{}
+	files := maps.Clone(marks)
+	for name, mark := range l.now.marks {
+		if marks[name] == "" && stateSize(mark) > 0 {
+			files[name] = mark
+		}
+	}
+	bases := databasesIn(files, func(name string) string {
+		return headOf(util.OrStr(l.k.have[[2]string{name, marks[name]}], l.before.Folder+"/"+name))
+	})
+	changed := func(name, state string, at [2]string) {
+		if st, err := os.Lstat(at[0] + "/" + at[1]); err == nil {
+			if copied := l.k.have[[2]string{name, state}]; fileState(st) == state || linkedOnly(state, fileState(st)) && (copied == "" || keptSame(copied, at[0]+"/"+at[1])) {
+				return // only the way to it is another one, or it got another name
+			}
+		}
+		if base := bases[name]; base == "" {
+			l.file(name, state, at)
+		} else if !holdsNothing(name) {
+			databases[base] = true
+		}
+	}
 	for _, name := range l.now.lost {
-		was, now := l.before.marks[name], l.now.marks[name]
+		was, now := marks[name], l.now.marks[name]
 		switch state := l.repos[name]; {
 		case was[0] == 'f' || was[0] == 'g' && state != "":
-			l.file(name, util.OrStr(state, was), l.place(name))
+			changed(name, util.OrStr(state, was), l.place(name))
 		case was[0] == 'g':
-			l.missing = append(l.missing, name)
+			if at := l.place(name); !lexistsThere(at[0] + "/" + at[1]) { // a link led there, and only that is gone
+				l.missing = append(l.missing, name)
+			}
 		case was[0] == 'd' && now != "" && now[0] != 'd': // what is found below it now is another folder's
-			for below, mark := range l.before.marks {
+			for below, mark := range marks {
 				if strings.HasPrefix(below, name+"/") && mark[0] == 'f' {
-					l.file(below, mark, l.place(below))
+					changed(below, mark, l.place(below))
 				} else if strings.HasPrefix(below, name+"/") && mark == "x" {
-					torn[filepath.Dir(below)] = true
+					torn[repoOf(below)] = true
 				}
 			}
 		case was[0] == 'l':
@@ -793,33 +901,86 @@ func (l *lostFiles) find() {
 			}
 			if state := contentState(was); state != "" {
 				dir, base := filepath.Split(l.before.real[name])
-				l.file(name, state, [2]string{filepath.Clean(dir), base})
+				changed(name, state, [2]string{filepath.Clean(dir), base})
 			}
 		case now == "" && was[0] == 'x':
-			torn[filepath.Dir(name)] = true
+			torn[repoOf(name)] = true
 		case now == "" && was[0] == 'd':
 			l.add(l.place(name), lostItem{name, "d", ""})
 		}
 	}
-	for repo := range torn {
+	for name, base := range bases { // what a server of the trial wrote to a database is in a new file beside it at first
+		databases[base] = databases[base] || marks[name] == "" && !holdsNothing(name)
+	}
+	for name, base := range bases { // all of it
+		if databases[base] && marks[name] != "" {
+			l.file(name, marks[name], l.place(name))
+		}
+	}
+	for name, state := range l.repos { // git writes an object once: other bytes in it are damage
+		if at := l.place(name); state[0] == 'f' && writtenOnce.MatchString(name) && !torn[repoOf(name)] {
+			copied := l.k.have[[2]string{name, state}]
+			st, err := os.Lstat(at[0] + "/" + at[1])
+			torn[repoOf(name)] = err == nil && copied != "" && fileState(st) != state && !keptSame(copied, at[0]+"/"+at[1])
+		}
+	}
+	for repo, is := range torn { // all of it, too
+		if !is {
+			continue
+		}
 		whole := false
 		for name, state := range l.repos {
 			if !strings.HasPrefix(name, repo+"/") {
 				continue
 			}
-			whole = true
-			if at := l.place(name); l.now.marks[repo+"/HEAD"] != "" && lexistsThere(at[0]+"/"+at[1]) {
-				continue
-			} else if state[0] == 'd' {
-				l.add(at, lostItem{name, "d", ""})
+			if whole = true; state[0] == 'd' {
+				l.add(l.place(name), lostItem{name, "d", ""})
 			} else {
-				l.file(name, state, at)
+				l.file(name, state, l.place(name))
 			}
 		}
-		if !whole {
+		if !whole && !lexistsThere(l.before.real[repo]) {
 			l.missing = append(l.missing, repo)
 		}
 	}
+}
+
+// databasesIn gives each file that is only a part of a database, and that database: SQLite and DuckDB keep what they wrote last
+// in files beside it whose names begin with its own (x.db, x.db-wal), and LevelDB makes one of a whole folder, which its CURRENT
+// stands for. What a file is, its first bytes tell.
+func databasesIn(marks map[string]string, head func(name string) string) map[string]string {
+	of, folders := map[string]string{}, map[string]string{}
+	for name, mark := range marks {
+		if filepath.Base(name) == "CURRENT" && mark[0] == 'f' && strings.HasPrefix(head(name), "MANIFEST-") {
+			folders[filepath.Dir(name)] = name
+		}
+	}
+	for name, mark := range marks {
+		if mark[0] != 'f' {
+			continue
+		} else if first := folders[filepath.Dir(name)]; first != "" {
+			of[name] = first
+			continue
+		}
+		for i := strings.LastIndex(name, "/") + 2; i < len(name); i++ {
+			if base := name[:i]; strings.IndexByte("-._", name[i]) >= 0 && strings.HasPrefix(marks[base], "f ") && isDatabase(head(base)) {
+				if own := head(name); own == "" || strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
+					of[name], of[base] = base, base
+					break
+				}
+			}
+		}
+	}
+	return of
+}
+
+func isDatabase(head string) bool {
+	return strings.HasPrefix(head, "SQLite format 3\x00") || len(head) > 12 && head[8:12] == "DUCK"
+}
+
+// holdsNothing: a program that only reads a database writes there too, and what it says can be made again.
+func holdsNothing(name string) bool {
+	return strings.HasSuffix(name, "-shm") || slices.Contains([]string{"LOG", "LOG.old", "LOCK"}, filepath.Base(name))
 }
 
 func (l *lostFiles) write(attempt string) (folder string, err error) {
@@ -834,20 +995,16 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		}
 	}()
 	var roots []string
-	older := olderKept(l.before.At)
-	made := map[string][2]string{} // a folder here -> the one that it stands for, and its name in the look
+	var list []any
+	made := map[string]string{} // a folder here -> the mark of the one that it stands for
 	places := slices.Collect(maps.Keys(l.items))
 	slices.SortFunc(places, func(a, b [2]string) int { return strings.Compare(a[0]+"/"+a[1], b[0]+"/"+b[1]) })
 	for _, at := range places {
 		item, root, rel := l.items[at], at[0], at[1]
 		if !slices.Contains(roots, root) {
-			roots = append(roots, root)
+			roots, list = append(roots, root), append(list, encoded(root))
 		}
-		top := fmt.Sprintf("%s/%d", tmp, slices.Index(roots, root))
-		if inTheWay(root, rel, item.kind) || len(othersThan(older[root+"/"+rel], item.kind, item.value)) > 0 {
-			top = fmt.Sprintf("%s/by-hand/%d", tmp, slices.Index(roots, root))
-		}
-		parent := rel
+		top, parent := fmt.Sprintf("%s/%d", tmp, slices.Index(roots, root)), rel
 		if item.kind != "d" {
 			parent = filepath.Dir(rel)
 		}
@@ -855,9 +1012,12 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 			return "", err
 		}
 		for ; parent != "."; parent = filepath.Dir(parent) {
-			made[top+"/"+parent] = [2]string{root + "/" + parent, item.name[:max(0, len(item.name)-len(rel))] + parent}
+			name := item.name[:max(0, len(item.name)-len(rel))] + parent
+			made[top+"/"+parent] = util.OrStr(l.repos[name], l.before.marks[name])
 		}
-		made[top] = [2]string{root, "."}
+		if root == l.before.Folder {
+			made[top] = l.before.marks["."]
+		}
 		switch item.kind {
 		case "f":
 			if os.Link(item.value, top+"/"+rel) != nil { // a disk without a second name for a file
@@ -870,36 +1030,19 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 			return "", err
 		}
 	}
-	for _, path := range slices.Backward(util.SortedKeys(made)) { // cp gives a folder that is there the mode and the time of this one
-		real, name := made[path][0], made[path][1]
-		if st, err := os.Lstat(real); err == nil && st.IsDir() {
-			// 0700: ajx has to read it. Where the person's lacks that, all in it is by hand.
-			if err := errors.Join(takeAttributes(path, st), syscall.Chmod(path, dirMode(st)|0o700)); err != nil {
-				return "", err
-			}
-			continue
-		}
+	for path, mark := range made {
 		mode := uint64(0o755)
-		if mark := util.OrStr(l.repos[name], l.before.marks[name]); strings.HasPrefix(mark, "d ") {
+		if strings.HasPrefix(mark, "d ") {
 			mode, _ = strconv.ParseUint(mark[2:], 8, 32)
 		}
-		if err := syscall.Chmod(path, uint32(mode)|0o700); err != nil {
+		if err := syscall.Chmod(path, uint32(mode)|0o700); err != nil { // ajx has to read it
 			return "", err
 		}
 	}
-	list := []any{}
-	for _, root := range roots {
-		list = append(list, encoded(root))
-	}
-	if err := util.WriteJSON(tmp+"/to", []any{1, l.before.At, list}); err != nil {
+	if err := util.WriteJSON(tmp+"/to", []any{1, l.before.At, list, encoded(l.before.Folder)}); err != nil {
 		return "", err
 	}
 	return folder, os.Rename(tmp, folder)
-}
-
-func dirMode(st fs.FileInfo) uint32 {
-	mode, _ := strconv.ParseUint(strings.TrimPrefix(fileState(st), "d "), 8, 32)
-	return uint32(mode)
 }
 
 func copyKept(source, target string) error {
@@ -909,7 +1052,7 @@ func copyKept(source, target string) error {
 	}
 	defer in.Close()
 	st, err := in.Stat()
-	if err == nil {
+	if err == nil && cloneFile(in, source, target) != nil {
 		err = (&keptCopy{stopped: func() bool { return false }}).bytes(in, target)
 	}
 	if err == nil {
@@ -918,95 +1061,178 @@ func copyKept(source, target string) error {
 	return err
 }
 
-// inTheWay: in the person's folder something is in the way now: `cp` would fail there, or write through a link, also a hard one.
-func inTheWay(root, rel, kind string) bool {
-	if Resolve(root) != root {
-		return true
-	}
-	at := root
-	for _, part := range strings.Split(rel, "/") {
-		if st, err := os.Lstat(at); err != nil {
-			return false // nothing is there
-		} else if !st.IsDir() || st.Mode()&0o700 != 0o700 {
-			return true
-		}
-		at += "/" + part
-	}
-	st, err := os.Lstat(at)
-	if err != nil {
-		return false
-	}
-	own, ok := st.Sys().(*syscall.Stat_t)
-	return !(kind == "f" && st.Mode().IsRegular() && ok && own.Nlink == 1 || kind == "d" && st.IsDir())
+// repoParts: what each kind of repository cannot do without. The first of them is in the store only with all the rest.
+var (
+	repoParts = map[string][]string{".git": {"objects", "HEAD", "refs"}, ".hg": {"store"}, ".svn": {"wc.db"}, ".jj": {"repo"}}
+	repoPath  = regexp.MustCompile(`(?s)^(?:.*?/)?\.(?:git|hg|svn|jj)(?:/|$)`)
+)
+
+// repoOf is the outermost repository that a name lies in, or "".
+func repoOf(name string) string { return strings.TrimSuffix(repoPath.FindString(name), "/") }
+
+// keptUnit is what comes back, or is named, as one. kind: f a file, l a link, d an empty folder, r a whole repository, p a part
+// of one, b a database with the files beside it. root: the folder it was in, top: what stands for that in the store.
+type keptUnit struct {
+	kept, kind, root, top string
+	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
 
-type keptItem struct {
-	kept, kind, root string
-	byHand, settled  bool // settled: all of that attempt was back once
-}
-
-// readKept is what an attempt lost: when it began, the folders, and what lay at each place.
-func readKept(folder string) (when string, roots []string, items map[string]keptItem, err error) {
+// readKept is what an attempt lost, by the place where it lay.
+func readKept(folder string) (map[string]keptUnit, error) {
 	head := readList(folder + "/to")
-	if len(head) != 3 {
-		return "", nil, nil, Errorf("damaged")
+	if len(head) < 3 {
+		return nil, Errorf("damaged")
 	}
 	list, _ := head[2].([]any)
-	items = map[string]keptItem{}
+	units := map[string]keptUnit{}
 	for i := range list {
 		root, ok := storedPath(list, i)
 		if !ok {
-			return "", nil, nil, Errorf("damaged")
+			return nil, Errorf("damaged")
 		}
-		roots = append(roots, root)
-		for _, hand := range []string{"", "by-hand/"} {
-			top := fmt.Sprintf("%s/%s%d", folder, hand, i)
-			err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					if path == top && os.IsNotExist(err) {
-						return nil
-					}
+		top := fmt.Sprintf("%s/%d", folder, i)
+		err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			unit, rel := keptUnit{path, "f", root, top, nil}, strings.TrimPrefix(path[len(top):], "/")
+			repo := repoOf(rel)
+			if d.IsDir() && rel != "" && rel == repo && lexistsThere(path+"/"+repoParts[d.Name()][0]) {
+				unit.kind = "r"
+				units[root+"/"+rel] = unit
+				return filepath.SkipDir
+			}
+			if d.IsDir() {
+				if inner, err := os.ReadDir(path); err != nil || len(inner) > 0 {
 					return err
 				}
-				kind := "f"
-				if d.IsDir() {
-					if inner, err := os.ReadDir(path); err != nil || len(inner) > 0 {
-						return err
+				unit.kind = "d"
+			} else if d.Type()&os.ModeSymlink != 0 {
+				unit.kind = "l"
+			}
+			if repo != "" && rel != repo { // a worktree has a file of that name
+				unit.kind = "p"
+			}
+			units[root+"/"+rel] = unit
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	files, listed := map[string]string{}, map[string]bool{} // what is kept, and what stands beside its place
+	for place, unit := range units {
+		if unit.kind == "f" {
+			files[place] = "f " + unit.kept
+			if dir := filepath.Dir(place); !listed[dir] {
+				listed[dir] = true
+				entries, _ := os.ReadDir(dir)
+				for _, e := range entries {
+					if at := dir + "/" + e.Name(); e.Type().IsRegular() && files[at] == "" {
+						files[at] = "f " + at
 					}
-					kind = "d"
-				} else if d.Type()&os.ModeSymlink != 0 {
-					kind = "l"
 				}
-				items[root+path[len(top):]] = keptItem{path, kind, root, hand != "", false}
-				return nil
-			})
-			if err != nil {
-				return "", nil, nil, err
 			}
 		}
 	}
-	return util.S(head[1]), roots, items, nil
+	bases := databasesIn(files, func(place string) string { return headOf(files[place][2:]) })
+	for place, unit := range units {
+		if unit.kind == "f" && bases[place] == "" && isDatabase(headOf(unit.kept)) {
+			bases[place] = place
+		}
+	}
+	databases := map[string]keptUnit{}
+	for place, base := range bases {
+		unit, kept := units[place]
+		database := databases[base]
+		if database.parts == nil {
+			database = keptUnit{kind: "b", parts: map[string]string{}}
+		}
+		if kept {
+			database.kept, database.root, database.top = unit.kept, unit.root, unit.top
+		}
+		database.parts[place] = unit.kept
+		databases[base] = database
+		delete(units, place)
+	}
+	for base, unit := range databases {
+		if unit.kept == "" { // nothing of it was lost
+			continue
+		} else if filepath.Base(base) == "CURRENT" { // the folder is the database
+			base = filepath.Dir(base)
+		}
+		units[base] = unit
+	}
+	return units, nil
 }
 
-// isBack: the place holds what was kept. The one answer to "is it back already".
-func isBack(item keptItem, place string) bool {
-	st, err := os.Lstat(place)
-	kept, keptErr := os.Lstat(item.kept)
-	if err != nil || keptErr != nil {
+// headOf is enough to tell a text from other files.
+func headOf(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	head := make([]byte, 4096)
+	n, _ := io.ReadFull(f, head)
+	return string(head[:n])
+}
+
+// isBack: at the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
+// the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
+func (u keptUnit) isBack(place string, strict bool) bool {
+	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
 	}
-	switch item.kind {
-	case "d":
-		return st.IsDir()
-	case "l":
-		a, errA := os.Readlink(place)
-		b, errB := os.Readlink(item.kept)
-		return errA == nil && errB == nil && a == b
+	switch u.kind {
+	case "r":
+		packed, refs := false, []string{}
+		err := filepath.WalkDir(u.kept, func(path string, _ fs.DirEntry, err error) error {
+			rel := path[len(u.kept):]
+			if there := lexistsThere(place + rel); err != nil {
+				return err
+			} else if !there && (strict || neverGoes.MatchString(rel) && !byGit.MatchString(rel)) || there && (strict || writtenOnce.MatchString(rel)) && !keptSame(path, place+rel) {
+				return fs.ErrNotExist
+			} else if packed = packed || !there; refFiles.MatchString(rel) {
+				refs = append(refs, path)
+			}
+			return nil
+		})
+		return err == nil && (!packed || filepath.Base(u.kept) != ".git" || !lacksCommits(place, refs))
+	case "b":
+		return !slices.ContainsFunc(slices.Collect(maps.Keys(u.parts)), func(part string) bool {
+			a, errA := os.Stat(u.parts[part])
+			b, errB := os.Stat(part)
+			empty := (errA != nil || a.Size() == 0) && (errB != nil || b.Size() == 0)
+			return !holdsNothing(part) && !empty && !keptSame(u.parts[part], part)
+		})
 	}
-	if !st.Mode().IsRegular() || st.Size() != kept.Size() {
+	return keptSame(u.kept, place)
+}
+
+func keptSame(kept, place string) bool {
+	a, errA := os.Lstat(kept)
+	b, errB := os.Lstat(place)
+	if errA != nil || errB != nil || a.Mode().Type() != b.Mode().Type() {
 		return false
 	}
-	one, err := os.Open(item.kept)
+	if a.Mode()&os.ModeSymlink != 0 {
+		to, errA := os.Readlink(kept)
+		is, errB := os.Readlink(place)
+		return errA == nil && errB == nil && to == is
+	}
+	return a.IsDir() || a.Mode().IsRegular() && a.Size() == b.Size() && sameBytes(kept, place)
+}
+
+var (
+	keptBuffers = [2][]byte{make([]byte, 1<<16), make([]byte, 1<<16)}
+	keptReads   sync.Mutex
+)
+
+func sameBytes(kept, place string) bool {
+	keptReads.Lock()
+	defer keptReads.Unlock()
+	one, err := os.Open(kept)
 	if err != nil {
 		return false
 	}
@@ -1016,7 +1242,7 @@ func isBack(item keptItem, place string) bool {
 		return false
 	}
 	defer two.Close()
-	a, b := make([]byte, 1<<20), make([]byte, 1<<20)
+	a, b := keptBuffers[0], keptBuffers[1]
 	for {
 		n, errA := io.ReadFull(one, a)
 		m, errB := io.ReadFull(two, b)
@@ -1029,84 +1255,247 @@ func isBack(item keptItem, place string) bool {
 	}
 }
 
-// olderKept is what attempts of any trial that began before then found at each place. Not of one that was all back by then:
-// what lay there since is the person's work.
-func olderKept(when string) map[string][]keptItem {
-	older := map[string][]keptItem{}
-	for _, folder := range allKeptRuns() {
-		settled, _ := os.ReadFile(folder + "/back")
-		if began, _, items, err := readKept(folder); err == nil && began < when && !(len(settled) > 4 && string(settled[4:]) < when) {
-			for place, item := range items {
-				item.settled = len(settled) > 4
-				older[place] = append(older[place], item)
+// comesBack: `ajx put-back` makes it again. Never where something stands now or the way there leads through a link, and never a
+// database or a part of a repository: what stands beside it can be newer.
+func (u keptUnit) comesBack(place string) bool {
+	if u.kind == "b" || u.kind == "p" {
+		return false
+	}
+	for at := place; ; at = filepath.Dir(at) {
+		if st, err := os.Lstat(at); err == nil {
+			for up := at; up != u.root && up != "/"; up = filepath.Dir(up) { // a repository of any name
+				if !slices.ContainsFunc(repoParts[".git"], func(part string) bool { return !lexistsThere(up + "/" + part) }) {
+					return false
+				}
 			}
+			return at != place && st.IsDir() && Resolve(at) == at
+		} else if !os.IsNotExist(err) {
+			return false
 		}
 	}
-	return older
 }
 
-// othersThan are those that are not the same as value: a file in the store, or where a link leads.
-func othersThan(older []keptItem, kind, value string) (others []keptItem) {
-	for _, one := range older {
-		same := one.kind == kind && kind == "d"
-		if one.kind == kind && kind == "l" {
-			to, err := os.Readlink(one.kept)
-			same = err == nil && to == value
-		} else if one.kind == kind && kind == "f" {
-			same = isBack(one, value)
+// putBack makes it whole in the store, or beside its place when that is another disk, then moves it there in one step that fails
+// when something stands there by then.
+func (u keptUnit) putBack(place string) error {
+	if err := u.foldersTo(filepath.Dir(place)); err != nil {
+		return err
+	}
+	if u.kind == "l" {
+		return bring(u.kept, place)
+	}
+	move := os.Rename // a folder takes no place but that of an empty one
+	if u.kind == "f" {
+		move = os.Link
+	}
+	for _, tmp := range []string{filepath.Dir(filepath.Dir(u.top)) + "/" + randomName() + ".put", filepath.Dir(place) + "/.ajx-put-back-" + randomName()} {
+		err := os.Mkdir(tmp, 0o700)
+		if err == nil {
+			err = bring(u.kept, tmp+"/x")
 		}
-		if !same {
-			others = append(others, one)
+		if err == nil {
+			err = move(tmp+"/x", place)
+		}
+		_ = util.RemoveOwnTree(tmp)
+		if err == nil || lexistsThere(place) || u.kind != "f" && !errors.Is(err, syscall.EXDEV) {
+			return err
 		}
 	}
-	return others
+	return bring(u.kept, place) // a disk without a second name for a file
 }
 
-// keptTodo is what is not back yet: what one cp puts back, what is left to a hand, and what an older attempt has another
-// copy of. The older one counts, for the newer can be the damage: no cp may write it over the older. That all is back is
-// noted once, with the time: what the person changes after that is theirs. "old": for some of it an older attempt's is back.
-func keptTodo(folder string) (plain, hand, later []string, err error) {
-	if lexistsThere(folder + "/back") {
-		return nil, nil, nil, nil
+// foldersTo makes the folders on the way, with the modes that they had.
+func (u keptUnit) foldersTo(folder string) error {
+	if lexistsThere(folder) {
+		return nil
 	}
-	when, _, items, err := readKept(folder)
+	if err := u.foldersTo(filepath.Dir(folder)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(folder, 0o777); err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(u.root, folder); err == nil && !strings.HasPrefix(rel, "../") && rel != ".." {
+		if st, err := os.Stat(filepath.Join(u.top, rel)); err == nil {
+			return os.Chmod(folder, st.Mode())
+		}
+	}
+	return nil
+}
+
+// bring copies to a place where nothing is.
+func bring(from, to string) error {
+	st, err := os.Lstat(from)
 	if err != nil {
-		return nil, nil, nil, err
+		return err
 	}
-	older, state, whole := olderKept(when), "all ", true // whole: one cp may take all that is not by hand
-	for place, item := range items {
-		if isBack(item, place) {
+	if st.Mode()&os.ModeSymlink != 0 {
+		text, err := os.Readlink(from)
+		if err == nil {
+			err = os.Symlink(text, to)
+		}
+		return err
+	}
+	if !st.IsDir() {
+		return copyKept(from, to)
+	}
+	entries, err := os.ReadDir(from)
+	if err == nil {
+		err = os.Mkdir(to, 0o700)
+	}
+	for _, e := range entries {
+		if err == nil {
+			err = bring(from+"/"+e.Name(), to+"/"+e.Name())
+		}
+	}
+	if err == nil {
+		err = takeAttributes(to, st)
+	}
+	return err
+}
+
+// PutBack makes again what is gone, from the folder of an attempt. said is for the person.
+func PutBack(folder string) (said string, err error) {
+	units, real := map[string]keptUnit(nil), Resolve(folder)
+	if filepath.Dir(filepath.Dir(filepath.Dir(real))) == KeptHome() {
+		units, err = readKept(real)
+	}
+	if units == nil || err != nil {
+		return "", Errorf("%s is no folder of an attempt in %s. Type the command as `ajx status` prints it", folder, KeptHome())
+	}
+	var back, failed []string
+	for _, place := range util.SortedKeys(units) {
+		if unit := units[place]; !unit.comesBack(place) {
+			continue
+		} else if err := unit.putBack(place); err != nil && lexistsThere(place) {
+			continue // something came there meanwhile
+		} else if err != nil {
+			failed = append(failed, ProjectName(place)+" ("+KeptWhy(err)+")")
+		} else {
+			back = append(back, ProjectName(place))
+		}
+	}
+	said = "Nothing to bring back: what can be is there."
+	if len(back)+len(failed) > 0 {
+		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
+	}
+	now := NotBack([]string{real})
+	if len(now.Left) == 0 { // the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
+		now.Lines = []string{"All is back. The copies stay in `" + real + "`. Delete that folder when you go on with your work: else ajx tells what you change there as not as before."}
+	}
+	said = strings.Join(append([]string{said}, now.Lines...), "\n")
+	if len(failed) > 0 {
+		err = errors.New("not brought back: " + firstFive(failed, 0))
+	}
+	return said, err
+}
+
+const againAsBefore = " (now as it was before an earlier attempt)"
+
+// NotBack: what of these folders does not stand in its place now, the newest folder first. Every place that tells a person of
+// it asks here, and nothing remembers an answer.
+func NotBack(folders []string) (now Now) {
+	var said []string
+	type left struct {
+		names, from              []string
+		databases, stand, copies []string            // of databases: also what stands there now, and the places of the copies
+		whole                    map[string][]string // in each of these: its files, for those of two moments do not fit
+	}
+	var gone, from []string
+	taken, lefts := map[string]keptUnit{}, map[string]*left{}
+	for _, folder := range folders {
+		units, err := readKept(folder)
+		if err != nil {
 			continue
 		}
-		state = "old "
-		value := item.kept
-		if item.kind == "l" {
-			value, _ = os.Readlink(item.kept)
-		}
-		if others := othersThan(older[place], item.kind, value); len(others) > 0 {
-			whole = whole && item.byHand
-			if !slices.ContainsFunc(others, func(other keptItem) bool { return other.settled }) { // the person put the older one back since
-				later = append(later, place)
+		for _, place := range util.SortedKeys(units) {
+			unit := units[place]
+			name, newer := ProjectName(strings.TrimPrefix(place[len(unit.root):], "/")), taken[place]
+			if unit.isBack(place, false) {
+				if of := lefts[unit.root]; of != nil { // two attempts wrote to it: the earlier one may have made the version that is missed
+					if i := slices.Index(of.names, name); i >= 0 {
+						of.names[i] = name + againAsBefore
+					}
+				}
+				continue
 			}
-		} else if item.byHand || inTheWay(item.root, place[len(item.root)+1:], item.kind) {
-			whole = whole && item.byHand
-			hand = append(hand, place)
-		} else {
-			plain = append(plain, place)
+			if !slices.Contains(now.Left, folder) { // also when a newer one has the same: it speaks when that is deleted
+				now.Left = append(now.Left, folder)
+			}
+			if newer.kept != "" && unit.isBack(newer.kept, false) {
+				continue
+			}
+			if newer.kept == "" && unit.comesBack(place) {
+				taken[place], gone, from = unit, append(gone, name), append(from, "ajx put-back "+util.ShellQuote(folder))
+				continue
+			}
+			if lefts[unit.root] == nil {
+				lefts[unit.root] = &left{whole: map[string][]string{}}
+			}
+			of := lefts[unit.root]
+			of.names, of.from = append(of.names, name), append(of.from, "`"+unit.top+"`")
+			if unit.kind == "b" {
+				of.databases, of.copies = append(of.databases, name), append(of.copies, unit.top)
+				if unit.parts[place] == "" { // a folder
+					unit.parts = map[string]string{place: unit.kept}
+				}
+				for part, copied := range unit.parts {
+					if lexistsThere(part) {
+						of.stand = append(of.stand, ProjectName(part[len(unit.root)+1:]))
+					}
+					if copied != "" {
+						of.whole[unit.top] = append(of.whole[unit.top], ProjectName(part[len(unit.root)+1:]))
+					}
+				}
+			}
 		}
 	}
-	if len(plain)+len(hand)+len(later) == 0 {
-		_ = os.WriteFile(folder+"/back", []byte(state+util.Now()), 0o600)
+	if len(gone) > 0 {
+		now.Command = strings.Join(slices.Compact(from), " && ")
+		said = append(said, fmt.Sprintf("ajx kept what is gone now: %s. This brings it back and writes over nothing: `%s`.", firstFive(gone, 0), now.Command))
 	}
-	if !whole {
-		plain, hand = nil, append(plain, hand...)
+	const order = " (the newest first; the last is from before the first loss)"
+	for _, root := range util.SortedKeys(lefts) {
+		of := lefts[root]
+		places, names, end := slices.Compact(of.from), util.Uniq(of.names), "."
+		if len(places) > 1 {
+			end = order + end
+		}
+		if slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(of.databases, name) }) {
+			end += " End each program that writes to one of them before you copy it back."
+		}
+		said = append(said, fmt.Sprintf("Not as before in `%s`, and for you to decide: %s. What stood there before lies under the same names in %s%s",
+			root, firstFive(names, 0), strings.Join(places, ", "), end))
+		if len(of.databases) == 0 {
+			continue
+		}
+		away, copies := "", []string{}
+		if len(of.stand) > 0 {
+			away = "move " + strings.Join(util.Uniq(of.stand), ", ") + " away, "
+		}
+		for _, top := range slices.Compact(of.copies) {
+			copies = append(copies, fmt.Sprintf("from `%s`: %s", top, strings.Join(util.Uniq(of.whole[top]), ", ")))
+		}
+		back := copies[0]
+		if len(copies) > 1 {
+			back = "all from one place only" + order + ": " + strings.Join(copies, "; ")
+		}
+		said = append(said, fmt.Sprintf("Before you open %s again: it can be a database, which is whole only with all its files. End the programs that use it, %sthen copy back %s.",
+			firstFive(util.Uniq(of.databases), 0), away, back))
 	}
-	return plain, hand, later, nil
+	now.Lines = said
+	return now
 }
 
-// KeptWords is what a person is told of what these attempts changed: how to put it back, and of what ajx has no copy. Only
+// KeptWords is what a person is told of what these attempts changed: how to bring it back, and of what ajx has no copy. Only
 // folders of this person's own store count, whatever a record says.
-func KeptWords(records ...any) string {
+func KeptWords(records ...any) string { return strings.Join(KeptLines(records...), " ") }
+
+// KeptLines are the same, one for each thing to do.
+func KeptLines(records ...any) []string { return KeptNow(records...).Lines }
+
+// KeptNow is NotBack for what these attempts have on record, with the rest that a person is told of them.
+func KeptNow(records ...any) Now {
 	var all []M
 	for _, record := range records {
 		if rec := util.Map(record); rec != nil {
@@ -1114,37 +1503,13 @@ func KeptWords(records ...any) string {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b M) int { return strings.Compare(util.S(a["since"]), util.S(b["since"])) })
-	var said, cps, hands, hand, later, missing []string
-	count, more, stays, home := 0, 0, M(nil), KeptHome()
+	var folders, missing []string
+	more, stays, home := 0, M(nil), KeptHome()
 	for _, rec := range all {
 		for _, folder := range util.Strings(rec["kept"]) {
-			if filepath.Dir(filepath.Dir(filepath.Dir(folder))) != home {
-				continue
+			if filepath.Dir(filepath.Dir(filepath.Dir(folder))) == home {
+				folders = append(folders, folder)
 			}
-			plain, byHand, others, err := keptTodo(folder)
-			_, roots, items, readErr := readKept(folder)
-			if err != nil || readErr != nil {
-				continue
-			}
-			for _, item := range items {
-				if len(plain) > 0 && !item.byHand {
-					count++
-				}
-			}
-			for i, root := range roots {
-				from, first := fmt.Sprintf("%s/%d", folder, i), ""
-				if len(plain) == 0 || !isDir(from) {
-					continue
-				}
-				if !isDir(root) {
-					first = "mkdir -p " + util.ShellQuote(root) + " && "
-				}
-				cps = append(cps, first+"cp -Rpf "+util.ShellQuote(from+"/.")+" "+util.ShellQuote(root+"/"))
-			}
-			if len(byHand) > 0 {
-				hands = append(hands, folder)
-			}
-			hand, later = append(hand, byHand...), append(later, others...)
 		}
 		lost := util.MapOr(rec["no_copy"])
 		names := util.Strings(lost["files"])
@@ -1153,32 +1518,9 @@ func KeptWords(records ...any) string {
 			stays = held
 		}
 	}
-	shown := func(places []string) string {
-		slices.Sort(places)
-		places = slices.Compact(places)
-		for i := range places {
-			places[i] = ProjectName(places[i])
-		}
-		return firstFive(places, 0)
-	}
-	if len(cps) > 0 {
-		s := "s"
-		if count == 1 {
-			s = ""
-		}
-		said = append(said, fmt.Sprintf("ajx kept what was there before (%d file%s), and puts nothing back by itself: this also writes over what "+
-			"you changed there yourself since. To put it back: `%s`.", count, s, strings.Join(cps, " && ")))
-	}
-	if len(hand) > 0 {
-		from := home
-		if len(hands) == 1 {
-			from = hands[0]
-		}
-		said = append(said, fmt.Sprintf("To put back by hand from `%s`, for a link, a folder or a closed folder is in the way there now: %s.", from, shown(hand)))
-	}
-	if len(later) > 0 {
-		said = append(said, fmt.Sprintf("A later attempt found other content there than the first one. In case that was your own edit, it lies in `%s`: %s.", home, shown(later)))
-	}
+	slices.Reverse(folders)
+	now := NotBack(folders)
+	said := now.Lines
 	if len(missing) > 0 {
 		said = append(said, "ajx has no earlier copy of "+firstFive(missing, more)+".")
 	}
@@ -1186,12 +1528,17 @@ func KeptWords(records ...any) string {
 		said = append(said, fmt.Sprintf("%s, so ajx removed none of its copies: your files as they were before lie in `%s`. Delete that folder when you "+
 			"do not need them.", util.S(stays["why"]), util.S(stays["in"])))
 	}
-	return strings.Join(said, " ")
+	now.Lines = said
+	return now
 }
 
 var (
 	refFiles = regexp.MustCompile(`(?s)^/(?:HEAD|packed-refs|refs/.*|logs/refs/stash)$`)
 	commitID = regexp.MustCompile(`[0-9a-f]{40,64}`)
+	// what git writes once, and what never goes by itself
+	writtenOnce = regexp.MustCompile(`/objects/(?:[0-9a-f]{2}/[0-9a-f]{38,}|pack/pack-[0-9a-f]+\.(?:pack|idx))$`)
+	neverGoes   = regexp.MustCompile(`(?s)^/(?:HEAD|objects|refs|config|config\.worktree|index|shallow|hooks(?:/.*)?|info/(?:exclude|attributes|sparse-checkout)|hgrc|store(?:/(?:data|meta|00).*)?|wc\.db|repo|repo/store(?:/.*)?)?$`)
+	byGit       = regexp.MustCompile(`/(?:objects|refs|logs)/`)
 )
 
 // CommitsGone are the repositories that miss a commit which a branch, a tag or the stash named before. A branch that a
@@ -1201,10 +1548,10 @@ func (k *Kept) CommitsGone(before, now *ProjectFiles) (gone []string) {
 	defer k.mu.Unlock()
 	for _, head := range util.SortedKeys(now.marks) {
 		repo := strings.TrimSuffix(head, "/HEAD")
-		if !strings.HasSuffix(head, "/HEAD") || now.marks[head] != "x" {
-			continue
+		if !strings.HasSuffix(head, "/HEAD") || now.marks[head] != "x" || now.marks[repo+"/objects"]+now.marks[repo+"/refs"] != "xx" {
+			continue // no repository, or one that is told as a whole
 		}
-		whole, named := true, map[string]bool{}
+		whole, refs := true, []string{}
 		for _, files := range before.repos {
 			for name, state := range files {
 				if !strings.HasPrefix(name, repo+"/") || state[0] != 'f' {
@@ -1212,20 +1559,36 @@ func (k *Kept) CommitsGone(before, now *ProjectFiles) (gone []string) {
 				}
 				whole = whole && lexistsThere(now.Folder+"/"+name)
 				if copied := k.have[[2]string{name, state}]; copied != "" && refFiles.MatchString(name[len(repo):]) {
-					for _, id := range commitID.FindAllString(smallText(copied), -1) {
-						named[id] = true
-					}
+					refs = append(refs, copied)
 				}
 			}
 		}
-		delete(named, strings.Repeat("0", 40)) // before the first stash there was none
-		if whole || len(named) == 0 {
-			continue
-		}
-		said, problem := askGit(now.Folder+"/"+repo, time.Now().Add(20*time.Second), strings.Join(util.SortedKeys(named), "\n")+"\n", "--git-dir=.", "cat-file", "--batch-check")
-		if problem != "" || strings.Contains(said, " missing") {
+		if !whole && lacksCommits(now.Folder+"/"+repo, refs) {
 			gone = append(gone, repo)
 		}
 	}
 	return gone
+}
+
+// lacksCommits: of those that these files name, the repository misses one, or it cannot be asked.
+func lacksCommits(repo string, refs []string) bool {
+	named := map[string]bool{}
+	for _, file := range refs {
+		for _, id := range commitID.FindAllString(smallText(file), -1) {
+			named[id] = true
+		}
+	}
+	delete(named, strings.Repeat("0", 40)) // before the first stash there was none
+	delete(named, strings.Repeat("0", 64))
+	if len(named) == 0 {
+		return false
+	}
+	ids := strings.Join(util.SortedKeys(named), "\n") + "\n"
+	said, problem := askGit(repo, time.Now().Add(20*time.Second), ids, "--git-dir=.", "cat-file", "--batch-check")
+	if problem == "" { // and what these commits lead to
+		if _, problem = askGit(repo, time.Now().Add(20*time.Second), ids, "--git-dir=.", "rev-list", "--objects", "--quiet", "--exclude-promisor-objects", "--stdin"); problem == "time" {
+			problem = "" // a very large one: it has the commits
+		}
+	}
+	return problem != "" || strings.Contains(said, " missing")
 }

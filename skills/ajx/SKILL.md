@@ -276,6 +276,9 @@ unattended runs or when the user asks to stay in chat. Then follow
 - Before every reply about that trial, run `ajx console since <trial> --cursor N`
   and summarize what changed, including any run's `error`; answer
   `messages_for_agent`.
+- When `own_files` is not empty, say that first: files in the user's own folder are
+  not as they were before an attempt. Pass on its command and paths word for word.
+  Never put files back, delete the copies or start anything until they decided.
 - Never approve, start, stop, restart or run again for the user. If they approve
   in chat, run `ajx console start <trial> --plan <id> --quote "<their words>"`.
   To repeat a finished trial, run `ajx console again <trial> --same-folder` (one

@@ -1815,6 +1815,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    not_begun = False   # a stop came before the first command of the stage
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     guard_folder = guard_files = docker_known = None   # see docker_guard.py
@@ -2146,7 +2147,17 @@ class Run(held_sign_in.Holder):
         self.began_here = self.began_here or stage in ("prepare", "execute")
         try:
             if stage in project_files.COMMAND_STAGES:
-                self.project.opens(lambda: self.mark(stage, "running"))
+                was = self.state["stages"].get(stage)
+                try:
+                    self.project.opens(lambda: self.mark(stage, "running"))
+                except KeyboardInterrupt:   # no command ran: as if the stage had never begun
+                    self.not_begun = True
+                    self.state["stages"].pop(stage, None)
+                    self.state["stages"].update({stage: was} if was else {})
+                    with suppress(OSError):   # _last_save tries again
+                        self.save()
+                    self.log(f"[{self.run_id}] stopped while ajx kept a copy of your files, before any command of {stage}: the next `ajx run` begins it anew")
+                    raise
             else:
                 self._project_closes()
                 self.mark(stage, "running")
@@ -2161,7 +2172,10 @@ class Run(held_sign_in.Holder):
                 raise
 
     def _project_closes(self):
-        self.project.closes(bool(left_running(self.state, self.run_dir)))
+        self.project.closes(bool(self.left_running()))
+
+    def left_running(self):
+        return left_running(self.state, self.run_dir)
 
     def _mark_anyway(self, stage, status, **extra):
         """Mark how a stage ended. A record that cannot be written must not end what is still owed:
@@ -5074,7 +5088,8 @@ class Run(held_sign_in.Holder):
                     break
             except BaseException as exc:
                 self._gate.open = False
-                self._answer_stop(exc, stage, keep_workspace)
+                if not self.not_begun:
+                    self._answer_stop(exc, stage, keep_workspace)
                 raise
         if self.waits:
             self.log(self.waits)
@@ -5532,6 +5547,14 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
         raise specmod.SpecError("; ".join(inside + sorted(set(found)) + cleanup))
 
 
+def _how_back(spec, out):
+    """Points at the way back when ajx kept files of the person that are not as before."""
+    states = [state for path in sorted((out / "runs").glob("*/state.json")) if isinstance(state := read_json(path, {}), dict)]
+    if not any(part["kept"] for part in project_files.not_back(spec, [("", state, False) for state in states])):
+        return ""
+    return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"
+
+
 def refuse_output(spec, plan=None, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
@@ -5553,7 +5576,8 @@ def refuse_output(spec, plan=None, stages=None):
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
-            "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
+            "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts"
+            + _how_back(spec, out))
     if inputs.doubt:
         raise specmod.SpecError(
             "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
@@ -5681,6 +5705,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         util.note_originals(spec)
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
+        if not dry_run:
+            project_files.looks_again(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
@@ -5738,6 +5764,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
                 log(f"NOTE {note}")
+            for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
+                if part["earlier"]:   # the worker gets the folder as it is now
+                    log(f"NOTE {project_files.line(part)}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
@@ -5803,6 +5832,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for run in runs:
                 if left := left_running(run.state, run.run_dir):
                     log(f"[{run.run_id}] {left}")
+            project_files.stopped_says(spec, runs, log)
             raise
         finally:
             kept.store(out).finish()
@@ -5816,8 +5846,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     pass
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                             changed_since=since.since())
+        try:
+            render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
+                                 changed_since=since.since())
+        except BaseException:
+            project_files.stopped_says(spec, runs, log)
+            raise
     finally:
         release_lock(lock)
     return meta

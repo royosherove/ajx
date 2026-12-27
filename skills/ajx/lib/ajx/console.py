@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, render, root_inside, runner, spec as specmod
+from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -1134,6 +1134,12 @@ def _cleanup_way(st, run_dir):
     return (why and f"{why[0].upper()}{why[1:]}. ") + render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
 
 
+def _held_steps(st, run_dir, trial):
+    """The steps before a held cleanup is repeated, and the other ways, to be typed as they stand."""
+    first, others = render.held_steps(st, leftover.cleanup_command(st, run_dir.name)) if _cleanup_way(st, run_dir) else ([], [])
+    return {name: [text.replace("<trial>", shlex.quote(str(trial))) for text in texts] for name, texts in (("first", first), ("others", others))}
+
+
 def _recovery(run_dir, marks, teardown, env_cleanup):
     """The commands the page offers for one attempt. Each acts on that attempt only, and names the exact command."""
     out = []
@@ -1579,7 +1585,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
-        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.not_begun(st), 2000) or None,
+        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.not_begun(st), 2000) or None, "held_steps": _held_steps(st, d, _trial_path(spec, out)),
     }
     return view
 
@@ -1643,6 +1649,33 @@ def _inputs_since(spec, out):
     return answer
 
 
+_OWN_FILES = {}  # as _INPUTS
+
+
+def _own_files(spec, out):
+    """What happened to the person's own folder: by attempt, and what is not as before now, in the words of `ajx status`
+    (project_files.not_back), also of attempts in an earlier output folder. The bytes are compared, so a page that asks every
+    second gets the last answer for a while when that takes long."""
+    key = (str(out), spec and spec["sha256"])
+    known = _OWN_FILES.get(key)
+    if known and time.monotonic() - known[0] < 5 * known[1]:
+        return known[2]
+    start, live, folder = time.monotonic(), runner.at_work(out), Path(out) / "runs"
+    attempts = [(d.name, _run_state(d), live) for d in sorted(folder.iterdir()) if d.is_dir()] if folder.is_dir() else []
+    each, listed = {}, []
+    with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError, OSError):   # a damaged record never stops the page
+        each = {attempt[0]: said[0] for attempt in attempts if (said := project_files.not_back(None, [attempt]))}
+        listed = [part for part in project_files.not_back(spec, attempts) if part["kept"] or part["unseen"]]
+    _OWN_FILES.clear()
+    _OWN_FILES[key] = (time.monotonic(), time.monotonic() - start, (each, listed))
+    return each, listed
+
+
+# What a person does when the inputs changed; with files of theirs that ajx kept, the other.
+FRESH_OR_UNDO = "Use a fresh output folder, or undo the change: put a changed or missing file back, move a new one away."
+BRING_BACK_OR_FRESH = "Bring your own files back first: this page and ajx status say how. A fresh output folder gets your folder as it is now."
+
+
 def _output(spec, out, runs):
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
     started = [r for r in runs if r["started"]]
@@ -1687,8 +1720,7 @@ def _output(spec, out, runs):
         elif since.refused():
             kind = "changed"
             blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.refused())}. The worker or a "
-                       "check may depend on it, so the recorded results are not today's. Use a fresh output folder, or "
-                       "undo the change.")
+                       "check may depend on it, so the recorded results are not today's. " + FRESH_OR_UNDO)
         elif planned and len(done) == len(planned):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
@@ -2067,7 +2099,12 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     journal_progress(trial, out, spec)
     entries, _ = read_entries(trial)
     _last_tries(runs, entries)
+    each, own = _own_files(spec, out)
+    for run in runs:
+        run["own_files"] = each.get(run["id"])
     output = _output(spec, out, runs)
+    if output["blocker_kind"] == "changed" and own:
+        output["blocker"] = output["blocker"].replace(FRESH_OR_UNDO, BRING_BACK_OR_FRESH, 1)
     output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
     process = _process(trial, entries, job, out, ready, restarting)
     started = any(r["has_state"] for r in runs)
@@ -2104,6 +2141,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
         "start_dropped": _start_dropped(entries),
         "start_waits": _start_waits(trial, entries),
         "left_cleanups": left_cleanups.folders(trial, out, entries, _run_state),
+        "own_files": own,
         "locks": {"prompt": lock_reason, "settings": settings_lock, "kind": "job" if job else "attempts" if started else None},
         "plan_model": plan_model,
         "plan_options": plan_options,
@@ -2156,6 +2194,10 @@ def _headline(snap):
     return head
 
 
+OWN_FILES_FIRST = ("start anything, here or in a fresh output folder, before the user has decided about their own files (own_files): "
+                   "a new worker gets their folder as it is now")
+
+
 def since(trial, cursor=0, touch=True):
     """What changed after `cursor`, for an agent catching up before it replies."""
     trial = trial_file(trial, gone_ok=True)
@@ -2176,8 +2218,10 @@ def since(trial, cursor=0, touch=True):
     where, short = short_trial(trial), snap["plan"]["short"]
     do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `{CLI} console start {where} "
               f"--plan {short} --quote \"<their words>\"`"]
-    kind = snap["output"]["blocker_kind"]
-    if snap["process"]["state"] in ("running", "stopping", "busy", "starting", "checking"):
+    kind, busy = snap["output"]["blocker_kind"], snap["process"]["state"] in ("running", "stopping", "busy", "starting", "checking")
+    if snap["own_files"] and not busy:
+        do_not.append(OWN_FILES_FIRST)
+    if busy:
         do_not.append("start another run or edit the trial while this one is in progress")
     elif kind == "complete":
         do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
@@ -2193,10 +2237,10 @@ def since(trial, cursor=0, touch=True):
     if snap["readiness"].get("needs_ack") and snap["readiness"].get("warnings"):
         do_not.append("pass --accept-warnings unless the user accepted those readiness warnings in their own words")
     info = server_info(trial)
-    out = Path(snap["output"]["dir"])
+    out, own = Path(snap["output"]["dir"]), [project_files.line(part) for part in snap["own_files"]]
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
-        "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
+        "headline": _headline(snap).rstrip(".") + "." + "".join(f" {line}" for line in own) + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
         + "".join(f" {r['id']}: {r['container_left']}." for r in snap["runs"] if r["container_left"])
         + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
         + "".join(f" Cleanup not confirmed in the earlier output folder {f['dir']}: {attempt_list([a['id'] for a in f['attempts']])}."
@@ -2216,7 +2260,7 @@ def since(trial, cursor=0, touch=True):
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call",
                                                    "index", "pending_reports", "unstarted", "to_start", "start_calls",
                                                    "run_again")},
-        "left_cleanups": snap["left_cleanups"],
+        "left_cleanups": snap["left_cleanups"], "own_files": own,
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),
                   "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"], "cleanup_note": r.get("teardown_note") or None,

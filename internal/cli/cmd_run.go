@@ -158,6 +158,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages), Output: output,
 		Reads: len(stages) > 0 && !util.Contains(stages, "prepare") && !util.Contains(stages, "execute")})
 	if err != nil {
+		if kept := runner.ProjectGone(ns.Str("trial")); kept != "" {
+			err = spec.Errorf("%s. %s", err, strings.TrimSuffix(kept, "."))
+		}
 		return 2, err
 	}
 	if ns.Has("expect_plan") {
