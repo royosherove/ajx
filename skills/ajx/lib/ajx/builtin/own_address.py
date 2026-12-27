@@ -10,9 +10,9 @@ import stat
 import tomllib
 from pathlib import Path
 
-from .. import payers
+from .. import known_values, payers
 from ..base import withheld, withheld_from
-from ..util import env_name_matches, own_codex_home, read_json
+from ..util import codex_home, env_name_matches, own_codex_home, read_json
 
 _ANTHROPIC_ITSELF = re.compile(r"(?i:https://api\.anthropic\.com)(:443)?(/.*)?")
 _CHOOSES_PROFILE = re.compile(r"(--profile(=|\Z)|-p|(-c=?|--config=)?\s*profile\s*=)")
@@ -138,6 +138,33 @@ def _codex_setting(conf):
         names += map(_text, _table(found.get("env_http_headers")).values())
         keys += [_text(value).removeprefix("Bearer ") for value in _table(found.get("http_headers")).values()]
     return (setting, names, keys, own) if _elsewhere(address, _OPENAI_ITSELF) else ("", [], [], False)
+
+
+# How a text of the trial or of a config.toml names a variable, and a header that carries a secret.
+_KEY_FROM = re.compile(r"\b(?:env_key|bearer_token_env_var)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
+_HEADERS_FROM = re.compile(r"\benv_http_headers([\"']*\s*=\s*\{[^}]*|[\"']*\s*\][^\[]*|\.[^=\n]*=[\"'\s]*\w+)", re.ASCII)
+_HEADER_FROM = re.compile(r"(?<![\w-])([\w-]+)[\"']*\s*=[\"'\s]*([A-Za-z_]\w*)", re.ASCII)
+_KEY_HEADER = re.compile(r"(?i)(?:^|[-_])(?:api)?(?:key|token|secret|password|auth|authorization|cookie)$")
+_HANDS_OVER = re.compile(r"[\s\"'](?:--(?:set)?env\b|--preserve-env=|-[A-Za-z]*?e)[=\s\"',]*([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)", re.ASCII)
+
+
+def named_in(spec):
+    """(the variables from which Codex takes a key: in the config.toml of the person, or in an option that the trial has; those that
+    can hold a secret or not: for its other headers, and what a runner or a command of the trial hands over by name)"""
+    from ..owncopy import small_text   # it needs spec.py, which needs this one
+    parts = [spec.get(name) or {} for name in ("reporter", "runner", "auth", "adapters", "environments", "cells")]
+    texts, homes = [re.sub(r"\\.", " ", json.dumps(parts, default=str, ensure_ascii=False))], {own_codex_home()}   # a quote or a line end in a text: a blank
+    for one in map(_table, (spec, parts[0], *(one for part in parts[2:5] for one in part.values()), *parts[5])):
+        with contextlib.suppress(ValueError):   # whoever needs it says so
+            homes.add(codex_home(one.get("codex_home"), _table(one.get("env")).get("CODEX_HOME")) or own_codex_home())
+    for home in homes:
+        with contextlib.suppress(OSError):   # with the profiles, which are files beside it in newer versions
+            texts += [small_text(os.path.join(home, name)) for name in os.listdir(home) if name.endswith("config.toml")]
+    keys, others = _KEY_FROM.findall("\n".join(texts)), ",".join(_HANDS_OVER.findall(texts[0])).split(",")
+    for found in _HEADERS_FROM.findall("\n".join(texts)):
+        for header, name in _HEADER_FROM.findall(found):
+            (keys if _KEY_HEADER.search(header) or known_values.typed_secret(name) else others).append(name)
+    return keys, others
 
 
 def _toml(text):
@@ -360,7 +387,7 @@ class Call:
                 and (why := self.auth.no_account(self))):
             return why, ""
         why, note = self._key_elsewhere()
-        return why, "" if why else self.payer_changes() or note or self._only_login()
+        return why, "" if why else self.payer_changes() or note or self._only_login() or self._token_first()
 
     def _only_login(self):
         """The trial names the login that the agent saved. ajx cannot tell whether there is one, and until now a key of the shell
@@ -370,6 +397,14 @@ class Call:
             return ""
         return (f"auth {self.auth.profile}{payers.LOGIN_ALONE}{payers.not_used(kept)}. To use it, "
                 f"{payers.pay_with(self.auth, kept[0])}")
+
+    def _token_first(self):
+        """The type is for the key and for the token, the shell has both, and the trial names neither: Claude Code takes the token."""
+        names = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+        if (self.auth.plugin_name != "anthropic-api" or self.boxed or not self.claude and not self._starts("claude") or any((self.env.get(name) or "").strip() or name in (self.auth.conf.get("required_env") or ()) for name in names)
+                or not all(os.environ.get(name, "").strip() and not env_name_matches(name, self.drop) for name in names)):
+            return ""
+        return f"auth {self.auth.profile}: {payers.TOKEN_FIRST}, because Claude Code takes the token first. To pay with the key, {payers.pay_with(self.auth, names[1])}"
 
     def payer_changes(self):
         """An older ajx handed a credential of the caller's, which this call does not get, to calls like it in the trial's output

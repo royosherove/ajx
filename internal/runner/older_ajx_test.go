@@ -187,3 +187,42 @@ func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+// v1.2.3 marked a [[teardown]] that a signal cut, and recorded no result of it. What the attempt made can still be
+// there: it is named, with the command, as a cut of this ajx is. What ended well stays silent.
+func TestAnOlderCutTeardownIsNamed(t *testing.T) {
+	const cut, command = "teardown was interrupted before it finished", "ajx run <trial> --runs a-r1 --stages teardown,render"
+	for _, c := range []struct {
+		name, mark  string
+		result      any
+		commands    []any
+		execute     M
+		why, repeat string
+	}{
+		{"cut", "interrupted", nil, []any{M{"run": "true"}}, nil, cut, command},
+		{"no [[teardown]]", "interrupted", nil, nil, nil, "", ""},
+		{"ended well", "done", M{"status": "ok"}, []any{M{"run": "true"}}, nil, "", ""},
+		{"ended well, its repeat was cut", "interrupted", M{"status": "ok"}, []any{M{"run": "true"}}, nil, "", ""},
+		{"beside a worker that may still run", "interrupted", nil, []any{M{"run": "true"}}, M{"started_at": "2026-01-01T00:00:00.000Z", "stopped_at": "2026-01-01T00:00:00.100Z"},
+			"an older ajx started this worker and kept no record of its process", ""},
+	} {
+		out := t.TempDir()
+		dir := filepath.Join(out, "runs", "a-r1")
+		execute := M{"status": "done"}
+		if c.execute != nil {
+			execute["status"] = "interrupted"
+		}
+		state := M{"stages": M{"prepare": M{"status": "done"}, "execute": execute, "teardown": M{"status": c.mark}}, "execute": c.execute, "teardown": c.result}
+		for path, value := range map[string]M{filepath.Join(out, "matrix-plan.json"): {"task_inputs": M{"teardown": c.commands}}, filepath.Join(dir, "state.json"): state} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := util.WriteJSON(path, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if why, repeat := LeftCleanup(util.ReadMap(filepath.Join(dir, "state.json")), dir); !strings.HasPrefix(why, c.why) || (why == "") != (c.why == "") || repeat != c.repeat {
+			t.Errorf("%s: %q, %q", c.name, why, repeat)
+		}
+	}
+}

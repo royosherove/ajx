@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import console as consolemod, first_place, older, runner, spec as specmod, util  # noqa: E402
+from ajx import console as consolemod, first_place, leftover, older, runner, spec as specmod, util  # noqa: E402
 from ajx.util import read_json, write_json  # noqa: E402
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "console-demo"
@@ -158,6 +158,25 @@ class OlderAjxTest(unittest.TestCase):
         self.assertNotIn("no finished teardown", self.ajx("status").stdout, "no setup command ran")
         write_json(self.run_dir / "setup.json", [{"cmd": "false", "exit_code": 1, "started_at": START}])
         self.assertIn("CLEANUP NOT CONFIRMED a-r1: no finished teardown is on record", self.ajx("status").stdout)
+
+    def test_a_teardown_that_an_older_ajx_left_cut_is_named_and_one_that_ended_well_is_not(self):
+        """v1.2.3 marked it and recorded no result: what the attempt made can still be there. The box after a fresh folder asks here."""
+        cut, command = "teardown was interrupted before it finished", "ajx run <trial> --runs a-r1 --stages teardown,render"
+        for name, mark, result, commands, execute, why, repeat in (
+                ("cut", "interrupted", None, [{"run": "true"}], None, cut, command),
+                ("no [[teardown]]", "interrupted", None, [], None, "", ""),
+                ("ended well", "done", {"status": "ok"}, [{"run": "true"}], None, "", ""),
+                ("ended well, its repeat was cut", "interrupted", {"status": "ok"}, [{"run": "true"}], None, "", ""),
+                ("beside a worker that may still run", "interrupted", None, [{"run": "true"}],
+                 {"started_at": START, "stopped_at": "2026-01-01T00:00:00.100Z"}, "an older ajx started this worker and kept no record of its process", "")):
+            with self.subTest(name):
+                self.run_dir.mkdir(parents=True, exist_ok=True)
+                write_json(self.root / "out" / "matrix-plan.json", {"task_inputs": {"teardown": commands}})
+                state = {"stages": {"prepare": {"status": "done"}, "execute": {"status": "interrupted" if execute else "done"}, "teardown": {"status": mark}},
+                         "execute": execute, "teardown": result}
+                write_json(self.state_path, state)
+                said, again = leftover.left_cleanup(state, self.run_dir)
+                self.assertEqual((said[:len(why)], bool(said), again), (why, bool(why), repeat))
 
     def test_the_consoles_stop_says_what_to_do_and_signals_nothing(self):
         self.killed_v123()

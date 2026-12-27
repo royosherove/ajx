@@ -142,7 +142,7 @@ func JUnit(result util.M) string {
 			outLines = append(outLines, "report: "+rep)
 		}
 		for _, r := range util.Maps(result["reasons"]) {
-			if r["code"] == "inputs_unsure" {
+			if r["code"] == "inputs_unsure" || r["code"] == "env_taken_as_text" {
 				outLines = append(outLines, "note: "+util.Str(r["message"]))
 			}
 		}

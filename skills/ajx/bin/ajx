@@ -1590,7 +1590,7 @@ def cmd_status(args):
             if s == "teardown" and st["stages"].get(s, {}).get("status") in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 if not older_worker:
-                    line = f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}" + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else "")
+                    line = f"{d.name}: {render.teardown_problem(td, st)}" + (f"; see {file}" if (file := d / "teardown.json").exists() else "") + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else "")
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command

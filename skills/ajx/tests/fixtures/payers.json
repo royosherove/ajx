@@ -1168,5 +1168,381 @@
     "ANTHROPIC_FOUNDRY_BASE_URL"
    ]
   }
+ ],
+ "empty": [
+  {
+   "name": "key-and-a-token-of-the-shell",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "key-and-nothing-else",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "key-that-is-set",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "MY_KEY",
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": []
+  },
+  {
+   "name": "key-of-the-shell-under-its-own-name",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "required-key",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set ANTHROPIC_API_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "required-key-that-is-set",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"ANTHROPIC_API_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": []
+  },
+  {
+   "name": "required-name-that-is-no-credential",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nrequired_env=[\"SHOP_TOKEN\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "the-type-alone",
+   "harness": "claude-code",
+   "auth": "anthropic-api",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": []
+  },
+  {
+   "name": "a-token-beside-the-empty-key",
+   "harness": "claude-code",
+   "auth": "type=\"anthropic-api\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\",ANTHROPIC_AUTH_TOKEN=\"t\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "a-key-that-the-trial-blanks",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_API_KEY=\"\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": []
+  },
+  {
+   "name": "a-key-for-the-product-in-env",
+   "harness": "claude-code",
+   "auth": "",
+   "cell": "",
+   "more": "[env]\nANTHROPIC_API_KEY=\"${MY_KEY}\"\n",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": []
+  },
+  {
+   "name": "a-key-for-the-task-beside-the-login",
+   "harness": "claude-code",
+   "auth": "type=\"claude-subscription\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "the-token-of-the-login",
+   "harness": "claude-code",
+   "auth": "type=\"claude-subscription\"\nenv={CLAUDE_CODE_OAUTH_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for CLAUDE_CODE_OAUTH_TOKEN, so another sign-in could pay: set MY_KEY, or take CLAUDE_CODE_OAUTH_TOKEN out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "a-profile-for-the-task",
+   "harness": "claude-code",
+   "auth": "type=\"claude-subscription\"\nenv={AWS_PROFILE=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "a-profile-for-the-task-while-the-named-key-keeps-bedrock-off",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={AWS_PROFILE=\"${MY_KEY}\",ANTHROPIC_API_KEY=\"k\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "CLAUDE_CODE_USE_BEDROCK"
+   ],
+   "missing": []
+  },
+  {
+   "name": "bedrock-profile",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_PROFILE=\"${MY_KEY}\",AWS_REGION=\"x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "AWS_BEARER_TOKEN_BEDROCK"
+   ],
+   "missing": [
+    "auth a has no value for AWS_PROFILE, so another sign-in could pay: set MY_KEY, or take AWS_PROFILE out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "bedrock-profile-and-the-switch-of-the-shell",
+   "harness": "claude-code",
+   "auth": "type=\"env\"\nenv={AWS_PROFILE=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "CLAUDE_CODE_USE_BEDROCK"
+   ],
+   "missing": [
+    "auth a has no value for AWS_PROFILE, so another sign-in could pay: set MY_KEY, or take AWS_PROFILE out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "bedrock-half-a-key",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_SECRET_ACCESS_KEY=\"${MY_KEY}\",AWS_ACCESS_KEY_ID=\"i\",AWS_REGION=\"x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for AWS_SECRET_ACCESS_KEY, so another sign-in could pay: set MY_KEY, or take AWS_SECRET_ACCESS_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "bedrock-one-of-two",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_PROFILE=\"${MY_PROFILE}\",AWS_BEARER_TOKEN_BEDROCK=\"${MY_KEY}\",AWS_REGION=\"x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "MY_KEY"
+   ],
+   "missing": []
+  },
+  {
+   "name": "bedrock-region-alone",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "AWS_BEARER_TOKEN_BEDROCK"
+   ],
+   "missing": []
+  },
+  {
+   "name": "foundry-key",
+   "harness": "claude-code",
+   "auth": "type=\"claude-foundry\"\nenv={ANTHROPIC_FOUNDRY_API_KEY=\"${MY_KEY}\",ANTHROPIC_FOUNDRY_RESOURCE=\"r\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN"
+   ],
+   "missing": [
+    "auth a has no value for ANTHROPIC_FOUNDRY_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_FOUNDRY_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "copilot",
+   "harness": "copilot-cli",
+   "auth": "type=\"env\"\nenv={COPILOT_GITHUB_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [
+    "GH_TOKEN"
+   ],
+   "missing": [
+    "auth a has no value for COPILOT_GITHUB_TOKEN, so another sign-in could pay: set MY_KEY, or take COPILOT_GITHUB_TOKEN out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "copilot-token-for-gh-beside-the-login",
+   "harness": "copilot-cli",
+   "auth": "type=\"github-login\"\nenv={GH_TOKEN=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "cursor",
+   "harness": "cursor-agent",
+   "auth": "type=\"cursor-api\"\nenv={CURSOR_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for CURSOR_API_KEY, so another sign-in could pay: set MY_KEY, or take CURSOR_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "gemini",
+   "harness": "gemini-cli",
+   "auth": "type=\"gemini-api\"\nenv={GEMINI_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for GEMINI_API_KEY, so another sign-in could pay: set MY_KEY, or take GEMINI_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "gemini-key-beside-vertex",
+   "harness": "gemini-cli",
+   "auth": "type=\"gemini-vertex\"\nenv={GEMINI_API_KEY=\"${MY_KEY}\",GOOGLE_CLOUD_PROJECT=\"p\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "kiro",
+   "harness": "kiro-cli",
+   "auth": "type=\"env\"\nrequired_env=[\"KIRO_API_KEY\"]\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for KIRO_API_KEY, so another sign-in could pay: set KIRO_API_KEY, or take KIRO_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "codex-by-env",
+   "harness": "codex",
+   "auth": "type=\"env\"\nenv={CODEX_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": [
+    "auth a has no value for CODEX_API_KEY, so another sign-in could pay: set MY_KEY, or take CODEX_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "codex-account",
+   "harness": "codex",
+   "auth": "type=\"codex-chatgpt\"\nenv={CODEX_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "a-command-that-starts-claude",
+   "harness": "mine",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "[adapters.mine]\nexecute=[\"env\",\"claude\",\"-p\",\"{prompt}\"]\n",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": [
+    "auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "a-command-of-no-known-agent-but-the-reporter",
+   "harness": "mine",
+   "auth": "type=\"env\"\nenv={ANTHROPIC_API_KEY=\"${MY_KEY}\"}\n",
+   "cell": "",
+   "more": "[adapters.mine]\nexecute=[\"other\",\"{prompt}\"]\n",
+   "shell": [
+    "ANTHROPIC_AUTH_TOKEN"
+   ],
+   "missing": [
+    "reporter: auth a has no value for ANTHROPIC_API_KEY, so another sign-in could pay: set MY_KEY, or take ANTHROPIC_API_KEY out of [auth.a] to go on with what the agent finds by itself"
+   ]
+  },
+  {
+   "name": "bedrock-an-empty-key-beside-a-profile",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_BEARER_TOKEN_BEDROCK=\"${MY_KEY}\",AWS_PROFILE=\"p\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "bedrock-an-empty-config-file-beside-keys",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_CONFIG_FILE=\"${MY_KEY}\",AWS_ACCESS_KEY_ID=\"i\",AWS_SECRET_ACCESS_KEY=\"s\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  },
+  {
+   "name": "bedrock-an-empty-profile-beside-a-config-file",
+   "harness": "claude-code",
+   "auth": "type=\"claude-bedrock\"\nenv={AWS_REGION=\"x\",AWS_PROFILE=\"${MY_KEY}\",AWS_CONFIG_FILE=\"/x\"}\n",
+   "cell": "",
+   "more": "",
+   "shell": [],
+   "missing": []
+  }
  ]
 }

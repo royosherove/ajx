@@ -141,7 +141,7 @@ class ReportFolderSecretsTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_a_full_disk_leaves_no_empty_gitignore(self):
-        with mock.patch.object(util, "_IGNORE_ALL", "\u20ac"), self.assertRaises(ValueError):   # any failed write
+        with mock.patch.object(util, "IGNORE_ALL", "\u20ac"), self.assertRaises(ValueError):   # any failed write
             util.own_folder(self.root / "out")
         self.assertFalse((self.root / "out" / ".gitignore").exists())
 
