@@ -236,7 +236,7 @@ func Changed(left M, workspace, fixture, token, salt string) (out []string) {
 		}
 		samples := func() (out []string) {
 			for _, other := range byWord[strings.Join(nameWords(rel)[:min(1, len(nameWords(rel)))], "")] {
-				if other != rel && now[other] != "" && madeFrom(rel, other) {
+				if other != rel && now[other] != "" && sampleOf(rel, other) {
 					out = append(out, other)
 				}
 			}
@@ -581,9 +581,9 @@ func nameWords(rel string) []string {
 	return strings.FieldsFunc(filepath.Base(rel), func(r rune) bool { return r == '.' || r == '_' || r == '-' })
 }
 
-// madeFrom: other calls itself the sample of rel: .env.example and example.env of .env, also in another folder, database.yml.dist of
+// sampleOf: other calls itself the sample of rel: .env.example and example.env of .env, also in another folder, database.yml.dist of
 // database.yml. For a .env another one beside it counts too, such as .env.dev.
-func madeFrom(rel, other string) bool {
+func sampleOf(rel, other string) bool {
 	words, its := nameWords(rel), nameWords(other)
 	in := func(a, b []string) bool {
 		return !slices.ContainsFunc(a, func(word string) bool { return !slices.Contains(b, word) })
