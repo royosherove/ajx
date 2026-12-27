@@ -21,7 +21,7 @@ import os
 import re
 from pathlib import Path
 
-from . import issue_names
+from . import issue_left, issue_names
 from .envcheck import task_outcome, verdict_doubt
 from .export import ExportError, _repair, load_rules, make_dest, rewrite_paths
 
@@ -114,6 +114,7 @@ _TOKENS = "(?:" + "|".join((
     "PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{20,}", "lin_api_[A-Za-z0-9]{20,}", "ATATT3[A-Za-z0-9_=-]{20,}",
     "pul-[a-f0-9]{40}", "dp\\.(?:pt|st|ct|sa|scim|audit)\\.[A-Za-z0-9]{20,}",
     "pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.=-]{20,}", "sbp_[a-f0-9]{40}", "ntn_[A-Za-z0-9]{20,}",
+    "[0-9]{8,10}:AA[A-Za-z0-9_-]{33}",                                        # Telegram
     "gsk_[A-Za-z0-9]{20,}", "xai-[A-Za-z0-9]{20,}", "r8_[A-Za-z0-9]{20,}", "pplx-[A-Za-z0-9]{20,}",
 )) + ")"
 _TWELVE = "[0-9]{12}"
@@ -651,6 +652,12 @@ def _tool_places(text):
     return spans
 
 
+def _values(text, start, end):
+    """What the value there can be, to hide it wherever it stands: as a whole, or a word in it that looks made."""
+    whole = issue_names.whole_values(text, start, end)
+    return whole + [word for word in issue_left.made_in(text[start:end]) if word not in whole and issue_names.stands_alone(word, False)]
+
+
 def _hide(text, spans, found, marker=_S):
     """The text with a marker for each span; overlapping spans get one. What is a marker already stays."""
     out, last, i = [], 0, 0
@@ -658,7 +665,7 @@ def _hide(text, spans, found, marker=_S):
     while i < len(spans):
         start, end = spans[i]
         while i < len(spans) and spans[i][0] <= end:
-            found += issue_names.whole_values(text, *spans[i])
+            found += _values(text, *spans[i])
             end = max(end, spans[i][1])
             i += 1
         if start == end or _MASKED_ALREADY.fullmatch(text, start, end):
@@ -673,6 +680,7 @@ def _hide(text, spans, found, marker=_S):
 TOKEN_RULES = (
     "(^|[^A-Za-z0-9]|\\\\[nrt])(" + _TOKENS + ")",   # \n: a line end written out, as in JSON
     "(hooks\\.slack\\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})",
+    "(api\\.telegram\\.org/(?:file/)?bot)([0-9]{5,}:[A-Za-z0-9_-]{20,})",
 )
 _LATER = tuple(re.compile("|".join(rules)) for rules in (INPUT_RULES, TOKEN_RULES))
 _MASKED_ALREADY = re.compile("(?:" + _MARKERS + "|[\"'\\\\ \\t\\n])+")   # markers, quotes and a line continuation only
@@ -713,7 +721,7 @@ def _mask_here_documents(text, found):
         body = text[match.end():end - len(line_end)] if end > match.end() else ""
         if not body or _MASKED_ALREADY.fullmatch(body):
             continue
-        found += issue_names.whole_values(text, match.end(), end - len(line_end))
+        found += _values(text, match.end(), end - len(line_end))
         out.append(text[pos:match.end()] + _S)
         pos = end - len(line_end)
     out.append(text[pos:])
@@ -734,9 +742,11 @@ def mask(text, counts=None, found=None, named=False, known=()):
                 kept = match.group(keep) if keep else ""
                 value = match.group(0)[len(kept):]
                 if kind == "secret":
-                    found.extend(issue_names.whole_values(match.string, match.start() + len(kept), match.end()))
+                    found.extend(_values(match.string, match.start() + len(kept), match.end()))
                 elif counts is not None:
                     counts[kind] = counts.get(kind, 0) + 1
+                if kind == "account":   # Login: admin / V, --user app:V
+                    found.extend(word for word in issue_left.made_in(value) if issue_names.stands_alone(word, False))
                 return kept + replacement
         return match.group(0)
 
@@ -745,7 +755,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
         if not groups or _MASKED_ALREADY.fullmatch(groups[1]):
             return match.group(0)   # a rule that keeps its match, or an earlier pass has masked it
         start = match.start() + len(groups[0])
-        found.extend(issue_names.whole_values(match.string, start, start + len(groups[1])))
+        found.extend(_values(match.string, start, start + len(groups[1])))
         return groups[0] + _S + "".join(groups[2:])
     text = shorten(text)
     before = text.count(_S)
@@ -754,7 +764,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
     found += issue_names.in_addresses(text)
     if not known:   # as they stand, before a rule for something else takes a part of one
         for span in _tool_places(text):
-            found += issue_names.whole_values(text, *span)
+            found += _values(text, *span)
     for value in known:   # before any rule: a rule can hide a part of a value, and then the rest is no longer known
         text = text.replace(value, _HIDDEN_BARE)
     text = _hide(text, issue_names.structures(text), found, None)
@@ -968,7 +978,7 @@ def _known(found):
             plain = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("ascii")
         except ValueError:
             continue
-        known.update(issue_names.whole_values(plain, 0, len(plain)))
+        known.update(_values(plain, 0, len(plain)))
     return sorted(known, key=lambda word: (-len(word), word))
 
 
@@ -1069,8 +1079,9 @@ def ask_issue(run_dir, ask_id, *, home=None):
     w = _Writer(rules, _known(w.found))
     _write_ask(w, ask_id, ask, run_dir.name, run, state, events)
     masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
-    return "\n".join(w.parts), {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
-                                "warnings": warnings}
+    text = "\n".join(w.parts)
+    return text, {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
+                  "could_be_secret": issue_left.words_left(text), "warnings": warnings}
 
 
 def _write_ask(w, ask_id, ask, name, run, state, events):
