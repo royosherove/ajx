@@ -344,7 +344,7 @@ func TestTheOriginalThatIsBackIsNamedSo(t *testing.T) {
 	k.sh("echo good > p/a")
 	sp := loadSpec(t, path)
 	util.Map(sp["trial"])["output_dir"] = k.root + "/fresh"
-	if said := ProjectLine(earlierPart(sp)); !strings.Contains(said, "for you to decide: a (now as it was before an earlier attempt). ") {
+	if said := ProjectLine(earlierPart(sp)); !strings.Contains(said, "now as before an earlier attempt: a. If you put that back, there is nothing more to do") {
 		t.Error(said)
 	}
 	// but an attempt that itself brings an older version of the file took the person's work
@@ -355,7 +355,144 @@ func TestTheOriginalThatIsBackIsNamedSo(t *testing.T) {
 	again := k.trial("echo good > p/a", 1)
 	k.sh("sed -i.old 's/^repetitions/output_dir = \"other\"\\n&/' trial/trial.toml")
 	k.run(again, false, allStages...)
-	if said := k.lines(); !strings.Contains(said[len(said)-1]+said[0], "for you to decide: a. ") {
+	if said := k.lines(); !strings.Contains(said[len(said)-1]+said[0], "now as before an earlier attempt: a. ") { // it is still told
+		t.Error(said)
+	}
+}
+
+// Only the first of two attempts sees the log of a database go, so each took other files.
+func TestTwoAttemptsOnOneDatabaseHaveOneSetOfSteps(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal; echo good > p/a; echo b > p/b; echo 0 > n")
+	k.run(k.trial("rm -f p/a.db-wal p/b; echo x >> n; { printf 'SQLite format 3\\000'; cat n; } > p/a.db; cat n > p/a", 2), false, allStages...)
+	steps := regexp.MustCompile("lies under the same names in `[^`]*/a-r2-[^`]*`, `[^`]*/a-r1-[^`]*`: take each from one place only .* copy back all from one place only .*from `[^`]*/a-r2-[^`]*`: a[.]db; from `([^`]*/a-r1-[^`]*)`: a[.]db, a[.]db-wal[.]")
+	lines := func() []string {
+		states := []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json"), util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r2/state.json")}
+		return ProjectLines(nil, []string{"a-r1", "a-r2"}, states, false)
+	}
+	said := lines()
+	if len(said) != 1 || steps.FindString(said[0]) == "" {
+		t.Fatalf("%q", said)
+	}
+	first := steps.FindStringSubmatch(said[0])[1]
+	k.sh("cp " + first + "/a.db " + first + "/a.db-wal " + first + "/a p/") // as told, from the last place
+	if said = lines(); strings.Contains(strings.Join(said, ""), "Before you open") || strings.Contains(strings.Join(said, ""), "for you to decide") ||
+		!strings.Contains(said[0], "now as before an earlier attempt: a, a.db. If you put that back, there is nothing more to do for it. ") {
+		t.Errorf("%q", said)
+	}
+}
+
+func TestARepositoryOfAnyNameComesBackAlsoAfterAStop(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("git init -q --bare p/x.git; for i in a b c z; do echo 1 > p/x.git/refs/heads/$i; done")
+	k.run(k.trial("if test -e n; then rm -r p/x.git; else rm p/x.git/refs/heads/z; fi; touch n", 2), false, allStages...)
+	lines := func() string {
+		return strings.Join(ProjectLines(nil, []string{"a-r1", "a-r2"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json"), util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r2/state.json")}, false), "\n")
+	}
+	said := lines()
+	if !strings.Contains(said, "for you to decide: x.git/refs/heads/z. ") { // it does not go into what a newer attempt gives back
+		t.Fatal(said)
+	}
+	folder := regexp.MustCompile("ajx put-back ([^`]*)`").FindStringSubmatch(said)[1]
+	_, _ = spec.PutBack(folder)
+	k.sh("rm p/x.git/refs/heads/b p/x.git/refs/heads/c") // as after a stop
+	if said := lines(); !strings.Contains(said, "is gone now: x.git/refs/heads/b, x.git/refs/heads/c. ") {
+		t.Error(said)
+	}
+	if said, err := spec.PutBack(folder); err != nil || !strings.HasPrefix(said, "Brought back 2 of 2:") {
+		t.Error(said, err)
+	}
+	k.sh("rm p/x.git/refs/heads/b; echo 2 > p/x.git/refs/heads/new") // it went on: what is gone can be meant so
+	if said := lines(); strings.Contains(said, "put-back") {
+		t.Error(said)
+	}
+}
+
+func TestAMovedProjectIsNotAllBack(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a; echo b > p/b; git init -q --bare p/x.git; echo 1 > p/x.git/refs/heads/z")
+	k.run(k.trial("if test -e n; then rm -r p/x.git/refs p/b; else rm p/x.git/refs/heads/z; echo bad > p/a; fi; touch n", 2), false, allStages...)
+	said := ProjectLines(nil, []string{"a-r1", "a-r2"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json"), util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r2/state.json")}, false)
+	if len(said) != 1 || !strings.Contains(said[0], "for you to decide: a, x.git/refs/heads/z. ") { // the second attempt's copies make that repository whole again
+		t.Fatal(said)
+	}
+	folder := regexp.MustCompile("lies under the same names in `([^`]*)/0`").FindStringSubmatch(said[0])[1]
+	k.sh("mv p moved; ln -s moved p")
+	if said, _ := spec.PutBack(folder); strings.Contains(said, "All is back") || !strings.Contains(said, "for you to decide: a") {
+		t.Error(said)
+	}
+}
+
+func TestAMissingNeighbourTakesNoStepsFromADatabase(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("printf 'SQLite format 3\\0001' > p/a.db; printf '2\\000' > p/a.db-wal; echo text > p/a.db.bak")
+	k.run(k.trial("rm p/a.db-wal p/a.db.bak; printf 'SQLite format 3\\0002' > p/a.db", 1), false, allStages...)
+	folder := regexp.MustCompile("copy back from `([^`]*)`: a[.]db, a[.]db-wal").FindStringSubmatch(k.lines()[0])[1]
+	k.sh("rm " + folder + "/a.db.bak")
+	if said := k.lines()[0]; !regexp.MustCompile("copy back from `[^`]*`: a[.]db, a[.]db-wal[.] Copies that ajx kept .*/a[.]db[.]bak[.]").MatchString(said) {
+		t.Error(said)
+	}
+	k.sh("rm " + folder + "/a.db-wal")
+	if said := k.lines()[0]; strings.Contains(said, "copy back from") || !strings.Contains(said, "a.db can be a database, and its copy in `"+folder+"` is not whole: ") {
+		t.Error(said)
+	}
+}
+
+func TestTwoDatabasesHaveStepsOfTheirOwn(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("for i in a b; do printf 'SQLite format 3\\0001' > p/$i.db; done; echo a > p/a")
+	k.run(k.trial("if test -e n; then printf 'SQLite format 3\\0002' > p/b.db; rm p/a; else printf 'SQLite format 3\\0002' > p/a.db; echo bad > p/a; fi; touch n", 2), false, allStages...)
+	states := []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json"), util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r2/state.json")}
+	said := strings.Join(ProjectLines(nil, []string{"a-r1", "a-r2"}, states, false), "\n")
+	for _, want := range []string{"open a[.]db again: [^`]*, move a[.]db away, then copy back from `[^`]*/a-r1-[^`]*`: a[.]db[.]", "open b[.]db again: [^`]*, move b[.]db away, then copy back from `[^`]*/a-r2-[^`]*`: b[.]db[.]"} {
+		if !regexp.MustCompile(want).MatchString(said) {
+			t.Error(said)
+		}
+	}
+	// that a has the damage of the first attempt
+	back, err := spec.PutBack(regexp.MustCompile("ajx put-back ([^`]*)").FindStringSubmatch(said)[1])
+	if err != nil || strings.Contains(back, "All is back") || !strings.Contains(back, "for you to decide: a, a.db, b.db. ") {
+		t.Error(back, err)
+	}
+}
+
+func TestACopyThatIsMissingIsTold(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a; echo b > p/b; git init -q --bare p/x.git; echo 1 > p/x.git/refs/heads/a; echo 1 > p/x.git/refs/heads/b")
+	k.run(k.trial("rm -r p/a p/b p/x.git", 1), false, allStages...)
+	folder := regexp.MustCompile("ajx put-back ([^`]*)").FindStringSubmatch(k.lines()[0])[1]
+	k.sh("rm " + folder + "/0/a")
+	if said, err := spec.PutBack(folder); err == nil || strings.Contains(said, "is back") || !strings.HasPrefix(said, "Brought back ") ||
+		!strings.HasSuffix(err.Error(), "/p/a (its copy is not in the store any more)") || !strings.Contains(said, "Copies that ajx kept are not in `"+folder+"` any more: "+k.root+"/p/a.") {
+		t.Error(said, err)
+	}
+	if text := k.sh("cat p/b p/x.git/refs/heads/a p/x.git/refs/heads/b"); text != "b\n1\n1\n" { // a repository of any name is whole again
+		t.Error(text)
+	}
+	if said := k.lines()[0]; !strings.Contains(said, " any more: ") {
+		t.Error(said)
+	}
+	k.sh("rm p/b; mv " + folder + "/0/b p/b; rm " + folder + "/to; mv " + folder + "/0 " + folder + "/gone") // by hand: that is known again
+	if said, err := spec.PutBack(folder); err == nil || strings.Contains(err.Error(), "/p/b") || !strings.Contains(err.Error(), "/p/a (") {
+		t.Error(said, err)
+	}
+	k.sh("echo a > p/a")
+	if _, err := RunMatrix(context.Background(), loadSpec(t, k.trial("true", 2)), MatrixOpts{OnlyRuns: []string{"a-r2"}, Stages: allStages, Log: func(string) {}}); err != nil {
+		t.Error(err) // a new run does not take it for all back
+	}
+	k.sh("rm p/a")
+	if now := spec.NotBack([]string{folder}, nil, nil); len(now.Left) != 1 {
+		t.Error(now)
+	}
+	k.sh("mv " + folder + "/gone " + folder + "/0; echo '[' > " + folder + "/names")
+	if said, err := spec.PutBack(folder); said != "" || err == nil || !strings.Contains(err.Error(), "cannot read all of its copies in `"+folder+"`") {
+		t.Error(said, err)
+	}
+	if said := k.lines()[0]; !strings.Contains(said, "cannot read all of its copies in `"+folder+"`") {
+		t.Error(said)
+	}
+	k.sh("rm -r " + folder)
+	if said := k.lines()[0]; strings.Contains(said, "cannot read") {
 		t.Error(said)
 	}
 }

@@ -31,14 +31,12 @@ func ownFiles(sp M, out string) (map[string]M, []any) {
 	}
 	start := time.Now()
 	ids := runDirs(out)
-	states, live, each := make([]M, len(ids)), runner.LockError(out) != nil, map[string]M{}
+	states := make([]M, len(ids))
 	for i, id := range ids {
 		states[i] = readMap(filepath.Join(out, "runs", id, "state.json"))
-		if parts := runner.NotBack(nil, ids[i:i+1], states[i:i+1], live); len(parts) > 0 {
-			each[id] = parts[0]
-		}
 	}
-	parts := slices.DeleteFunc(runner.NotBack(sp, ids, states, live), func(part M) bool { return part["kept"] == "" && part["unseen"] != true })
+	each, all := runner.NotBackEach(sp, ids, states, runner.LockError(out) != nil)
+	parts := slices.DeleteFunc(all, func(part M) bool { return part["kept"] == "" && part["unseen"] != true })
 	listed := make([]any, len(parts))
 	for i, part := range parts {
 		listed[i] = part
