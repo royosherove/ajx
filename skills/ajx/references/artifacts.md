@@ -439,11 +439,19 @@ doctor names the folder, which can hold copies of your starting files, and print
   to 256 KB. Text in source code (`tasks.py`, `reset.js`, a Rakefile, and any file four to six folders down) tells too little: there
   ajx takes a name written after `-p`, `--project-name` or `COMPOSE_PROJECT_NAME`, and asks docker whether it has containers or
   volumes of that project now. If so, a console asks before it starts. Docker is only asked. Without an answer in two
-  seconds AJX says that it cannot tell, and a console asks too; when docker does not run, nothing is said. What an attempt made does not count. A name in a variable is not found. A path in a command to a compose project outside the starting files is not looked at.
+  seconds AJX says that it cannot tell, and a console asks too; when docker does not run, nothing is said. What an attempt made does not count: a container by its folder, a volume by the time in which a command or the worker of an attempt ran. A name in a variable is not found. A path in a command to a compose project outside the starting files is not looked at.
   Where such a name is there and a script, a Makefile or any other file works with docker, AJX cannot tell which name docker gets.
   The line then says where to look, and the console starts nothing before you accept it. For
   a compose file in a subfolder that holds only where `sudo docker compose` is used.
   A `container_name:` is not changed either.
+- A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
+  command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
+  what the cleanup reads: its commands, `[env]`, and, unless these are plain `docker` commands, the setup commands and the scripts, settings and code of the workspace. So a name in a variable
+  counts too, and at times ajx asks for nothing. A project that a script or code names with `-p` counts also when it was there before. One line names it, and the two
+  ways on: remove it when nothing in it is yours, and repeat; or remove yourself what the attempt made, and add `--cleaned-by-hand`. A docker that is on and gives no whole answer in
+  10 seconds, or answers only to root while something here uses `sudo`, holds the cleanup back as well. It asks too about an attempt's stack whose compose file lies in your project, not in a trial folder below it (`-f $AJX_TRIAL_DIR/../compose.yaml`). Not seen: a docker that is off and that the cleanup starts itself; podman's own; a folder of yours whose name has ten digits; a name that is put together from parts (`shop` and `-db`); what you started while an attempt ran, under a name that ajx cannot
+  tell from its own; a volume with a `name:` in a compose file when the cleanup is a plain `docker compose down -v`; a docker that only `[env]` of the trial leads to; and that you used the
+  attempt's own stack after a kill: there `ajx status` says that the cleanup deletes what is in it, when a script or code names it with `-p`. What an attempt was making at the moment of the kill can count as yours.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put
   `${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}` in front of its name, as in `name: "${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}shop_pgdata"`.

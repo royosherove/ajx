@@ -57,6 +57,7 @@ type Run struct {
 	explicitRelease bool
 	olderOwes       bool     // an older ajx left the mark preflight_made to this one
 	workerRan       bool     // by this process
+	beganHere       bool     // this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
@@ -2049,8 +2050,38 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 	if len(util.List(undone[0]["open"])) == 0 {
 		why = "though a [[setup]] was to change that: the worker or git can have brought it back, or that command changed another file"
 	}
-	r.heldBack = M{"why": fmt.Sprintf("%s in the workspace still leads to your own servers or data, %s", strings.Join(files, " and "), why), "step": spec.StepFor(undone, ctx.Workspace, ctx.RunToken), "touch": touch}
+	r.heldBack = M{"why": fmt.Sprintf("%s in the workspace still leads to your own servers or data, %s", strings.Join(files, " and "), why), "step": spec.StepFor(undone, ctx.Workspace, ctx.RunToken), "or": "If the teardown may use it as it is, type `" + touch + "` in place of the first step"}
 	return "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
+}
+
+// othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
+// that they name and that this attempt may not have made. The person can have started it since.
+func (r *Run) othersStack(ctx *plugin.Ctx) string {
+	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
+		return ""
+	}
+	began := util.S(util.Get(r.State, "stages", "prepare", "started_at"))
+	for _, cut := range util.List(r.State["cut"]) { // a kill in the preparation leaves its start only here
+		if cut := util.List(cut); began == "" && len(cut) > 0 {
+			began = util.S(cut[0])
+		}
+	}
+	since, _ := util.ParseTS(began)
+	found, silent := spec.NotTheAttempts(r.Spec, r.Cell, ctx.Workspace, since)
+	var what, remove []string
+	for _, f := range found {
+		what, remove = append(what, f.What+" ("+f.File+")"), append(remove, "`"+f.Remove+"`")
+	}
+	held := M{"why": "docker has what this attempt may not have made, and the cleanup can delete it: " + strings.Join(what, ", "),
+		"step": "Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with " + strings.Join(remove, " and "),
+		"or":   "When a command fails there because it is gone, add --cleaned-by-hand"}
+	if silent {
+		held = M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
+	} else if len(found) == 0 {
+		return ""
+	}
+	r.heldBack = held
+	return "ajx did not run this command: " + util.S(held["why"]) + ". " + util.S(held["step"])
 }
 
 func (r *Run) stageTeardown() error {
@@ -2210,6 +2241,9 @@ func (r *Run) stageTeardown() error {
 		}
 		r.tellOtherShell(ctx)
 		stays := r.protect(ctx)
+		if stays == "" {
+			stays = r.othersStack(ctx)
+		}
 		for _, cmd := range teardown {
 			var res M
 			var err error

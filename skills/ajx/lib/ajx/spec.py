@@ -1001,7 +1001,12 @@ def runner_warnings(spec, plan):
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
-    fixed = functools.cache(lambda: compose_name.fixed_names(spec))
+
+    @functools.cache
+    def fixed():
+        *found, code = compose_name.fixed_names(spec)
+        return *found, compose_name.in_reach(spec, code)
+
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
         if c["id"] not in planned:

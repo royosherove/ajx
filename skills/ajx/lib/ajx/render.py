@@ -364,8 +364,8 @@ def cleanup_way(state, command):
         return f"Remove what is left yourself, then type {hand}: no teardown runs then"
     why, step = held(state)
     if why:
-        touch = state["teardown"]["held_back"].get("touch") or ""
-        return f"{step}, then `{command}`. If the teardown may use it as it is, type `{touch}` in place of the first step. Or remove yourself what the attempt made, and type {hand}: no teardown runs then"
+        other = state["teardown"]["held_back"].get("or")
+        return f"{step}, then `{command}`.{f' {other}.' if other else ''} Or remove yourself what the attempt made, and type {hand}: no teardown runs then"
     if by_hand(state):
         if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
             return f"A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: {hand}"

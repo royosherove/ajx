@@ -1810,6 +1810,7 @@ class Run(held_sign_in.Holder):
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -2113,6 +2114,7 @@ class Run(held_sign_in.Holder):
 
     def _begin(self, stage):
         """Mark a stage as running (Go Run.begin)."""
+        self.began_here = self.began_here or stage in ("prepare", "execute")
         try:
             if stage in project_files.COMMAND_STAGES:
                 self.project.opens(lambda: self.mark(stage, "running"))
@@ -3546,8 +3548,25 @@ class Run(held_sign_in.Holder):
             return ""
         why = ("though a [[setup]] was to change that: the worker or git can have brought it back, or that command changed another file" if not undone[0]["open"]
                else "for the attempt ended before its [[setup]] had changed that")
+        touch = " ".join([unrun_setup.STAYS, *(shlex.quote(os.path.join(str(ctx["workspace"]), one["file"])) for one in undone)])
         self.held_back = {"why": f"{' and '.join(one['file'] for one in undone)} in the workspace still leads to your own servers or data, {why}", "step": unrun_setup.step_for(undone, str(ctx["workspace"]), token),
-                          "touch": " ".join([unrun_setup.STAYS, *(shlex.quote(os.path.join(str(ctx["workspace"]), one["file"])) for one in undone)])}
+                          "or": f"If the teardown may use it as it is, type `{touch}` in place of the first step"}
+        return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
+
+    def _others_stack(self, ctx):
+        """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
+        and that this attempt may not have made. The person can have started it since."""
+        if self.began_here or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
+            return ""
+        cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
+        began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut
+        found, silent = compose_name.not_the_attempts(self.spec, self.cell, ctx["workspace"], began)
+        if not found and not silent:
+            return ""
+        self.held_back = {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"} if silent else {
+            "why": f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}",
+            "step": f"Look at it with `docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}",
+            "or": "When a command fails there because it is gone, add --cleaned-by-hand"}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
     def _teardown_commands(self, ctx, results):
@@ -3559,7 +3578,7 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            stays = self._protect(ctx)
+            stays = self._protect(ctx) or self._others_stack(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:

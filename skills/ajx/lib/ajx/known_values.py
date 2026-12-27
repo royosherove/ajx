@@ -170,6 +170,24 @@ def _codes_read(raw):
     return b"".join(parts) if len(parts) > 1 else None
 
 
+_BEFORE_SECRET = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s:/@?#]*:(?=\S*@))?|[\w.-]+(?: [\w.-]+)?=|[\w-]+ |\{")   # an address, with its user; settings; a kind of key; JSON
+
+_NAMED_FIRST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?\s]*|[\w.-]+(?: [\w.-]+)?=[\s\S]*")
+
+
+def _public(value, parts):
+    """Where in a value, without the signs, its secret begins, and whether that is the password of an address: 0 when no form tells. A random key has parts too, and a part that _secrets_in does
+    not know, a token in the path, looks like one: 8 characters or more, letters and digits. The host, the user and the names of settings are none."""
+    bare = lambda text: text.encode("utf-8", "surrogateescape").translate(_AS_SPACE, _SIGNS)  # noqa: E731
+    if not (form := _BEFORE_SECRET.match(value)):
+        return 0, False
+    at = min([at for part in parts if (at := bare(value).find(bare(part))) >= 0] + [len(bare(form[0]))] * bool(form[1]), default=0)
+    named = _NAMED_FIRST.match(value)
+    if form[1] and at == len(bare(form[0])):
+        return at, True
+    return next((m.start() for m in re.finditer(b"[A-Za-z0-9]{8,}", bare(value)[:at]) if m.start() >= len(bare(named[0] if named else "")) and _MIXED.search(m[0].decode()) and not _PLAIN_BYTES.fullmatch(m[0])), at), False
+
+
 def _needles(values, least=LONG):
     """What _spelled looks for: (a value without the signs, the value, those before it, those behind it, how long it has to stand
     there, the first two read backwards, what stands before it). One of nothing but signs is looked for as it is: its first is ""."""
@@ -201,9 +219,9 @@ def _has_signs(told, value):
     return True
 
 
-def _spelled(raw, needles, start=0, end=0, each=False, depth=3):
+def _spelled(raw, needles, start=0, end=0, each=False, broken=False, depth=3):
     """Where the bytes `raw` hold one of `needles`, in any way of quoting. `start`, `end`: they can begin, or end, inside one; that
-    many bytes of it are enough. `each`: one that stands inside another too. `depth`: how often codes are read, one text inside another."""
+    many bytes of it are enough. `broken`: so can what a part of the output holds, see _broken. `each`: one that stands inside another too. `depth`: how often codes are read, one text inside another."""
     spans, bare = [], raw.translate(_AS_SPACE, _SIGNS)
     hits = [(at, at + len(needle[0]), needle) for needle in needles if needle[0] for at in _places(bare, needle[0])]
     if depth == 3:
@@ -214,6 +232,8 @@ def _spelled(raw, needles, start=0, end=0, each=False, depth=3):
         hits += _cut_end(raw, needles, end, len(bare))
         for needle in needles:
             hits += [(first, last, (b"", b"", needle[2], b"", 0, None, needle[6])) for first, last, _ in _cut_end(raw, [(*needle[:5], (needle[0], b""), b"")], max(end - len(needle[6]), 1), len(bare))] if needle[6] else []
+    if broken:
+        hits += [*_broken(bare, needles, hits)]
     gone = [m.start() - i for i, m in enumerate(_SIGN.finditer(raw))] if hits else []   # how many bytes of `bare` stand before each sign
     hits.sort(key=lambda hit: (hit[0], -hit[1]))
     found = 0, 0   # the last one, in `bare`
@@ -243,7 +263,7 @@ def _spelled(raw, needles, start=0, end=0, each=False, depth=3):
         if not needle[4] and not needle[6]:   # _as_long takes it
             found = first, last
     told = _codes_read(raw) if depth else None
-    if told is not None and (inner := _spelled(told, needles, start, end, each, depth - 1)):
+    if told is not None and (inner := _spelled(told, needles, start, end, each, broken, depth - 1)):
         read, less = [], 0   # each code: where it begins and ends in `told`, and in `raw`
         for m in _CODE.finditer(raw):
             begin = m.start() - less
@@ -261,6 +281,36 @@ def _spelled(raw, needles, start=0, end=0, each=False, depth=3):
     return spans if depth < 3 else [s for a, b, *needle in spans for s in _as_long(raw, a, b, *needle)]
 
 
+_INSIDE = re.compile(rb"(?:[^A-Za-z][A-Za-z]{2,}|[^0-9][0-9]{2,})\Z")   # a word or a number goes on, and it is not the first
+
+
+def _broken(bare, needles, hits):
+    """The starts of a value that something else follows: a program was stopped inside it, and the next one went on. A piece whose
+    last word can be a name (`postgres`, `shop-app1`) is none, but when it ends inside a word of the value that is not its first (`correct-horse-bat`), or when
+    `scheme://user:` before it tells that it is the password; what is
+    hidden in it anyway does not count, and neither does what stands in the value before its secret (`postgres://shopUser:`)."""
+    whole, starts, public = sorted((first, last) for first, last, _ in hits), {}, _compiled()[-1]
+    for value, text, *_, eaten in needles:
+        if eaten or len(value) < 5:
+            continue
+        if value[:4] not in starts:   # many keys begin alike
+            starts[value[:4]] = [*_places(bare, value[:4])]
+        done, (before, sure) = 0, public.get(value, (0, False))
+        for at in starts[value[:4]]:
+            if at < done or (near := bare[at + 4:at + LONG]) != value[4:LONG] and b"\n" not in near and b"\r" not in near:
+                continue
+            size = bisect.bisect_left(range(len(value) + 1), True, 5, key=lambda size: not bare.startswith(value[:size], at)) - 1   # noqa: B023  (so much of it stands there)
+            to = at + size
+            done = to
+            if size == len(value) or to == len(bare) or size < before + (1 if sure else 4) or size < LONG and bare[to] not in b"\r\n":
+                continue
+            begin = max((last for _, last in itertools.takewhile(lambda hit: hit[0] < to, itertools.islice(whole, bisect.bisect_left(whole, (at,)), None)) if last <= to), default=at + before)
+            word = _part(text, size)[len(_part(text, max(begin - at, 0))):].split()[-1:]   # here a "+" is one
+            inside = size >= LONG and _INSIDE.search(value[before:size + 1]) and not bare[to:to + 1].isalnum()
+            if begin == at + before and (sure or inside) or word and not all(map(_PLAIN_BYTES.fullmatch, re.findall(b"[A-Za-z0-9]+", word[0]))):
+                yield at, to, None
+
+
 def _as_long(raw, a, b, needle=None):
     """The span, when it is what `needle` asks for: as long as that, and with what a sign before it took for a code."""
     if needle and needle[6]:
@@ -271,13 +321,13 @@ def _as_long(raw, a, b, needle=None):
         yield a, b
 
 
-def _spelled_in(text, needles, start=0, end=0, each=False):
+def _spelled_in(text, needles, start=0, end=0, each=False, broken=False):
     """_spelled, for a text."""
     try:
         raw = text.encode(errors="surrogateescape")
     except UnicodeEncodeError:   # half a letter of UTF-16
         raw = re.sub("[\ud800-\udfff]", "?", text).encode()
-    spans = _spelled(raw, needles, start, end, each)
+    spans = _spelled(raw, needles, start, end, each, broken)
     if len(raw) == len(text):
         return spans
     places, at, count = {}, 0, 0
@@ -454,11 +504,13 @@ def _percent(value):
 def _compiled():
     """What _spelled looks for of the long values, with their base64 and hex; the short values, those of them that _spelled leaves out, and what it looks for of the others; the lines
     of values that have several; the _probes of the long values and the short ones as they stand in decoded bytes; the _probes
-    of private keys, whose lines can be broken anew; the first without base64 and hex; and what a decoded text can hold in quotes."""
+    of private keys, whose lines can be broken anew; the first without base64 and hex; what a decoded text can hold in quotes; and where
+    in a value its first secret part begins, and whether the form says that it is a password, both without the signs."""
     global _ready
     with _lock:
         if _ready is None:
-            inside = [_secrets_in(v, _sure.get(v, 0)) for v in _values if len(v) >= LONG]
+            whole = [v for v in _values if len(v) >= LONG]
+            inside = [_secrets_in(v, _sure.get(v, 0)) for v in whole]
             parts, words = (set().union(*(one[i] for one in inside)) for i in (0, 1))
             long = {v for v in _values if len(v) >= LONG}
             coded = {f for v in long | {v for v in parts if '"' in v and "\n" not in v and len(v) < 200} for f in forms(v)}
@@ -476,7 +528,8 @@ def _compiled():
                       _probes(as_bytes(inner)),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}),   # "=x" stands in many a decoded byte
                       _probes({re.sub(r"(?m)^[A-Za-z-]+:.*$|[\s\\]", "", re.sub(r"\\[nr]", "\n", body)) for v in _values | parts for body in _KEY_BLOCK.findall(v)}),
-                      _needles(plain), _needles({v for v in values if re.search(r"(?a)[^\w.-]", v)}))
+                      _needles(plain), _needles({v for v in values if re.search(r"(?a)[^\w.-]", v)}),
+                      {needle[0]: at for v, one in zip(whole, inside) if (at := _public(v, one[0] | one[1]))[0] for needle in _needles({v})})
         return _ready
 
 
@@ -486,8 +539,8 @@ def _places(text, part):
         yield at
 
 
-def _words(text, short, quoted=(), start=0, end=0):
-    """Where a short value stands as a word of its own. `quoted`: those that _spelled looks for. `start`, `end`: as there.
+def _words(text, short, quoted=(), start=0, end=0, broken=False):
+    """Where a short value stands as a word of its own. `quoted`: those that _spelled looks for. `start`, `end`, `broken`: as there.
 
     shortcut: a value under 8 characters goes only where it is a word of its own, and one under 4 only after
     "=" and when it is not a number: hiding "1" everywhere would leave nothing to read. Upgrade if short secrets
@@ -499,7 +552,7 @@ def _words(text, short, quoted=(), start=0, end=0):
         for at in _places(text, value):
             if _is_word(text, at, at + len(value), before):
                 yield at, at + len(value)
-    for at, end in _spelled_in(text, quoted, start, end, each=True) if quoted else ():
+    for at, end in _spelled_in(text, quoted, start, end, True, broken) if quoted else ():
         while at and text[at - 1] == "\\" and "\\" in text[at:end]:   # bash's \a\b
             at -= 1
         if _is_word(text, at, end, _BEFORE):
@@ -751,7 +804,7 @@ def without_said(text):
     return _without(text, _said_in(text))
 
 
-def hide(text, start=False, end=False, line=False):
+def hide(text, start=False, end=False, line=False, broken=False):
     """`text` without the noted values and without what _said finds. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
     line of a value that has several."""
     if not isinstance(text, str) or not text:
@@ -759,15 +812,15 @@ def hide(text, start=False, end=False, line=False):
     start, end, text = start and 4, end and 4, without_said(text)
     if not _values:
         return text
-    found, short, tiny, short_quoted, lines, probes, plain_short, keys, plain, quoted = _compiled()
+    found, short, tiny, short_quoted, lines, probes, plain_short, keys, plain, quoted, _ = _compiled()
     found = found + lines if line else found
     whole = lambda text: _spelled_in(text, plain, start, end)  # noqa: E731
     text = _hidden(text, lambda text: [
-        *_coded(text, probes, plain_short, quoted, (start or 7, end or 7)), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end),
+        *_coded(text, probes, plain_short, quoted, (start or 7, end or 7)), *(_pieces(text, keys) if keys[0] else ()), *_spelled_in(text, found, start, end, broken=broken),
         *_through(text, _offsets(text), whole), *_through(text, _line_ends(text), whole)])
     if "\x1b" in text:   # a broken colour code: what looks like its end is the first letter of a value
         text = _without(text, _spelled_in(text, found))
-    text = _hidden(text, lambda text: [*_words(text, tiny, short_quoted, *(() if line else (start, end))), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
+    text = _hidden(text, lambda text: [*_words(text, tiny, short_quoted, *((0, 0) if line else (start, end)), broken), *_through(text, _offsets(text), lambda text: list(_words(text, short)))])
     _codes_read.cache_clear()   # it can hold a secret, and much
     return text
 
@@ -839,20 +892,19 @@ def _cut_end(told, needles, least, whole):
     return [(min(firsts), whole, None)] if firsts else []
 
 
-_PLAIN_PART = re.compile("[A-Za-z]?[a-z]+[0-9]{0,4}|[A-Z]+[0-9]{0,4}|[0-9]+")
+_PLAIN_BYTES = re.compile(b"[A-Za-z]?[a-z]{1,15}[0-9]{0,4}|[A-Z]{1,10}[0-9]{0,4}|[0-9]{1,7}")
 
 
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped. A command
     that was stopped, or a part of it that died, can end inside a value: no exit code tells, so the end always counts as cut.
-    But grep ends such a line too: behind a line end only a last word counts that no name (`shop-app1`) is."""
+    And what the next program printed can stand behind it: _broken."""
     cut = max(len(text) - keep, 0)
     size = len(text.encode("utf-8", "replace"))
     # Looked for in all that is there: a line can be longer than what is kept. From four times that much on (see _Tail) more was there.
     said = [(max(a - cut, 0), b - cut) for a, b in _said_in(text, start=size >= 4 * keep or not cut and size >= keep) if b > cut]
-    last = re.findall("[A-Za-z0-9]+", (text[-200:].split() or [""])[-1])
-    return hide(_without(text[cut:], said), start=size >= keep, end=not text.endswith("\n") or not all(map(_PLAIN_PART.fullmatch, last)))
+    return hide(_without(text[cut:], said), start=size >= keep, end=not text.endswith("\n"), broken=True)
 
 
 def hide_cut(text):
@@ -863,7 +915,7 @@ def hide_cut(text):
 def hide_line(line):
     """`hide` for one line of an output, or a piece of a long one: it can begin and end inside a value, or be one
     line of a value that has several."""
-    return hide(line, start=True, end=True, line=True)
+    return hide(line, start=True, end=True, line=True, broken=True)
 
 
 def hide_all(value):

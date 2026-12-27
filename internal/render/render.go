@@ -155,7 +155,11 @@ func CleanupWay(state M, command string) string {
 	case TeardownGone(state):
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
 	case why != "":
-		return step + ", then `" + command + "`. If the teardown may use it as it is, type `" + util.S(rec(rec(state["teardown"])["held_back"])["touch"]) + "` in place of the first step. Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then"
+		or := util.S(rec(rec(state["teardown"])["held_back"])["or"])
+		if or != "" {
+			or = " " + or + "."
+		}
+		return step + ", then `" + command + "`." + or + " Or remove yourself what the attempt made, and type " + hand + ": no teardown runs then"
 	case ByHand(state) != "":
 		if td := rec(state["teardown"]); util.Truthy(td["failed"]) || util.Truthy(td["auth_errors"]) {
 			return "A teardown command had ended well before and failed when it was repeated: look whether what it removes is gone. When all of it is: " + hand
