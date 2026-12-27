@@ -2036,8 +2036,8 @@ func (r *Run) protect(ctx *plugin.Ctx, retry string) string {
 	return "ajx did not run this command: " + stays
 }
 
-// othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something under a fixed compose
-// name that this attempt may not have made. The person can have started it since.
+// othersStack is why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something
+// that they name and that this attempt may not have made. The person can have started it since.
 func (r *Run) othersStack(ctx *plugin.Ctx, retry string) string {
 	if r.beganHere || !spec.StartsHere(r.Spec, r.Cell) {
 		return ""
@@ -2049,15 +2049,20 @@ func (r *Run) othersStack(ctx *plugin.Ctx, retry string) string {
 		}
 	}
 	since, _ := util.ParseTS(began)
-	there := spec.OthersStacks(r.Spec, ctx.Workspace, since)
-	if len(there) == 0 {
+	found, silent := spec.NotTheAttempts(r.Spec, ctx.Workspace, since)
+	var what, remove []string
+	for _, f := range found {
+		what, remove = append(what, f.What+" ("+f.File+")"), append(remove, "`"+f.Remove+"`")
+	}
+	stays := fmt.Sprintf("docker has what this attempt may not have made, and the cleanup can delete it: %s. Look at it with `docker ps -a` and `docker volume ls`. "+
+		"If nothing in it is yours, remove it with %s, then `ajx run <trial> --runs %s --stages %s`. If it is yours, remove yourself what the attempt made, and add "+
+		"--cleaned-by-hand to that command", strings.Join(what, ", "), strings.Join(remove, " and "), r.RunID, retry)
+	if silent {
+		stays = fmt.Sprintf("docker gave no whole answer in 10 seconds, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "+
+			"`ajx run <trial> --runs %s --stages %s`. Or remove yourself what the attempt made, and add --cleaned-by-hand to that command", r.RunID, retry)
+	} else if len(found) == 0 {
 		return ""
 	}
-	name, _, _ := strings.Cut(there[0], " ")
-	stays := fmt.Sprintf("docker has containers or volumes that this attempt may not have made, of a compose project that the cleanup can delete: %s. Look at them: "+
-		"`docker ps -a --filter label=%s=%s` and `docker volume ls --filter label=%s=%s`. If nothing there is yours, remove it with `docker compose -p %s down -v`, then "+
-		"`ajx run <trial> --runs %s --stages %s`. If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command",
-		strings.Join(there, ", "), composeProject, name, composeProject, name, name, r.RunID, retry)
 	r.heldBack = true
 	r.Log(fmt.Sprintf("[%s] WARNING no [[teardown]] command was started: %s", r.RunID, stays))
 	return "ajx did not run this command: " + stays

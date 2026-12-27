@@ -281,9 +281,14 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	var there string
 	var texts [][2]string
 	look := sync.OnceFunc(func() {
-		var stacks [3][][2]string
-		names, volumes, texts, users, stacks = fixedNames(sp)
-		there = strings.Join(stacksThere(stacks[0], util.S(util.Get(sp, "trial", "output_dir")), 2*time.Second, time.Time{}), ", ")
+		var code [][2]string
+		names, volumes, texts, users, code = fixedNames(sp, nil)
+		found, _ := askDockerFor(sp, code, nil, 2*time.Second, time.Time{})
+		var stacks []string
+		for _, f := range found {
+			stacks = append(stacks, strings.TrimPrefix(f.What, "compose project ")+" ("+f.File+")")
+		}
+		there = strings.Join(stacks, ", ")
 	})
 	fixed := func() ([]string, []string, [][2]string, []string, string) {
 		look()

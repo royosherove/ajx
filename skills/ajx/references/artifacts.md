@@ -443,11 +443,14 @@ doctor names the folder, which can hold copies of your starting files, and print
   The line then says where to look, and the console starts nothing before you accept it. For
   a compose file in a subfolder that holds only where `sudo docker compose` is used.
   A `container_name:` is not changed either.
-- A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. When docker
-  has something under such a name that the attempt may not have made, no `[[teardown]]` command starts. One line names the project, how to look, and the two ways on:
-  remove it when nothing of yours is in it, and repeat; or remove yourself what the attempt made, and add `--cleaned-by-hand`. A name that only an `.env` or a
-  compose file gives counts there only when something under it came after the attempt began, and plain `docker compose` commands never do: they get the attempt's own name.
-  ajx cannot see that you used the attempt's own stack after a kill: `ajx status` says that the cleanup deletes what is in it.
+- A cleanup that was owed (after a kill, or a `teardown` that you ask for later) looks once more, for you can have started your own stack since. No `[[teardown]]`
+  command starts while docker has a compose project, a container or a volume that came after the attempt began, that no attempt made, and whose name stands anywhere in
+  what the cleanup reads: its commands, and, unless these are plain `docker` commands, the scripts, settings and code of the workspace. So a name in a variable
+  counts too, and at times ajx asks for nothing. A project that a script or code names with `-p` counts also when it was there before. One line names it, and the two
+  ways on: remove it when nothing in it is yours, and repeat; or remove yourself what the attempt made, and add `--cleaned-by-hand`. A docker that is on and gives no whole answer in
+  10 seconds holds the cleanup back as well. Not seen: a name that is put together from parts (`shop` and `-db`); what you started while an attempt ran, under a name that ajx cannot
+  tell from its own; a volume with a `name:` in a compose file when the cleanup is a plain `docker compose down -v`; a docker that only `[env]` of the trial leads to; and that you used the
+  attempt's own stack after a kill: there `ajx status` says that the cleanup deletes what is in it, when a script or code names it with `-p`. What an attempt was making at the moment of the kill can count as yours.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put
   `${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}` in front of its name, as in `name: "${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}shop_pgdata"`.

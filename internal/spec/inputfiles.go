@@ -346,8 +346,7 @@ func Attempts(out string) []Attempt {
 // AllAttempts are those and the ones whose start failed or was cut.
 func AllAttempts(out string) []Attempt {
 	var found []Attempt
-	paths, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
-	for _, path := range paths {
+	for _, path := range util.GlobIn(out, "runs/*/state.json") {
 		dir := filepath.Dir(path)
 		cell := ""
 		if i := strings.LastIndex(filepath.Base(dir), "-r"); i >= 0 {
@@ -1484,8 +1483,7 @@ func readCommandTimes(out string, record M) *commandTimes {
 		}
 	}
 	live := otherRunner(out)
-	dirs, _ := filepath.Glob(filepath.Join(out, "runs", "*"))
-	for _, d := range dirs {
+	for _, d := range util.GlobIn(out, "runs/*") {
 		if _, err := os.Stat(filepath.Join(d, "verify.json")); err == nil {
 			window := util.MapOr(util.ReadMap(filepath.Join(d, "verify.json"))["window"])
 			add(window["start"], window["end"])

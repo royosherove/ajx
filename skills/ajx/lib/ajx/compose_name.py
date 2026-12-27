@@ -3,6 +3,7 @@ unless something fixes another: the person's shell, a .env, a "name:" in the com
 Then a cleanup `docker compose down -v` takes the person's own containers and volumes. So each attempt gets the name that it has
 when nothing is fixed. (Go: internal/spec/compose_name.go.)"""
 import contextlib
+import functools
 import os
 import re
 import shutil
@@ -95,7 +96,7 @@ _SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:b
 _HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
 _FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)
 _TOP_NAME, _TOP_INCLUDE = (re.compile(rf"""^["']?{key}["']?[ \t]*:""", re.M) for key in ("name", "include"))
-_PLAIN_TOP_NAME = re.compile(r"""^["']?name["']?[ \t]*:[ \t]*["']?([a-z0-9][a-z0-9_-]*)["']?[ \t\r]*(?:#.*)?$""", re.M)
+_NAME_IN_TEXT = re.compile(r"[A-Za-z0-9][\w.-]*", re.A)
 _TOP_SERVICES = re.compile(r"""^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])""", re.M)   # a list of services is of another tool
 _TOP_VOLUMES = re.compile(r"""^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*""", re.M)
 _OWN_VOLUME = re.compile(r"""(?:^|[\s{,"'])(?:external["']?[ \t]*:(?:[ \t]*["']?(?:[Tt]rue\b|TRUE\b|yes\b|on\b|\$\{OWN_VOLUME)|[ \t\r]*(?:\n|\{[ \t]*name["']?[ \t]*:[^\n}]*))|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)""", re.A)
@@ -106,7 +107,7 @@ _PLAIN_NAME = re.compile(r"""name["']?[ \t]*:[ \t]*["']?([\w.-]+)["']?[ \t\r]*$"
 _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A)
 
 
-def fixed_names(spec):
+def fixed_names(spec, read=lambda file, text: None):
     """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
     (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
     spellings. And the name of a volume that is the same for every project, more for an external one, then the compose files with such a one. And path and text of the files for local_things. And what can use the name in an attempt, none when nothing does.
@@ -115,7 +116,7 @@ def fixed_names(spec):
     found, volumes, texts, leave_out = [], [], [], specmod.fixture_leaves_out(spec) if fixture else None
 
     users, docker, sources, named, aside, texts_of = [], [], [], [], [], []   # docker: the files that work with it; texts_of: what can run a command
-    stacks = [], [], []   # the names themselves, each with its file: in code, in scripts and commands, and those that only an .env or a compose file gives
+    code = []   # the names that code gives, each with its file. read gets each text that a script can lead to
 
     def uses(name, text):
         texts_of.append(text)
@@ -136,16 +137,11 @@ def fixed_names(spec):
                     text = _HASH_LINE.sub("", small_text(entry.path))
                     if local_things.can_hold(rel + entry.name):
                         texts.append((rel + entry.name, text))
-                    if ".env" in entry.name or not _OF_CI.search(rel + entry.name):
-                        stacks[2 if ".env" in entry.name else 1].extend(_literal_names(text, rel + entry.name))
+                    read(rel + entry.name, text)
                     services = _TOP_SERVICES.search(text) and _OF_SERVICE.search(text)
                     if _FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder)) \
                             or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
                         found.append(rel + entry.name)
-                        if (name := _PLAIN_TOP_NAME.search(text)) and not _OF_CI.search(rel + entry.name) and entry.name.endswith((".yml", ".yaml")):
-                            stacks[2].append((name[1], rel + entry.name))
-                        elif rel and services:
-                            stacks[2].append((os.path.basename(folder).lower(), rel + entry.name))
                         if _USES_FIXED.search(rel + entry.name):
                             users.append(rel + entry.name)
                         if not _OF_CI.search(rel + entry.name) and (_FIXES.search(_OWN_AGAIN.sub("", text)) or _TOP_NAME.search(text)):
@@ -170,7 +166,6 @@ def fixed_names(spec):
         look(os.path.realpath(fixture), "", 0)
     trial = os.path.dirname(str(spec["path"]))
     for run in (_HASH_LINE.sub("", cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
-        stacks[1].extend(_literal_names(run, "a command of the trial"))
         if _FIXES.search(run):
             for names in (found, users, named):
                 names.append("a command of the trial")
@@ -179,7 +174,7 @@ def fixed_names(spec):
         for file in waysback._files_run(str(fixture or trial), run.replace("$AJX_TRIAL_DIR", trial).replace("${AJX_TRIAL_DIR}", trial)):   # a script beside the trial file
             if not fixture or not specmod._inside(os.path.realpath(file), os.path.realpath(fixture)):
                 name, text = os.path.basename(file), _HASH_LINE.sub("", small_text(file))
-                stacks[1].extend(_literal_names(text, name))
+                read(name, text)
                 if _FIXES.search(text):
                     for names in (found, users, named):
                         names.append(name)
@@ -188,12 +183,13 @@ def fixed_names(spec):
         text = small_text(os.path.join(fixture, name))
         if (not docker if named else aside and not (docker and any(map(_NAMES_ENV.search, texts_of)))) and _IN_SOURCE.search(text):
             uses(name, text)
-        stacks[0].extend(_literal_names(text, name))
+        code += _literal_names(text, name)
+        read(name, _HASH_LINE.sub("", text))
     if named or aside and any(map(_NAMES_ENV.search, texts_of)) or any(not _OF_CI.search(name) for name in found) and any(map(_SUDO_COMPOSE.search, texts_of)):
         users += docker
     found, users = list(dict.fromkeys(found)), list(dict.fromkeys(users))
     found.sort(key=lambda path: path.endswith((".yml", ".yaml")))   # a script that can use the name comes first: three are told
-    return found, volumes, texts, users, stacks
+    return found, volumes, texts, users, code
 
 
 def _literal_names(text, file):
@@ -204,65 +200,84 @@ def _literal_names(text, file):
             if not m[2] and not m[4] and "?=" not in m[0] and not _VERB.search(re.split("compose", m[1] or "", flags=re.I)[-1])]
 
 
-def _cleanup_stacks(spec, workspace):
-    """The names of fixed_names that a [[teardown]] can work on in this workspace: sure those that a script or code sets, unsure
-    those that a command gets only when it drops ajx's. Plain commands get ajx's."""
+def _read_by_cleanup(spec, workspace):
+    """What the [[teardown]] of an attempt in this workspace can read: the compose projects that a script or code names for sure, and each
+    word, with its file. A plain command reads no file, and gets ajx's compose name."""
+    sure, words = {}, {}
+
+    def read(file, text):
+        if "/" in file:   # compose takes the name of a subfolder
+            text += "\n" + file
+        for word in _NAME_IN_TEXT.findall(text):
+            words.setdefault(word.rstrip(".-").lower(), file)
+        if ".env" not in os.path.basename(file) and not _OF_CI.search(file):   # what those give does not win over ajx's name
+            for name, _ in _literal_names(text, file):
+                sure.setdefault(name, file)
     runs = [_HASH_LINE.sub("", cmd.get("run") or "") for cmd in spec.get("teardown") or ()]
-    if not any(_FIXES.search(run) or not all(map(_PLAIN_COMMAND.search, _COMMAND_END.split(run))) for run in runs):
-        return [], []
-    code, scripts, files = fixed_names({**spec, "task": {**spec["task"], "fixture_dir": str(workspace)}})[4]   # what the worker or an edit changed counts
-    return code + scripts, files
+    for run in runs:
+        read("a teardown command", run)
+    if not all(_PLAIN_COMMAND.search(part) for run in runs for part in _COMMAND_END.split(run)):
+        fixed_names({**spec, "task": {**spec["task"], "fixture_dir": str(workspace)}}, read)   # what the worker or an edit changed counts
+    return sure, words
 
 
 def cleanup_deletes(spec, workspace):
     """Which compose project that code or a script names a cleanup in this workspace can delete; "" for none."""
-    sure = _cleanup_stacks(spec, workspace)[0]
-    return f"If docker still runs the compose project {sure[0][0]} ({sure[0][1]}), the cleanup deletes what is in it, also what you put there. " if sure else ""
+    for name, file in _read_by_cleanup(spec, workspace)[0].items():
+        return f"If docker still runs the compose project {name} ({file}), the cleanup deletes what is in it, also what you put there. "
+    return ""
 
 
-def others_stacks(spec, cell, workspace, since):
-    """The compose projects that a [[teardown]] can work on and that hold what no attempt made for sure, as stacks_there. since: when
-    the attempt began. What was there before under a name that only an .env or a compose file gives was told before the start."""
-    if not root_inside.starts_here(spec, specmod.environment_for(spec, cell)):
-        return []
-    sure, unsure = _cleanup_stacks(spec, workspace)
-    out, began = spec["trial"].get("output_dir"), time.monotonic()
-    there = stacks_there(sure, out, 10) + stacks_there(unsure, out, 10, since)
-    if not there and time.monotonic() - began >= 10:   # a busy docker; one that is off refuses at once, and deletes nothing either
-        name, file = (sure + unsure)[0]
-        there = [f"{name} ({file}; docker did not answer in 10 seconds, so ajx cannot tell)"]
-    return there
+def not_the_attempts(spec, workspace, since):
+    """What the [[teardown]] of an attempt can delete and no attempt made for sure, as ask_docker_for. since: when the attempt began."""
+    return ask_docker_for(spec, *_read_by_cleanup(spec, workspace), 10, since)
 
 
-def stacks_there(names, out, within=2, since=0):
-    """The names of which docker has a container or a volume now that no attempt made for sure, and that came after since (seconds), each
-    with its file. Docker is only asked, and only when there is a name; no answer in that time is none."""
+def ask_docker_for(spec, sure, words=None, within=2, since=0):
+    """What docker has now that no attempt made for sure: under the compose projects of sure, and what came after since (seconds) with a
+    name in words. [(what, the file that names it, the command that removes it)], and whether docker is on and gave no whole answer. Docker is
+    only asked, and only when there is a name."""
     from . import compose_left  # it imports this module
-    docker = names and shutil.which("docker")
+    docker = (sure or words) and shutil.which("docker")
     if not docker:
-        return []
-    end, theirs, ours = time.monotonic() + within, set(), set()
+        return [], False
+    end, ours, found, silent = time.monotonic() + within, set(), {}, False
 
     def ask(*args):
-        lines, whole = compose_left.ask(docker, None, *args, most=max(0.01, end - time.monotonic()))
-        return [line.partition(" ")[::2] for line in lines] if whole else []
+        nonlocal silent
+        only = ("--filter", f"label={_PROJECT}") if words is None and args[1] != "inspect" else ()
+        lines, whole = compose_left.ask(docker, None, *args, *only, most=max(0.01, end - time.monotonic()))
+        if not whole:   # one that is off refuses at once, and deletes nothing either
+            on = compose_left.ask(docker, None, "version", "--format", "{{.Server.Version}}", most=max(0.01, end - time.monotonic()))[1]
+            silent = silent or on or time.monotonic() >= end
+        return lines if whole else []
 
-    def late(made):   # docker tells whole seconds; a time that cannot be read is no old one
-        return made is None or made + 1 > since
-    for name, rest in ask(*compose_left.CONTAINERS[:-1], compose_left.CONTAINERS[-1] + "\t{{.CreatedAt}}"):
-        folder, _, at = rest.partition("\t")
-        if _IN_ATTEMPT.search(folder):
+    def tell(name, kind, item, remove, made):   # of this project
+        late = words if made is None or made + 1 > since else None   # docker tells whole seconds
+        if file := sure.get(name) or (late or {}).get(name):
+            found.setdefault(f"compose project {name}", (file, f"docker compose -p {name} down -v"))
+        elif late and (file := late.get(item.lower())):
+            found.setdefault(f"{kind} {item}", (file, f"{remove} {item}"))
+    ran = _attempt_times(spec["trial"].get("output_dir"))
+    trial, fixture = os.path.realpath(os.path.dirname(str(spec["path"]))), os.path.realpath(spec["task"].get("fixture_dir") or "")
+    for line in ask("ps", "-a", "--format", compose_left.CONTAINERS[-1] + "\t{{.CreatedAt}}\t{{.Names}}"):
+        labels, at, item, *_ = [*line.split("\t"), "", ""]
+        name, _, folder = labels.partition(" ")
+        made, where = _seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z"), os.path.realpath(folder)
+        # a compose file beside the trial file gives that folder, and `docker run` none
+        beside = not folder or specmod._inside(where, trial) and (not specmod._inside(where, fixture) or specmod._inside(trial, fixture))
+        if _IN_ATTEMPT.search(folder) or beside and made is not None and ran(made, False):
             ours.add(name)
-        elif late(_seconds(" ".join(at.split()[:3]), "%Y-%m-%d %H:%M:%S %z")):
-            theirs.add(name)
-    volumes = [volume for name, volume in ask("volume", "ls", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Name}}}}')
-               if name not in theirs and name in dict(names)]
-    if volumes:
-        for name, at in ask("volume", "inspect", "--format", f'{{{{index .Labels "{_PROJECT}"}}}} {{{{.CreatedAt}}}}', *volumes):
-            made = _seconds(at)
-            if made is None or late(made) and not _while_attempt(out, made, name in ours):
-                theirs.add(name)
-    return list(dict.fromkeys(f"{name} ({file})" for name, file in names if name in theirs))[:3]
+        else:
+            tell(name, "container", item, "docker rm -f", made)
+    volumes = [volume for name, _, volume in (line.partition(" ") for line in ask("volume", "ls", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Name}}}}'))
+               if name in sure or words and (name in words or volume.lower() in words)]
+    for line in ask("volume", "inspect", "--format", f'{{{{index .Labels "{_PROJECT}"}}}} {{{{.CreatedAt}}}} {{{{.Name}}}}', *volumes) if volumes else ():
+        name, at, item, *_ = [*line.split(" "), "", ""]
+        made = _seconds(at)
+        if made is None or not ran(made, name != "" and name in ours):
+            tell(name, "volume", item, "docker volume rm", made)
+    return [(what, *rest) for what, rest in found.items()][:3], silent and not found
 
 
 def _seconds(text, form=None):
@@ -272,19 +287,21 @@ def _seconds(text, form=None):
         return None
 
 
-def _while_attempt(out, made, container):
-    """A command or the worker of an attempt of the trial ran at this time, not only a report on it. A fresh start has an output folder
-    beside the one before. Until when a killed one ran is not known, so that counts only while a container of an attempt is there."""
-    if not os.path.isdir(os.path.dirname(out)):
-        return False
-    for folder in os.scandir(os.path.dirname(out)):
-        times = inputfiles._CommandTimes(Path(folder.path), {})
-        for *_, state in inputfiles._attempts(folder.path, every=True):
-            execute = inputfiles._dict(state.get("execute"))
-            if execute.get("stopped_at"):
-                times._add(execute.get("started_at"), execute["stopped_at"])
-            else:
-                times._add_cut(execute.get("started_at"), util.now())
-        if any(start < (made + 1) * 1e9 and made * 1e9 <= end for start, end in times.ran + (times.cuts if container else [])):
-            return True
-    return False
+def _attempt_times(out):
+    """Tells whether a command or the worker of an attempt of the trial ran at a time, not only a report on it. A fresh start has an output
+    folder beside the one before. Until when a killed one ran is not known, so that counts only with cut: a container of an attempt is there."""
+    @functools.cache
+    def windows():
+        ran, cuts = [], []
+        for folder in os.scandir(os.path.dirname(out)) if os.path.isdir(os.path.dirname(out)) else ():
+            times = inputfiles._CommandTimes(Path(folder.path), {})
+            for *_, state in inputfiles._attempts(folder.path, every=True):
+                execute = inputfiles._dict(state.get("execute"))
+                if execute.get("stopped_at"):
+                    times._add(execute.get("started_at"), execute["stopped_at"])
+                else:
+                    times._add_cut(execute.get("started_at"), util.now())
+            ran += times.ran
+            cuts += times.cuts
+        return ran, cuts
+    return lambda made, cut: any(start < (made + 1) * 1e9 and made * 1e9 <= end for start, end in windows()[0] + (windows()[1] if cut else []))

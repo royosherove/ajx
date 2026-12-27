@@ -3544,21 +3544,23 @@ class Run(held_sign_in.Holder):
         return f"ajx did not run this command: {stays}"
 
     def _others_stack(self, ctx):
-        """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something under a fixed compose name
-        that this attempt may not have made. The person can have started it since."""
-        if self.began_here:
+        """Why no [[teardown]] command of an owed cleanup may run, "" when they may: docker has something that they name
+        and that this attempt may not have made. The person can have started it since."""
+        if self.began_here or not root_inside.starts_here(self.spec, specmod.environment_for(self.spec, self.cell)):
             return ""
-        cut = self.state.get("cut") or [[None]]   # a kill in the preparation leaves its start only here
-        began = self.state["stages"].get("prepare", {}).get("started_at") or cut[0][0]
-        there = compose_name.others_stacks(self.spec, self.cell, ctx["workspace"], util.parse_ts(began).timestamp() if began else 0)
-        if not there:
+        cut = [each[0] for each in self.state["cut"] if isinstance(each, list) and each] if isinstance(self.state.get("cut"), list) else []
+        began = compose_name._seconds(self.state["stages"].get("prepare", {}).get("started_at") or (cut or [None])[0]) or 0   # a kill in the preparation leaves its start only in cut
+        found, silent = compose_name.not_the_attempts(self.spec, ctx["workspace"], began)
+        if not found and not silent:
             return ""
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
-        name = there[0].partition(" ")[0]
-        stays = (f"docker has containers or volumes that this attempt may not have made, of a compose project that the cleanup can delete: {', '.join(there)}. Look at them: "
-                 f"`docker ps -a --filter label={compose_left._PROJECT}={name}` and `docker volume ls --filter label={compose_left._PROJECT}={name}`. If nothing there is yours, "
-                 f"remove it with `docker compose -p {name} down -v`, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. If it is yours, remove yourself what the "
-                 "attempt made, and add --cleaned-by-hand to that command")
+        if silent:
+            stays = ("docker gave no whole answer in 10 seconds, so ajx cannot tell whether the cleanup would delete your own containers or volumes. When docker answers, "
+                     f"`ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what the attempt made, and add --cleaned-by-hand to that command")
+        else:
+            stays = (f"docker has what this attempt may not have made, and the cleanup can delete it: {', '.join(f'{what} ({file})' for what, file, _ in found)}. Look at it with "
+                     f"`docker ps -a` and `docker volume ls`. If nothing in it is yours, remove it with {' and '.join(f'`{remove}`' for *_, remove in found)}, then `ajx run <trial> "
+                     f"--runs {self.run_id} --stages {retry}`. If it is yours, remove yourself what the attempt made, and add --cleaned-by-hand to that command")
         self.held_back = True
         self.log(f"[{self.run_id}] WARNING no [[teardown]] command was started: {stays}")
         return f"ajx did not run this command: {stays}"

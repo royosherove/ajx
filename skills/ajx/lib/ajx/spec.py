@@ -999,8 +999,9 @@ def runner_warnings(spec, plan):
 
     @functools.cache
     def fixed():
-        *found, stacks = compose_name.fixed_names(spec)
-        return *found, ", ".join(compose_name.stacks_there(stacks[0], spec["trial"].get("output_dir")))
+        *found, code = compose_name.fixed_names(spec)
+        there, _ = compose_name.ask_docker_for(spec, dict(reversed(code)))
+        return *found, ", ".join(f"{what.removeprefix('compose project ')} ({file})" for what, file, _ in there)
 
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
