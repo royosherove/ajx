@@ -878,7 +878,7 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 			}
 		}
 		at := filepath.Join(to, name)
-		if lexists(at) {
+		if there, _ := os.ReadFile(at); lexists(at) && (name != ".gitignore" || string(there) != util.IgnoreAll) {
 			return nil, &fs.PathError{Path: at, Err: errors.New("is there already")}
 		}
 		if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
@@ -889,6 +889,9 @@ func (r *Run) moveChanged(workspace string, names, copies []string) (rest []stri
 			return nil, &fs.PathError{Path: filepath.Join(workspace, name), Err: errors.Unwrap(err)}
 		}
 		moved = append(moved, name)
+		if _, err := (util.OwnFolder{Ours: true}).Make(to); err != nil { // git leaves it out: a .env can be in it
+			return nil, err
+		}
 	}
 	if len(moved) > 0 {
 		why := "you or a program changed it there since ajx last worked in it"

@@ -1,6 +1,7 @@
 """Which credentials of the caller's shell an agent would use in place of the one that the trial names."""
 
 import os
+import re
 
 from .util import env_name_matches
 
@@ -29,6 +30,7 @@ PAYER_OF = {"anthropic-api": "ANTHROPIC_AUTH_TOKEN",
             "claude-foundry": "CLAUDE_CODE_USE_FOUNDRY", "gemini-api": "GEMINI_API_KEY", "gemini-vertex": "GOOGLE_GENAI_USE_VERTEXAI",
             "kiro-login": "login", "cursor-login": "login", "github-login": "login"}
 PAYER_CHANGES = "from here on "   # begins what Call.payer_changes says
+TOKEN_FIRST = "ANTHROPIC_AUTH_TOKEN in your shell pays, not ANTHROPIC_API_KEY"   # stands in what Call._token_first says
 LOGIN_ALONE = " names the login that the agent itself saved, and "   # stands in what Call._only_login says
 
 
@@ -45,6 +47,19 @@ def agent_of(auth):
             return agent
     first = next(iter(getattr(auth, "harnesses", None) or ()), "")
     return first if first in PAYERS else ""
+
+
+# These go with the variable that PAYERS has: only together are they a sign-in.
+_HALVES = {"AWS_SECRET_ACCESS_KEY": "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN": "AWS_ACCESS_KEY_ID",
+           "AZURE_CLIENT_SECRET": "AZURE_CLIENT_ID", "AZURE_TENANT_ID": "AZURE_CLIENT_ID"}
+
+
+def signs_in(auth, name):
+    """The agent takes this variable as a credential, and it is not the one that the sign-in type needs. Named in the [auth.*]
+    table, it can pay."""
+    name = _HALVES.get(name, name)
+    return name not in (getattr(auth, "required_env", None) or ()) and any(
+        name in rank.split("|") for order in PAYERS.get(agent_of(auth), ()) for rank in order)
 
 
 def _is_on(value):
@@ -103,6 +118,46 @@ def outranked(auth, env):
             and os.path.exists(os.path.join(env["CLAUDE_CONFIG_DIR"], ".credentials.json"))):
         out.append("CLAUDE_CODE_OAUTH_TOKEN")
     return out
+
+
+# The switch without which an agent does not sign in by the order that begins with this name: a variable of it can be for the task then.
+_SIGNS_IN_WITH = {"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_VERTEX_AUTH": "CLAUDE_CODE_USE_VERTEX",
+                  "ANTHROPIC_FOUNDRY_AUTH_TOKEN": "CLAUDE_CODE_USE_FOUNDRY", "GOOGLE_API_KEY": "GOOGLE_GENAI_USE_VERTEXAI"}
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# The variable without which this one is no credential.
+_OTHER_HALF = {"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_ID": "AZURE_CLIENT_SECRET"}
+
+
+def empty_credential(auth, env):
+    """Why no call with this sign-in may start: its env or its required_env names a credential that is empty here, so the agent
+    would use another one. "" for none, and when the trial gives another credential for the same way to sign in, or its type means a
+    saved login. env: what the trial gives."""
+    conf, kind, agent = getattr(auth, "conf", None), getattr(auth, "plugin_name", ""), agent_of(auth)
+    if not isinstance(conf, dict) or kind.endswith("-login") or agent == "codex" and kind not in ("env", "inherit"):   # openai-api: missing_key
+        return ""
+    required, own = conf.get("required_env") or (), conf.get("env") if isinstance(conf.get("env"), dict) else {}
+    taken = (*outranked(auth, env), *auth.unset())
+
+    def value(name, shell):
+        return str(env.get(name) or "").strip() or shell and os.environ.get(name, "").strip() or ""
+    ways = {}   # by the switch: more than one order can be of one way
+    for order in PAYERS.get(agent, ()):
+        ways.setdefault(_SIGNS_IN_WITH.get(order[0], ""), []).extend(order)
+    for by, order in sorted(ways.items()):
+        if by and not _is_on(value(by, not env_name_matches(by, taken))):
+            continue
+        names, empty = list(dict.fromkeys("|".join(order).split("|"))), {}
+        for name in (one for name in names for one in (name, _OTHER_HALF.get(name))):
+            refs = _ENV_REF.findall(own[name]) if isinstance(own.get(name), str) else []
+            refs = refs or [name] * (name in required)
+            if refs and not value(name, name in required) and "_USE_" not in name and "_SKIP_" not in name:
+                empty[name] = refs
+        given = any(_is_on(value(name, name in required)) and _OTHER_HALF.get(name) not in empty for name in names)
+        if empty and not given and (kind != "claude-subscription" or PAYER_OF[kind] in empty):
+            return (f"auth {auth.profile} has no value for {', '.join(empty)}, so another sign-in could pay: set "
+                    f"{', '.join(dict.fromkeys(ref for refs in empty.values() for ref in refs))}, or take {', '.join(empty)} out of "
+                    f"[auth.{auth.profile}] to go on with what the agent finds by itself")
+    return ""
 
 
 def kept(auth, names):
