@@ -171,8 +171,62 @@ func TestTheSameAfterTheSetups(t *testing.T) {
 			setup = append(setup, M{"run": run})
 		}
 		sp := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": []any{M{"run": "make reset"}}}
-		if said := OwnSettingsLeft(sp, M{"harness": "claude-code"}, left, workspace, project); !strings.HasPrefix(said, c.Says) || (said == "") != (c.Says == "") {
+		if said, _ := OwnSettingsLeft(sp, M{"harness": "claude-code"}, left, workspace, project); !strings.HasPrefix(said, c.Says) || (said == "") != (c.Says == "") {
 			t.Errorf("%s: %q", c.Name, said)
+		}
+	}
+}
+
+func TestTheCalmLineWhereNoFileIsNamed(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct {
+		Notes []struct {
+			leftCase
+			Before, After string
+		}
+	}
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Notes) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.Notes {
+		project, workspace, setup, teardown := t.TempDir(), t.TempDir(), []any{}, []any{}
+		for name, text := range c.Files {
+			for _, folder := range []string{project, workspace} {
+				path := filepath.Join(folder, name)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for _, run := range c.Setup {
+			setup = append(setup, M{"run": run})
+		}
+		if len(c.Teardown) == 0 {
+			c.Teardown = []string{"make reset"}
+		}
+		for _, run := range c.Teardown {
+			teardown = append(teardown, M{"run": run})
+		}
+		cell := M{"id": "a", "harness": "claude-code"}
+		sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{"fixture_dir": project}, "env": M(c.Env), "setup": setup, "teardown": teardown}
+		if said := strings.Join(OwnNotes(sp, []PlanItem{{Cell: cell, Rep: 1}}), ""); said != c.Before {
+			t.Errorf("%s, before: %q", c.Name, said)
+		}
+		left := NewLeft(workspace, project, "t0k", "salt")
+		for _, run := range c.Setup {
+			cmd := exec.Command("/bin/sh", "-c", run)
+			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
+			_ = cmd.Run()
+			left = left.After()
+		}
+		if _, note := OwnSettingsLeft(sp, cell, left, workspace, project); note != c.After {
+			t.Errorf("%s, after: %q", c.Name, note)
+		}
+		for range 2 { // again when the text of a command changes
+			if !FirstTold(sp) || FirstTold(sp) {
+				t.Errorf("%s: not told once", c.Name)
+			}
+			teardown[0] = M{"run": "make other"}
 		}
 	}
 }
