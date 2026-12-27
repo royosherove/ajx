@@ -5,6 +5,7 @@ import importlib.util
 import io
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+import re
 import tempfile
 import unittest
 import warnings
@@ -26,6 +27,33 @@ def load_cli():
 
 
 class OnboardingTest(unittest.TestCase):
+    def test_a_trial_folder_is_read_as_its_trial_file(self):
+        """As the Go CLI, the console and `ajx status` read it."""
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "trial"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["init", str(trial), "--product", "demo"]), 0)
+            for command in (["validate"], ["doctor", "--offline"], ["run", "--dry-run"], ["report"]):
+                answers = []
+                for path in (trial, trial / "trial.toml"):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = cli.main([command[0], str(path), *command[1:]])
+                    answers.append((code, re.sub(r"\d\d:\d\d:\d\d\.\d+Z", "", out.getvalue()), err.getvalue()))
+                self.assertEqual(answers[0], answers[1], command)
+                self.assertNotIn("trial file error", answers[0][2], command)
+
+    def test_a_path_that_leads_to_no_trial_file_is_still_an_error(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            for command in ("validate", "doctor", "run", "report"):
+                for path in (tmp, tmp + "/" + "x" * 300):   # a folder without trial.toml; a name too long to look up
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        self.assertEqual(cli.main([command, path]), 2, command)
+                    self.assertIn("trial file error: ", err.getvalue(), command)
+
     def test_init_names_each_next_step_once_in_order(self):
         import tempfile
         cli = load_cli()

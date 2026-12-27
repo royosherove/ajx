@@ -2387,6 +2387,9 @@ def main(argv=None):
             if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
                 stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
+    if args.cmd in ("validate", "doctor", "run", "report") and args.trial \
+            and os.path.isfile(os.path.join(args.trial, "trial.toml")):
+        args.trial = os.path.join(args.trial, "trial.toml")   # a trial folder, as the Go CLI reads it
     try:
         try:
             return args.fn(args)
