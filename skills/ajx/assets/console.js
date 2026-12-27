@@ -2963,7 +2963,7 @@
       h("ol", { class: "held-steps" }, steps.first.map((text) => h("li", {}, spokenWords(`${text}.${/^In \//.test(text) ? " That folder is the attempt's copy, not your project." : ""}`))),
         h("li", {}, h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null, onclick: () => actStop("/api/stages", { run: r.id, stages: retry.stages }, `${retry.label}\u2026`) }, retry.label),
           last ? h("div", { class: "small", role: "status" }, said(`The last try, ${clock(last.at)}, ${last.text}`)) : null)),
-      h("details", { "data-key": `held-more-${r.id}` }, h("summary", { text: "Other ways" }), steps.others.map((text) => spokenWords(`${text}.`))));
+      steps.others.length ? h("details", { "data-key": `held-more-${r.id}` }, h("summary", { text: "Other ways" }), steps.others.map((text) => spokenWords(`${text}.`))) : null);
   }
 
   function workspaceUrl(run, path) {  // the worker chose these names: percent-encode every segment

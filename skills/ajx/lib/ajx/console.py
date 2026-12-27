@@ -1130,7 +1130,8 @@ def _cleanup_way(st, run_dir):
     if not (render.steps(st) or render.teardown_gone(st)) or runner.copied_attempt(run_dir, st) or held_sign_in.note_of(run_dir) or worker_may_run(st) \
             or (st.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS or ((st.get("stages") or {}).get("teardown") or {}).get("status") not in ("done", "interrupted"):
         return ""
-    return render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
+    why = "" if render.not_begun(st) else render.held(st)[0]   # else the page has said it
+    return (why and f"{why[0].upper()}{why[1:]}. ") + render.cleanup_way(st, leftover.cleanup_command(st, run_dir.name))
 
 
 def _held_steps(st, run_dir, trial):
@@ -1306,7 +1307,7 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         if worker_may_run(st):
             return f"{rid}: task cleanup is not confirmed: the worker may still run"
-        if render.held(st)[0]:
+        if render.not_begun(st):
             return f"{rid}: task cleanup was not started; resources may still exist"
         if note := envcheck.not_run(st.get("teardown")):
             return f"{rid}: task cleanup was {note.removeprefix('its cleanup was ')}"
@@ -1584,7 +1585,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")), "teardown_note": envcheck.not_run(st.get("teardown")),
-        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.held(st)[0], 2000) or None, "held_steps": _held_steps(st, d, _trial_path(spec, out)),
+        "cleanup_way": _cleanup_way(st, d), "teardown_held": _clip(render.not_begun(st), 2000) or None, "held_steps": _held_steps(st, d, _trial_path(spec, out)),
     }
     return view
 

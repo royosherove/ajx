@@ -373,6 +373,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if r.crowd != nil {
 		defer r.crowd.leaves(r)
 	}
+	defer r.guardEnds()
 	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
 		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
 		// above: a run folder that holds something and no state is refused.

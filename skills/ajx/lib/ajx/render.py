@@ -342,6 +342,11 @@ def held(state):
     return (record.get("why") or "", record.get("step") or "") if isinstance(record, dict) else ("", "")
 
 
+def not_begun(state):
+    """held's why when no [[teardown]] command was started at all: the script before docker holds one docker command only (docker_guard)."""
+    return "" if held(state)[0] and state["teardown"]["held_back"].get("part") else held(state)[0]
+
+
 def after_step(state):
     """Stands behind a line whose command cleans up, when a step comes before it."""
     return ", after the first step that the line about its cleanup names" if held(state)[0] else ""
@@ -375,6 +380,9 @@ def cleanup_way(state, command):
     why, step = held(state)
     if why:
         first, others = held_steps(state, command)
+        if "own" in state["teardown"]["held_back"]:
+            first[2] += f", then `{command}`. When a command fails there because it is gone, add --cleaned-by-hand"
+            return ". ".join(first)
         return f"{step}, then `{command}`. {'. '.join(others + first[1:])}"
     if by_hand(state):
         if state["teardown"].get("failed") or state["teardown"].get("auth_errors"):
@@ -391,8 +399,13 @@ def held_steps(state, command):
     why, step = held(state)
     if not why or teardown_gone(state):
         return [], []
-    other = state["teardown"]["held_back"].get("or")
-    return [text for text in (step, other_console().removeprefix(". ")) if text], [*([other] if other else []), "Or remove yourself what the attempt made, and "
+    other, own = (state["teardown"]["held_back"].get(key) for key in ("or", "own"))
+    first = [text for text in (step, other_console().removeprefix(". ")) if text]
+    if own is not None:   # the way that leaves the person's own there comes first
+        mine = f" ({own} removes what has the attempt's own name)" if own else ""
+        return [first[0], f"If it is yours, leave it there: remove only what the attempt made{mine}, and type `{command} --cleaned-by-hand`: no teardown runs then",
+                f"Only if nothing in it is yours, {other}", *first[1:]], []
+    return first, [*([other] if other else []), "Or remove yourself what the attempt made, and "
                                                                         f"type `{command} --cleaned-by-hand`: no teardown runs then"]
 
 
@@ -409,8 +422,8 @@ def _teardown_words(status, teardown):
     if teardown.get("left_behind"):
         more.append(teardown["left_behind"])
     alone = more and status == "failed" and not teardown.get("failed")
-    why = held({"teardown": teardown})[0]
-    return "; ".join(more if alone else [f"ajx started no [[teardown]] command: {why}" if why else TEARDOWN_PROBLEMS[status], *more])
+    why, none = held({"teardown": teardown})[0], not_begun({"teardown": teardown})
+    return "; ".join(more if alone else [f"ajx started no [[teardown]] command: {why}" if none else why or TEARDOWN_PROBLEMS[status], *more])
 
 
 def teardown_owed(state):
