@@ -5612,10 +5612,11 @@ def finishes(spec, c, plan, stages=None):
                 return False
             continue
         try:
-            left = Run(spec, cell, rep, None, read_only=True)._left_to_do()
+            run = Run(spec, cell, rep, None, read_only=True)
+            left, (_, asks, cleans) = run._left_to_do(), first_place.put_back(run, None)   # these wait for the person: no command runs now
         except (specmod.SpecError, OSError, ValueError, TypeError, AttributeError, KeyError):   # a damaged record is refused by itself
             return False
-        if any(stage in left and c.starting_read_by(spec, stage) for stage in ("verify", "teardown")):
+        if any(stage in left and not waits and c.starting_read_by(spec, stage) for stage, waits in (("verify", asks), ("teardown", cleans))):
             return False
         some = some or bool(left)
     return some
@@ -5834,8 +5835,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
 
         since = inputs_since(spec, skills=False) if recovery else None
         changed = inputfiles.listing(since.refused()) if recovery else ""
-        if changed:
-            since.note_end(spec)
+        if since:
+            since.note_start(spec)
         if changed and since.only_starting() and not since.starting_read_by(spec, "verify"):
             changed = ""   # the checks look at the copy
         if changed:
@@ -5895,8 +5896,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
-                if inputs.refused():   # one more save while the checks run does not make it a change of theirs
-                    inputs.note_end(spec)
+                inputs.note_start(spec)
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None

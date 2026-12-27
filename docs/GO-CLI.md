@@ -1039,8 +1039,9 @@ files with the kind of line end they had.
 its cleanup and its report. After Ctrl-C or a failed report call the same command goes on, also when a dev server wrote
 its cache in your project meanwhile. A `NOTE` names what changed, no worker starts, and the pages and `status` go on saying
 it. Still refused: a new attempt (the refusal then prints the `--runs` command that finishes those that began), a folder in which
-nothing is left to do, a change in the trial folder itself, and an attempt whose open check or cleanup names the changed
-file in its first place (`$AJX_TRIAL_DIR/../want.csv`). `ajx ci` finishes the attempt and exits 4 when all passed, for its verdict is not about
+nothing is left to do, a change in the trial folder itself, and an attempt whose open check or cleanup may read your own
+folder (`$AJX_TRIAL_DIR/../want.csv`, or a script of the trial folder that looks further up). One that names only plain files of the
+trial folder (`$AJX_TRIAL_DIR/check.sh`) goes on. `ajx ci` finishes the attempt and exits 4 when all passed, for its verdict is not about
 today's files.
 
 Undo the change and the folder is usable again: put a changed or missing file back,

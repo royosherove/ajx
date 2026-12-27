@@ -60,6 +60,8 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 		}, first: []string{"--stages", "prepare,execute"}},
 		{name: "a check in odd words", fixture: inside, check: `test -f made.txt && cd "$AJX_TRIAL_DIR/.." && test -f ../src/a.txt`, want: refused, first: []string{"--stages", "prepare,execute"}},
 		{name: "a script that looks further", fixture: inside, check: `test -f made.txt && sh "$AJX_TRIAL_DIR/up.sh"`, want: refused, first: []string{"--stages", "prepare,execute"}},
+		{name: "a path in env", fixture: inside, toml: "[env]\nSHOP = \"SHOPDIR\"\n", check: `test -f made.txt && test -f "$SHOP/src/a.txt"`, want: refused, first: []string{"--stages", "prepare,execute"}},
+		{name: "a file that another program runs", fixture: inside, check: `test -f made.txt && awk -f "$AJX_TRIAL_DIR/up.sh" /dev/null`, want: refused, first: []string{"--stages", "prepare,execute"}},
 		{name: "a script of the trial", fixture: inside, check: `test -f made.txt && sh "$AJX_TRIAL_DIR/own.sh" && go() { true ./...; } && go`, ends: true, want: noted, first: []string{"--stages", "prepare,execute"}},
 		{name: "a script that names the folder", fixture: beside, check: `test -f made.txt && sh "$AJX_TRIAL_DIR/named.sh"`, want: refused, first: []string{"--stages", "prepare,execute"}},
 		{name: "one more save", fixture: inside, toml: "repetitions = 2\n", check: `test -f made.txt && sleep 0.1 && echo 3 > "$(cat WHERE)"`, first: []string{"--runs", "c-r1", "--stages", "prepare,execute"}, args: []string{"--runs", "c-r1"}, ends: true, want: noted},
@@ -106,7 +108,7 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 					filepath.Join(trial, "up.sh"): `test -f "$(dirname "$0")/../../src/a.txt"`, filepath.Join(trial, "own.sh"): `test -f "$(dirname "$0")/want.csv"`, filepath.Join(trial, "named.sh"): `test -f "${0%/*}/fixture/src/a.txt"`,
 					filepath.Join(dir, "where"): filepath.Join(proj, ".next", "cache", "a"),
 					filepath.Join(trial, "trial.toml"): fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = %q\noutput_dir = \"ajx-reports\"\n%s[task]\nprompt_file = \"task.md\"\nfixture_dir = %q\n[reporter]\nharness = \"claude-code\"\n"+
-						"[[verify]]\nname = \"made\"\nrun = '''%s'''\n[[teardown]]\nrun = \"true\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\n", filepath.Join(dir, "ws"), c.toml, c.fixture, strings.Replace(util.OrStr(c.check, "test -f made.txt"), "WHERE", dir+"/where", 1))}
+						"[[verify]]\nname = \"made\"\nrun = '''%s'''\n[[teardown]]\nrun = \"true\"\n[[cells]]\nid = \"c\"\nharness = \"claude-code\"\n", filepath.Join(dir, "ws"), strings.Replace(c.toml, "SHOPDIR", proj, 1), c.fixture, strings.Replace(util.OrStr(c.check, "test -f made.txt"), "WHERE", dir+"/where", 1))}
 				for file, text := range map[string]string{".next/cache/a": "1\n", "src/a.txt": "a\n", ".env": "TOKEN=x\n"} {
 					files[filepath.Join(trial, c.fixture, file)] = text
 				}
@@ -165,6 +167,13 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 				if c.name == "one more save" { // it stays the change that it was: no new attempt begins from other files
 					if out, code := ajx(two, false, "run", toml); code != 2 || !strings.Contains(out, refused) {
 						t.Errorf("exit %d\n%s", code, out)
+					}
+					// Put back, and written by the second attempt's own check: that is no change of the person.
+					write(t, filepath.Join(proj, ".next", "cache", "a"), "1\n")
+					for range 2 {
+						if out, code := ajx(two, false, "run", toml); code == 2 {
+							t.Errorf("exit %d\n%s", code, out)
+						}
 					}
 				}
 				if len(c.args) > 0 {

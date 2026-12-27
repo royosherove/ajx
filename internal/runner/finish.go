@@ -28,8 +28,9 @@ func Finishes(sp M, c *spec.InputCheck, plan []spec.PlanItem, stages []string) b
 			return false
 		}
 		left := run.leftToDo()
-		for _, stage := range []string{"verify", "teardown"} {
-			if util.Contains(left, stage) && c.StartingReadBy(sp, stage) {
+		_, asks, cleans := run.putBack(nil) // these wait for the person: no command runs now
+		for stage, waits := range map[string]bool{"verify": asks, "teardown": cleans} {
+			if util.Contains(left, stage) && !waits && c.StartingReadBy(sp, stage) {
 				return false
 			}
 		}
