@@ -593,12 +593,12 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 
 // endCut ends what a killed ajx left at work in these attempts, and returns them. Until then nobody can ask about their checks and
 // their cleanup, and a worker that does not end refuses the call: both come before anything of the call starts.
-func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, log func(string)) (cut []*Run, err error) {
+func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, reports *spec.Reports, log func(string)) (cut []*Run, err error) {
 	for _, it := range checked.plan {
 		run, err := loadRun(sp, it.Cell, it.Rep, log, true)
 		if err == nil && run.workerLeft() {
 			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
-				run.endsOnly, run.cleanedByHand = true, o.CleanedByHand
+				run.endsOnly, run.cleanedByHand, run.reports = true, o.CleanedByHand, reports // else what comes back later says that it still runs
 				cut = append(cut, run)
 			}
 		}
@@ -830,7 +830,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 	}
 	if !o.DryRun {
-		cut, err := endCut(ctx, sp, checked, o, logf)
+		cut, err := endCut(ctx, sp, checked, o, reports, logf)
 		if err == nil && len(cut) > 0 { // each can be asked now: before a new attempt begins
 			if problem, stopped := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err }); stopped != nil {
 				err = &interruptError{}

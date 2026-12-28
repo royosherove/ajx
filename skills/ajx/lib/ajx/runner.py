@@ -5915,7 +5915,7 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, re
     if not cut:
         return None
     for run in cut:
-        run.ends_only, run.cleaned_by_hand = True, cleaned_by_hand
+        run.ends_only, run.cleaned_by_hand, run.reports = True, cleaned_by_hand, reports   # else what comes back later says that it still runs
     try:
         _go_parallel(cut, int(spec["trial"]["parallel"]), stages, keep_workspace)   # a stop waits there until they are ended
         return looks()

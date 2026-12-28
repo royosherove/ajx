@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -210,6 +211,11 @@ func TestParityARefusalForgetsNothing(t *testing.T) {
 					put(t, dir+"quick", "")
 					if readFile(dir+"cleaned") != "" {
 						t.Fatal("it was cleaned up, so nothing is owed")
+					}
+					plans, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/reports/matrix-plan.json")
+					at := slices.IndexFunc(plans, func(plan string) bool { return strings.Contains(readFile(plan), dir) })
+					if at < 0 || strings.Contains(readFile(filepath.Dir(plans[at])+"/runs/a-r1/state.json"), `"running"`) {
+						t.Fatal("the copy is gone, or says that the worker still runs: then the copies of finished attempts would stay too")
 					}
 					workers := 1
 					if then == "deleted" {
