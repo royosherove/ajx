@@ -3626,7 +3626,7 @@
     const where = s.trial && !s.trial.error && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir ? [`It works in ${s.output.dir}.`] : [];
     const ask = (...lines) => [...lines, ...where, ...left, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
-    if (!unseen(s) && !waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
+    if (!unseen(s) && (now.length || !s.process.outside) && !waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
       return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
     }
     return { label: "Stop", cleaning, cut, ask: ask("Stop the run?", `AJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the attempt"}, runs cleanup and keeps the evidence captured so far. ` +

@@ -688,8 +688,11 @@ def _jobs(entries):
 
 def _own_job(trial, e):
     """False for a command that the journal of another folder recorded: this folder is a copy of that one. (A
-    renamed folder keeps its inode.)"""
-    return e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]
+    renamed folder keeps its inode.) And for one of another trial file that is in this folder: they share the journal.
+    One that is not there was renamed, maybe to this one."""
+    file, trial = Path(str(e.get("trial_file") or "")).name, Path(trial)
+    return (e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]) \
+        and (file in ("", trial.name) or not (trial.parent / file).is_file())
 
 
 def _job_alive(e):
@@ -900,7 +903,7 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], job=job, pid=proc.pid,
+    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], trial_file=Path(trial).name, job=job, pid=proc.pid,
                    started=worker_owner.process_start(proc.pid)[0], host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry

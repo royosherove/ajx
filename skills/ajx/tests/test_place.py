@@ -321,6 +321,14 @@ class PlaceTest(unittest.TestCase):
         with unittest.mock.patch.object(runner, "_BESIDE_DIR", str(self.tmp / "not there")):   # or one that cannot be written
             runner.release_lock(runner.acquire_lock(two, named))
 
+    def test_two_trial_files_in_one_folder_keep_their_own_runs(self):
+        # `cp trial.toml trial-2.toml`: both files have one journal. Neither page takes the other's run for its own.
+        self.trial()
+        first, second, job = self.first / "trial.toml", self.first / "trial-2.toml", {"trial_file": "trial-2.toml"}
+        self.assertTrue(console._own_job(first, job), "trial-2.toml is not there: it was renamed to this one")
+        second.touch()
+        self.assertEqual([console._own_job(first, job), console._own_job(second, job), console._own_job(first, {})], [False, True, True])
+
     def test_a_link_that_two_trials_share_holds_nobody_up(self):
         # When the link is changed, the second trial comes to a folder of its own. It is not held up, and never shown
         # the run of the first one, which its page could stop.

@@ -413,6 +413,9 @@ test("a run whose folder is gone can be stopped, and the page does not say what 
   assert.ok(descendants(card).some((n) => n.attributes["data-key"] === "stop"));
   assert.match(card.textContent, /AJX is running the trial\.Started at /);
   assert.equal(ui.liveCounts(s), "AJX cannot see how far this run is.");
+  s.trial = { output_dir: "/t/new" };   // the trial file is there, the reports of the run are not
+  s.process.outside = true;
+  assert.equal(ui.stopWords(s).label, "Stop");
   s.process.state = "idle";
   assert.match(ui.liveCounts(s), /^0 running/, "then the lock was free");
 });

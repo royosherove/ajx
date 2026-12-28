@@ -180,10 +180,13 @@ func hostname() string {
 }
 
 // ownJob: false for a command that the journal of another folder recorded: this
-// folder is a copy of that one. (A renamed folder keeps its inode.)
+// folder is a copy of that one. (A renamed folder keeps its inode.) And for one of another trial file that is
+// in this folder: they share the journal. One that is not there was renamed, maybe to this one.
 func ownJob(trial string, e M) bool {
 	_, ino := util.FileID(StateDir(trial))
-	return e["journal_ino"] == nil || pstr(e["journal_ino"]) == ino
+	file := util.S(e["trial_file"])
+	return (e["journal_ino"] == nil || pstr(e["journal_ino"]) == ino) &&
+		(file == "" || file == filepath.Base(trial) || !isFile(filepath.Join(filepath.Dir(trial), filepath.Base(file))))
 }
 
 func jobAlive(e M) bool {
@@ -475,7 +478,7 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	}
 	since, _ := util.ProcessStart(cmd.Process.Pid)
 	_, ino := util.FileID(StateDir(trial))
-	all := M{"journal_ino": ino, "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
+	all := M{"journal_ino": ino, "trial_file": filepath.Base(trial), "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
 		"log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v

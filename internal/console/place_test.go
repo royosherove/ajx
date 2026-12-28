@@ -172,6 +172,22 @@ func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
 	}
 }
 
+// `cp trial.toml trial-2.toml`: both files have one journal. Neither page takes the other's run for its own.
+func TestTwoTrialFilesInOneFolderKeepTheirOwnRuns(t *testing.T) {
+	d := newDemo(t, "0")
+	second := filepath.Join(filepath.Dir(d.trial), "trial-2.toml")
+	job := M{"journal_ino": nil, "trial_file": "trial-2.toml"}
+	if !ownJob(d.trial, job) {
+		t.Fatal("trial-2.toml is not there: it was renamed to this one")
+	}
+	if err := os.WriteFile(second, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ownJob(d.trial, job) || !ownJob(second, job) || !ownJob(d.trial, M{}) {
+		t.Fatal("the run of the copy")
+	}
+}
+
 // `ajx ci --output` works on the trial beside the page's run. A restart would stop the one and wait for the other: refused.
 func TestARestartIsRefusedBesideAnotherRunOfTheTrial(t *testing.T) {
 	d := newTestServer(t, "0")
