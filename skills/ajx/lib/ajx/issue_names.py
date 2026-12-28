@@ -14,6 +14,7 @@ Python's and Go's engines give the same matches; what is looked at around a name
 stays fast.
 """
 
+import base64
 import re
 
 _LOWER = {c: c + 32 for c in range(65, 91)}   # A-Z only: the text keeps its length
@@ -686,8 +687,26 @@ _FIRST_PART = re.compile("[^,;|&<>()\\[\\]{}\"'`\\\\\u2192]+")
 _EDGES = ".,:;!?*~()[]{}<>\"'`"
 _AN_ADDRESS = re.compile("[A-Za-z]:\\\\|[^:]*:(?://|[0-9]{1,5}(?:/|\\Z))")   # C:\\x, https://x, host:80/x
 _CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
+GROUPED = "\ue004"   # a blank inside a key that is written in groups: while the rules run, the key is one word
+# These match every word, so that a long one is read once.
+_ROW, _GROUP, _KEY_ROW = re.compile("[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+)*"), re.compile("[A-Za-z0-9]+"), re.compile("[A-Za-z0-9]+(?:\ue004+[A-Za-z0-9]+)*")
+_COUNTED = re.compile("[A-Za-z]*[0-9]+|[0-9]+[A-Za-z]+")
+_RUNS_ON = re.compile("[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9]")
+_NOT_HEX, _VALUE_HERE = re.compile("[G-Zg-z]"), re.compile("[:=][ \t*]*[\"'`]?\\Z")
+# What stands behind a hidden value up to the end of its line: "Secret key: <secret removed> EFGH".
+_LEFT_BEHIND = re.compile("(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\\Z)")
+_BETWEEN = "(?:[ \t]*[,|+\u00b7\u2022][ \t]*[\"'`]?|[\"'`]?[ \t]*[,|+\u00b7\u2022]?[ \t]*[\"'`]|[ \t]{1,2})"
+_GROUPS_BEHIND = re.compile("<secret removed>(?:[ \t]*\n)?" + _BETWEEN + "([A-Za-z0-9]{2,12}(?:" + _BETWEEN + "[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\\Z)")   # or in front of another word
+# A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
+_IN_VALUE = re.compile("(?:^|[=/:][ \t]*[\"'-]?|[\"'&%,;|]|\\\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)")
+_FIRST_WORD, _USER_FIRST = re.compile("[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?"), re.compile("[\"']?[^ \t\n\"':/]+ ?[:/]")
+_NAME_BEFORE = re.compile("(?:" + _STRONG + "|[^a-z](?:key|" + _SHORT + "))[a-z0-9_-]{0,20}\\\\{0,8}[\"']?\\Z")
+_NO_VALUE_NEXT = re.compile("[(]|\\\\{0,8}[\"']?[ \t]*[:=\\]]")   # it is a name, a call or a file
+_WORDISH, _ONLY_DIGITS = re.compile("[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*"), re.compile("[0-9]+")
+_WORDS = re.compile("[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}")
+_BASE64 = re.compile("[A-Za-z0-9+/]{6,}={0,2}")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
-_LETTER, _ANY_MARK = re.compile("[A-Za-z]|[^\x00-\x7f]"), re.compile("[\ue000-\ue003]|removed>|://")
+_LETTER, _ANY_MARK = re.compile("[A-Za-z]|[^\x00-\x7f]"), re.compile("[\ue000-\ue004]|removed>|://")
 
 
 def _shuffled(word):
@@ -746,7 +765,7 @@ def _unescaped(text):
 
 def stands_alone(word, quoted):
     """A secret by its own look, so that hiding it wherever it stands takes no everyday word with it."""
-    if not _FEWEST <= len(word) <= _MOST or "://" in word or (word[:2] == "//" and "@" in word) or any(c in word for c in "\n\ue000\ue001\ue002\ue003") or _MARKER.search(word):
+    if not _FEWEST <= len(word) <= _MOST or "://" in word or (word[:2] == "//" and "@" in word) or any(c in word for c in "\n\ue000\ue001\ue002\ue003\ue004") or _MARKER.search(word):
         return False
     if " " in word or "\t" in word:
         return quoted and any("/" not in part and stands_alone(part, True) for part in _BLANKS.findall(word))
@@ -842,9 +861,98 @@ def whole_values(text, start, end):
         first = (piece if piece and first.startswith(piece) else first).strip(_EDGES)
     user = _USER_PART.match(first)
     first = first[user.end():] if user else first
-    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _EACH_DAY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and not _LOWER_CASE.search(first) and _NAME.search(lower(first))):   # not DB_PASSWORD
+    if first not in out and _plain_value(first):
         out.append(PLAIN + first)
     return out
+
+
+def _plain_value(word):
+    return 4 <= len(word) <= _MOST and word[0] not in "$-/." and (_LETTER.search(word) or _ONLY_DIGITS.fullmatch(word)) and not _PLAIN.fullmatch(lower(word)) and not _EACH_DAY.fullmatch(lower(word)) and not _ANY_MARK.search(word) and not (
+        "_" in word and not _LOWER_CASE.search(word) and _NAME.search(lower(word)))   # not DB_PASSWORD
+
+
+def plain_words(value, behind=False):
+    """The plain words that a hidden value holds, also in base64, to name them where they stand again; `behind`: only what
+    stands behind a user."""
+    value, out = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value[:600]), []
+    first = _FIRST_WORD.match(value).end()   # what stands behind it is mostly no value: ' localhost/orders, "type": "shell"
+    user = _USER_FIRST.match(value)
+    for match in _IN_VALUE.finditer(value):
+        word, sign = match.group(1).rstrip("_.-"), match.group()[0]
+        if (sign in "=:" and _NAME_BEFORE.search(lower(value[:match.start()])) or (sign in ":/" and user if behind else match.start(1) < first)) and not _NO_VALUE_NEXT.match(value, match.end()) and _plain_value(word):
+            out.append(PLAIN + word)
+    words = value.strip(" \t\n\"'")
+    if " " in words and _WORDS.fullmatch(words) and not all(_ORDINARY.fullmatch(lower(word)) for word in words.split()):   # correct horse battery staple
+        out.append(PLAIN + words)
+    for match in _BASE64.finditer(value):
+        word = match.group().rstrip("=")
+        try:
+            out += plain_words(base64.b64decode(word + "=" * (-len(word) % 4)).decode())
+        except ValueError:
+            continue
+    return out
+
+
+def key_rows(text):
+    """The keys in groups there: as a whole, and each group to name it."""
+    rows = [row for row in _KEY_ROW.findall(text) if GROUPED in row]
+    return rows + [PLAIN + group for row in rows for group in row.split(GROUPED) if _plain_value(group)]
+
+
+def _rows(text):
+    """(start, end) of each row of groups of one length that looks like a key: ABCD EF2H IJKL."""
+    for row in _ROW.finditer(text):
+        groups, i = list(_GROUP.finditer(text, *row.span())), 0
+        while i < len(groups):
+            first, size = i, len(groups[i].group())
+            while i < len(groups) and len(groups[i].group()) == size and not _another(text, groups[first].start(), groups[i]):
+                i += 1
+            n = i
+            i += i == len(groups) - 1 and len(groups[i].group()) < size and not _another(text, groups[first].start(), groups[i])   # the last one can be shorter
+            start, end = groups[first].start(), groups[i - 1].end()
+            key = text[start:end]
+            least = 3 if _VALUE_HERE.search(text, max(0, start - 9), start) else 4
+            if 3 <= size <= 8 and _NOT_HEX.search(key) and (not (_LOWER_CASE.search(key) and _UPPER_CASE.search(key)) or _shuffled(key.replace(" ", ""))) and _made_groups([group.group() for group in groups[first:n]], least):
+                yield start, end
+
+
+def _another(text, start, group):
+    """A word of small letters behind capitals: SETUP_KEY=ABCD EF2H IJKL acme."""
+    return bool(_SMALL_WORD.fullmatch(group.group()) and _UPPER_CASE.search(text, max(start, group.start() - 30), group.start()))
+
+
+def join_groups(text):
+    """The text with each key that is written in groups as one word, so that no rule hides a part of it. Not a row that
+    holds a group like a word (username netops01) or a name (HOST DB01 PASS X7K2) or hangs on a sign (blue-fox-QA1 SRV DB1): a rule reads these word by word."""
+    out, last = [], 0
+    for start, end in _rows(text):
+        key = text[start:end]
+        if _UPPER_CASE.search(key) and not any(_WORDISH.fullmatch(group) for group in key.split()) and not _NAME.search(lower(key)) and not _RUNS_ON.match(text, end) and text[start - 1:start] not in tuple("-._,/@#$%&!?+~\\"):
+            out.append(text[last:start] + key.replace(" ", GROUPED))
+            last = end
+    return "".join(out) + text[last:]
+
+
+def _made_groups(groups, least):
+    """No row of ordinary words, also behind one value (TOKEN=k7x2p serve start), of web1 web2 web3 or of 1px 2px 3px."""
+    mixed = any(_runs(group)[0] for group in groups) or least == 3 and not any(_LOWER_CASE.search(group) for group in groups)
+    return len(groups) >= least and mixed and sum(not _WORDISH.fullmatch(group) for group in groups) > 1 and not all(_COUNTED.fullmatch(group) for group in groups)
+
+
+def left_behind(text):
+    """What stands in the finished text and can be a part of a hidden value, or a key in groups that no rule hid."""
+    out = []
+    for match in _GROUPS_BEHIND.finditer(text):
+        groups = _GROUP.findall(match.group(1))
+        size = len(groups[0])
+        even = all(len(group) == size for group in groups[:-1]) and len(groups[-1]) <= size
+        made = sum(not _WORDISH.fullmatch(group) and (len(groups) > 1 or not _ONLY_DIGITS.fullmatch(group)) for group in groups)
+        if even and (made * 2 >= len(groups) or len(groups) > 2):
+            out.append(PLAIN + match.group(1))
+    for match in _LEFT_BEHIND.finditer(text):
+        if not all(_ORDINARY.fullmatch(lower(word)) for word in match.group(1).split()):
+            out.append(PLAIN + match.group(1))
+    return out + [PLAIN + text[start:end] for start, end in _rows(text) if end - start > 13]
 
 
 def in_addresses(text):
