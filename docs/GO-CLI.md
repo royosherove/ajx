@@ -1399,7 +1399,9 @@ trial file, in any language (`SHOP_DB`, also as `shop_db`, or `SHOP_` alone as a
 and each step of a CI job has of its own (`TMPDIR`, `SSH_TTY`, `VIRTUAL_ENV`, `GITHUB_OUTPUT`) does not count. Repeat the command where the variable is as it was. If it is right as it is today, type the
 `touch` that the line prints: its date is made from today's values, so that yes holds for them alone. Temporary AWS keys (a table that names
 `AWS_SESSION_TOKEN`) are other ones each day, so for those ajx warns and goes on, as it does when an older ajx began the attempt or
-`.ajx-console/settings.key` is gone. A script that sets its own address, a file outside your project, code behind a linked folder, `vendor` and lock files are not seen.
+`.ajx-console/settings.key` is gone. Linked folders are looked into as well. When a folder or
+file there is closed to you, or there is too much to look at (50,000 files), each variable counts as named. A script that sets its own address, a
+file outside your project, `vendor` and lock files are not seen.
 
 A check that failed while the agent's own key was missing, and the attempt had begun with that key, is recorded as "could not
 check". Without a `[[teardown]]` it is asked again once the key is back; a cleanup does not wait for that key, and after it the check

@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
-from ajx import other_shell, runner  # noqa: E402
+from ajx import other_shell, runner, unrun_setup  # noqa: E402
 
 TERMINAL = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "WINDOW_NAME": "w0", "LINK_FROM": "10.0.0.2 5022 10.0.0.9 22", "SCREEN": "localhost:10.0", "http_proxy": "http://proxy:3128"}
 ANOTHER = {"HOME": "/h", "PWD": "/h", "OLDPWD": "/h/p", "SHLVL": "3", "WINDOW_NAME": "w5", "LINK_FROM": "10.0.0.7 6011 10.0.0.9 22", "SCREEN": "localhost:12.0", "http_proxy": "http://other:3128"}
@@ -54,6 +54,27 @@ class OtherShellTest(unittest.TestCase):
                 self.assertEqual(self.asks({file: text}, {}, {"SHOP_NAME": "own"}), (["SHOP_NAME"], []))
         for file, text in {"a.py": "SHOP_NAMES = MY_SHOP_NAME", "vendor/x/a.go": "SHOP_NAME", "yarn.lock": "SHOP_NAME"}.items():
             self.assertEqual(self.asks({file: text}, {"SHOP_NAME": "test"}, {}), ([], []))
+
+    def test_a_linked_folder_is_looked_into_and_a_closed_one_is_never_taken_for_empty(self):   # so in internal/spec/mentions_test.go
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("p", "t", "shared", "shut"):
+            (root / name).mkdir()
+        looked = lambda: unrun_setup.mentions(str(root / "t"), [str(root / "p")], {"SHOP_NAME", "OTHER"})  # noqa: E731
+        (root / "p/round").symlink_to(root / "p")
+        (root / "p/conf").symlink_to("../shared")
+        (root / "p/nowhere").symlink_to("../none")
+        self.assertEqual(looked(), set())
+        (root / "shared/big.py").write_text("#" * (1 << 20) + "\nSHOP_NAME")
+        self.assertEqual(looked(), {"SHOP_NAME"})
+        (root / "shared/big.py").write_bytes(b"\0SHOP_NAME")
+        self.assertEqual(looked(), set())
+        with mock.patch.object(unrun_setup, "_ROOM", 3):
+            self.assertEqual(looked(), {"SHOP_NAME", "OTHER"})
+        if os.getuid():
+            (root / "p/shut").symlink_to(root / "shut")
+            (root / "shut").chmod(0)
+            self.addCleanup((root / "shut").chmod, 0o700)
+            self.assertEqual(looked(), {"SHOP_NAME", "OTHER"})
 
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):
         first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_X")}

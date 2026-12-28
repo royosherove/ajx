@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ var (
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
-	notOurs       = regexp.MustCompile(`(?:^|/)(?:vendor/.*|go\.sum|npm-shrinkwrap\.json|[\w.-]*[.-]lock(?:b|\.\w+)?)$`) // another project's text
+	notOurs       = regexp.MustCompile(`(?:^|/)(?:go\.sum|npm-shrinkwrap\.json|[\w.-]*[.-]lock(?:b|\.\w+)?)$`) // another project's text
 	anyValue      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue  = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue     = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
@@ -759,7 +760,7 @@ func StaysAsItIs(workspace string) bool {
 func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
 
 // Mentions are those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as
-// `db_name` or by its first part alone, as `env_prefix = "DB_"`. shortcut: a linked folder is not looked into, nor a file above 1 MB.
+// `db_name` or by its first part alone, as `env_prefix = "DB_"`. All of them when a place is closed or there is too much: absent is never guessed.
 func Mentions(trial string, folders, names []string) (out []string) {
 	forms := map[string][]string{} // as it can stand there -> the names
 	for _, name := range names {
@@ -769,26 +770,51 @@ func Mentions(trial string, folders, names []string) (out []string) {
 			forms[first+"_"] = append(forms[first+"_"], name)
 		}
 	}
-	look := func(root, rel string) {
-		if len(forms) == 0 || notOurs.MatchString(rel) {
-			return
-		}
-		for _, word := range strings.FieldsFunc(textOf(root, rel), func(c rune) bool { return c != '_' && (c > 'z' || !unicode.IsLetter(c) && !unicode.IsDigit(c)) }) {
-			word = strings.TrimLeft(word, "0123456789")
-			out = append(out, forms[word]...)
-			delete(forms, word)
-		}
-	}
-	beside, _ := os.ReadDir(trial)
-	for _, file := range beside {
-		look(trial, file.Name())
-	}
-	for _, folder := range util.Uniq(folders) {
-		if folder != "" && len(forms) > 0 {
-			for rel := range smallFiles(Resolve(folder)) {
-				look(folder, rel)
+	room, seen, buf := 50_000, map[string]bool{}, make([]byte, bigFile) // room: files, folders, and each 16 KB of text
+	todo := append([]string{trial}, slices.DeleteFunc(folders, func(folder string) bool { return folder == "" })...)
+	for i := 0; i < len(todo) && len(names) > 0; i++ {
+		root := Resolve(todo[i])
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			st, gone := os.Stat(path)
+			if os.IsNotExist(gone) {
+				return nil
 			}
-		}
+			if room--; room < 0 || err != nil || gone != nil || len(forms) == 0 {
+				room = map[bool]int{true: room, false: -1}[err == nil && gone == nil]
+				return filepath.SkipAll
+			}
+			at, name := strings.TrimPrefix(path, root), filepath.Base(path)
+			skip := at != "" && st.IsDir() && (i == 0 || name == ".git" || name == "node_modules" || name == "vendor" || isVenv(path) || pastFiles.MatchString(at+"/") || knownCache.MatchString(path))
+			if d.IsDir() && (skip || seen[path]) {
+				return filepath.SkipDir
+			} else if seen[path] = d.IsDir() && i > 0; st.IsDir() && !d.IsDir() && !skip {
+				todo = append(todo, path)
+			}
+			if !st.Mode().IsRegular() || i > 0 && (pastFiles.MatchString(at) || notOurs.MatchString(at)) {
+				return nil
+			}
+			file, err := os.Open(path)
+			for n, end := 0, ""; err == nil && len(forms) > 0 && room >= 0; {
+				n, err = file.Read(buf)
+				text := string(buf[:n])
+				if strings.Contains(text, "\x00") {
+					break
+				}
+				for _, word := range strings.FieldsFunc(end+text, func(c rune) bool { return c != '_' && (c > 'z' || !unicode.IsLetter(c) && !unicode.IsDigit(c)) }) {
+					out = append(out, forms[word]...)
+					delete(forms, word)
+				}
+				end, room = text[max(0, n-200):], room-n>>14
+			}
+			_ = file.Close()
+			if err != nil && err != io.EOF {
+				room = -1
+			}
+			return nil
+		})
+	}
+	if room < 0 {
+		return names
 	}
 	return util.Uniq(out)
 }

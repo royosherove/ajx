@@ -219,14 +219,11 @@ func TableNames(auth Auth) (names []string) {
 	conf := auth.Base().Conf
 	own, agent := util.Map(conf["env"]), AgentOf(auth)
 	for _, name := range append(util.SortedKeys(own), util.Strings(conf["required_env"])...) {
-		if agent != "" && paysOnly[name] == agent {
-			continue
+		if value, given := own[name]; given && (agent == "" || paysOnly[name] != agent) {
+			names = append(names, EnvRefs(util.S(value))...)
+		} else if agent == "" || paysOnly[name] != agent {
+			names = append(names, name)
 		}
-		refs := EnvRefs(util.S(own[name]))
-		if _, given := own[name]; !given {
-			refs = []string{name}
-		}
-		names = append(names, refs...)
 	}
 	return names
 }

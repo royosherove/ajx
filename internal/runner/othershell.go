@@ -59,8 +59,7 @@ func (r *Run) leading(names []string, workspace string) (sure []string) {
 			others = append(others, name)
 		}
 	}
-	folders := []string{util.S(util.Get(r.Spec, "task", "fixture_dir")), workspace}
-	return append(sure, spec.Mentions(filepath.Dir(spec.Resolve(util.S(r.Spec["path"]))), folders, others)...)
+	return append(sure, spec.Mentions(filepath.Dir(spec.Resolve(util.S(r.Spec["path"]))), []string{util.S(util.Get(r.Spec, "task", "fixture_dir")), workspace}, others)...)
 }
 
 func shellMark(key, name string, value ...string) string {
@@ -182,10 +181,8 @@ func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	names := slices.DeleteFunc(r.goneValues(), func(name string) bool {
 		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.UnsetEnv)
 	})
-	inText := func(name string) bool { return strings.Contains(util.S(check["run"]), name) }
-	if len(names) == 0 || !slices.ContainsFunc(names, inText) && !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
+	if len(names) == 0 || !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(util.S(check["run"]), name) }) && !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
 		return nil
 	}
-	own := spec.OwnKeys(ctx.Workspace)
-	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(own, name) })
+	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(spec.OwnKeys(ctx.Workspace), name) })
 }
