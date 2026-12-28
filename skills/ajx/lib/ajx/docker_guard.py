@@ -18,7 +18,7 @@ from pathlib import Path
 from . import compose_left, compose_name, environments, inputfiles, other_shell, unrun_setup, util
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "assets" / "docker-guard.sh"
-_NAME, _WAITS = "docker-guard", 5
+_NAME, _WAITS, _QUICK = "docker-guard", 5, 2
 _BEGAN = util.now()   # no command of this process began before
 _CONTAINER = '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.CreatedAt}}'
 _VOLUME = '{{.Name}}\t{{index .Labels "com.docker.compose.project"}}\t{{.CreatedAt}}'
@@ -310,7 +310,7 @@ def _look(run, first=False):
     if "server" not in seen and not run.environment_profile and (used or first and compose_name.speaks_of_docker(run.spec)):   # a trial without docker is asked nothing
         began = time.monotonic()
         run.docker_is = _which(run)
-        if time.monotonic() - began > 2:   # it would be waited for again and again
+        if time.monotonic() - began > _QUICK:   # it would be waited for again and again
             run.docker_is, run.docker_hangs = "", False
         now.update(server=run.docker_is, at=_where(run, run.docker_is))
     if seen != now:
@@ -339,7 +339,8 @@ def _which(run):
         run.docker_hangs = run.docker_hangs or time.monotonic() - began >= _WAITS
         if run.docker_hangs or not ident or before and ident != before:
             return ""
-        if ident == (run.state.get("docker_seen") or {}).get("server"):
+        was = (run.state.get("docker_seen") or {}).get("server")
+        if ident == was or was is None and time.monotonic() - began > _QUICK:   # a slow one is not kept: no second question
             break
     return ident
 

@@ -16,7 +16,7 @@ import (
 // Which docker: `docker context use` leads the same words to another server, and a cleanup there misses what the attempt made and can remove the
 // person's own. The attempt keeps the id that docker gives itself. No variable or context decides, they are only named. (Python: docker_guard.py.)
 
-const elsewhere = "elsewhere"
+const elsewhere, dockerQuick = "elsewhere", 2 * time.Second
 
 var notInID = regexp.MustCompile(`[^A-Za-z0-9]+`)
 
@@ -28,7 +28,7 @@ func (r *Run) whichDocker(docker string, env []string) (id string) {
 		id = notInID.ReplaceAllString(strings.Join(lines, ""), "")
 		if r.dockerHangs = r.dockerHangs || time.Since(began) >= dockerWaits; r.dockerHangs || id == "" || before != "" && id != before {
 			return ""
-		} else if id == util.Map(r.State["docker_seen"])["server"] {
+		} else if was := util.Map(r.State["docker_seen"])["server"]; id == was || was == nil && time.Since(began) > dockerQuick { // a slow one is not kept: no second question
 			break
 		}
 	}

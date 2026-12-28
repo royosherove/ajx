@@ -533,7 +533,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	}
 	if seen["server"] == nil && r.EnvironmentProfile == nil && (used || first && spec.SpeaksOfDocker(r.Spec)) { // a trial without docker is asked nothing
 		began := time.Now()
-		if r.dockerIs = r.whichDocker(docker, env); time.Since(began) > 2*time.Second { // it would be waited for again and again
+		if r.dockerIs = r.whichDocker(docker, env); time.Since(began) > dockerQuick { // it would be waited for again and again
 			r.dockerIs, r.dockerHangs = "", false
 		}
 		record["server"], record["at"] = r.dockerIs, r.whereDocker(docker, env, r.dockerIs)
