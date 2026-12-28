@@ -599,7 +599,8 @@ func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, 
 		if err == nil && run.workerLeft() {
 			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
 				run.endsOnly, run.cleanedByHand, run.reports = true, o.CleanedByHand, reports // else what comes back later says that it still runs
-				cut, reports.Killed = append(cut, run), true // whatever could be read of the copy
+				cut = append(cut, run)
+				reports.Killed = true // whatever could be read of the copy
 			}
 		}
 		if err != nil {
