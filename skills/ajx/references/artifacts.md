@@ -66,6 +66,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `starting_files` | How the starting files that this attempt got differ from the record in `input-files.json`: file to digest, `null` for one that was gone, `{}` for no difference. Not there: not known (an older ajx, more files than AJX compares, or one that changed while it was copied) |
 | `state.json` | `trial_files` | The same of the files in the trial folder, which the trial's commands can read, at three moments: `before_setup` (only with a `[[setup]]`), `before_checks` and `after_checks`. File to `[digest or null, "changed" or "unsure"]`; `unsure`: a command of the trial may have written it. A moment that is not there: not known |
 | `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say), `kept[]` (folders outside the reports that hold what was there before), `no_copy` (`count`, `files[]`: changed or gone, and ajx has no earlier copy), `stays` (`why` ajx removed none of its copies, `in` which folder they lie). It changes no verdict. Missing: no starting files, or an older ajx |
+| `state.json` | `output_gone` | `true`: `execute.raw.jsonl` was deleted while `ajx run` worked, and ajx has no copy |
 | `matrix-plan.json` | `reports_gone` | Attempts whose reports were deleted while `ajx run` worked, with the folder where ajx still has them. Without a copy: `true` when no finished cleanup of the attempt is known, else `false`. An attempt that has a report again, or that the trial does not plan any more when `ajx run` ends, does not count |
 | `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
@@ -386,7 +387,10 @@ of the finished attempts has a second name in the store.
   or an `ajx status` that finds all reports there. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
-- An attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, has no second names before the run that works on it is done with it.
+- Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only these files have second names: `state.json`
+  and what ajx wrote down of its paid calls (`execute`, `reconstruct`, `narrate`, `extract`: `.raw.jsonl` and `.stderr.txt`). Its folder can still hold a
+  sign-in, so nothing else in it is kept. The worker's output has its second name from the first line on, so it comes back also when the worker or a check of
+  the same attempt deletes it. Without a copy `run`, `ci`, `status` and the console name the attempt (`output_gone` in `state.json`), and the exit code is not 0.
 - The folders of ajx's own report calls (`*.reporter`) and `host-environment` never get second names: after a kill a copy of your sign-in can lie there.
 - When the store is on another disk, ajx copies up to 100 MB. The rest has no copy.
 - An `output_dir` outside your project is safe from a tool that cleans the project.

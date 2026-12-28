@@ -98,6 +98,7 @@ type Run struct {
 	projectBefore   *spec.ProjectFiles // the first look, for a command of the trial can remove its file
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	reports         *spec.Reports      // keeps the reports of this call, or nil
+	hadOutput       bool               // what the worker printed was there
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
 	keeping         bool               // the folders stay where they are in this run: see keeps
 	unsaved         error              // why state.json is older than State; nil when it is not
@@ -1561,6 +1562,14 @@ func (r *Run) stageExecute() error {
 	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
 		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
 	} else {
+		for _, name := range []string{"execute.raw.jsonl", "execute.stderr.txt"} { // a second name from the first line on: the worker can delete them
+			if r.reports == nil {
+				break
+			} else if f, err := os.OpenFile(filepath.Join(r.RunDir, name), os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
+				_ = f.Close()
+			}
+		}
+		r.keepOutput(true)
 		proc, executeErr = r.Harness.Execute(ctx)
 	}
 	if proc == nil {

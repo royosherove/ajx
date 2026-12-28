@@ -406,6 +406,12 @@ def kept_reports_of(out, all=True):
     return found | {name: place for name, place in _reports_gone(out).items() if isinstance(place, str) and os.path.isdir(place)}
 
 
+def state_folder(out, name):
+    """The folder of an attempt, or the one that ajx still has when its reports are gone: the next run starts no worker for it."""
+    folder, copy = Path(out) / "runs" / name, Path(kept_reports.place(out)) / "runs" / name
+    return copy if not os.path.lexists(folder / "state.json") and (copy / "state.json").is_file() else folder
+
+
 def gone_reports(out):
     """Parts of not_back for attempts whose reports went while ajx ran, or before it was killed."""
     from . import runner   # it imports this module
@@ -419,6 +425,11 @@ def gone_reports(out):
         if isinstance(owed, bool):
             tell(name, f"its reports are gone from `{out}`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
                  + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * owed)
+    for path in sorted(Path(out).glob("runs/*/state.json")):
+        with suppress(OSError, ValueError, AttributeError, RecursionError):
+            if read_json(path).get("output_gone") is True:
+                tell(path.parent.name, f"what its worker printed is gone from `{path.parent}`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "
+                     "To make this attempt again, which is paid again, delete that folder and run.")
     found = kept_reports_of(out, not runner.at_work(out))
     for name in sorted(found, key=os.fsencode):
         tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")

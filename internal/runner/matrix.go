@@ -900,19 +900,18 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, nil
 	}
 	together := newCrowd(min(parallel, len(runs)))
-	var open []string
 	for _, run := range runs {
-		run.crowd, run.reports = together, reports
-		if !run.done("archive") {
-			open = append(open, run.RunID)
-		}
+		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
 	}
-	reports.Begin(open)
+	reports.Begin()
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {
 		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put the files back. What was written into one of them before is still in it.", spec.InputList(back)))
+	}
+	for _, run := range runs {
+		run.outputThere()
 	}
 	if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
 		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
@@ -1028,10 +1027,30 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 // goes is Go, and keeps the reports then: a command of a later attempt can remove them.
 func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
 	_, err := r.Go(ctx, stages, keep)
-	if r.reports != nil && len(r.stages()) > 0 {
+	r.keepOutput(false)
+	if r.reports != nil && r.done("archive") {
 		r.reports.Keep(r.RunID)
 	}
 	return err
+}
+
+// keepOutput: what a paid call printed cannot be made again. A command that ran can have deleted it, so it comes back before a
+// stage reads it, and has a second name again before the next command runs (spec.KeepOutput).
+func (r *Run) keepOutput(begins bool) {
+	if r.reports != nil && r.Status("execute") != "" && !r.done("archive") {
+		r.reports.KeepOutput(r.RunID, begins)
+		r.outputThere()
+	}
+}
+
+// outputThere notes that the worker's output is gone for good. GoneReports tells it.
+func (r *Run) outputThere() {
+	there := lexists(filepath.Join(r.RunDir, "execute.raw.jsonl"))
+	if r.hadOutput && !there && lexists(r.StatePath) && r.State["output_gone"] == nil {
+		r.State["output_gone"] = true
+		_ = r.save()
+	}
+	r.hadOutput = there
 }
 
 // savedOrder is the order to record: a request for named attempts is not a

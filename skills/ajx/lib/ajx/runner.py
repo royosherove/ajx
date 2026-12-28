@@ -1851,6 +1851,7 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self.reports = None  # keeps the reports of this call
+        self.had_output = False  # what the worker printed was there
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._beside_before = None  # what lay in a closed workspace_root before this attempt; None: not known
         self._git_asked = False     # whether git leaves the run folder out is settled
@@ -2177,11 +2178,29 @@ class Run(held_sign_in.Holder):
             if stage == "teardown":
                 self._teardown_not_run(exc)
             raise
+        if stage != "execute":
+            self.keep_output()
         try:
             self._has_room()
         except RuntimeError:
             if stage in NEED_ROOM:
                 raise
+
+    def keep_output(self, begins=False):
+        """What a paid call printed cannot be made again. A command that ran can have deleted it, so it comes back before a stage
+        reads it, and has a second name again before the next command runs (kept_reports)."""
+        if self.reports and self.status("execute") and self.status("archive") != "done":
+            self.reports.keep_output(self.run_id, begins)
+            self.output_there()
+
+    def output_there(self):
+        """Notes that the worker's output is gone for good. project_files.gone_reports tells it."""
+        there = os.path.lexists(self.run_dir / "execute.raw.jsonl")
+        if self.had_output and not there and self.state_path.exists() and not self.state.get("output_gone"):
+            self.state["output_gone"] = True
+            with suppress(OSError):
+                self.save()
+        self.had_output = there
 
     def _project_closes(self):
         self.project.closes(bool(self.left_running()))
@@ -2707,6 +2726,10 @@ class Run(held_sign_in.Holder):
         try:
             if problems:   # refuse_start let the attempt in, to clean up what it began
                 raise RuntimeError("; ".join(problems))
+            for name in ("execute.raw.jsonl", "execute.stderr.txt") if self.reports else ():   # a second name from the first line on: the worker can delete them
+                with suppress(OSError):
+                    (self.run_dir / name).touch()
+            self.keep_output(begins=True)
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
         except BaseException as exc:
             if getattr(exc, "output_lost", None):
@@ -5561,7 +5584,8 @@ def _goes(run, stages, keep_workspace):
     try:
         return run.go(stages, keep_workspace)
     finally:
-        if run.reports and run.state.get("stages"):
+        run.keep_output()
+        if run.reports and run.status("archive") == "done":
             run.reports.keep(run.run_id)
 
 
@@ -6049,7 +6073,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             return meta
         together = _Crowd(min(parallel, len(runs)))
         for run in runs:
-            run.crowd, run.reports = together, reports
+            run.crowd, run.reports, run.had_output = together, reports, os.path.lexists(run.run_dir / "execute.raw.jsonl")
 
         def reports_end():
             if reports.ended:
@@ -6059,12 +6083,14 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
                     "ajx put the files back. What was written into one of them before is still in it.")
+            for run in runs:
+                run.output_there()
             project_files.note_gone(meta, spec, out, runs, lost)
             if lost:
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", meta)
 
-        reports.begin([run.run_id for run in runs if run.status("archive") != "done"])
+        reports.begin()
         try:
             if parallel == 1:
                 for run in runs:

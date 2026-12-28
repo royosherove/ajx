@@ -330,6 +330,15 @@ func keptReports(out string, all bool) map[string]string {
 	return kept
 }
 
+// StateOf is the state file of an attempt, or the one that ajx still has when its reports are gone: the next run starts no worker for it.
+func StateOf(out, id string) string {
+	path := filepath.Join(out, "runs", id, "state.json")
+	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); !lexists(path) && isFile(kept) {
+		return kept
+	}
+	return path
+}
+
 // GoneReports are parts of NotBack for attempts whose reports went while ajx ran, or before it was killed.
 func GoneReports(out string) (parts []M) {
 	tell := func(id, text string) {
@@ -344,6 +353,13 @@ func GoneReports(out string) (parts []M) {
 				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
 			}
 			tell(id, text)
+		}
+	}
+	for _, path := range util.GlobIn(out, "runs/*/state.json") {
+		if util.ReadMap(path)["output_gone"] == true {
+			dir := filepath.Dir(path)
+			tell(filepath.Base(dir), "what its worker printed is gone from `"+dir+"`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "+
+				"To make this attempt again, which is paid again, delete that folder and run.")
 		}
 	}
 	kept := keptReports(out, LockError(out) == nil)

@@ -519,7 +519,8 @@ func journalProgress(trial, out string, sp M) bool {
 
 func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	d := filepath.Join(out, "runs", rid)
-	st := readMap(filepath.Join(d, "state.json"))
+	kept := filepath.Dir(runner.StateOf(out, rid)) // of reports that are gone and come back with the next run
+	st := readMap(filepath.Join(kept, "state.json"))
 	older := util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 	if util.OlderSetupBegan(st, sp, d) {
 		st["setup_started"] = true
@@ -548,7 +549,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			execStarted = execMark["at"]
 		}
 	}
-	verify := readMapOrNil(filepath.Join(d, "verify.json"))
+	verify := readMapOrNil(filepath.Join(kept, "verify.json"))
 	if envcheck.NoVerdict(st) != "" {
 		verify = nil
 	}

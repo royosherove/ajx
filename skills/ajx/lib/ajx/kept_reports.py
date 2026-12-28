@@ -22,6 +22,9 @@ ROOM = 100 << 20   # on another disk each file is copied: that is to cost less t
 HOLDS_SIGN_INS = re.compile(r"[a-z]+\.reporter|host-environment")
 # These stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json")
+# In the folder of an attempt that is not finished a sign-in can lie, so only its state and what ajx itself wrote down of the output
+# of its paid calls has a second name. ajx never takes these away, so they are missed at any time.
+OUTPUT_FILES = tuple(f"{call}.{kind}" for call in ("execute", "reconstruct", "narrate", "extract") for kind in ("raw.jsonl", "stderr.txt"))
 
 
 def place(out):
@@ -46,9 +49,16 @@ def _same_state(copy, there):
         return False
 
 
+def _archived(folder):
+    """The attempt is finished."""
+    with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
+        return read_json(f"{folder}/state.json", {})["stages"]["archive"]["status"] == "done"
+    return False
+
+
 def _miss(copy, there):
     """A file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself."""
-    if not os.path.lexists(f"{copy}/state.json") or os.path.lexists(f"{there}/state.json") and not _same_state(copy, there):
+    if not os.path.lexists(f"{copy}/state.json") or _archived(copy) and os.path.lexists(f"{there}/state.json") and not _same_state(copy, there):
         return False
     return not os.path.lexists(there) or any(not os.path.lexists(f"{there}{at[len(copy):]}/{name}") for at, folders, names in os.walk(copy) for name in folders + names)
 
@@ -67,19 +77,55 @@ class Reports:
     def __init__(self, out, say):
         self.kept, self.say, self.room, self.ids, self.back = kept.store(out), say, ROOM, left(out), []
         self.ended = False   # the run has seen to it
+        self.came = set()    # the attempts of which something came back before the end
         if self.ids:
             self.ids += OUT_FILES
             self.back, _ = self.end()
 
-    def begin(self, but):
-        """Keeps what is there before the first command. but: the attempts that are not finished; keep comes after them."""
+    def begin(self):
+        """Keeps what is there before the first command."""
         began, runs = time.monotonic(), f"{self.kept.out}/runs"
         for name in sorted(os.listdir(runs), key=os.fsencode) if os.path.isdir(runs) else ():
-            if name not in but and os.path.lexists(f"{runs}/{name}/state.json"):
+            if not os.path.lexists(f"{runs}/{name}/state.json"):
+                continue
+            if not _archived(f"{runs}/{name}"):
+                self.keep_output(name)
+            else:
                 # shortcut: five seconds for those of earlier runs, some 100,000 files; what comes after has no copy, and its loss is told
                 self.keep(name, time.monotonic() - began < 5)
         for name in OUT_FILES:
             self.keep(name)
+
+    def keep_output(self, name, begins=False):
+        """For an attempt that is not finished: what is gone of OUTPUT_FILES comes back, and all have a second name then.
+        begins: the files grow from now on, so a copy is no use."""
+        def give(path, at, size):
+            try:
+                os.link(path, at)
+            except OSError:
+                if begins or self.room < size:
+                    return False
+                self.room -= size
+                kept._bring(path, at)
+            return True
+        with self.kept.lock, suppress(OSError, ValueError):
+            self.ids = sorted({*self.ids, name}, key=os.fsencode)
+            folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports/runs/{name}"
+            if not kept.home() or os.path.realpath(folder) != folder:
+                return
+            self.kept._begin(self.say)
+            os.makedirs(copies, 0o700, exist_ok=True)
+            for file in (*OUTPUT_FILES, "state.json"):
+                path, at, is_state = f"{folder}/{file}", f"{copies}/{file}", file == "state.json"
+                there, copy = _info(path), _info(at)
+                if not there and copy and not is_state:
+                    os.makedirs(folder, exist_ok=True)
+                    if give(at, path, copy.st_size):
+                        self.came.add(name)
+                elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (is_state or there.st_size != copy.st_size)):
+                    if copy:
+                        os.unlink(at)
+                    give(path, at, there.st_size)
 
     def keep(self, name, copies=True):
         """For an attempt that this run is done with."""
@@ -91,7 +137,7 @@ class Reports:
             try:
                 self.kept._begin(self.say)
                 source = f"{self.kept.out}/{_at(name)}"
-                if os.path.lexists(f"{at}/state.json") and (not os.path.lexists(f"{source}/state.json") or _same_state(at, source)):
+                if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
                 if os.path.lexists(at):
                     kept._drop(at)
@@ -127,7 +173,7 @@ class Reports:
                 if not self.kept.begun:   # else finish does it
                     with suppress(OSError):
                         kept._drop_empty(self.kept.dir)
-        return back, gone
+        return sorted({*back, *self.came}, key=os.fsencode), gone
 
     def _second(self, source, to):
         """Gives each file in source a second name in to, where nothing has that name. The state is the last: with it all is
@@ -173,6 +219,13 @@ class Reports:
                 if self.room < 0:
                     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), at) from None
                 kept._bring(path, at)
+
+
+def _info(path):
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
 
 
 def _made_here(folder):

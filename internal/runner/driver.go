@@ -807,6 +807,9 @@ func (r *Run) begin(stage string) error {
 		}
 		return err
 	}
+	if stage != "execute" {
+		r.keepOutput(false)
+	}
 	if err := r.hasRoom(); err != nil && util.Contains(needRoom, stage) {
 		return err
 	}
