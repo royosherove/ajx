@@ -5,6 +5,7 @@ is made. Offline: a harness that starts nothing."""
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import plugins, runner, spec as specmod, util  # noqa: E402
+from ajx import plugins, project_files, runner, spec as specmod, util  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 
 PERSON_FILES = ["ajx-reports/mine.txt", "src/a.txt", "src/runs/mine.txt", "trials/x/task-prompt.md", "trials/x/trial.toml"]
@@ -117,6 +118,40 @@ class FixtureCopyTests(unittest.TestCase):
         self.assertEqual(specmod.left_out_notes(self.load(self.elsewhere)), [
             "the workspace gets a copy of files and folders only, so these of your starting files are not in it: a-pipe (a named pipe), odd/null (a device), odd/way (a named pipe)"])
         self.assertEqual(self.workspaces()["f-r1"], PERSON_FILES)
+
+    def test_the_files_of_a_folder_that_ajx_writes_to(self):
+        """The output folder can be the project's own reports/: what git tracks there is in the workspace, what ajx wrote is not, and
+        the rest is named. (Go: internal/spec/shared_folder_test.go.)"""
+        def plan(trial, out):
+            return json.dumps({"trial_file": f"{self.repo}/{trial}", "output_dir": f"{self.repo}/{out}"})
+        for name, text in {"reports/template.html": "t", "reports/css/a.css": "c", "reports/note.md": "n", "reports/run.log": "l",
+                           "reports/matrix-plan.json": plan("trials/x/trial.toml", "reports"), "reports/matrix.md": "ajx",
+                           "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx",
+                           "trials/x/ajx-reports/p/old/matrix-plan.json": plan("trials/x/trial.toml", "trials/x/ajx-reports/p/old"), "trials/x/ajx-reports/mine.txt": "m",
+                           "shared/data.csv": "d", "shared/matrix-plan.json": plan("t2/trial.toml", "shared"), "shared/runs/a-r1/state.json": "{}",
+                           "docs/moved/matrix-plan.json": plan("gone/trial.toml", "gone/ajx-reports/p/x"), "docs/moved/runs/a-r1/state.json": "{}",
+                           "docs/loose/matrix-plan.json": plan("gone/trial.toml", "gone/ajx-reports/p/y"),
+                           "t3/trial.toml": "", "t3/ajx-reports/p/x/matrix-plan.json": plan("t2/trial.toml", "t2/ajx-reports/p/x")}.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        self.links((("page.html", "reports/template.html"), ("last.html", "reports/runs/a-r1/report.html")))
+        for args in ("init -q", "add -f .", "rm -q --cached -r reports/note.md reports/run.log docs/loose"):
+            subprocess.run(["git", "-C", self.repo, *args.split()], check=True)
+        spec = self.load(self.elsewhere, extra=f'output_dir = "{self.repo}/reports"\n')
+        leave_out = specmod.fixture_leaves_out(spec)
+        for name, want in (("src/a.txt", False), ("page.html", False), ("last.html", True), ("reports", False), ("reports/template.html", False), ("reports/css", False),
+                           ("reports/css/a.css", False), ("reports/note.md", True), ("reports/matrix-plan.json", True), ("reports/matrix.md", True), ("reports/runs", True),
+                           ("reports/runs/a-r1/state.json", True), ("trials/x/ajx-reports", True), ("trials/x/ajx-reports/mine.txt", True),
+                           ("shared", False), ("shared/data.csv", False), ("shared/matrix-plan.json", True), ("shared/runs", True),
+                           ("docs/moved", False), ("docs/moved/runs/a-r1/state.json", False), ("docs/loose", True), ("t3/ajx-reports/p/x", True)):
+            with self.subTest(name):
+                self.assertEqual(bool(leave_out(str((self.repo / name).parent), [os.path.basename(name)])), want)
+        self.assertEqual(specmod.left_out_notes(spec), [
+            "where ajx writes or wrote reports, the workspace gets only those of your files that git tracks. Not in it: docs/loose/, reports/note.md. "
+            "If the task or a check needs one, type `git add -f` for it, or put it into another folder"])
+        marks = project_files.look(spec).marks
+        self.assertIn("reports/template.html", marks)
+        self.assertNotIn("reports/matrix.md", marks)
 
     def test_a_file_that_grows_is_copied_as_it_was(self):
         with open(self.repo / "log", "w+b", buffering=0) as log:

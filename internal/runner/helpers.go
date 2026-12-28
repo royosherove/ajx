@@ -151,7 +151,7 @@ func copyTree(ctx context.Context, src, dst string, leaveOut func(path string) b
 			continue
 		}
 		info, err := os.Stat(s) // follow symlinks (copytree symlinks=False)
-		if !e.Type().IsRegular() && leaveOut(s) {
+		if leaveOut(s) {
 			continue
 		}
 		if err != nil {

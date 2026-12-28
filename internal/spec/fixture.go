@@ -29,6 +29,9 @@ import (
 // beside a trial's plugins and checks while a run is going. Only what git tracks
 // in them is brought afterwards (trackedCaches), and does not count in the plan id.
 //
+// One of these folders can be the person's: reports/ with their template.html was there before the trial. What
+// git tracks in it and ajx did not write is copied (broughtFrom); LeftOutNotes names the rest of their files.
+//
 // The plan id (console.PlanInfo) covers what is copied, by this same rule.
 
 // inside reports whether path is dir or below it. Both are resolved paths.
@@ -79,10 +82,10 @@ const maxPlanBytes = 16 << 20
 // a demo's workspaces or inside the output folder of a trial in the fixture. The walk itself never
 // enters those; only a link can lead into the middle of one. The folders that
 // hold the fixture do not count: a fixture inside such a folder is the
-// person's choice.
-func ownAbove(real, fixture string) bool {
+// person's choice. Nor does what is brought from such a folder.
+func ownAbove(real, fixture string, brought func(root, real string) bool) bool {
 	for dir := filepath.Dir(real); dir != filepath.Dir(dir) && !inside(fixture, dir); dir = filepath.Dir(dir) {
-		if name := filepath.Base(dir); name == consoleState || name == demoWorkspaces || outputOfTrialIn(dir, fixture) {
+		if name := filepath.Base(dir); name == consoleState || name == demoWorkspaces || outputOfTrialIn(dir, fixture) && !brought(dir, real) {
 			return true
 		}
 	}
@@ -134,10 +137,11 @@ func fixtureProblem(sp M, copying bool) string {
 // it), what Mill builds (its notes name the person's folder in full, and a build in the copy would
 // remove the classes there), Gradle's configuration cache (gradleCache), the links that Bazel makes, and dst, the copy's own target.
 // leftOut takes the resolved path of a folder or of a link's target; leaveOut
-// takes a folder or link as the copy meets it.
-func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string) bool) {
+// takes a folder, a link or a file as the copy meets it. shared are the folders
+// that ajx writes to, as they were met, with what is brought from each.
+func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool) bool, leaveOut func(path string) bool, shared map[string]map[string]bool) {
 	output, reports, console, workspaces, temp := ownFolders(sp)
-	var own, shared []string
+	var own, outside []string
 	for _, dir := range []string{output, reports, console} {
 		// A fixture inside one of these (an archived workspace used as the next
 		// starting point) is the person's choice and is copied whole.
@@ -152,7 +156,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 		if inside(dir, fixture) {
 			own = append(own, dir)
 		} else {
-			shared = append(shared, dir)
+			outside = append(outside, dir)
 		}
 	}
 	if dst != "" {
@@ -161,34 +165,116 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 	if copies := KeptHome(); copies != "" && !inside(fixture, copies) { // what ajx keeps of the person's files
 		own = append(own, copies)
 	}
-	leftOut = func(real string) bool {
+	shared = map[string]map[string]bool{}
+	brought := func(root, real string) bool {
+		if _, met := shared[root]; !met {
+			shared[root] = broughtFrom(sp, root)
+		}
+		return shared[root][real]
+	}
+	inOwn := func(real string) bool {
 		for _, dir := range own {
-			if inside(real, dir) {
+			if inside(real, dir) && !((dir == output || dir == reports || dir == workspaces) && brought(dir, real)) {
 				return true
 			}
 		}
-		for _, dir := range shared {
-			if real == dir {
+		for root, files := range shared { // of another trial
+			if inside(real, root) && !files[real] {
 				return true
 			}
+		}
+		return false
+	}
+	leftOut = func(real string, link bool) bool {
+		if inOwn(real) || slices.Contains(outside, real) || link && ownAbove(real, fixture, brought) {
+			return true
 		}
 		name := filepath.Base(real)
 		return name == consoleState || name == demoWorkspaces || name == pythonCache ||
-			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) && !tracked(real) || outputOfTrialIn(real, fixture)
+			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) && !tracked(real) || outputOfTrialIn(real, fixture) && !brought(real, real)
 	}
+	dir, realDir := "", "" // of the last path: a folder is asked about file by file
 	return leftOut, func(path string) bool {
+		if at := filepath.Dir(path); at != dir {
+			dir, realDir = at, Resolve(at)
+		}
+		st, err := os.Lstat(path)
+		if inOwn(filepath.Join(realDir, filepath.Base(path))) {
+			return true
+		} else if err == nil && st.Mode().IsRegular() {
+			return false
+		}
 		if bazelLink(path) || linkedCache(path) || special(path) != "" {
 			return true
 		}
 		real, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return false
+		return err == nil && leftOut(real, st != nil && st.Mode()&os.ModeSymlink != 0)
+	}, shared
+}
+
+// broughtFrom is what the copy takes from root, a folder that ajx writes to: each file that git tracks and ajx did not
+// write, and the folders on the way to it. An untracked file can be what ajx printed, so none comes by itself. Whole
+// reports that the person moved and committed are files of the project now, and git would call them deleted. The default
+// folder was ajx's from the start: notes there are about the attempts.
+func broughtFrom(sp M, root string) map[string]bool {
+	if defaultFolder(sp, root) {
+		return nil
+	}
+	said, _ := askGit("/", soon(), "", "-C", root, "ls-files", "-z")
+	if said == "" {
+		return nil
+	}
+	files, moved := map[string]bool{}, movedReports(sp, root)
+	bring := func(name string) {
+		if _, err := os.Lstat(root + "/" + name); err != nil {
+			return
 		}
-		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 && ownAbove(real, fixture) {
+		for ; !files[filepath.Join(root, name)]; name = filepath.Dir(name) {
+			files[filepath.Join(root, name)] = true
+		}
+	}
+	names := strings.Split(strings.TrimSuffix(said, "\x00"), "\x00")
+	if moved {
+		for _, name := range names {
+			bring(name)
+		}
+		return files
+	}
+	theirs := notByAjx(sp, root)
+	for _, name := range names {
+		if theirs[name] {
+			bring(name)
+		}
+	}
+	return files
+}
+
+// notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among).
+func notByAjx(sp M, root string) map[string]bool {
+	files := map[string]bool{}
+	p := &ProjectFiles{Folder: root, marks: map[string]string{}}
+	p.among(sp, root, "", false, func(_, name string, _ bool) { files[name[1:]] = true })
+	return files
+}
+
+// defaultFolder: root is the ajx-reports folder beside a trial file, or in it. A trial folder can have another name by now.
+func defaultFolder(sp M, root string) bool {
+	_, reports, _, _, _ := ownFolders(sp)
+	trial := filepath.Base(util.S(util.ReadMap(root + "/matrix-plan.json")["trial_file"]))
+	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if dir == reports || filepath.Base(dir) == "ajx-reports" && isFile(filepath.Join(filepath.Dir(dir), trial)) {
 			return true
 		}
-		return leftOut(real)
 	}
+	return false
+}
+
+// movedReports: root holds reports of a trial that no trial writes to there any more.
+func movedReports(sp M, root string) bool {
+	plan := util.ReadMap(root + "/matrix-plan.json")
+	output, _, _, _, _ := ownFolders(sp)
+	made := util.S(plan["output_dir"])
+	return made != "" && root != output && Resolve(made) != root
 }
 
 // millOutput: Mill builds the project beside dir in it. One that git tracks stays.
@@ -236,7 +322,7 @@ func GitLock(path string) bool {
 // FixtureLeavesOut is the test the copy uses to leave a folder or link out,
 // for a caller that copies nothing and only needs to know what would be copied.
 func FixtureLeavesOut(sp M) func(path string) bool {
-	_, leaveOut := fixtureRule(sp, Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), "")
+	_, leaveOut, _ := fixtureRule(sp, Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), "")
 	return leaveOut
 }
 
@@ -246,7 +332,8 @@ func FixtureLeavesOut(sp M) func(path string) bool {
 // and would never end. The check reads folder names and plan files and writes
 // nothing.
 func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
-	return fixtureFilter(sp, dst, func(string) {})
+	leaveOut, _, err := fixtureFilter(sp, dst, func(string) {})
+	return leaveOut, err
 }
 
 // special is what path is, or leads to, when that is no file and no folder: such a thing holds nothing to copy, or never ends.
@@ -263,26 +350,53 @@ func special(path string) string {
 	return "a device"
 }
 
-// LeftOutNotes is one line for the starting files that no copy can hold.
-func LeftOutNotes(sp M) []string {
-	var found []string
-	if _, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) }); err != nil || len(found) == 0 {
+// LeftOutNotes is one line for the starting files that no copy can hold, and one for the person's own files in a folder that ajx writes to.
+func LeftOutNotes(sp M) (notes []string) {
+	var found, own []string
+	_, shared, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) })
+	if err != nil {
 		return nil // said elsewhere, and nothing is copied
 	}
-	return []string{"the workspace gets a copy of files and folders only, so these of your starting files are not in it: " + InputList(found)}
+	if len(found) > 0 {
+		notes = append(notes, "the workspace gets a copy of files and folders only, so these of your starting files are not in it: "+InputList(found))
+	}
+	fixture := Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
+	_, _, _, workspaces, _ := ownFolders(sp)
+	for root, brought := range shared {
+		if root == workspaces || defaultFolder(sp, root) || !inside(root, fixture) {
+			continue
+		} else if movedReports(sp, root) {
+			if len(brought) == 0 {
+				own = append(own, root[len(fixture)+1:]+"/")
+			}
+			continue
+		}
+		for name := range notByAjx(sp, root) {
+			rel, _ := filepath.Rel(fixture, root+"/"+name)
+			if !brought[root+"/"+name] && !neverInput(filepath.Base(name)) && !logFile(filepath.Base(name)) && !quietFiles.MatchString(rel) {
+				own = append(own, rel)
+			}
+		}
+	}
+	if len(own) > 0 {
+		slices.Sort(own)
+		notes = append(notes, "where ajx writes or wrote reports, the workspace gets only those of your files that git tracks. Not in it: "+InputList(slices.Compact(own))+
+			". If the task or a check needs one, type `git add -f` for it, or put it into another folder")
+	}
+	return notes
 }
 
 // fixtureFilter gives note the names of what is no file and no folder.
-func fixtureFilter(sp M, dst string, note func(name string)) (func(path string) bool, error) {
+func fixtureFilter(sp M, dst string, note func(name string)) (func(path string) bool, map[string]map[string]bool, error) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
-		return func(string) bool { return false }, nil
+		return func(string) bool { return false }, nil, nil
 	}
 	if problem := FixtureCopyProblem(sp); problem != "" {
-		return nil, Errorf("%s", problem)
+		return nil, nil, Errorf("%s", problem)
 	}
 	fixture = Resolve(fixture)
-	leftOut, leaveOut := fixtureRule(sp, fixture, dst)
+	leftOut, leaveOut, shared := fixtureRule(sp, fixture, dst)
 	open := map[string]bool{}
 	var walk func(dir, real, rel string) error
 	walk = func(dir, real, rel string) error {
@@ -305,13 +419,13 @@ func fixtureFilter(sp M, dst string, note func(name string)) (func(path string) 
 				if err != nil || !st.IsDir() {
 					continue
 				}
-				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) || bazelLink(path) || linkedCache(path) {
+				if target, err = filepath.EvalSymlinks(path); err != nil || bazelLink(path) || linkedCache(path) {
 					continue
 				}
 			} else if !e.IsDir() {
 				continue
 			}
-			if leftOut(target) {
+			if leftOut(target, e.Type()&os.ModeSymlink != 0) {
 				continue
 			}
 			name := filepath.ToSlash(filepath.Join(rel, e.Name()))
@@ -327,7 +441,7 @@ func fixtureFilter(sp M, dst string, note func(name string)) (func(path string) 
 		return nil
 	}
 	if err := walk(fixture, fixture, ""); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return leaveOut, nil
+	return leaveOut, shared, nil
 }
