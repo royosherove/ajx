@@ -19,7 +19,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: The Python files that this touches
-        run: for t in other_shell given first_place stages_named input_files abandoned worker_stop worker_children held_sign_in sign_in_copy run_one_attempt; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
+        run: for t in other_shell given first_place stages_named input_files abandoned worker_stop worker_children held_sign_in sign_in_copy run_one_attempt kept project_files; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
       - name: The whole Go suite
         if: ${{ !cancelled() }}
         env:
