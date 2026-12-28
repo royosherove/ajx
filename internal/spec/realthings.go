@@ -20,6 +20,8 @@ var realThings = sync.OnceValue(func() (list struct {
 	Skip, Dotenv, Assignment, Here *regexp.Regexp
 	Aside, Code                    *regexp.Regexp // from here to OwnOnly: see unrun_setup.go
 	OwnOnly                        *regexp.Regexp `json:"own_only"`
+	InFolder                       *regexp.Regexp `json:"in_folder"` // these two: see harmless
+	IntoFile                       *regexp.Regexp `json:"into_file"`
 	Files, Variables               []struct {
 		What                                               string
 		Name, Holds, Words, Files, Leads, Harmless, Remote *regexp.Regexp

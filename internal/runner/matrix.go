@@ -803,11 +803,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			for _, n := range notes {
 				log("NOTE " + n)
 			}
-			for _, n := range spec.OwnNotes(sp, starts) {
-				if spec.FirstTold(sp) {
-					log("NOTE " + n)
-				}
-			}
 			ids, states := make([]string, len(runs)), make([]M, len(runs))
 			for i, run := range runs {
 				ids[i], states[i] = run.RunID, run.State
@@ -817,6 +812,23 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 					log("NOTE " + ProjectLine(part))
 				}
 			}
+		}
+	}
+	if !o.DryRun {
+		left := maps.Clone(sp) // the commands that this call can still run
+		owed := func(stage string) bool {
+			return slices.ContainsFunc(runs, func(run *Run) bool { return !isTerminal(run.Status(stage)) })
+		}
+		if len(o.Stages) > 0 && !slices.ContainsFunc([]string{"prepare", "execute"}, func(stage string) bool { return util.Contains(o.Stages, stage) }) || !owed("execute") {
+			left["setup"], left["preflight"] = nil, nil
+			for _, key := range []string{"verify", "teardown"} { // what is owed runs with other stages too
+				if !util.Contains(o.Stages, key) && !owed(key) {
+					left[key] = nil
+				}
+			}
+		}
+		for _, n := range spec.OwnNotes(left, plan) {
+			log("NOTE " + n)
 		}
 	}
 	if !recovery {
