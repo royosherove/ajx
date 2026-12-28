@@ -52,11 +52,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, docker_guard, envcheck, export as exportmod, export_issue as issuemod, first_place, git_checks, held_sign_in, image_user, inputfiles, kept_reports, known_values, left_worker, leftout, leftover, older, outside_links, own_server, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, unrun_setup, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which, withheld_from  # noqa: E402
 from ajx.payers import PAYER_CHANGES, kept, named_but_missing, only_there, problems as auth_problems  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
-from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
+from ajx.util import child_env, context_shell, guarded, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
 TRIAL_TEMPLATE = '''# AJX trial file. Everything the matrix needs, in one place. See examples/trial.toml.
@@ -653,8 +653,8 @@ def cmd_doctor(args):
         if link:  # no copy of the starting files can be made, here or in a run
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
             ok = False
-        with contextlib.nullcontext() if link else _removed_after(_doctor_scratch(spec)) as tmp:
-            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven)
+        with contextlib.nullcontext() if link else _removed_after(_doctor_scratch(spec)) as tmp, docker_guard.Outside(tmp or "", lambda text: print(f"    {text}")) as docker:
+            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven, docker)
         if not offline:
             _doctor_codex_sign_ins(spec, unchecked)
         for cmd in spec["verify"]:
@@ -812,7 +812,7 @@ def _problems(auth, env=None):
     return known_values.plugin_text(auth_problems(auth, auth.env() if env is None else env))
 
 
-def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None):
+def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None, not_proven=None, docker=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
     `unchecked` takes each check that cannot be made here, `failed_sign_ins` what failed, for signs_in in a step that may make it, `late_sign_ins` what failed and is copied before any step,
@@ -823,6 +823,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     late_sign_ins = [] if late_sign_ins is None else late_sign_ins
     not_proven = [] if not_proven is None else not_proven
     ok, memo, groups = True, {}, {}
+    outside = {"docker_guard": docker.guard} if docker else {}
 
     def once(key, fn):
         if key not in memo:
@@ -1113,7 +1114,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         elif ident_cmd and checks["local_runner"]:
             task_env = ask_env  # the task may use the account that a run copies
             checks["task_identity"] = once(("tool", ident_cmd, view["shell"], sig(task_env)),
-                                           lambda: envcheck.identity_result(ident_cmd, ws, task_env, view["shell"]))
+                                           lambda: envcheck.identity_result(ident_cmd, ws, guarded(outside, task_env), view["shell"]))
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
             if checks["task_identity"]["ok"]:
                 print(f"    {label}{checks['task_identity']['output']}")
@@ -1190,7 +1191,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         ws = group["ctx"]["workspace"] if group["ctx"] else shared_ws
         if ident_cmd and not group["container"]:
             copied = group.get("copied")
-            res = envcheck.identity_result(ident_cmd, ws, sign_in.saved_env(copied, group["env"])[0] if copied else group["env"])
+            res = envcheck.identity_result(ident_cmd, ws, guarded(outside, sign_in.saved_env(copied, group["env"])[0] if copied else group["env"]))
             if not res["ok"] and signs:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
                          f"{_failed_here(_why(res), res['output'], signs)}. The run does not ask it in this shell: "
@@ -1224,9 +1225,10 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             env = {**env, **{v: str(caches / v.lower()) for v in specmod.CACHE_VARS}}
 
         def executor(cmd, group=group, ws=ws, env=env):
+            guard = {} if doctor_compose.LOOKS.fullmatch(cmd["run"]) else outside   # it starts no docker, and docker can be slow to answer
             if not group["ctx"] or inside(cmd):
-                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=env)
-            return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
+                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=guarded(guard, env))
+            return context_shell(cmd["run"], {**group["ctx"], **guard}, timeout=cmd["timeout"], location="host")
         started, cut = now(), True
         try:
             records = envcheck.run_preflight(here, ws, env, executor=executor)
@@ -1235,6 +1237,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             problem, left = doctor_compose.remove(here, tmp, cut, executor, silences)
             if problem:
                 print(f"    FAILED docker compose: {problem}" if left else f"    WARNING {problem}")
+            if docker and (held := docker.held()):   # also when the command hid it
+                print(f"    WARNING {held}")
             ok &= not left
             inputfiles.note_preflights(spec, started, now())
         for i, rec in enumerate(records):

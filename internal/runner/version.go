@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/royosherove/ajx/internal/builtin"
@@ -282,6 +283,15 @@ func (m met) record() M {
 	return M{"versions": list(m.versions), "images": images, "cut_versions": list(m.cutVersions), "cut_images": list(m.cutImages)}
 }
 
+// tellOnce: the version command is asked once for each cell.
+func tellOnce(text string) {
+	if !toldOnce.Swap(true) {
+		fmt.Fprintln(os.Stderr, "ajx: "+text)
+	}
+}
+
+var toldOnce atomic.Bool
+
 // versionOutside is what product_version_cmd prints for a cell outside an
 // attempt, in a scratch copy of the starting files (the command may be one of
 // them); "" for a cell in a container, and when no such copy can be made (an
@@ -307,15 +317,16 @@ func versionOutside(ctx context.Context, sp, cell M) (shown, line string, err er
 	if _, err := envcheck.ScratchWorkspace(sp, tmp); err != nil {
 		return "", "", nil
 	}
-	pctx := envcheck.PlaceholderCtx(sp, cell, auth, place, tmp)
+	pctx, docker := envcheck.PlaceholderCtx(sp, cell, auth, place, tmp), &Outside{Tmp: tmp, Say: tellOnce}
+	defer docker.Ends()
 	var res M
 	if managed, ok := place.(plugin.ManagedRunner); ok && profile != nil {
 		if pctx, err = envcheck.EnvironmentCtx(sp, cell, auth, managed, tmp); err != nil {
 			return "", "", nil
 		}
-		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), Raw: true})
+		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: docker.Guarded(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)), Raw: true})
 	} else {
-		pctx.Go, pctx.Raw = ctx, true
+		pctx.Go, pctx.Raw, pctx.DockerGuard = ctx, true, docker.Guard
 		res = plugin.ContextShell(cmd, pctx, 60, "host")
 	}
 	if ctx.Err() != nil {
