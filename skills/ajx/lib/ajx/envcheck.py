@@ -31,7 +31,7 @@ from . import asks, compose_name, doctor_compose, erroroutput, known_values, own
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe, withheld_from
 from .payers import named_but_missing
-from .util import child_env, env_name_matches, guarded, one_line, run_shell
+from .util import child_env, copy_file, env_name_matches, guarded, one_line, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
 CREDENTIAL_PATTERNS = (
@@ -180,7 +180,7 @@ def scratch_workspace(spec, tmp):
     """A stand-in workspace for doctor/validate: the fixture, as prepare would copy it, in a temp dir."""
     ws = Path(tmp) / "workspace"
     if spec["task"].get("fixture_dir"):
-        shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True,
+        shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True, copy_function=copy_file,
                         ignore=specmod.fixture_filter(spec, ws))
         owncopy.own_copy(spec, ws)
     ws.mkdir(exist_ok=True)

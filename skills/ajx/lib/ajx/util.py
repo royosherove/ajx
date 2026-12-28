@@ -1932,3 +1932,14 @@ def context_shell(cmd, ctx, timeout=600, location="host", raw=False):
         env = ctx["git"].env(cmd, env)
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=guarded(ctx, env), watch=ctx.get("watch_stdout"),
                         left=ctx.get("left_running"), stray=ctx.get("stray"), raw=raw), "location": "host"}
+
+
+def copy_file(src, dst):
+    """shutil.copy2, but no more than the file had at the start: one that a program writes to all the time has no end."""
+    with open(src, "rb") as source, open(dst, "wb") as target:
+        size = os.fstat(source.fileno()).st_size or 1 << 20   # those of /proc say 0
+        while size > 0 and (data := source.read(min(size, 1 << 20))):
+            target.write(data)
+            size -= len(data)
+    shutil.copystat(src, dst)
+    return dst

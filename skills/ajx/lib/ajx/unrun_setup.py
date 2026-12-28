@@ -166,41 +166,40 @@ def _swapped_back(before, own, there):
 
 
 def own_settings(spec, plan):
-    """The one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file of the
-    project. When there are [[setup]] commands only they can tell whether they change it (see own_settings_left), but for a file that
-    gives a name of [env] another value and that none of them names."""
-    fixture, cmd, env = spec["task"].get("fixture_dir"), "", {}
-    for cell, _ in plan if fixture else ():
+    """The one warning before the first command: a [[teardown]] that can reach more than the attempt's own runs with a settings file of the
+    project. Whether a [[setup]] changes that, only the run can tell, so the line leaves it open. Where they use the run token it is said
+    only when no file has it afterwards (own_settings_left)."""
+    fixture, setups, cmd, envs = spec["task"].get("fixture_dir"), _setup_texts(spec), "", []
+    for cell, _ in plan if fixture and "AJX_RUN_TOKEN" not in setups else ():
         if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) and (found := _reaches(spec, cell, fixture)):
             cmd = cmd or found
-            env |= {**(spec.get("env") or {}), **(cell.get("env") or {})}
-    if not cmd:
-        return []
-    setups, files, differ = "\n".join(one.get("run") or "" for one in spec["setup"]), _settings_of(fixture, fixture), {}
-    for rel in _dates(os.path.realpath(fixture)) if env else ():
-        if names := _differ(fixture, rel, env):
-            if os.path.basename(rel) not in setups:
-                differ[rel] = names
-    return _own_settings(cmd, sorted({*([] if spec["setup"] else files), *differ}), differ)
+            envs.append({**(spec.get("env") or {}), **(cell.get("env") or {})})
+    return _own_settings(cmd, fixture, fixture, envs, setups) if cmd else []
+
+
+def _setup_texts(spec):
+    return "".join(f"{one.get('run') or ''}\n" for one in spec["setup"])
 
 
 def own_notes(spec, plan):
-    """The calm line for a [[teardown]] that can reach more than the attempt's own, where own_settings has no file to name: validate, doctor
-    and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change."""
-    fixture = spec["task"].get("fixture_dir")
-    said = next((said for cell, _ in plan if (said := _own_note(spec, cell, fixture, spec["setup"]))), "") if fixture else ""
-    return [said] if said and not own_settings(spec, plan) else []
+    """The calm line for a [[teardown]] that can reach more than the attempt's own, where own_settings has no file to name. Not said when the
+    trial itself tells the attempt's things apart: a [[setup]] or the command has the run token, or [env] has an address that is no web page's."""
+    fixture, setups, cmd = spec["task"].get("fixture_dir"), _setup_texts(spec), ""
+    loose = {**spec, "teardown": [one for one in spec.get("teardown") or () if "AJX_RUN_TOKEN" not in one["run"]]}
+    stores = {name for rel in _dates(os.path.realpath(fixture)) if _sample(rel) for name in _leading(_text(fixture, rel))} if fixture else set()   # a script can copy a sample
+    for cell, _ in plan if fixture and "AJX_RUN_TOKEN" not in setups else ():
+        env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
+        apart = any(_no_page(place) for name, value in env.items() for place in _places(f"{name}={value}")) and stores <= set(env)
+        if not cmd and not apart and root_inside.starts_here(spec, specmod.environment_for(spec, cell)):
+            cmd = _reaches(loose, cell, fixture)
+    if not cmd or own_settings(spec, plan):
+        return []
+    return [f"The cleanup `{' '.join(cmd.split())[:80]}` works with your project's own settings{', unless a [[setup]] changes them' if setups else ''}. "
+            f"What they lead to (a database, a server) is not a copy.{_fixed(setups)}{' Write it into the names there.' if setups else ''}"]
 
 
-def _own_note(spec, cell, folder, changed):
-    """"" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env] has an address that is no web page's."""
-    env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
-    apart = any("AJX_RUN_TOKEN" in text for text in (*map(str, env.values()), *(one.get("run") or "" for one in spec["setup"]))) or any(
-        _ADDRESS.match(place) or "://" not in place and _HERE.search(place) for name, value in env.items() for place in _places(f"{name}={value}"))
-    cmd = "" if apart or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) else _reaches(
-        {**spec, "teardown": [one for one in spec.get("teardown") or () if "AJX_RUN_TOKEN" not in one["run"]]}, cell, folder)
-    return cmd and (f"The cleanup `{' '.join(cmd.split())[:80]}` works with your project's own settings{', unless a [[setup]] changes them' if changed else ''}. "
-            "What they lead to (a database, a server) is not a copy.")
+def _fixed(setups):
+    return " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data." if setups else ""
 
 
 _TOLD = set()   # where no mark can be written
@@ -227,37 +226,59 @@ def first_told(spec):
 
 
 def own_settings_left(spec, cell, left, workspace, fixture):
-    """The same after the last [[setup]], for the files that were not told before: (the warning, else the calm line). Neither when one of them put
-    settings of the attempt somewhere, the run token or a place that no file of the project had. A .env that is a copy of .env.example is the
-    project's own still."""
-    if not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
-        return "", ""
-    root, files = os.path.realpath(workspace), _settings_of(workspace, fixture or workspace)
-    if any(left.token and left.token in _text(root, rel) for rel in left.was):
-        return "", ""
-    if moved := [rel for rel in files if rel in left.was]:
-        known = {value for rel in _dates(os.path.realpath(fixture)) if not _quiet(rel) for value in _VALUE.findall(_text(fixture, rel))} if fixture else set()
-        names = {name for name, _ in known}
-        for text in (_text(root, rel) for rel in moved):   # beside a host alone any other value can be the name of the database
-            places = _places(text)
-            whole = any(_ADDRESS.match(place) for place in places)
-            if any((name, value) not in known and (value in places or not whole and name in names) for name, value in _VALUE.findall(text)):
-                return "", ""
-    env, setups = {**(spec.get("env") or {}), **(cell.get("env") or {})}, "\n".join(one.get("run") or "" for one in spec["setup"])
-    files = [rel for rel in files if (os.path.basename(rel) in setups or not _differ(root, rel, env))]
-    said = "".join(_own_settings(cmd, files, {})) if spec["setup"] else ""   # without one it was told before the start
-    note = _own_note(spec, cell, workspace, left.was) if fixture and not said else ""
-    return said, note if note and not own_settings(spec, [(one, 1) for one in spec.get("cells") or [cell]]) else ""
+    """The same after the last [[setup]], where nothing was said before the start: the setups use the run token, but no file has it, or they
+    bring the project."""
+    setups = _setup_texts(spec)
+    if not setups or fixture and "AJX_RUN_TOKEN" not in setups or not root_inside.starts_here(spec, specmod.environment_for(spec, cell)) or not (cmd := _reaches(spec, cell, workspace)):
+        return ""
+    if any(left.token and left.token in _text(left.root, rel) for rel in left.was) or fixture and not still_own(left.was, workspace, fixture):
+        return ""
+    return "".join(_own_settings(cmd, left.root, fixture or left.root, [{**(spec.get("env") or {}), **(cell.get("env") or {})}], ""))
 
 
-def _own_settings(cmd, files, differ):
+def still_own(files, workspace, fixture):
+    """ajx sees no [[setup]] that led the workspace away from what the project works with: none put the run token in a file, changed a text in
+    source code, gave a name another value (a number alone is no place), or wrote a file that is no copy of the own settings or a sample."""
+    root, base, pairs = os.path.realpath(workspace), os.path.realpath(fixture), {}
+    for rel in _dates(base):
+        if not _quiet(rel) and (not _has(LIST["dotenv"], rel) or _sample(rel) or os.path.basename(rel) in (".env", ".env.local")):
+            pairs[rel] = _VALUE.findall(_text(base, rel))
+    own = {pair for found in pairs.values() for pair in found if _leads(pair[1])}
+    for rel, (first, *_, last) in files.items():
+        code, dotenv = _has(LIST["code"], rel), _has(LIST["dotenv"], rel)
+        if last and (last["token"] or code and set(last["quoted"]) != set((first or {}).get("quoted", ()))):
+            return False
+        if code or _quiet(rel) and not dotenv:
+            continue
+        was, now = _VALUE.findall(_text(base, rel)) if first else [], _VALUE.findall(_text(root, rel)) if last else []
+        if first:
+            lasts = dict(now)
+            led = not was or any(not _NOWHERE.match(value) and (now.count((name, value)) < was.count((name, value)) or lasts[name] != dict(was)[name]) for name, value in was)
+        else:
+            led = dotenv and bool(now) and not own & set(now) or any(name in {each for each, _ in own} and (name, value) not in own and not _NOWHERE.match(value) for name, value in now)
+        if led:
+            return False
+    return True
+
+
+def _own_settings(cmd, root, fixture, envs, setups):
+    own, files, sets = set(_settings_of(root, fixture, setups)), {}, set()
+    for rel in sorted(_dates(os.path.realpath(root)) if any(envs) else own):
+        differ = {name for env in envs for name in _differ(root, rel, env)}
+        if names := sorted(differ | (_leading(_text(root, rel)) if rel in own else set())):
+            files[rel] = names
+            sets |= differ
     if not files:
         return []
-    first = next((rel for rel in files if rel in differ), "")
-    also = f" It does so though [env] sets {', '.join(sorted({name for names in differ.values() for name in names}))}, when it reads the file itself (`source`, `include`, override=True)." if differ else ""
-    cure = f": run = '''printf '\\n%s\\n' \"{differ[first][0]}=${differ[first][0]}\" >> {shlex.quote(first)}'''" if first else ""
-    return [asks.first(f"[[teardown]] `{' '.join(cmd.split())[:80]}` runs with your project's own {few_of(files)}: if that leads to a database or server of yours, it works on that one.{also} "
-            f"To keep it apart, add a [[setup]] that puts the trial's own settings there{cure}")]
+    also = f" It does so though [env] sets {', '.join(sorted(sets))}, when it reads the file itself (`source`, `include`, override=True)." if sets else ""
+    unless = f", unless a [[setup]] changes {'them' if len(files) > 1 else 'it'}" if setups else ""
+    each = few_of([f"{_few_names(names)} in {rel}" for rel, names in files.items()])
+    return [asks.first(f"[[teardown]] `{' '.join(cmd.split())[:80]}` runs with your project's own {few_of(list(files))}{unless}: if that leads to a database or server of yours, it works on that one.{also}"
+            f"{_fixed(setups)} To keep it apart, a [[setup]] must lead each of these to a database or server of the trial, with $AJX_RUN_TOKEN in its name: {each}")]
+
+
+def _few_names(names):
+    return ", ".join(names[:3] + ["more"] * (len(names) > 3))
 
 
 def _reaches(spec, cell, folder):
@@ -273,13 +294,14 @@ def _differ(root, rel, env):
     return sorted({name for name, value in (_GIVEN.findall(text) if any(name in text for name in env) else ()) if name in env and value != str(env[name]) and not _NOWHERE.match(value)})
 
 
-def _settings_of(root, fixture):
-    """The files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name, one with an address that is no web page's."""
+def _settings_of(root, fixture, setups=""):
+    """The files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name, one with an address that is no
+    web page's. A sample only when a [[setup]] names it, as `cp .env.example .env` does."""
     root, sure, ask = os.path.realpath(root), [], []
     for rel in _dates(root):
-        if _quiet(rel) or _has(LIST["skip"], rel) or _SAMPLE & set(_words(rel)) or not (places := _places(_text(root, rel))):
+        if _quiet(rel) or (_has(LIST["skip"], rel) or _sample(rel)) and os.path.basename(rel) not in setups or not (places := _places(_text(root, rel))):
             continue
-        (sure if _has(LIST["dotenv"], rel) or any(_ADDRESS.match(place) or "://" not in place and _HERE.search(place) for place in places) else ask).append(rel)
+        (sure if _has(LIST["dotenv"], rel) or any(map(_no_page, places)) else ask).append(rel)
     top, above = _repository(fixture)
     if ask and top:
         said = ask_git(top, None, "\0".join(f"{above}/{rel}\0{above}/{os.path.dirname(rel) or '.'}/" for rel in ask), "check-ignore", "--no-index", "-z", "--stdin")[0].split("\0")
@@ -287,9 +309,29 @@ def _settings_of(root, fixture):
     return sorted(sure)
 
 
+def _sample(rel):
+    """.env.example, database.default.yml; config/default.json is what node-config reads."""
+    words = _words(rel)
+    return bool(_SAMPLE & set(words)) and not words[0].startswith("default")
+
+
 def _places(text):
     """The values that lead to a place out of the workspace: an address, this machine by its name, or a full path."""
-    return [value for _, value in _VALUE.findall(text) if ("://" in value or _HERE.search(value) or _PATH.match(value)) and not _INSIDE.match(value)]
+    return [value for _, value in _VALUE.findall(text) if _leads(value)]
+
+
+def _leading(text):
+    """The names with such a value; web pages only when there is nothing else."""
+    found = {name: value for name, value in _VALUE.findall(text) if _leads(value)}
+    return {name for name, value in found.items() if _no_page(value)} or set(found)
+
+
+def _leads(value):
+    return ("://" in value or _HERE.search(value) or _PATH.match(value)) and not _INSIDE.match(value)
+
+
+def _no_page(place):
+    return bool(_ADDRESS.match(place) or "://" not in place and _HERE.search(place))
 
 
 def _text(root, rel):
