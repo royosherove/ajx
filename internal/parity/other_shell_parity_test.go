@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The cleanup of an attempt is typed again in another shell, also in the other
@@ -25,9 +27,8 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 		"a server that tools read":  {"", "", "PGHOST=box1", "", "PGHOST is not set, and was when this attempt began"},
 		"an empty line in .env":     {"SHOP_DB=", "", "SHOP_DB=test", "", "SHOP_DB is not set, and was when this attempt began"},
 		"an address and no file":    {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
-		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", ""},
-		"a name that a file reads":  {"", "", "SHOP_NAME=test", "", "SHOP_NAME is not set, and was when this attempt began"},
-		"a mode that tools read":    {"", "", "RAILS_ENV=test", "", "RAILS_ENV is not set, and was when this attempt began"},
+		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", "COLOUR has another value than when this attempt began"},
+		"a name that .NET joins":    {"", "", "ConnectionStrings__Default=Host=h;Database=test", "", "ConnectionStrings__Default is not set, and was when this attempt began"},
 		"a terminal's own":          {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
 		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
 	} {
@@ -37,7 +38,6 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 				at := func(file string) string { return filepath.Join(dir, file) }
 				os.Mkdir(at("p"), 0o755)
 				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
-				os.WriteFile(at("p/compose.yml"), []byte("services: {db: {environment: {NAME: \"${SHOP_NAME:-shop}\"}}}\n"), 0o644)
 				if c.file != "" {
 					os.WriteFile(at("p/.env"), []byte(c.file+"\n"), 0o644)
 				}
@@ -94,6 +94,78 @@ location = "host"
 				}
 			})
 		}
+	}
+}
+
+// One yes is for all attempts of the trial that began before it and differ in the same way, also when each is typed by itself. Many variables are one question.
+func TestParityOneYesForAllAttempts(t *testing.T) {
+	for _, order := range [][2]string{{"go", "py"}, {"py", "go"}} {
+		t.Run(order[0]+" then "+order[1], func(t *testing.T) {
+			dir := realpath(t.TempDir())
+			at := func(file string) string { return filepath.Join(dir, file) }
+			os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+			os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf(`[trial]
+id = "t"
+product = "p"
+workspace_root = "%[1]s/ws"
+repetitions = 3
+[task]
+prompt_file = "task-prompt.md"
+[adapters.w]
+execute = ["/bin/sh", "-c", "true"]
+[[cells]]
+id = "s"
+harness = "w"
+[[teardown]]
+run = "echo ran >> %[1]s/ran; test -e %[1]s/ready"
+location = "host"
+`, dir)), 0o644)
+			call := func(which string, shell []string, stages string, more ...string) (string, int) {
+				args := append([]string{"run", "trial.toml", "--stages", stages}, more...)
+				cmd := exec.Command(goBin, args...)
+				if which == "py" {
+					cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+				}
+				cmd.Dir, cmd.Env = dir, append(env(), shell...)
+				out, _ := cmd.CombinedOutput()
+				return string(out), cmd.ProcessState.ExitCode()
+			}
+			begun, now := []string{"SHOP_DB_NAME=test", "ZZ=1"}, []string{}
+			for i := range 8 {
+				begun = append(begun, fmt.Sprintf("A%d=1", i))
+			}
+			call(order[0], begun, "prepare,execute,teardown")
+			os.WriteFile(at("ready"), nil, 0o644)
+			ask := func(which string) string {
+				said, code := call(which, now, "teardown")
+				way := regexp.MustCompile("`touch ([^`]+)`").FindStringSubmatch(said)
+				if code != 2 || way == nil || !strings.Contains(said, "SHOP_DB_NAME is not set, and was when this attempt began. Also other than then: A0, A1, A2, A3, A4 and 4 more. So") {
+					t.Fatalf("exit %d\n%s", code, said)
+				}
+				return way[1]
+			}
+			yes := ask(order[1])
+			if other := ask(order[0]); other != yes {
+				t.Errorf("%s, %s", yes, other)
+			}
+			os.WriteFile(yes, nil, 0o644)
+			call(order[1], now, "teardown", "--runs", "s-r2")
+			said, code := call(order[0], now, "teardown")
+			if ran, _ := os.ReadFile(at("ran")); code == 2 || strings.Count(string(ran), "ran") != 7 {
+				t.Errorf("exit %d, ran %q\n%s", code, ran, said)
+			}
+			hour := time.Now().Add(-time.Hour) // these begin after it
+			os.Chtimes(yes, hour, hour)
+			os.RemoveAll(at("ajx-reports"))
+			call(order[0], begun, "prepare,execute")
+			if other := ask(order[1]); other != yes {
+				t.Errorf("%s, %s", yes, other)
+			}
+			now = []string{"SHOP_DB_NAME=third"} // the yes was for that value alone
+			if said, code := call(order[0], now, "teardown"); code != 2 || !strings.Contains(said, "SHOP_DB_NAME has another value") {
+				t.Errorf("exit %d\n%s", code, said)
+			}
+		})
 	}
 }
 
