@@ -397,7 +397,8 @@ def lost_since(path, left):
         return True
     if left == []:
         return False
-    return record.get("stopped") is True or not _last_word(record) and recorded_worker(path) != CHILD_RUNS
+    # In this order: the owner writes its last word and then ends, so when it does not run any more, the word is there.
+    return record.get("stopped") is True or recorded_worker(path) != CHILD_RUNS and not _last_word(record)
 
 
 # ------------------------------------------------------------------ the owner process

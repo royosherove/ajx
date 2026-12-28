@@ -108,6 +108,33 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
 _NAMES_ATTEMPTS = re.compile(r"(ajx run (?:<trial>|trial\.toml)) --runs ")
 
 
+def dead_output(spec):
+    """dead_link for the output folder of a trial."""
+    return dead_link((spec.get("_output_name") or "").partition("\0")[0])
+
+
+def dead_link(out):
+    """Says that out, or a folder above it, is a link to a folder that is not there; "" when it is not. ajx makes no such folder:
+    its disk can be away, and the reports with it."""
+    if not out:
+        return ""
+    out = Path(os.path.abspath(out))
+    for at in (out, *out.parents):
+        if os.path.islink(at):
+            try:
+                os.stat(at)
+            except FileNotFoundError:
+                to = os.path.normpath(at.parent / os.readlink(at))
+                return (f"the output folder {out} cannot be used: {at} is a link to {to}, and that folder is not there. Nothing was started. Put it back, or make an empty one with "
+                        f"`mkdir -p {shlex.quote(to)}`, or name another output_dir")
+            except OSError:
+                pass
+            return ""
+        if os.path.lexists(at):
+            return ""
+    return ""
+
+
 def name_output(spec, text):
     """Adds --output to the commands in a text of ajx's own when the attempts are not in the folder that the trial
     file names (`ajx ci --output`): without it `ajx run` looks for them in the trial's own folder."""

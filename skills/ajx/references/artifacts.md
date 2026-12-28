@@ -386,7 +386,8 @@ of the finished attempts has a second name in the store.
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
   rewrites a report, both change. ajx does not see that.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
-  or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. When the output folder is gone, they go after 90 days.
+  or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed:
+  ajx names it, also in a new output folder, until it is done or you close it with `--cleaned-by-hand`. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
 - Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only the files that ajx itself writes have second names: `state.json`,
@@ -398,6 +399,7 @@ of the finished attempts has a second name in the store.
 - The folders of ajx's own report calls (`*.reporter`) and `host-environment` never get second names: after a kill a copy of your sign-in can lie there.
 - When the store is on another disk, ajx copies up to 100 MB. The rest has no copy.
 - An `output_dir` outside your project is safe from a tool that cleans the project.
+- When `output_dir`, or a folder above it, is a link to a folder that is not there, `run`, `ci` and `status` say so and start nothing. ajx does not make that folder: its disk can be away.
 
 ### Where the copies lie
 

@@ -356,6 +356,11 @@ func cleanupOwed(trial, out, id string) string {
 	return "its cleanup is not confirmed: " + strings.ReplaceAll(text, "<trial>", util.ShellQuote(trial)) + "."
 }
 
+// owes: the cleanup of an attempt in out is not confirmed.
+func owes(out string) bool {
+	return slices.ContainsFunc(AttemptsOf(out), func(id string) bool { why, _ := CleanupLeftIn(out, id); return why != "" })
+}
+
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
@@ -437,7 +442,7 @@ func GoneReports(out string) (parts []M) {
 // SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
 func SeesReports(out string) {
 	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil || // the lock would make a folder in the place of one that was moved
-		len(allLeftWorkers(out, true, false)) > 0 { // it can still delete them
+		len(allLeftWorkers(out, true, false)) > 0 || owes(out) { // it can still delete them
 		return
 	}
 	if lock, err := AcquireMatrixLock(out); err == nil {

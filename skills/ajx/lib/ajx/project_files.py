@@ -445,7 +445,7 @@ def gone_reports(out):
 def sees_reports(out):
     """For a command that looked at out: nothing is missing there, so no second name of a report stays behind."""
     from . import left_worker, runner
-    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out) and not left_worker.look(out, every=True):   # else it can still delete them
+    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out) and not left_worker.look(out, every=True) and not owes(out):   # else it can still delete them
         with suppress(OSError, ValueError, runner.LockedError):
             lock = runner.acquire_lock(Path(out))
             try:
@@ -513,6 +513,15 @@ def cleanup_left_in(out, folder, state):
     """leftover.left_cleanup for one of them."""
     from . import leftover   # it imports this module
     return leftover.left_cleanup(state if folder.is_relative_to(out) else {key: value for key, value in state.items() if key != "place"}, folder)   # it is no copy that a person made
+
+
+def owes(out):
+    """The cleanup of an attempt in out is not confirmed."""
+    for _, folder in attempts_of(out):
+        with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+            if cleanup_left_in(out, folder, read_json(folder / "state.json", {}))[0]:
+                return True
+    return False
 
 
 def _owed_elsewhere(spec):

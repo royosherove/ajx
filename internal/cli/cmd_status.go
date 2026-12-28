@@ -60,7 +60,11 @@ func outputOf(path string) (string, util.M, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		return util.S(util.Get(sp, "trial", "output_dir")), sp, nil
+		out := util.S(util.Get(sp, "trial", "output_dir"))
+		if dead := spec.DeadOutput(sp); dead != "" && leftWorkers(out, sp) == "" && statusRunner(out, sp)["state"] != "running" { // else that comes first
+			return "", nil, spec.Errorf("%s", dead)
+		}
+		return out, sp, nil
 	}
 	if !isDir(path) {
 		return "", nil, spec.Errorf("status input does not exist or is not readable: %s; pass a trial.toml or matrix output directory%s", path, spec.WayBack(path))

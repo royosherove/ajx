@@ -248,6 +248,37 @@ func OutputName(path, written string) string {
 	return filepath.Clean(written) + "\x00" + path
 }
 
+// DeadOutput is DeadLink for the output folder of a trial.
+func DeadOutput(sp M) string {
+	written, _, _ := strings.Cut(util.S(sp["_output_name"]), "\x00")
+	return DeadLink(written)
+}
+
+// DeadLink says that out, or a folder above it, is a link to a folder that is not there; "" when it is not. ajx makes no such folder:
+// its disk can be away, and the reports with it.
+func DeadLink(out string) string {
+	if out == "" {
+		return ""
+	}
+	out, _ = filepath.Abs(out)
+	for at := out; at != filepath.Dir(at); at = filepath.Dir(at) {
+		to, err := os.Readlink(at)
+		if err != nil {
+			if lexistsThere(at) {
+				return ""
+			}
+			continue
+		}
+		if _, err := os.Stat(at); !os.IsNotExist(err) {
+			return ""
+		}
+		to = joinBase(filepath.Dir(at), to)
+		return fmt.Sprintf("the output folder %s cannot be used: %s is a link to %s, and that folder is not there. Nothing was started. Put it back, or make an empty one with `mkdir -p %s`, "+
+			"or name another output_dir", out, at, to, util.ShellQuote(to))
+	}
+	return ""
+}
+
 var namesAttempts = regexp.MustCompile(`(ajx run (?:<trial>|trial\.toml)) --runs `)
 
 // NameOutput adds --output to the commands in a text of ajx's own when the
