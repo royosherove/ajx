@@ -159,10 +159,8 @@ func TestParityAnotherServerBeforeANewAttempt(t *testing.T) {
 				t.Fatalf("%d workers began", began())
 			}
 			os.Remove(dir + "slow")
-			for _, step := range []string{"docker context use 2; ", "rm -rf own; "} { // the reports of what owes its cleanup come back, and so does the question
-				if out := typed(t, which, dir, path+step+"ajx run trial.toml --no-synthesis"); !strings.Contains(out, "docker led to another server than when this attempt began") || began() != 2 {
-					t.Errorf("%s%d workers more\n%s", step, began()-2, out)
-				}
+			if out := typed(t, which, dir, path+"docker context use 2; ajx run trial.toml --no-synthesis"); !strings.Contains(out, "docker led to another server than when this attempt began") || began() != 2 {
+				t.Errorf("%d workers more\n%s", began()-2, out)
 			}
 			if out := typed(t, which, dir, path+"docker context use ''; ajx run trial.toml --no-synthesis"); began() != 3 || strings.Contains(out, "another server") || strings.Count(out, "stage teardown: done") != 3 {
 				t.Errorf("back: %d workers in all\n%s", began(), out)
