@@ -29,6 +29,7 @@ var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
+	beforeKey     = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|;).*`)                                        // comments; not --, which begins an option too
 	noKey         = regexp.MustCompile(`^(?:(?i:\d+|true|false|null|none|string|str)|[A-Z][A-Z0-9_]*)$`) // the last is the next name of a list
 	someName      = regexp.MustCompile(`\w+`)
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
@@ -812,7 +813,7 @@ func OwnKeys(root string) (names []string) {
 
 // givesKey: NAME=v, "NAME": "v", ${NAME:-v}, ("NAME", "v"), NAME || "v", name: NAME and value: v, ENV NAME v, set -x NAME v.
 // shortcut: it knows these usual forms, not each language; ask for any file with the name when a hunt finds one more.
-const givesKey = `(?m)(?:(?:^|[^\w$])NAME(?:["'\])]*[ \t]*(?::=|:-|\?\?|\?=|\|\||[=:,])|["']?[\s,/]*["']?value["']?[ \t]*[:=])|^[ \t]*(?:ENV|set[ \t]+-\w+)[ \t]+NAME[ \t])[ \t]*QUOTE[ \t]*(?:\$\{\w+:?-)?` +
+const givesKey = `(?m)(?:(?:^|[^\w$])NAME["'\])]*[ \t]*(?::=|:-|\?\?=?|\?=|\|\|=?|=|or[ \t])|\{NAME-|(?:^[ \t-]*|[{,][ \t]*)["']?NAME["']?[ \t]*:|(?:^|[^\w$])NAME["']?[\s,/]*["']?value["']?[ \t]*[:=]|(?:get|getenv|setdefault|fetch|env)\(\s*["']NAME["']\s*,\s*|^[ \t]*(?:ENV|setenv|set(?:[ \t]+-\w+)+)[ \t]+NAME[ \t])[ \t]*QUOTE(?:\$\{\w+:?-)?` +
 	"([^\\s\"'$`{}()<>\\[\\]?+,;=|&-][^\\s\"'},]*|OTHER)"
 
 // KeysInFiles: which of these variables a file of the project, or one beside the trial, gives a value (sets), and which one has by its name
@@ -820,11 +821,11 @@ const givesKey = `(?m)(?:(?:^|[^\w$])NAME(?:["'\])]*[ \t]*(?::=|:-|\?\?|\?=|\|\|
 func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) {
 	past := []string{util.S(util.Get(sp, "trial", "output_dir")), util.S(util.Get(sp, "trial", "workspace_root"))}
 	for _, root := range []string{workspace, util.S(util.Get(sp, "task", "fixture_dir")), filepath.Dir(Resolve(util.S(sp["path"])))} {
-		if root == "" || slices.ContainsFunc(past[2:], func(seen string) bool { return inside(root, seen) }) {
+		if root == "" || slices.Contains(past[2:], root) {
 			continue
 		}
 		files := smallFiles(root, past...)
-		past = append(past, root) // each file once
+		past = append(past, root) // what lies below another one is read there
 		for rel := range files {
 			code, text := realThings().Code.MatchString(rel), textOf(root, rel)
 			if !code && realThings().Aside.MatchString(rel) || isSample(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
@@ -836,12 +837,12 @@ func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) 
 					continue
 				}
 				named = append(named, name)
-				quote, other := `["']?`, "|\\$\\(|`"
+				quote, other := `(?:["'][ \t]*)?`, "|\\$\\(|`"
 				if code { // only a text in quotes
-					quote, other = `["']`, ""
+					quote, other = `["'][ \t]*`, ""
 				}
 				gives := regexp.MustCompile(strings.NewReplacer("NAME", name, "QUOTE", quote, "|OTHER", other).Replace(givesKey))
-				for _, found := range gives.FindAllStringSubmatch(lineOfComment.ReplaceAllString(text, ""), -1) {
+				for _, found := range gives.FindAllStringSubmatch(beforeKey.ReplaceAllString(text, ""), -1) {
 					if !realThings().Aside.MatchString(rel) && !noKey.MatchString(found[1]) {
 						sets = append(sets, name)
 					}

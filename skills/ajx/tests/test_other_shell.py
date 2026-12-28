@@ -146,6 +146,7 @@ class OtherShellTest(unittest.TestCase):
         for file, text, gives in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
             with self.subTest(file, text=text):
                 self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * gives, []))
+        self.assertEqual(self.asks({"a.sh": f"{name}={' ' * 300_000}$x\n"}, {name: "1"}, {}), ([], []))   # and at once
         run = self.attempt({}, (), "make reset")   # with a profile only what the sign-in hands on counts, and there the key of its own agent too
         run.environment_profile, run.auth.harness = {"backend": "local"}, "claude-code"
         for conf, required in (({"required_env": ["ANTHROPIC_API_KEY"]}, ()), ({"env": {"ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"}}, ()), ({}, ("ANTHROPIC_API_KEY",))):
