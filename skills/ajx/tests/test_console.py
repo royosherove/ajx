@@ -1388,12 +1388,15 @@ class SettingsAndErrorsTest(DemoCase):
         self.assertFalse(plan()["ready_to_start"])
         write_json(console._readiness_path(self.trial), ready)
         self.out().mkdir(parents=True, exist_ok=True)
+        way_out = f" Remove {self.out() / '.lock'} only if no ajx is at work in that folder."
         write_json(self.out() / ".lock", {"pid": 4242, "host": "another-machine"})
         self.assertEqual(plan()["not_ready"], ["The output folder holds the lock of a run on another machine. "
-                                               "A start is refused while that lock is there."])
+                                               "A start is refused while that lock is there." + way_out])
+        output = console.snapshot(self.trial)["output"]   # what the page's Start card reads
+        self.assertEqual((output["blocker_kind"], [output["blocker"]]), ("lock", plan()["not_ready"]))
         (self.out() / ".lock").write_text("[1, 2]")   # ajx run refuses a lock it cannot read
         self.assertEqual(plan()["not_ready"], ["The output folder holds a lock file that cannot be read. "
-                                               "A start is refused while it is there."])
+                                               "A start is refused while it is there." + way_out])
         (self.out() / ".lock").write_text("")
         self.assertTrue(plan()["ready_to_start"])
         (self.out() / ".lock").unlink()

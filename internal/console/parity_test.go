@@ -469,8 +469,14 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 		if want != "" && (plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), want)) {
 			t.Errorf("%s: want a reason with %q, got %v", name, want, plan)
 		}
+		// The page's Start card reads the blocker: without it the card offers a start that ajx run refuses.
+		blocker := util.S(util.Get(goSince, "output", "blocker"))
+		if strings.Contains(want, "lock file") && (!strings.Contains(blocker, want) || strings.Count(util.PyJSON(plan["not_ready"]), want) != 1) {
+			t.Errorf("%s: want one reason, also as the blocker, got %q and %v", name, blocker, plan)
+		}
 		var diffs []string
-		diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+		diffJSON("since", []any{goSince["plan"], blocker}, python(t, `s = console.since(data["trial"], 0, touch=False)
+print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.trial}), &diffs)
 		if len(diffs) > 0 {
 			t.Errorf("%s:\n  %s", name, strings.Join(diffs, "\n  "))
 		}
@@ -498,6 +504,10 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("empty lock, read only", "lock file that cannot be read")
+	if err := os.Chmod(lock, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	check("empty lock, write only", "lock file that cannot be read")
 	os.Remove(lock)
 	empty := filepath.Join(d.out(), "empty")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {

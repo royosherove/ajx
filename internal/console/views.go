@@ -860,9 +860,10 @@ const noSuccessCheck = "No success check: AJX can only report what the worker sa
 // plan.complete alone only says that the plan can be fingerprinted.
 // foreignLock names a lock in the output folder that ajx run refuses and the process view does
 // not show: one of another machine, or a file that is no lock record. An empty file that can be
-// written is no lock.
+// read and written is no lock.
 func foreignLock(out string) string {
 	path := filepath.Join(out, ".lock")
+	wayOut := " Remove " + path + " only if no ajx is at work in that folder."
 	info, err := os.Lstat(path) // ajx run follows no link here
 	if err != nil {
 		return ""
@@ -871,15 +872,15 @@ func foreignLock(out string) string {
 		if util.Truthy(lock["same_host"]) {
 			return ""
 		}
-		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there."
+		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there." + wayOut
 	}
-	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
+	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o600 == 0o600 {
 		return ""
 	}
 	if readMapOrNil(path) != nil && runner.LockUnusable(out) == "" {
 		return "" // it came along in a copy of the folder that run is in
 	}
-	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+	return "The output folder holds a lock file that cannot be read. A start is refused while it is there." + wayOut
 }
 
 func startReadiness(sp M, loadErr string, complete bool, ready, process, output M, lock string) (bool, []any) {
@@ -900,7 +901,7 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	if util.Truthy(process["stale_lock"]) {
 		reasons = append(reasons, "The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
 	}
-	if lock != "" {
+	if lock != "" && lock != output["blocker"] {
 		reasons = append(reasons, lock)
 	}
 	if len(util.Maps(sp["verify"])) == 0 {
@@ -1069,6 +1070,9 @@ func outputView(sp M, out string, runs []M) M {
 		if leftWorker != "" {
 			kind, blocker = "left_worker", strings.ToUpper(leftWorker[:1])+leftWorker[1:]
 		}
+	}
+	if lock := foreignLock(out); kind == nil && lock != "" {
+		kind, blocker = "lock", lock
 	}
 	pending, unstarted, toStart := []any{}, []any{}, []any{}
 	for _, r := range started {

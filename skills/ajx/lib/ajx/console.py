@@ -833,24 +833,25 @@ def _lock(out, named=None):
 
 def _foreign_lock(out):
     """A lock in the output folder that ajx run refuses and the process view does not show: one
-    of another machine, or a file that is no lock record. An empty file that can be written is no
-    lock."""
+    of another machine, or a file that is no lock record. An empty file that can be read and
+    written is no lock."""
     path = Path(out) / ".lock"
+    way_out = f" Remove {path} only if no ajx is at work in that folder."
     if not os.path.lexists(path):
         return None
     lock = _lock(out)
     if lock is not None:
         return None if lock["same_host"] else ("The output folder holds the lock of a run on another machine. "
-                                               "A start is refused while that lock is there.")
+                                               "A start is refused while that lock is there." + way_out)
     try:
         info = path.lstat()   # ajx run follows no link here
-        if stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_mode & stat.S_IWUSR:
+        if stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_mode & 0o600 == 0o600:
             return None
     except OSError:
         pass
     if isinstance(read_json(path, None), dict) and not runner.lock_unusable(out):
         return None   # it came along in a copy of the folder that run is in
-    return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+    return "The output folder holds a lock file that cannot be read. A start is refused while it is there." + way_out
 
 
 def active_job(trial, entries, out):
@@ -1739,6 +1740,9 @@ def _output(spec, out, runs):
     left, left_call = left_worker.problems_of(spec, CLI) if spec else ("", "")
     if left and kind in (None, "complete"):
         kind, blocker = "left_worker", left[0].upper() + left[1:]
+    lock = _foreign_lock(out)
+    if lock and kind is None:
+        kind, blocker = "lock", lock
     # An attempt whose ajx was killed under the worker too: a start finishes its report as after Ctrl-C.
     pending = [r["id"] for r in started if not r["complete"]
                and (r["execute"]["status"] in runner.TERMINAL or r["execute"]["status"] == "running" and r["abandoned"])]
@@ -2069,7 +2073,7 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
                        "Start this trial with ajx run.")
     if process.get("stale_lock"):
         reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
-    if lock:
+    if lock and lock != output.get("blocker"):
         reasons.append(lock)
     if not any(isinstance(c, dict) for c in spec.get("verify") or []):
         reasons.append(NO_SUCCESS_CHECK)
