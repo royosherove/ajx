@@ -301,23 +301,26 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 }
 
 // stands: what the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to.
-// That a file was written since says nothing. The third parent has the files that git did not know.
+// That a file was written since says nothing. The second parent has the staged part, which only `git stash pop --index` stages again,
+// and the third the files that git did not know.
 func stands(repo, top, id string, until time.Time) bool {
 	ask := func(args ...string) string {
 		said, _ := askGit(repo, until, "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
 		return said
 	}
-	count, held := 0, ""
-	for _, of := range [][]string{{id + "^1", id}, {"--root", "--no-commit-id", id + "^3"}} {
+	count, held, working := 0, "", map[string]bool{}
+	for part, of := range [][]string{{id + "^1", id}, {id + "^1", id + "^2"}, {"--root", "--no-commit-id", id + "^3"}} {
 		parts := strings.Split(ask(append([]string{"diff-tree", "-r", "-z", "--no-renames"}, of...)...), "\x00")
 		for i := 0; i+1 < len(parts); i += 2 {
 			head, name := strings.Split(parts[i], " "), parts[i+1]
 			path := top + "/" + name
 			if count++; len(head) < 5 {
 				return false
-			} else if head[1] == "160000" { // a submodule: a pop leaves its files alone
+			} else if head[1] == "160000" || part == 1 && (working[name+head[3]] || strings.Trim(head[3], "0") == "") { // a submodule: a pop leaves its files alone; staged: only what the first part has not
 				continue
 			}
+			working[name+head[3]] = true
+			st, _ := os.Stat(path)
 			data, err := os.ReadFile(path)
 			if text, linked := os.Readlink(path); linked == nil {
 				data, err = []byte(text), nil
@@ -343,7 +346,10 @@ func stands(repo, top, id string, until time.Time) bool {
 				continue
 			}
 			base, stash := ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3])
-			there := err == nil && bringsNothing(base, stash, string(data))
+			there := err == nil && (bringsNothing(base, stash, string(data)) || head[2] == head[3] && st != nil && (st.Mode()&0o100 != 0) == (head[1] == "100755")) // chmod alone
+			if index, problem := askGit(top, until, "", "cat-file", "blob", ":"+name); !there && problem == "" && head[2] != head[3] {
+				there = index == stash || bringsNothing(base, stash, index)
+			}
 			for tries, rest := 0, held; !there && tries < 20; tries++ { // the file as it was in the newest commits
 				at := strings.Index(rest, " "+name+"\n")
 				if at < 0 {
@@ -408,9 +414,32 @@ func bringsNothing(base, stash, now string) bool {
 	if brought > 0 || len(has) == 0 {
 		return true
 	}
+	if took == 0 { // it only moved lines: they stand in its order
+		inOrder := func(text string) bool {
+			order := strings.Split(strings.TrimSpace(stash), "\n")
+			for line := range strings.Lines(text) {
+				if len(order) > 0 && strings.TrimSpace(line) == strings.TrimSpace(order[0]) {
+					order = order[1:]
+				}
+			}
+			return len(order) == 0
+		}
+		return inOrder(now) && !inOrder(base)
+	}
 	for line := range has {
-		if took > 0 && is[line] > 0 && hasWord.MatchString(line) {
+		if is[line] > 0 && hasWord.MatchString(line) {
 			return true
+		}
+	}
+	return false
+}
+
+// hasStaged: the stash has a staged part of its own, which a plain `git stash pop` drops.
+func (u keptUnit) hasStaged() bool {
+	for _, repo := range []string{u.repo, u.own} {
+		if said, problem := askGit(repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "rev-parse", u.kept+"^{tree}", u.kept+"^2^{tree}", u.kept+"^1^{tree}"); problem == "" {
+			trees := strings.Fields(said)
+			return len(trees) == 3 && trees[1] != trees[0] && trees[1] != trees[2]
 		}
 	}
 	return false

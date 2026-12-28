@@ -1962,7 +1962,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 	}
 	if len(loose) > 0 {
 		var shown, steps []string
-		refs := map[string]map[string]lostRef{}
+		refs, staged := map[string]map[string]lostRef{}, false
 		for _, place := range looseAt {
 			unit := loose[place]
 			what, name := "branch", unit.ref[strings.Index(unit.ref[5:], "/")+6:]
@@ -1976,7 +1976,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				refs[unit.repo] = refsAt(unit.repo)
 			}
 			if step := unit.bringsRef(refs[unit.repo]); step != "" {
-				steps = append(steps, step)
+				steps, staged = append(steps, step), staged || unit.text != "" && unit.hasStaged()
 			} else {
 				cleaned = ", which git has cleaned up since, and ajx has no copy"
 			}
@@ -1985,6 +1985,9 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		how := ""
 		if len(steps) > 0 {
 			how = " To bring it back, which writes over nothing, type `" + strings.Join(steps, " && ") + "`."
+			if staged {
+				how += " Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it."
+			}
 		}
 		said = append(said, fmt.Sprintf("Deleted while the attempt ran, and no branch or tag leads to its commits now: %s.%s If that was you, and you need nothing else from there, delete `%s`, "+
 			"and ajx says no more of it.", firstFive(shown, 0), how, strings.Join(util.Uniq(looseIn), "` and `")))
