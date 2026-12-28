@@ -3761,7 +3761,8 @@ class Run(held_sign_in.Holder):
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
                 self._no_check_waits()   # the cleanup begins: no check is asked after it, also when a later one is held
-                self.state["cleanup_ran"] = True
+                if self.spec["teardown"]:
+                    self.state["cleanup_ran"] = True
                 self.save()
                 docker_guard.stands(self, ctx, "teardown")
             for cmd in self.spec["teardown"]:

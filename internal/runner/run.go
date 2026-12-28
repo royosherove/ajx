@@ -2432,7 +2432,9 @@ func (r *Run) stageTeardown() error {
 		}
 		if stays == "" {
 			r.noCheckWaits() // the cleanup begins: no check is asked after it, also when a later one is held
-			r.State["cleanup_ran"] = true
+			if len(teardown) > 0 {
+				r.State["cleanup_ran"] = true
+			}
 			if err := r.save(); err != nil {
 				return r.teardownNotRun(err)
 			}
