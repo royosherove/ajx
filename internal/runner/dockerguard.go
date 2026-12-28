@@ -75,7 +75,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	moved := server != "" && r.dockerIs != "" && r.dockerIs != server
 	stands := map[bool]string{true: "teardown", false: at}[moved]
 	if moved { // the age of each thing tells there, and a check removes nothing older either
-		if since = util.OrStr(util.S(util.Get(r.State, "stages", "prepare", "started_at")), firstGuard); at != "teardown" && r.usesDocker() {
+		if since = r.begins(); at != "teardown" && r.usesDocker() {
 			r.Log(fmt.Sprintf("[%s] WARNING %s. The commands of this stage reach that one", r.RunID, r.dockerMoved(docker, env, r.dockerIs)))
 		}
 	}
@@ -95,7 +95,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	for _, name := range []string{"docker", "docker-compose"} {
 		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
 			r.guardFiles[name] = " ajx_at=" + stands + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_since=" + util.ShellQuote(since) +
-				" ajx_server=" + util.ShellQuote(server) + " ajx_usual=" + util.ShellQuote(dockerUsual(env)) + "\n" + res.MustText("assets/docker-guard.sh")
+				" ajx_began=" + util.ShellQuote(r.begins()) + " ajx_server=" + util.ShellQuote(server) + " ajx_usual=" + util.ShellQuote(dockerUsual(env)) + "\n" + res.MustText("assets/docker-guard.sh")
 		}
 	}
 	if err := r.makeGuard(); err != nil {
@@ -122,11 +122,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 		} else if names != "" {
 			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, strings.Replace(util.S(r.heldDocker(names)["why"]), " of the cleanup", "", 1)))
 		}
-		if did("switched") && r.EnvironmentProfile == nil { // by the trial itself: that one is its docker from here on
-			if now := r.whichDocker(docker, env); now != "" && now != util.Map(r.State["docker_seen"])["server"] {
-				r.takeDocker(docker, env, now)
-			}
-		}
+		r.setupSwitched(docker, env)
 		if seen := util.Map(r.State["docker_seen"]); seen != nil && seen["named"] == nil && did("named") {
 			seen["named"] = true // commands of the trial say themselves which docker: nothing is asked before them
 			_ = r.save()

@@ -73,9 +73,15 @@ func (r *Run) rightDocker(id string) string {
 	return filepath.Join(filepath.Dir(spec.Resolve(util.S(r.Spec["path"]))), ".ajx-console", "right-docker-"+id)
 }
 
+// begins is when the attempt began. A kill in the preparation leaves it only in cut.
+func (r *Run) begins() string {
+	prepare, cut := util.MapOr(util.Get(r.State, "stages", "prepare")), append(util.List(r.State["cut"]), nil)
+	return util.OrStr(util.S(prepare["started_at"]), util.S(append(util.List(cut[0]), nil)[0]), util.S(prepare["at"]), firstGuard)
+}
+
 func (r *Run) saidYes(id string) bool {
 	st, err := os.Stat(r.rightDocker(id))
-	began, bad := util.ParseTS(util.S(util.Get(r.State, "stages", "prepare", "started_at")))
+	began, bad := util.ParseTS(r.begins())
 	return err == nil && bad == nil && !st.ModTime().Before(began.Truncate(time.Second))
 }
 
@@ -95,6 +101,8 @@ func (r *Run) askDocker() string {
 	if docker == "" || dockerHung.Load() { // waited for once
 		return ""
 	}
+	r.setupSwitched(docker, env) // and was killed
+	was = util.S(util.Map(r.State["docker_seen"])["server"])
 	now := r.whichDocker(docker, env)
 	dockerHung.Store(r.dockerHangs)
 	if now == was || now == "" || r.saidYes(now) {
@@ -106,6 +114,7 @@ func (r *Run) askDocker() string {
 
 // dockerIsRight: after a yes today's docker is that of the attempt, and nothing that the first one had says what is the person's here.
 func (r *Run) dockerIsRight(docker string, env []string) {
+	r.setupSwitched(docker, env)
 	was, now := util.S(util.Map(r.State["docker_seen"])["server"]), ""
 	if said := r.State["docker_right"] == true; was == "" || !said && len(util.GlobIn(filepath.Dir(r.rightDocker("")), "right-docker-*")) == 0 {
 		delete(r.State, "docker_right")
@@ -115,10 +124,19 @@ func (r *Run) dockerIsRight(docker string, env []string) {
 		r.Log(fmt.Sprintf("[%s] WARNING %s. You said that this is right: what this attempt made there stays, remove it yourself", r.RunID, r.dockerMoved(docker, env, now)))
 		delete(r.State, "docker_right")
 		r.takeDocker(docker, env, strings.TrimSuffix(now, "unknown"))
+		_ = r.save()
+	}
+}
+
+// setupSwitched: a setup typed `docker context use`. That server is the attempt's, by the script's note of it, also after a kill.
+func (r *Run) setupSwitched(docker string, env []string) {
+	note, _ := os.ReadFile(filepath.Join(util.OrStr(r.guardFolder, filepath.Join(r.RunDir, guardName)), "switched"))
+	was := util.S(util.Map(r.State["docker_seen"])["server"])
+	if id := strings.TrimSpace(string(note)); id != "" && was != "" && id != was {
+		r.takeDocker(docker, env, id)
 	}
 }
 
 func (r *Run) takeDocker(docker string, env []string, id string) {
 	r.State["docker_seen"], r.dockerKnown = M{"late": true, "server": id, "at": r.whereDocker(docker, env, id), "used": true, "theirs": []any{}, "ours": []any{}}, nil
-	_ = r.save()
 }

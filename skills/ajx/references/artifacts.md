@@ -537,7 +537,7 @@ doctor names the folder, which can hold copies of your starting files, and print
   The attempt also keeps *which* docker it was: the server id that `docker info` tells, asked only where the trial or its project works with docker. After `docker context use other` the same words
   reach another server. Then no docker command of a `[[teardown]]` runs, and an owed cleanup, check or start waits: it names both servers, `docker context use <the first one>` and then the same command go on, and a
   `touch .ajx-console/right-docker-<id>` says that today's one is right (what the attempt made on the first stays there then). The id stays the same after a restart of docker or of the
-  machine and for each address that leads there. It is another one after Docker Desktop was reset to its factory settings or a VM was made anew. A command that names its docker itself (`-H`, `--context`, a variable), a trial that
+  machine and for each address that leads there. It is another one after Docker Desktop was reset to its factory settings or a VM was made anew. A command that names its docker itself (`-H`, `--context`, a variable, `docker context use` in a check or a cleanup) removes there nothing that is older than the attempt. It, a trial whose `[[setup]]`
   types `docker context use` (what it leads to is its docker then), a docker that needs more than two seconds to answer or gives another id each time (podman behind docker's client), and a trial with an environment profile are not asked.
   It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
   that goes on in the background after the attempt, a

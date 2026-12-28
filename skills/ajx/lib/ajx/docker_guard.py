@@ -100,14 +100,14 @@ def stands(run, ctx, at):
     moved = server and run.docker_is and run.docker_is != server
     stands_as = "teardown" if moved else at
     if moved:   # the age of each thing tells there, and a check removes nothing older either
-        since = run.state["stages"].get("prepare", {}).get("started_at") or _BEGAN
+        since = _begins(run)
         if at != "teardown" and _uses(run):
             run.log(f"[{run.run_id}] WARNING {_moved(run, run.docker_is)}. The commands of this stage reach that one")
     if at != "teardown" and (moved or run.docker_hangs):   # there the script holds each command that names no docker itself
         server = ""
     elif server and run.docker_hangs:   # the script would wait for it too
         server = "slow"
-    script = f" ajx_at={stands_as} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_since={shlex.quote(since)} ajx_server={shlex.quote(server)} ajx_usual={shlex.quote(_usual(run))}\n" + _SCRIPT.read_text(encoding="utf-8")
+    script = f" ajx_at={stands_as} ajx_own={shlex.quote(run.state.get('compose_project') or '?')} ajx_since={shlex.quote(since)} ajx_began={shlex.quote(_begins(run))} ajx_server={shlex.quote(server)} ajx_usual={shlex.quote(_usual(run))}\n" + _SCRIPT.read_text(encoding="utf-8")
     run.guard_files = {"theirs": "".join(line + "\n" for line in theirs or ()), "silent": "" if theirs is None else None,
                        **{name: script for name in ("docker", "docker-compose") if shutil.which(name, path=path)}}
     problem = _make(run)
@@ -219,10 +219,7 @@ def after(run):
         run.log(f"[{run.run_id}] WARNING a docker command was not run: docker leads to another server than before, so it can reach what is yours there")
     elif names:
         run.log(f"[{run.run_id}] WARNING {run._held_docker(names)['why'].replace(' of the cleanup', '')}")
-    if folder and not run.environment_profile and (folder / "switched").exists():   # by the trial itself: that one is its docker from here on
-        now = _which(run)
-        if now and now != (run.state.get("docker_seen") or {}).get("server"):
-            _take(run, now)
+    _setup_switched(run)
     if folder and (seen := run.state.get("docker_seen")) and not seen.get("named") and (folder / "named").exists():
         seen["named"] = True   # commands of the trial say themselves which docker: nothing is asked before them
         with contextlib.suppress(OSError):
@@ -369,9 +366,14 @@ def _right(run, ident):
     return Path(run.spec["path"]).resolve().parent / ".ajx-console" / f"right-docker-{ident}"
 
 
+def _begins(run):
+    """When the attempt began. A kill in the preparation leaves it only in cut."""
+    prepare, cut = run.state["stages"].get("prepare") or {}, run.state.get("cut")
+    return prepare.get("started_at") or (cut[0][0] if isinstance(cut, list) and cut and isinstance(cut[0], list) and cut[0] else "") or prepare.get("at") or _BEGAN
+
+
 def _said_yes(run, ident):
-    prepare = run.state["stages"].get("prepare") or {}
-    began = compose_name._seconds(prepare.get("started_at") or prepare.get("at"))
+    began = compose_name._seconds(_begins(run))
     with contextlib.suppress(OSError):
         return began is not None and _right(run, ident).stat().st_mtime >= int(began)
     return False
@@ -396,6 +398,7 @@ def _uses(run):
 def asks(run):
     """other_shell.asks for the docker of an attempt that uses one."""
     global _hung
+    _setup_switched(run)   # and was killed
     was = (run.state.get("docker_seen") or {}).get("server")
     if not was or not _uses(run) or run.state.get("docker_right") or run.said_docker or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
         return ""
@@ -409,6 +412,7 @@ def asks(run):
 
 def _is_right(run):
     """After a yes today's docker is that of the attempt, and nothing that the first one had says what is the person's here."""
+    _setup_switched(run)
     was, said = (run.state.get("docker_seen") or {}).get("server"), run.state.get("docker_right")
     if not was or not said and not next(_right(run, "").parent.glob("right-docker-*"), None):
         run.state.pop("docker_right", None)
@@ -420,12 +424,20 @@ def _is_right(run):
         run.log(f"[{run.run_id}] WARNING {_moved(run, now)}. You said that this is right: what this attempt made there stays, remove it yourself")
         run.state.pop("docker_right", None)
         _take(run, now.removesuffix("unknown"))
+        run.save()
+
+
+def _setup_switched(run):
+    """A setup typed `docker context use`. That server is the attempt's, by the script's note of it, also after a kill."""
+    ident, was = "", (run.state.get("docker_seen") or {}).get("server")
+    with contextlib.suppress(OSError):
+        ident = ((run.guard_folder or run.run_dir / _NAME) / "switched").read_text(encoding="utf-8").strip()
+    if ident and was and ident != was:
+        _take(run, ident)
 
 
 def _take(run, ident):
     run.state["docker_seen"], run.docker_known = {"late": True, "server": ident, "at": _where(run, ident), "used": True, "theirs": [], "ours": []}, None
-    with contextlib.suppress(OSError):
-        run.save()
 
 
 def _beside(spec):
