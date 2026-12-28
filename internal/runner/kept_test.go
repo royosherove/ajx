@@ -503,7 +503,7 @@ func TestAMovedProjectIsNotAllBack(t *testing.T) {
 	}
 	folder := regexp.MustCompile("lies under the same names in `([^`]*)/0`").FindStringSubmatch(said[0])[1]
 	k.sh("mv p moved; ln -s moved p")
-	if said, _ := spec.PutBack(folder); strings.Contains(said, "All is back") || !strings.Contains(said, "for you to decide: a") {
+	if said, _ := spec.PutBack(folder); strings.Contains(said, "named is back") || !strings.Contains(said, "for you to decide: a") {
 		t.Error(said)
 	}
 }
@@ -536,7 +536,7 @@ func TestTwoDatabasesHaveStepsOfTheirOwn(t *testing.T) {
 	}
 	// that a has the damage of the first attempt
 	back, err := spec.PutBack(regexp.MustCompile("ajx put-back ([^`]*)").FindStringSubmatch(said)[1])
-	if err != nil || strings.Contains(back, "All is back") || !strings.Contains(back, "for you to decide: a, a.db, b.db. ") {
+	if err != nil || strings.Contains(back, "named is back") || !strings.Contains(back, "for you to decide: a, a.db, b.db. ") {
 		t.Error(back, err)
 	}
 }

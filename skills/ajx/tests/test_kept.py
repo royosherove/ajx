@@ -296,7 +296,7 @@ class KeptTests(unittest.TestCase):
         folder = re.search("lies under the same names in `([^`]*)/0`", said)[1]
         self.sh("mv p moved; ln -s moved p")
         said = kept.put_back(folder)[0]
-        self.assertNotIn("All is back", said)
+        self.assertNotIn("named is back", said)
         self.assertIn("for you to decide: a", said)
 
     def test_a_missing_neighbour_takes_no_steps_from_a_database(self):
@@ -318,7 +318,7 @@ class KeptTests(unittest.TestCase):
         self.assertRegex(said, r"open a\.db again: .*?, move a\.db away, then copy back from `\S+/a-r1-\w+/0`: a\.db\.")
         self.assertRegex(said, r"open b\.db again: .*?, move b\.db away, then copy back from `\S+/a-r2-\w+/0`: b\.db\.")
         said = kept.put_back(re.search("ajx put-back ([^`]*)", said)[1])[0]   # that a has the damage of the first attempt
-        self.assertNotIn("All is back", said)
+        self.assertNotIn("named is back", said)
         self.assertRegex(said, r"for you to decide: a, a\.db, b\.db\. ")
 
     def test_a_folder_of_an_older_ajx_has_no_list(self):

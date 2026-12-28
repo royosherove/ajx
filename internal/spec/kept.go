@@ -1812,9 +1812,9 @@ func PutBack(folder string) (said string, err error) {
 		unsure = ""
 	}
 	if len(now.Left) == 0 || now.onlyNever { // the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
-		what := "All is back."
+		what := "All that ajx named is back."
 		if ok { // no more than this folder was looked at
-			what = "All is back in `" + project + "`."
+			what = "All that ajx named is back in `" + project + "`."
 		}
 		if away == nil {
 			what = "What lies there is back."

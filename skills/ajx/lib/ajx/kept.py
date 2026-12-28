@@ -1355,7 +1355,7 @@ def put_back(folder):
     now = not_back(all)
     unsure = "" if away is not None else " ajx cannot tell whether a copy is missing there, for it has no list of them."
     if not now.left or now.only_never:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
-        what = "What lies there is back." if away is None else "All that ajx kept is back." if now.left else f"All is back in `{of}`." if of else "All is back."
+        what = "What lies there is back." if away is None else "All that ajx kept is back." if now.left else f"All that ajx named is back in `{of}`." if of else "All that ajx named is back."
         now.lines = [*now.lines, f"{what} The copies stay in `{real}`.{unsure} Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
     elif unsure:
         now.lines.append(f"The copies stay in `{real}`.{unsure}")
