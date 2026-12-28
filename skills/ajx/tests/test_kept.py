@@ -658,12 +658,12 @@ class KeptTests(unittest.TestCase):
     def test_output_of_an_unfinished_attempt_comes_back(self):
         self.reports_trial("echo from the worker $$; echo x >> starts; rm -rf @/runs", 2)   # each worker deletes what it prints itself
         path = self.root / "trial/trial.toml"
-        path.write_text(path.read_text().replace('run = "true"', f"run = \"! grep -rl 'SECRE[T]' '{self.root}/state' && rm -rf '{self.out}/runs'\"", 1))
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"! grep -rl 'made-up-sign-i[n]' '{self.root}/state' && rm -rf '{self.out}/runs'\"", 1))
         self.spec = specmod.load(str(path))
         self.run_all(["prepare", "execute"])
         self.sh(f"cat {self.out}/runs/*/execute.raw.jsonl | tee all | grep -c 'from the worker' | grep -x 2")
         for name in ("auth.json", "harness-config/auth.json", "extract.reporter/config/auth.json", "host-environment/.env"):   # only what ajx wrote itself gets a second name
-            self.sh(f"mkdir -p $(dirname {self.out}/runs/a-r1/{name}); echo SECRET > {self.out}/runs/a-r1/{name}")
+            self.sh(f"mkdir -p $(dirname {self.out}/runs/a-r1/{name}); echo made-up-sign-in > {self.out}/runs/a-r1/{name}")
         self.said.clear()
         self.run_all(["verify", "teardown", "render", "archive"])
         self.sh(f"cat {self.out}/runs/*/execute.raw.jsonl | cmp - all && grep -c x starts | grep -x 2 && test ! -e state/ajx/kept/*/reports")
@@ -677,6 +677,15 @@ class KeptTests(unittest.TestCase):
         self.spec = specmod.load(str(path))
         self.run_all(["prepare", "execute", "verify", "teardown"])   # not archived, as with --keep-workspace
         self.assertEqual([json.loads((self.out / f"runs/{name}/verify.json").read_text())["outcome"] for name in ("a-r1", "a-r2")], ["failed", "succeeded"])
+
+    def test_the_second_name_of_the_state_knows_of_the_cleanup_that_began(self):
+        # After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.
+        self.reports_trial("true", 1)
+        path = self.root / "trial/trial.toml"
+        path.write_text(path.read_text() + f"\n[[teardown]]\nrun = \"cp '{self.root}'/state/ajx/kept/*/reports/runs/a-r1/state.json '{self.root}/seen'\"\n")
+        self.spec = specmod.load(str(path))
+        self.run_all(["prepare", "execute", "verify", "teardown"])
+        self.assertEqual(json.loads((self.root / "seen").read_text())["teardown"]["status"], "unfinished")
 
     def test_output_without_a_copy_is_told(self):
         self.reports_trial("rm -rf @/runs state", 1)

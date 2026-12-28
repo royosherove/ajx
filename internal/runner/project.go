@@ -361,16 +361,15 @@ func GoneReports(out string) (parts []M) {
 		if len(order) > 0 && !slices.Contains(util.Strings(order), filepath.Base(dir)) {
 			continue // the trial does not plan it any more
 		}
+		way := "For a fresh attempt, which is paid again, use a new output_dir"
+		if util.Get(state, "stages", "archive", "status") == "done" && util.Get(state, "teardown", "status") == "ok" { // else a cleanup needs the folder
+			way += ", or delete `" + dir + "` and run again"
+		}
 		if state["came_back"] == true {
-			way := "use a new output_dir"
-			if util.Get(state, "stages", "archive", "status") == "done" && util.Get(state, "teardown", "status") == "ok" { // else a cleanup needs the folder
-				way += ", or delete `" + dir + "` and run again"
-			}
-			tell(filepath.Base(dir), "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. For a fresh attempt, which is paid again, "+way+".")
+			tell(filepath.Base(dir), "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. "+way+".")
 		}
 		if state["output_gone"] == true {
-			tell(filepath.Base(dir), "what its worker printed is gone from `"+dir+"`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "+
-				"To make this attempt again, which is paid again, delete that folder and run.")
+			tell(filepath.Base(dir), "what its worker printed is gone from `"+dir+"`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "+way+".")
 		}
 	}
 	kept := keptReports(out, LockError(out) == nil)

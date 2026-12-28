@@ -130,6 +130,20 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	}
 }
 
+// KeepState renews the second name of state.json, when there is one: what comes back after a kill has to know of each command that began.
+func (r *Reports) KeepState(id string) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	from, to, next := r.kept.out+reportsAt(id)+"/state.json", r.kept.Reports()+reportsAt(id)+"/state.json", r.kept.Reports()+"/state-"+id
+	if KeptHome() == "" || !lexistsThere(to) || Resolve(from) != from {
+		return
+	}
+	_ = os.Remove(next)
+	if os.Link(from, next) == nil || copyKept(from, next) == nil {
+		_ = os.Rename(next, to)
+	}
+}
+
 // StillHas: ajx has a second name of this file of an attempt.
 func (r *Reports) StillHas(id, name string) bool {
 	return KeptHome() != "" && lexistsThere(r.kept.Reports()+reportsAt(id)+"/"+name)

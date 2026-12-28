@@ -2137,6 +2137,8 @@ class Run(held_sign_in.Holder):
             self.state["place"] = _place_of(self.run_dir)
         write_record(self.state_path, self.state)
         self._unsaved = False
+        if self.reports and self.status("archive") != "done":
+            self.reports.keep_state(self.run_id)   # before the next command: an old state would do a stage again
         if not self._git_asked:   # after the state: a folder with another file and no state is a damaged attempt
             self._git_asked = True
             util.own_folder(self.run_dir, ours=True, top=self.out_dir, siblings=True)

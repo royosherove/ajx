@@ -420,7 +420,11 @@ func (r *Run) save() error {
 		r.unsaved = err
 		return err
 	}
-	if r.unsaved = util.WriteRecord(r.StatePath, r.State); r.unsaved != nil || r.gitAsked {
+	r.unsaved = util.WriteRecord(r.StatePath, r.State)
+	if r.unsaved == nil && r.reports != nil && !r.done("archive") {
+		r.reports.KeepState(r.RunID) // before the next command: an old state would do a stage again
+	}
+	if r.unsaved != nil || r.gitAsked {
 		return r.unsaved
 	}
 	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt

@@ -131,6 +131,17 @@ class Reports:
                     if _gives(path, at, copies_too) == "copied":
                         self.room -= there.st_size
 
+    def keep_state(self, name):
+        """Renews the second name of state.json, when there is one: what comes back after a kill has to know of each command that began."""
+        store = f"{self.kept.dir}/reports"
+        path, at, new = f"{self.kept.out}/runs/{name}/state.json", f"{store}/runs/{name}/state.json", f"{store}/state-{name}"
+        with self.kept.lock, suppress(OSError):
+            if kept.home() and os.path.lexists(at) and os.path.realpath(path) == path:
+                with suppress(FileNotFoundError):
+                    os.unlink(new)
+                if _gives(path, new):
+                    os.replace(new, at)
+
     def still_has(self, name, file):
         """ajx has a second name of this file of an attempt."""
         return bool(kept.home()) and os.path.lexists(f"{self.kept.dir}/reports/runs/{name}/{file}")

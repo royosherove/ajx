@@ -431,13 +431,12 @@ def gone_reports(out):
             continue
         with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
             state, folder = read_json(path), path.parent
+            cleaned = state["stages"].get("archive", {}).get("status") == "done" and (state.get("teardown") or {}).get("status") == "ok"   # else a cleanup needs the folder
+            way = f"For a fresh attempt, which is paid again, use a new output_dir{f', or delete `{folder}` and run again' * cleaned}."
             if state.get("came_back") is True:
-                cleaned = state["stages"].get("archive", {}).get("status") == "done" and (state.get("teardown") or {}).get("status") == "ok"   # else a cleanup needs the folder
-                tell(folder.name, "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. "
-                     f"For a fresh attempt, which is paid again, use a new output_dir{f', or delete `{folder}` and run again' * cleaned}.")
+                tell(folder.name, f"no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. {way}")
             if state.get("output_gone") is True:
-                tell(path.parent.name, f"what its worker printed is gone from `{path.parent}`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "
-                     "To make this attempt again, which is paid again, delete that folder and run.")
+                tell(folder.name, f"what its worker printed is gone from `{folder}`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. {way}")
     found = kept_reports_of(out, not runner.at_work(out))
     for name in sorted(found, key=os.fsencode):
         tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")

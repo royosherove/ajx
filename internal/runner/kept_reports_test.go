@@ -216,13 +216,13 @@ func TestOutputOfAnUnfinishedAttemptComesBack(t *testing.T) {
 	out := k.root + "/trial/ajx-reports/p/t"
 	path := k.trial("echo from the worker $$; echo x >> starts; rm -rf "+out+"/runs", 2) // each worker deletes what it prints itself
 	text := k.sh("cat trial/trial.toml")
-	if err := util.WriteFileAtomic(path, []byte(strings.Replace(text, `run = "true"`, `run = "! grep -rl 'SECRE[T]' '`+k.root+`/state' && rm -rf '`+out+`/runs'"`, 1)), 0o644); err != nil {
+	if err := util.WriteFileAtomic(path, []byte(strings.Replace(text, `run = "true"`, `run = "! grep -rl 'made-up-sign-i[n]' '`+k.root+`/state' && rm -rf '`+out+`/runs'"`, 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	k.run(path, false, "prepare", "execute")
 	k.sh("cat " + out + "/runs/*/execute.raw.jsonl | tee all | grep -c 'from the worker' | grep -x 2")
 	for _, name := range []string{"auth.json", "harness-config/auth.json", "extract.reporter/config/auth.json", "host-environment/.env"} { // only what ajx wrote itself gets a second name
-		k.sh("mkdir -p $(dirname " + out + "/runs/a-r1/" + name + "); echo SECRET > " + out + "/runs/a-r1/" + name)
+		k.sh("mkdir -p $(dirname " + out + "/runs/a-r1/" + name + "); echo made-up-sign-in > " + out + "/runs/a-r1/" + name)
 	}
 	k.said = nil
 	k.run(path, false, "verify", "teardown", "render", "archive")
@@ -243,6 +243,20 @@ func TestTheVerdictOfAnUnfinishedAttemptComesBack(t *testing.T) {
 	k.run(path, false, "prepare", "execute", "verify", "teardown") // not archived, as with --keep-workspace
 	if said := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]) + " " + util.S(util.ReadMap(out + "/runs/a-r2/verify.json")["outcome"]); said != "failed succeeded" {
 		t.Fatal(said)
+	}
+}
+
+// After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.
+func TestTheSecondNameOfTheStateKnowsOfTheCleanupThatBegan(t *testing.T) {
+	k := newKeptTrial(t)
+	path := k.trial("true", 1)
+	text := k.sh("cat trial/trial.toml") + fmt.Sprintf("\n[[teardown]]\nrun = \"cp '%s'/state/ajx/kept/*/reports/runs/a-r1/state.json '%s/seen'\"\n", k.root, k.root)
+	if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, "prepare", "execute", "verify", "teardown")
+	if state := util.ReadMap(k.root + "/seen"); util.Get(state, "teardown", "status") != "unfinished" {
+		t.Fatal(state["teardown"])
 	}
 }
 
