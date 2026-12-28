@@ -488,6 +488,9 @@ test("the Restart box names the model calls that Restart here makes first", () =
   assert.match(box(s), /also finishes the report of each stopped attempt whose worker had started, and that calls the model again/);
   s.output.run_again = { same_folder: ["a-r3"], fresh_folder: ["a-r1", "a-r2"] };
   const starts = () => descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-starts").textContent;
+  assert.doesNotMatch(ui.processCard(s).textContent, /run as you/);
+  s.trial = { runs_as_you: "These commands run as you: [[teardown]] `sh reset.sh`. Give each its own." };
+  assert.match(ui.processCard(s).textContent, /These commands run as you: \[\[teardown\]\] `sh reset\.sh`\./, "also one that was added since the run began");
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 with no worker yet \(a-r2\)\./, "the attempt that runs now is stopped, not started");
   s.runs[0].current = "prepare";
   assert.match(starts(), /Here starts 2 agents \(a-r2, a-r3\)/, "in [[setup]]: never prepared again");

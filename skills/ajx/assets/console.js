@@ -3703,7 +3703,7 @@
         s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current && s.readiness.status === "not_ready" ? "The last setup check of this plan did not pass." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
-        s.trial.runs_as_you ? runsAsYouBox(s.trial.runs_as_you) : null,  // one can have been added since this run began
+        s.trial && s.trial.runs_as_you ? runsAsYouBox(s.trial.runs_as_you) : null,  // one can have been added since this run began
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
