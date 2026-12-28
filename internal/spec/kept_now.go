@@ -99,6 +99,24 @@ func (a *Asked) isBack(unit keptUnit, place string) bool {
 		if a.backs == nil {
 			a.backs = map[[2]string]bool{}
 		}
+		if unit.kind == "c" && isRepo(unit.repo) { // all of it at once: a large repository takes a second
+			at, refs := map[[2]string][][2]string{}, []lostRef{}
+			for _, read := range a.units {
+				for place, one := range read.units {
+					if one.kind == "c" && one.repo == unit.repo {
+						ref := [2]string{one.ref, one.kept}
+						at[ref], refs = append(at[ref], [2]string{one.kind + one.kept, place}), append(refs, lostRef{ref: one.ref, id: one.kept})
+					}
+				}
+			}
+			loose := looseRefs(unit.repo, refs)
+			for ref, keys := range at {
+				for _, key := range keys {
+					a.backs[key] = loose[ref] == ""
+				}
+			}
+			return a.backs[key]
+		}
 		is = unit.isBack(place, false)
 		a.backs[key] = is
 	}
