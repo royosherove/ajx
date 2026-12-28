@@ -44,6 +44,7 @@
   "did not end well, so the workspace can still lead to your own databases or servers": "said at the cleanup: no teardown command was started",
   "has nothing left of what a [[setup]] had put there, and your git has an older one": "said at the cleanup: no teardown command was started",
   "so the workspace can lead to your own databases or servers now": "said at the cleanup: no teardown command was started",
+  "so this check could reach your own databases or servers": "said at the checks: this one was not started",
   "ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to": "said at the cleanup: no teardown command was started",
   "or they are lost), so it can lead to your own databases or servers": "said at the cleanup: no teardown command was started",
   "Its page follows the rules of that ajx: it can run a cleanup that this one holds back": "about a console that still runs, not about an attempt",

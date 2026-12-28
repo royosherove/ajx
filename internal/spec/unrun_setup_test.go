@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 type leftCase struct {
@@ -146,6 +148,29 @@ func TestALookAtOneLongLineIsShort(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("B="+line), 0o644)
 	if told := Changed(left.Record(), dir, "", "t0k", "salt"); len(told) != 1 || time.Since(at) > 5*time.Second {
 		t.Errorf("%q in %s", told, time.Since(at))
+	}
+}
+
+func TestWhichChecksWait(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct {
+		Checks []struct {
+			Type, Run, Network, Location string
+			Waits                        bool
+		}
+	}
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Checks) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.Checks {
+		sp := M{"task": M{}, "trial": M{}}
+		if c.Network != "" {
+			sp = M{"task": M{}, "trial": M{"environment": "box"}, "environments": M{"box": M{"backend": "container", "network": c.Network}}}
+		}
+		check := M{"type": util.OrStr(c.Type, "shell"), "run": c.Run, "location": c.Location}
+		if CheckReaches(sp, M{"id": "a", "harness": "claude-code"}, "/nowhere", check) != c.Waits {
+			t.Errorf("%s %s: waits is not %v", c.Run, c.Location, c.Waits)
+		}
 	}
 }
 

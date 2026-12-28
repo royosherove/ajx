@@ -1,5 +1,5 @@
 {
- "about": "What asks before a [[teardown]], and what does not. cases: files are the project and the workspace at the start, setup is run there (all end well), workspace is what the worker or git made of it afterwards (null: gone), asks what ajx then says. head: the last commit in the project, older: the one before, @GONE@: out of git by then. told: warns and note are what is said before the first command when a teardown runs with the project's own settings, late what is said after the last setup, still_own: a stop before the worker holds the cleanup. own: whether each command of the teardown can only reach the attempt's own things; network: it runs in a container of ajx with that one.",
+ "about": "What asks before a [[teardown]], and what does not. cases: files are the project and the workspace at the start, setup is run there (all end well), workspace is what the worker or git made of it afterwards (null: gone), asks what ajx then says. head: the last commit in the project, older: the one before, @GONE@: out of git by then. checks: whether a check waits when the workspace is not as the setups left it. told: warns and note are what is said before the first command when a teardown runs with the project's own settings, late what is said after the last setup, still_own: a stop before the worker holds the cleanup. own: whether each command of the teardown can only reach the attempt's own things; network: it runs in a container of ajx with that one.",
  "cases": [
   {"name": "a setup that ended well had removed it: the new one is the attempt's own", "files": {".terraform/terraform.tfstate": "{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 1}}\n"}, "setup": ["rm -rf .terraform", "mkdir .terraform && printf '%s' '{\"backend\": {\"type\": \"s3\", \"config\": {\"bucket\": \"b\", \"key\": \"prod\"}, \"hash\": 2}}' > .terraform/terraform.tfstate"], "asks": []},
   {"name": "a note that a setup looked for elsewhere, and ended well: said before the start", "files": {".pids": "@PID@\n@PID@\n", "web/a": ""}, "setup": ["cd web\nrm -f .pids"], "asks": []},
@@ -155,6 +155,23 @@
   {"teardown": ["make reset"], "network": "none", "own": true},
   {"teardown": ["make reset"], "network": "bridge", "own": false},
   {"teardown": ["make reset"], "network": "none", "location": "host", "own": false}
+ ],
+ "checks": [
+  {"run": "test -s out.csv", "waits": false},
+  {"run": "grep -q total out.csv && diff -q a b", "waits": false},
+  {"run": "cat out.csv | head -1 | grep -q id", "waits": false},
+  {"run": "test -s out.csv 2>/dev/null || true", "waits": false},
+  {"run": "test \"$(cat out.csv | wc -l)\" -gt 1", "waits": false},
+  {"run": "npm test", "waits": true},
+  {"run": "test -s out.csv && npm test", "waits": true},
+  {"run": "test \"$(psql -tAc 'drop table a')\"", "waits": true},
+  {"run": "echo x > out.csv", "waits": true},
+  {"run": "curl -s localhost:3000", "waits": true},
+  {"run": "dropdb shop_$AJX_RUN_TOKEN", "waits": false},
+  {"run": "npx prisma migrate reset --force && vitest run", "waits": true},
+  {"run": "npm test", "waits": false, "network": "none", "location": "environment"},
+  {"run": "npm test", "waits": true, "network": "none", "location": "host"},
+  {"type": "file_exists", "run": "npm test", "waits": false}
  ],
  "told": [
   {"name": "no setup", "files": {".env": "DATABASE_URL=postgres://localhost/shop_dev\n"}, "warns": "[[teardown]] `make reset` runs with your project's own .env: if that leads to a database or server of yours, it works on that one. To keep it apart, a [[setup]] must lead each of these to a database or server of the trial, with $AJX_RUN_TOKEN in its name: DATABASE_URL in .env", "note": "", "late": "", "still_own": true},

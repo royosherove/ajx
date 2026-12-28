@@ -40,11 +40,13 @@ const stopStages = runner.StopStages // what Stop does for a live attempt
 
 // StageSets are the recovery commands the page offers for one run.
 var StageSets = map[string]string{
-	"teardown,render":                 "Retry task cleanup",
-	"teardown,release,render,archive": "Retry task cleanup in the kept environment",
-	"release,render":                  "Release the environment",
-	stopStages:                        "Stop the worker and clean up",
-	"extract,measure,render":          "Re-run the analysis (makes reporter model calls)",
+	"teardown,render":                        "Retry task cleanup",
+	"teardown,release,render,archive":        "Retry task cleanup in the kept environment",
+	"verify,teardown,render":                 "Make the waiting checks, then clean up",
+	"verify,teardown,release,render,archive": "Make the waiting checks, then clean up the kept environment",
+	"release,render":                         "Release the environment",
+	stopStages:                               "Stop the worker and clean up",
+	"extract,measure,render":                 "Re-run the analysis (makes reporter model calls)",
 }
 
 // promptLint is advisory only: words that can turn the worker's task into a guided or observed one.
