@@ -659,6 +659,38 @@
    "warn": [],
    "note": "",
    "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: the project has no such folder",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w && cd ../proj && git rm -rq .githooks && git commit -qm none --no-verify",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "failed",
+   "hooks": "none where it has no such folder, as in your project now. Try a commit after it; `git config --unset core.hooksPath`"
+  },
+  {
+   "name": "linked hooks of a worktree: a folder name that begins with ~",
+   "make": "mkdir -p ./main/~hk main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > ./~hk/pre-commit && chmod +x ./~hk/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../~hk .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "failed",
+   "hooks": "`git config core.hooksPath './~hk'`"
+  },
+  {
+   "name": "linked hooks of a worktree: the way out is taken with that name",
+   "make": "mkdir -p ./main/~hk main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > ./~hk/pre-commit && chmod +x ./~hk/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../~hk .git/hooks && git worktree add -q ../proj -b w && cd ../proj && git config core.hooksPath './~hk'",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
   }
  ]
 }

@@ -253,8 +253,8 @@ func hookNotes(sp M) (out []string) {
 			if top := Resolve(repo.path); what == "fixture" {
 				rel = strings.TrimPrefix(place, top)
 			}
-			if rel = strings.TrimPrefix(rel, "/"); err != nil || what != "checkout" && !inside(place, Resolve(repo.path)) || rel == "" {
-				continue
+			if rel = strings.TrimPrefix(rel, "/"); err != nil || what != "checkout" && !inside(place, Resolve(repo.path)) || rel == "" || rel[0] == '-' {
+				continue // the last: a shell takes the hook that git then starts for an option, so there is no way out to name
 			}
 			var asks []string
 			hooks, _ := os.ReadDir(place)
@@ -271,10 +271,18 @@ func hookNotes(sp M) (out []string) {
 			if repo.name != "" {
 				git += "-C " + util.ShellQuote(repo.name) + " "
 			}
+			way, now := rel, ""
+			if rel[0] == '~' { // else git takes it for a home folder
+				way = "./" + rel
+			}
+			if !isDir(filepath.Join(repo.path, rel)) {
+				now = ", as in your project now"
+			}
 			out = append(out, fmt.Sprintf("this git worktree shares the hooks of its main repository, and %s is a link to %s. The workspace has a copy of that folder "+
 				"in .git/hooks. A hook that looks for its real place (%s) can miss its files there and refuse commits, so right work can read failed. To avoid that, type "+
 				"`%sconfig core.hooksPath %s` in your project. That setting counts for the main repository and all its worktrees, for they share one git config: "+
-				"each then runs the hooks of its own %s, and none on a branch without that folder", link, text, strings.Join(asks, ", "), git, util.ShellQuote(rel), rel))
+				"each then runs the hooks of its own %s with its own files, and none where it has no such folder%s. Try a commit after it; `%sconfig --unset core.hooksPath` takes it back",
+				link, text, strings.Join(asks, ", "), git, util.ShellQuote(way), rel, now, git))
 		}
 	}
 	return out
