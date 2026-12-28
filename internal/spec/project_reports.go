@@ -55,6 +55,10 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 			if keep && real != output {
 				p.report(dir+"/"+base, name+"/"+base, true)
 			}
+		case (base == "auth.json" || holdsSignIns.MatchString("/"+base)) && slices.ContainsFunc(ownFiles, func(file string) bool { return lexistsThere(dir + "/" + file) }):
+			if keep { // an attempt can have lost its state, and a sign-in lie there: no copy of that
+				p.reports[name+"/"+base] = noCopy
+			}
 		case passing.MatchString(base), real == workspaces && e.IsDir() && workspaceID.MatchString(base):
 		case out && base == "runs" && e.IsDir():
 			for _, e := range p.list(dir+"/runs", name+"/runs") {
@@ -99,13 +103,9 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 	}
 }
 
-// attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name. Without
-// the state its worker's output tells: a sign-in can lie there.
+// attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name.
 func attemptIn(folder string) M {
 	if !isFile(folder + "/state.json") {
-		if isFile(folder+"/execute.raw.jsonl") && !lexistsThere(folder+"/state.json") {
-			return M{}
-		}
 		return nil
 	}
 	state := util.ReadMap(folder + "/state.json")

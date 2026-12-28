@@ -150,6 +150,10 @@ def look(spec, repos=False):
                 if repos and real != output:
                     report(path, name, True)
                 continue
+            if (base == "auth.json" or kept_reports.HOLDS_SIGN_INS.fullmatch(base)) and any(os.path.lexists(f"{place}/{file}") for file in kept_reports.OWN_FILES):
+                if repos:   # an attempt can have lost its state, and a sign-in lie there: no copy of that
+                    found.reports[name] = kept.NO_COPY
+                continue
             if PASSING.fullmatch(base) or real == workspaces and folder_too and WORKSPACE.fullmatch(base):
                 continue
             if out and base == "runs" and folder_too:

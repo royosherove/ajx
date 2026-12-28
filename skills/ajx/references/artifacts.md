@@ -377,7 +377,7 @@ the trial has a new output folder. In a new one ajx also names each cleanup that
 
 An `output_dir` or `workspace_root` can be a folder that you had before, and you can put notes into `ajx-reports/`. ajx looks at each file
 there that it did not write itself, and keeps it like any other file of your project. New files there are not named.
-A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours.
+A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours. Beside a file with a name that ajx uses (`run.json`, `execute.raw.jsonl`), an `auth.json` has no copy and is only named: it can be a sign-in.
 What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
 second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.
 A change that you made in a report of another trial is not named when it is lost.

@@ -1061,7 +1061,7 @@ class _Unit:
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
         if self.kind == "c" and self.ref.startswith(STAGED):
-            return is_repo(self.repo) and _staged_stands(self.kept, self.text)
+            return is_repo(self.repo) and (_staged_stands(self.kept, self.text) or _leads_to(self.repo, self.kept))   # its folder can be another one now
         if self.kind == "c":
             return is_repo(self.repo) and not _loose(self.repo, [(self.ref, self.kept, self.text and os.path.dirname(self.repo))])
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
@@ -1252,6 +1252,12 @@ def _file_has(path, ident, content):
     return ident in (_blob_id(data, ident), _blob_id(data.replace(b"\r\n", b"\n"), ident)) or f"oid sha256:{hashlib.sha256(data).hexdigest()}\n" in content()
 
 
+def _leads_to(repo, ident):
+    """A branch, a tag or a log of the repository leads to it."""
+    from .owncopy import ask_git   # it imports this module
+    return f"\n{ident}" in "\n" + ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "rev-list", "--objects", "--all", "--reflog")[0]
+
+
 def _staged_stands(ident, text, copied=""):
     """The content that was only staged is in an index, in the file, or in a commit that something leads to."""
     from .owncopy import ask_git   # it imports this module
@@ -1428,9 +1434,8 @@ def _read(folder):
                 (_, ident, ref, own), text = mark.partition("\n")[0].split(" "), mark.partition("\n")[2]
                 unit = commits[f"{root}/{rel}"] = _Unit(ident, "c", root, f"{folder}/{top}")
                 unit.repo, unit.ref, unit.text, unit.own = f"{root}/{rel[:-len(ref) - 1]}", ref, text, f"{folder}/{own}"
-                common = os.path.dirname(os.path.dirname(unit.repo))
-                if ref.startswith(STAGED) and os.path.basename(os.path.dirname(unit.repo)) == "worktrees" and not is_repo(unit.repo) and is_repo(common):   # the worktree was removed
-                    unit.repo, unit.text = common, f"{common}\n{text.partition(chr(10))[2]}"
+                if ref.startswith(STAGED) and os.path.basename(os.path.dirname(unit.repo)) == "worktrees" and is_repo(os.path.dirname(os.path.dirname(unit.repo))):   # the entry goes with its worktree, the repository stays
+                    unit.repo = os.path.dirname(os.path.dirname(unit.repo))
             elif mark == "r":
                 repos.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
             elif not os.path.lexists(f"{folder}/{name}"):
@@ -1674,7 +1679,7 @@ def not_back(folders, told=(), asked=None):
         refs_at = {unit.repo: _refs_at(unit.repo) for unit, _ in loose.values()}
         brings = {place: _brings_ref(unit, refs_at[unit.repo]) if is_repo(unit.repo) else "" for place, (unit, _) in loose.items()}
         away = {place: f"; its repository `{unit.repo}` is not there now, and once it is back `ajx status` says how" for place, (unit, _) in loose.items() if not is_repo(unit.repo)}
-        show = [f"Then `git -C {shlex.quote(unit.text.partition(chr(10))[0])} show refs/tags/{_staged_tag(unit.kept)}` shows what was staged. " for place, (unit, _) in loose.items() if brings[place] and unit.ref.startswith(STAGED)][:1]
+        show = [f"Then `{_git_for(unit)} show refs/tags/{_staged_tag(unit.kept)}` shows what was staged. " for place, (unit, _) in loose.items() if brings[place] and unit.ref.startswith(STAGED)][:1]
         shown = [f"the {'staged version of' if unit.ref.startswith(STAGED) else 'stash' if unit.text else 'tag' if unit.ref.startswith('refs/tags/') else 'branch'} "
                  f"{_plain(unit.text.partition(chr(10))[2] if unit.ref.startswith(STAGED) else unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else away.get(place) or ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
         steps, at = " && ".join(dict.fromkeys(filter(None, brings.values()))), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
@@ -1733,13 +1738,18 @@ def _staged_tag(ident):
     return f"staged-{ident[:7]}"
 
 
+def _git_for(unit):
+    """Begins a command for the repository. The folder of its files can be moved or gone when it is typed."""
+    if os.path.basename(unit.repo) == ".git":
+        return f"git -C {shlex.quote(os.path.dirname(unit.repo))}"
+    return f"git --git-dir={shlex.quote(unit.repo)}" + " --work-tree=." * bool(unit.text)   # a stash asks for one, and that of a submodule can be gone
+
+
 def _brings_ref(unit, there):
     """The command that names the commit again. A name that is taken now, or that a screen cannot show, gets another form."""
     from .owncopy import ask_git   # it imports this module
     from .project_files import _plain
-    git = f"git -C {shlex.quote(os.path.dirname(unit.repo))}" if os.path.basename(unit.repo) == ".git" else f"git --git-dir={shlex.quote(unit.repo)}"
-    if unit.ref.startswith(STAGED):
-        git = f"git -C {shlex.quote(unit.text.partition(chr(10))[0])}"
+    git = _git_for(unit)
     short = unit.kept[:7]
     if ask_git(unit.repo, None, "", "--git-dir=.", "--work-tree=.", "cat-file", "-e", unit.kept)[1]:   # git cleaned it up since
         if ask_git(unit.own, None, "", "--git-dir=.", "cat-file", "-e", unit.kept)[1]:
@@ -1748,7 +1758,6 @@ def _brings_ref(unit, there):
     if unit.ref.startswith(STAGED):
         return f"{git} -c tag.gpgSign=false tag {_staged_tag(unit.kept)} {unit.kept}"   # to sign it git would ask for a message
     if unit.text:
-        git += "" if os.path.basename(unit.repo) == ".git" else " --work-tree=."   # it asks for one
         return f"{git} stash store -m {shlex.quote(_plain(unit.text))} {unit.kept}"
     _, kind, name = unit.ref.split("/", 2)
     if _plain(name) != name:

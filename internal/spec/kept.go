@@ -1517,9 +1517,8 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 				words := strings.Split(first+"  ", " ")
 				id, ref := words[0], words[1]
 				repo := root + "/" + strings.TrimSuffix(rel, "/"+ref)
-				if common := filepath.Dir(filepath.Dir(repo)); isStaged(ref) && filepath.Base(filepath.Dir(repo)) == "worktrees" && !isRepo(repo) && isRepo(common) { // the worktree was removed
-					_, path, _ := strings.Cut(text, "\n")
-					repo, text = common, common+"\n"+path
+				if common := filepath.Dir(filepath.Dir(repo)); isStaged(ref) && filepath.Base(filepath.Dir(repo)) == "worktrees" && isRepo(common) { // the entry goes with its worktree, the repository stays
+					repo = common
 				}
 				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2]}
 			} else if one[1] == "r" {
@@ -1638,7 +1637,7 @@ func headOf(path string) string {
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" && isStaged(u.ref) {
-		return isRepo(u.repo) && lostRef{id: u.kept, text: u.text}.stands("")
+		return isRepo(u.repo) && (lostRef{id: u.kept, text: u.text}.stands("") || leadsTo(u.repo, u.kept)) // its folder can be another one now
 	} else if u.kind == "c" {
 		return isRepo(u.repo) && len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
 	}
@@ -2040,8 +2039,8 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 			if !isRepo(unit.repo) {
 				cleaned = "; its repository `" + unit.repo + "` is not there now, and once it is back `ajx status` says how"
 			} else if step = unit.bringsRef(refs[unit.repo]); step != "" {
-				if top, _, _ := strings.Cut(unit.text, "\n"); isStaged(unit.ref) && show == "" {
-					show = " Then `git -C " + util.ShellQuote(top) + " show refs/tags/" + stagedTag(unit.kept) + "` shows what was staged."
+				if isStaged(unit.ref) && show == "" {
+					show = " Then `" + unit.git() + " show refs/tags/" + stagedTag(unit.kept) + "` shows what was staged."
 				}
 				steps, staged = append(steps, step), staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
 			} else {

@@ -84,6 +84,12 @@ func (one lostRef) stands(copied string) bool {
 	return strings.Contains("\n"+said, "\n"+one.id)
 }
 
+// leadsTo: a branch, a tag or a log of the repository leads to it.
+func leadsTo(repo, id string) bool {
+	said, _ := askNow(repo, "--git-dir=.", "--work-tree=.", "rev-list", "--objects", "--all", "--reflog")
+	return strings.Contains("\n"+said, "\n"+id)
+}
+
 var headLog = regexp.MustCompile(`(?m)> \d+ [+-]\d+\t(?:(commit)|(reset: moving to HEAD$))`)
 
 // staged are the contents that were only in the index at the first look, and are gone. A newer version that was staged or committed in
