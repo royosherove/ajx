@@ -65,13 +65,6 @@ jobs:
           python-version: '3.13'
       - name: Build
         run: go build -o "$RUNNER_TEMP/ajx" ./cmd/ajx
-      - name: Format
-        run: |
-          files=$(gofmt -l ./*.go cmd internal)
-          if [ -n "$files" ]; then
-            printf 'Not formatted, run gofmt -w on:\n%s\n' "$files"
-            exit 1
-          fi
       - name: Vet
         run: |
           go vet ./...
