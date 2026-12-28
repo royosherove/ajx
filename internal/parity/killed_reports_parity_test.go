@@ -4,10 +4,13 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TestParityTheNextRunHasAllItNeeds: a [[setup]] deletes the output folder and a file of the person, then ajx is killed while
@@ -164,6 +167,82 @@ func TestParityACleanupThatFailsIsNotForgotten(t *testing.T) {
 					t.Error(command, said)
 				}
 			})
+		}
+	}
+}
+
+// TestParityARefusalForgetsNothing: after a kill a run in another shell asks, or is stopped while it ends the worker that was left. The cleanup that is owed stays told, in a
+// new output folder too, and no second worker starts when the reports are deleted. Closed by hand, a deletion is meant.
+func TestParityARefusalForgetsNothing(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		other := map[string]string{"py": "go", "go": "py"}[first]
+		for _, how := range []string{"asks", "stopped"} {
+			for _, then := range []string{"deleted", "fresh folder"} {
+				t.Run(first+" "+how+" "+then, func(t *testing.T) {
+					dir := printedTrial(t, `exec 2>/dev/null; echo x >> HERE/starts; trap "echo x > HERE/ending" TERM; echo $$ > HERE/worker.pid; while [ ! -e HERE/quick ]; do sleep 1; done`,
+						"true", "echo x >> HERE/cleaned", "")
+					run, db := []string{"run", "trial.toml", "--no-synthesis"}, "SHOP_DB=test"
+					worker := killedCommand(t, dir, slices.Concat([]string{"/usr/bin/env", db}, ajxArgv(first), run)...)
+					defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+					if how == "asks" {
+						_ = syscall.Kill(worker, syscall.SIGKILL)
+						db = "SHOP_DB=own"
+						for range 2 {
+							if r := runCLIEnv(t, other, dir, []string{db}, run...); r.code != 2 || !strings.Contains(r.stdout+r.stderr, "SHOP_DB has another value") {
+								t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+							}
+						}
+					} else {
+						argv := append(ajxArgv(other), run...)
+						cmd := exec.Command(argv[0], argv[1:]...)
+						cmd.Dir, cmd.Env = dir, env(db)
+						if err := cmd.Start(); err != nil {
+							t.Fatal(err)
+						}
+						for i := 0; i < 600 && readFile(dir+"ending") == ""; i++ { // dash tells on stderr that its sleep was ended, and dies of that when ajx is gone: so it has none
+							time.Sleep(50 * time.Millisecond)
+						}
+						_ = cmd.Process.Signal(syscall.SIGINT)
+						_ = cmd.Wait()
+					}
+					if !ended(worker) {
+						t.Fatal("the worker runs on")
+					}
+					put(t, dir+"quick", "")
+					if readFile(dir+"cleaned") != "" {
+						t.Fatal("it was cleaned up, so nothing is owed")
+					}
+					plans, _ := filepath.Glob(home + "/.local/state/ajx/kept/*/reports/matrix-plan.json")
+					at := slices.IndexFunc(plans, func(plan string) bool { return strings.Contains(readFile(plan), dir) })
+					if at < 0 || strings.Contains(readFile(filepath.Dir(plans[at])+"/runs/a-r1/state.json"), `"running"`) {
+						t.Fatal("the copy is gone, or says that the worker still runs: then the copies of finished attempts would stay too")
+					}
+					workers := 1
+					if then == "deleted" {
+						if err := os.RemoveAll(dir + "own"); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						workers = 2
+						put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"fresh"`, 1))
+					}
+					r := runCLIEnv(t, other, dir, []string{db}, run...)
+					said := r.stdout + r.stderr
+					owed := strings.Contains(said, "a-r1 in "+dir+"own: its cleanup is not confirmed") || strings.Contains(said, "a-r1: its checks and its cleanup were not run")
+					if n := strings.Count(readFile(dir+"starts"), "x"); n != workers || !owed && !(how == "stopped" && then == "deleted" && readFile(dir+"cleaned") == "x\n") {
+						t.Fatalf("exit %d, %d workers\n%s", r.code, n, said)
+					}
+					if how == "asks" && then == "deleted" {
+						typed(t, other, dir, "export "+db+"; ajx run "+dir+"trial.toml --runs a-r1 --stages teardown,release,archive --cleaned-by-hand")
+						if err := os.RemoveAll(dir + "own"); err != nil {
+							t.Fatal(err)
+						}
+						if r := runCLIEnv(t, other, dir, []string{db}, run...); strings.Count(readFile(dir+"starts"), "x") != 2 || strings.Contains(r.stdout, "not confirmed") {
+							t.Fatalf("closed: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+						}
+					}
+				})
+			}
 		}
 	}
 }
