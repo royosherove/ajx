@@ -232,7 +232,9 @@ func broughtFrom(sp M, root string) map[string]bool {
 		at := map[string]string{"fixture": Resolve(fixture), "trial": Resolve(filepath.Dir(util.S(sp["path"])))}
 		for label, names := range util.MapOr(readInputs(root)["files"]) {
 			for name := range util.MapOr(names) {
-				first[at[label]+"/"+name] = true
+				for path := at[label] + "/" + name; !first[path]; path = filepath.Dir(path) { // a link to a folder is known by what is in it
+					first[path] = true
+				}
 			}
 		}
 	}

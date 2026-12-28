@@ -30,7 +30,7 @@ func CargoWarnings(sp M, plan []PlanItem) []string {
 		maps.Copy(env, trialEnv(sp, item.Cell))
 		if folder, from, name := cargoFolder(Resolve(fixture), env); folder != "" && hasCrate(fixture) {
 			return []string{fmt.Sprintf("Cargo puts what it builds into %s (%s), one folder for every copy of your project, so an attempt can get what another one, or you, built there: "+
-				"wrong work can pass, and right work can fail. Give each attempt its own: write %s = \"target\" under [env] in trial.toml. Each then builds everything anew", folder, from, name)}
+				"wrong work can pass, and right work can fail. Give each attempt its own: write %s = \"target\" under [env] in trial.toml, and target/ in .gitignore. Each then builds everything anew", folder, from, name)}
 		}
 	}
 	return nil
@@ -74,7 +74,9 @@ func outsideCopy(value, base, fixture string) string {
 	return value
 }
 
-// hasCrate: the starting files hold a Cargo project, not deeper than two folders.
+// hasCrate: the starting files hold a Cargo project, not deeper than three folders.
 func hasCrate(fixture string) bool {
-	return slices.ContainsFunc([]string{"Cargo.toml", "*/Cargo.toml", "*/*/Cargo.toml"}, func(at string) bool { return len(util.GlobIn(fixture, at)) > 0 })
+	return slices.ContainsFunc([]string{"Cargo.toml", "*/Cargo.toml", "*/*/Cargo.toml", "*/*/*/Cargo.toml"}, func(at string) bool {
+		return slices.ContainsFunc(util.GlobIn(fixture, at), func(path string) bool { return !strings.Contains(path[len(fixture):], "/node_modules/") })
+	})
 }

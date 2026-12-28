@@ -1823,7 +1823,10 @@ def _brought_from(spec, root):
     if root == _own_folders(spec)[0] and next(Path(root).glob("runs/*/state.json"), None):
         at = {"fixture": fixture, "trial": Path(spec.get("path") or ".").parent}
         for label, keys in inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files")).items():
-            first |= {f"{os.path.realpath(at.get(label, '/'))}/{key}" for key in inputfiles._dict(keys)}
+            for path in (f"{os.path.realpath(at.get(label, '/'))}/{key}" for key in inputfiles._dict(keys)):
+                while path not in first:   # a link to a folder is known by what is in it
+                    first.add(path)
+                    path = os.path.dirname(path)
     for name in filter(None, ask_git("/", None, "", "-C", root, "ls-files", "-z")[0].split("\0")):
         late = first and inputfiles._key(f"{root}/{name}") not in first and not any(map(inputfiles._never_input, name.split("/")))
         if (moved or name in theirs) and os.path.lexists(f"{root}/{name}") and not late:

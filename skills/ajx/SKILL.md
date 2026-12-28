@@ -148,7 +148,7 @@ folder, the workspace root or the temp folder, or holds a link that leads back
 to a folder that holds it.
 One Cargo build folder for all projects (`CARGO_TARGET_DIR` in the shell, `target-dir` or `build-dir` in the user's Cargo settings) is
 one for all attempts too: Cargo then takes what another attempt built for this one's, and the tests run that. `validate`, `doctor` and `run` warn of it when the
-fixture is a Cargo project. Write `CARGO_TARGET_DIR = "target"` under `[env]` (the warning names the variable): each attempt then builds everything anew.
+fixture is a Cargo project. Write `CARGO_TARGET_DIR = "target"` under `[env]` (the warning names the variable), and `target/` in `.gitignore`: each attempt then builds everything anew.
 A workspace stands alone. A file in which a server that runs keeps its process id (`tmp/pids/server.pid`,
 `postmaster.pid`; not one that is so in the last commit) names no process there, and sbt's `project/target/active.json` is
 left out, so that a stop in a workspace never ends the user's. Left out too is the record of any other helper that runs for the

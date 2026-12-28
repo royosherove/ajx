@@ -29,7 +29,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 	}
 	laidOut(t, repo, map[string]string{"a.txt": "a", "reports/template.html": "t", "reports/css/a.css": "c", "reports/note.md": "n", "reports/run.log": "l",
 		"reports/matrix-plan.json": plan("t/trial.toml", "reports"), "reports/matrix.md": "ajx", "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "ajx",
-		"reports/input-files.json": `{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x"}}}`, "reports/late.md": "a note on the first attempt",
+		"reports/input-files.json": `{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x", "reports/latest/a.css": "x"}}}`, "reports/late.md": "a note on the first attempt",
 		"reports/aside/a-r1-old/state.json": "{}", "reports/aside/a-r1-old/report.html": "ajx", "reports/aside/a-r1-old/run.json": "{}", "reports/aside/a-r1-old/workspace/x": "ajx",
 		"t4/trial.toml": "[trial]\noutput_dir = \"../results\"\n", "results/own.txt": "o", "results/matrix-plan.json": plan("t4/trial.toml", "before"), "results/runs/a-r1/state.json": "{}",
 		"t/trial.toml": "", "t/ajx-reports/p/old/matrix-plan.json": plan("t/trial.toml", "t/ajx-reports/p/old"), "t/ajx-reports/mine.txt": "m",
@@ -37,7 +37,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 		"docs/moved/matrix-plan.json": plan("gone/trial.toml", "gone/ajx-reports/p/x"), "docs/moved/runs/a-r1/state.json": "{}",
 		"docs/loose/matrix-plan.json": plan("gone/trial.toml", "gone/ajx-reports/p/y"),
 		"t3/trial.toml":               "", "t3/ajx-reports/p/x/matrix-plan.json": plan("t2/trial.toml", "t2/ajx-reports/p/x")})
-	for name, to := range map[string]string{"page.html": "reports/template.html", "last.html": "reports/runs/a-r1/report.html"} {
+	for name, to := range map[string]string{"page.html": "reports/template.html", "last.html": "reports/runs/a-r1/report.html", "reports/latest": "css"} {
 		if err := os.Symlink(to, filepath.Join(repo, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 		path string
 		want bool
 	}{
-		{"a.txt", false}, {"page.html", false}, {"last.html", true}, {"reports", false}, {"reports/template.html", false}, {"reports/css", false}, {"reports/css/a.css", false},
+		{"a.txt", false}, {"page.html", false}, {"last.html", true}, {"reports", false}, {"reports/template.html", false}, {"reports/css", false}, {"reports/latest", false}, {"reports/css/a.css", false},
 		{"reports/note.md", true}, {"reports/matrix-plan.json", true}, {"reports/matrix.md", true}, {"reports/runs", true}, {"reports/runs/a-r1/state.json", true}, {"reports/runs/b-r1", true}, {"reports/late.md", true}, {"reports/aside", true}, {"results", false}, {"results/own.txt", false}, {"results/runs", true}, // also when they are committed
 		{"t/ajx-reports", true}, {"t/ajx-reports/mine.txt", true}, // the default folder: as before
 		{"shared", false}, {"shared/data.csv", false}, {"shared/matrix-plan.json", true}, {"shared/runs", true},
@@ -84,7 +84,7 @@ func TestOneCargoFolderForAllProjectsIsTold(t *testing.T) {
 	for _, name := range []string{"CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"} {
 		t.Setenv(name, "")
 	}
-	laidOut(t, root, map[string]string{"app/rust/core/Cargo.toml": "", "web/index.html": ""})
+	laidOut(t, root, map[string]string{"app/apps/desktop/src-tauri/Cargo.toml": "", "web/node_modules/x/Cargo.toml": ""})
 	for _, one := range []struct {
 		name, project, home, own string
 		shell, trial             [2]string

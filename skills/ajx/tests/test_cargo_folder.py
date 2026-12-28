@@ -17,7 +17,7 @@ class CargoFolder(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = os.path.realpath(folder.name)
-        for name in ("app/rust/core/Cargo.toml", "web/index.html", "app/.cargo/x", "ch/x"):
+        for name in ("app/apps/desktop/src-tauri/Cargo.toml", "web/node_modules/x/Cargo.toml", "app/.cargo/x", "ch/x"):
             Path(root, name).parent.mkdir(parents=True, exist_ok=True)
             Path(root, name).write_text("")
         shell, settings = {"CARGO_TARGET_DIR": f"{root}/all"}, f"{root}/ch/config.toml"

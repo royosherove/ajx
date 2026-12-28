@@ -21,7 +21,7 @@ def warnings(spec, plan):
         folder, said_by, name = _folder(os.path.realpath(fixture), env)
         if folder and _has_crate(fixture):
             return [f"Cargo puts what it builds into {folder} ({said_by}), one folder for every copy of your project, so an attempt can get what another one, or you, built there: "
-                    f'wrong work can pass, and right work can fail. Give each attempt its own: write {name} = "target" under [env] in trial.toml. Each then builds everything anew']
+                    f'wrong work can pass, and right work can fail. Give each attempt its own: write {name} = "target" under [env] in trial.toml, and target/ in .gitignore. Each then builds everything anew']
     return []
 
 
@@ -55,5 +55,5 @@ def _outside_copy(value, base, fixture):
 
 
 def _has_crate(fixture):
-    """Whether the starting files hold a Cargo project, not deeper than two folders."""
-    return any(next(Path(fixture).glob(at), None) for at in ("Cargo.toml", "*/Cargo.toml", "*/*/Cargo.toml"))
+    """Whether the starting files hold a Cargo project, not deeper than three folders."""
+    return any("/node_modules/" not in str(path)[len(fixture):] for at in ("Cargo.toml", "*/Cargo.toml", "*/*/Cargo.toml", "*/*/*/Cargo.toml") for path in Path(fixture).glob(at))
