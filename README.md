@@ -152,6 +152,9 @@ money; budget enforcement depends on the adapter. A fresh local directory
 **does not sandbox filesystem or network access**. Workers may bypass tool
 approval prompts. Choose a supported container profile when you need enforced
 boundaries; your coordinator should explain this choice before launch.
+Setup, check, and cleanup commands of a trial run as you, too: before each start
+AJX names those that could reach
+[your own database, server, or account](skills/ajx/references/artifacts.md#what-the-trials-commands-can-reach).
 
 ![A coordinator prepares the trial, a worker does the task, and reporting follows the recorded attempt](docs/images/roles.svg)
 

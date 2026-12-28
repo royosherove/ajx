@@ -39,7 +39,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__, abandoned, asks, base, cut_docker, envcheck, export as exportmod, held_sign_in, inputfiles, known_values, left_cleanups, left_worker, leftover, older, plan_edit, plugins, project_files, render, root_inside, runner, spec as specmod
-from . import model_catalog, worker_owner
+from . import model_catalog, unrun_setup, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
                    sha256_bytes, whole, worker_may_run)
@@ -1881,6 +1881,7 @@ def _trial_view(trial, spec, error, out):
         "checks": [_check_view(c) for c in spec["verify"]],
         "setup": [c.get("name") for c in spec["setup"]], "teardown": [c.get("name") for c in spec["teardown"]],
         "preflight": [c.get("name") for c in spec["preflight"]],
+        "runs_as_you": "".join(unrun_setup.own_notes(spec, [(c, 1) for c in spec["cells"]])),   # before any check, for one press checks and starts
         "cells": cells, "reporter": {"harness": rep.get("harness"), "model": rep.get("model"), "auth": rep.get("auth"),
                                      "model_suggestions": KNOWN_MODELS.get(rep.get("harness"), []) + seen.get(rep.get("harness"), []),
                                      "model_hint": model_catalog.hint(rep.get("harness"))},
@@ -2277,7 +2278,7 @@ def since(trial, cursor=0, touch=True):
                      "text": _entry_text(e)} for e in entries],
         "messages_for_agent": messages,
         "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"],
-                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"]},
+                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"], "runs_as_you": snap["trial"].get("runs_as_you") or ""},
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],

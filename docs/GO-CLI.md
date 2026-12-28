@@ -412,7 +412,7 @@ in `warnings[]` with `--json`.
 | Line | When | Way out |
 |---|---|---|
 | `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
-| `NOTE The cleanup ... works with your project's own settings` | a `[[teardown]]` can reach more than the attempt's own things, no file with an address can be named, no `[[setup]]` has the run token, and `[env]` has no address | a [`[[setup]]` that sets the trial apart](../skills/ajx/references/artifacts.md#each-attempt-has-its-own-docker-compose-project), or nothing: it is only to know |
+| `NOTE These commands run as you: ...` | a `[[setup]]`, `[[preflight]]`, `[[verify]]` or `[[teardown]]` command can do more than read or make files in the workspace | [give each its own database, server or account](../skills/ajx/references/artifacts.md#what-the-trials-commands-can-reach), or nothing: it is only to know |
 | `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an address of this machine | `parallel = 1` |
 | `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
 | `WARNING the worker in image ... works as user ..., who cannot write in ...` (`doctor` and the run; also beside a failed verdict) | the same, and the user of the image or of `args` has no right to write in the starting folder or a file in it: another number than yours, no group of yours. Rootless Docker: any user but root | the same; `"--user", "0:0"` with rootless Docker |

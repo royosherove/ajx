@@ -3,7 +3,6 @@ package spec
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -46,6 +45,15 @@ var (
 	commandEnds = regexp.MustCompile(`&&|;|\n`)
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
 	namedVolume = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
+	secretURL   = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
+	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
+	quotedPart  = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
+	commandIn   = regexp.MustCompile("[$<>]\\(([^()`]*)\\)|`([^`]*)`")
+	longComment = regexp.MustCompile(`#[^\n]*\\\n`) // to a shell the next line is none
+	plainWord   = regexp.MustCompile(`^[\w.@=:,%+/~$-]+$`)
+	quietOutput = regexp.MustCompile(`\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+`)
+	commandCut  = regexp.MustCompile(`&&|\|\||[;|&\n(){}]`)
+	beforeWord  = regexp.MustCompile(`^(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+`)
 	quietEnd    = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
 )
 
@@ -401,79 +409,113 @@ func ownSettings(sp M, plan []PlanItem) []string {
 
 const runToken = "AJX_RUN_TOKEN"
 
-// OwnNotes is the calm line for a [[teardown]] that can reach more than the attempt's own, where ownSettings has no file to name. Not
-// said when the trial itself tells the attempt's things apart: a [[setup]] or the command has the run token, or [env] has an address
-// that is no web page's.
+// OwnNotes is the one line before the first command that names what runs as the person and can do more than read. ajx does not judge
+// whether that is safe: a run token in one place says nothing of the next command, and the worker can change a setting.
 func OwnNotes(sp M, plan []PlanItem) []string {
-	fixture, setups, run := util.S(util.Get(sp, "task", "fixture_dir")), setupTexts(sp), ""
-	if fixture == "" || strings.Contains(setups, runToken) {
+	folder, token, me := util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), false, false
+	named, all := []string{}, 0
+	list := map[string][]string{}
+	for _, kind := range []string{"teardown", "verify", "preflight", "setup"} { // what most often deletes comes first
+		for _, cmd := range util.Maps(sp[kind]) {
+			run, reaches := util.S(cmd["run"]), false
+			token = token || strings.Contains(run, runToken)
+			if util.OrStr(util.S(cmd["type"]), "shell") != "shell" || harmless(run) {
+				continue
+			}
+			for _, item := range plan {
+				env, one := trialEnv(sp, item.Cell), maps.Clone(sp)
+				one["teardown"] = []any{M{"run": run, "location": cmd["location"]}}
+				unseen := strings.Contains(run, "compose") && (env[ComposeName] != "" || (folder == "/nowhere" || env["COMPOSE_FILE"] != "") && withVolumes.MatchString(run))
+				box := EnvironmentFor(sp, item.Cell)
+				inside := box["backend"] == "container" && cmd["location"] != "host"
+				if !OnlyItsOwn(one, item.Cell, folder) || unseen && !(inside && box["network"] == "none") {
+					reaches, me = true, me || !inside
+				}
+			}
+			if reaches && !slices.Contains(list[kind], run) {
+				list[kind] = append(list[kind], run)
+				all++
+			}
+		}
+	}
+	if all == 0 {
 		return nil
 	}
-	loose, teardown := maps.Clone(sp), []any{}
-	for _, cmd := range util.Maps(sp["teardown"]) {
-		if !strings.Contains(util.S(cmd["run"]), runToken) {
-			teardown = append(teardown, cmd)
+	room := 80
+	if all > 8 { // each is named still
+		room = 40
+	}
+	for _, kind := range []string{"teardown", "verify", "preflight", "setup"} {
+		said := []string{}
+		for _, run := range list[kind] {
+			said = append(said, "`"+inShort(run, room)+"`")
+		}
+		if len(said) > 0 {
+			named = append(named, "[["+kind+"]] "+strings.Join(said, ", "))
 		}
 	}
-	loose["teardown"] = teardown
-	stores := []string{} // a script can copy a sample
-	for rel := range smallFiles(Resolve(fixture)) {
-		if isSample(rel) {
-			stores = append(stores, leading(textOf(fixture, rel))...)
+	who, way := "as you", "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network."
+	if !me {
+		who = "in a container with a network"
+	}
+	if token {
+		way = "The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own."
+	}
+	return []string{fmt.Sprintf("These commands run %s: %s. Which database, server or account they use, ajx cannot see. %s", who, strings.Join(named, "; "), way)}
+}
+
+// harmless: each program of the command only reads, or makes files in the workspace. What this does not surely know is not harmless.
+func harmless(run string) bool {
+	if len(run) > 20_000 || strings.Contains(run, "$'") || longComment.MatchString(run) {
+		return false
+	}
+	makes := false
+	for part := commandIn.FindStringSubmatch(run); part != nil; part = commandIn.FindStringSubmatch(run) {
+		if in := part[1] + part[2]; strings.Count(in, `"`)%2 > 0 || strings.Count(in, "'")%2 > 0 || !harmless(in) { // a bracket in quotes
+			return false
+		}
+		run, makes = strings.Replace(run, part[0], "\x02", 1), true // it can make files too
+	}
+	if strings.ContainsAny(run, "`") || strings.Contains(run, "$(") || strings.Contains(run, "<<") {
+		return false
+	}
+	run = quotedPart.ReplaceAllStringFunc(strings.ReplaceAll(run, "\\\n", " "), func(text string) string {
+		if m := quotedPart.FindStringSubmatch(text); m[1] != "" {
+			return " "
+		} else if plainWord.MatchString(m[2] + m[3]) {
+			return m[2] + m[3]
+		}
+		return "\x02"
+	})
+	list, away := realThings(), false
+	for _, part := range commandCut.Split(quietOutput.ReplaceAllString(run, " "), -1) {
+		to := list.IntoFile.ReplaceAllString(strings.Join(strings.Fields(part), " ")+" ", " ")
+		makes = makes || to != strings.Join(strings.Fields(part), " ")+" "
+		part = strings.TrimSpace(beforeWord.ReplaceAllString(to, ""))
+		word, _, _ := strings.Cut(part, " ")
+		switch {
+		case strings.Contains(part, ">"):
+			return false
+		case part == "" || beforeWord.MatchString(part+" "):
+		case list.InFolder.MatchString(part):
+			makes = makes || word != "cd"
+		case word == "cd":
+			away = true
+		case slices.Contains([]string{"curl", "wget", "sort", "uniq"}, word) || !slices.Contains(sameOnBothSides, word) && !slices.Contains([]string{"fi", "done", "jq", "tr"}, word):
+			return false
 		}
 	}
-	for _, item := range plan {
-		apart, env := false, trialEnv(sp, item.Cell)
-		for name, value := range env {
-			apart = apart || slices.ContainsFunc(places(name+"="+value), noPage)
-		}
-		apart = apart && !slices.ContainsFunc(stores, func(name string) bool { _, set := env[name]; return !set })
-		if run == "" && !apart && StartsHere(sp, item.Cell) {
-			run = reaches(loose, item.Cell, fixture)
-		}
-	}
-	if run == "" || len(ownSettings(sp, plan)) > 0 {
-		return nil
-	}
-	unless, fixed := "", ""
-	if setups != "" {
-		unless, fixed = ", unless a [[setup]] changes them", fixedNamesSay+" Write it into the names there."
-	}
-	return []string{fmt.Sprintf("The cleanup `%s` works with your project's own settings%s. What they lead to (a database, a server) is not a copy.%s",
-		inShort(run), unless, fixed)}
+	return !makes || !away
 }
 
 const fixedNamesSay = " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data."
 
-func inShort(run string) string {
-	short := []rune(strings.Join(strings.Fields(run), " "))
-	return string(short[:min(80, len(short))])
-}
-
-var toldHere sync.Map // where no mark can be written
-
-// FirstTold: a run says the calm line for the first time for this trial, with these commands. The mark lies beside the console's own.
-func FirstTold(sp M) bool {
-	path := Resolve(util.S(sp["path"]))
-	texts := []string{filepath.Base(path)}
-	for _, key := range []string{"setup", "teardown"} {
-		text := key
-		for _, cmd := range util.Maps(sp[key]) {
-			text += "\x00" + util.S(cmd["run"])
-		}
-		texts = append(texts, text)
+func inShort(run string, room int) string {
+	if long := []rune(run); len(long) > 2000 {
+		run = string(long[:2000])
 	}
-	key := SettingsKey(path, true) // a command can hold a password
-	mark := filepath.Join(filepath.Dir(path), consoleState, "seen", "own-settings."+KeyedDigest(key, strings.Join(texts, "\x01"))[:16])
-	if _, told := toldHere.LoadOrStore(mark, true); told {
-		return false
-	}
-	_ = os.Mkdir(filepath.Dir(mark), 0o755)
-	f, err := os.OpenFile(mark, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		f.Close()
-	}
-	return !errors.Is(err, os.ErrExist)
+	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(run), " "), "$1$2***@"), "$1***"))
+	return string(short[:min(room, len(short))])
 }
 
 // OwnSettingsLeft is the same after the last [[setup]], where nothing was said before the start: the setups use the run token, but no
@@ -596,7 +638,7 @@ func ownSettingsLine(run, root, fixture string, envs []map[string]string, setups
 		}
 	}
 	return util.AsksFirst(fmt.Sprintf("[[teardown]] `%s` runs with your project's own %s%s: if that leads to a database or server of yours, it works on that one.%s%s "+
-		"To keep it apart, a [[setup]] must lead each of these to a database or server of the trial, with $AJX_RUN_TOKEN in its name: %s", inShort(run), FewOf(files), unless, also, fixed, FewOf(each)))
+		"To keep it apart, a [[setup]] must lead each of these to a database or server of the trial, with $AJX_RUN_TOKEN in its name: %s", inShort(run, 80), FewOf(files), unless, also, fixed, FewOf(each)))
 }
 
 func setupTexts(sp M) (all string) {

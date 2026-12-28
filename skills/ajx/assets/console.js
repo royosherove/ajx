@@ -2504,6 +2504,7 @@
               h("span", { text: "I accept these warnings for this run" })))
         : h("div", { class: "notebox" }, h("b", { text: r.needs_ack ? "Warnings from the setup check: " : "Notes from the setup check: " }), list,
             r.needs_ack ? h("div", {}, "Not sure? ", ask, ".") : null);
+      const reach = s.trial.runs_as_you, runsAsYou = !reach || running || warns.includes(reach) ? null : h("div", { class: "notebox", style: "overflow-wrap:anywhere" }, warnLines(reach).map((line) => h("div", { text: line })));
       const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
       const budget = String(m.run.budget ?? "").trim();
       const facts = h("ul", { class: "cp-facts" },
@@ -2519,7 +2520,7 @@
       const done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
         h("div", { class: "cp-srow" }, h("h3", { text: running ? "Running" : done ? "Finished" : "Start" })),
-        droppedNotice(s), holdNotice(s), head, warnBox,
+        droppedNotice(s), holdNotice(s), head, warnBox, runsAsYou,
         // one main button: Start; while it runs, the way to the Live tab; when all is done, the way to the results
         running || done
           ? h("button", { type: "button", class: "cp-btn", "data-fk": "start", "aria-describedby": "cp-why", onclick: () => setTab(running ? "live" : "results") }, running ? "Follow it on the Live tab" : "See the results")
