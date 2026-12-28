@@ -61,11 +61,13 @@ type Run struct {
 	stopped         bool     // this run was interrupted: what follows is clean-up
 	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
 	heldBack        M        // see protect
-	guardFolder     string   // see guardDocker, and the next six
+	guardFolder     string   // see guardDocker, and the next eight
 	guardFiles      map[string]string
+	guardAsked      bool
+	guardTold       bool
+	guardMissing    M
 	dockerKnown     map[string]bool
 	dockerHangs     bool
-	dockerWaits     time.Duration
 	afterDocker     func()
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
 	waits           string // what a plain run must leave to the person: see useFirstPlace
@@ -552,6 +554,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		EndsAll:                   r.endsAll,
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
+	ctx.DockerGuard = func(map[string]string) string { return r.guardNow(ctx) }
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
 		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true, drop)
 	}
@@ -620,7 +623,6 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 	}
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
 	r.addGiven()
-	r.beforeCommand()
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
 		return res, util.ErrInterrupted
@@ -1793,7 +1795,6 @@ func (r *Run) stageVerify() (err error) {
 			before, asked = r.ports(check), true
 			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
-			r.beforeCommand()
 			res, err = r.runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -2374,6 +2375,10 @@ func (r *Run) stageTeardown() error {
 		}
 		if stays == "" {
 			defer r.guardDocker(ctx, "teardown")()
+			if r.guardMissing != nil && r.State["teardown_may_run"] != true {
+				r.heldBack = r.guardMissing
+				stays = "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
+			}
 		}
 		for _, cmd := range teardown {
 			var res M

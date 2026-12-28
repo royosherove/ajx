@@ -1893,6 +1893,21 @@ def _shell_text(data, cut_short):
     return io.TextIOWrapper(io.BytesIO(data), errors="replace").read()
 
 
+SHELL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"   # where a shell looks that gets no PATH at all
+
+
+def guarded(ctx, env):
+    """env, the whole environment of a command that starts on this machine now, with ajx's script before the docker that it would find (docker_guard).
+    It stands here, behind all that makes an environment or a PATH: a profile, [env], a sign-in."""
+    if not ctx.get("docker_guard"):
+        return env
+    path = env.get("PATH", SHELL_PATH)
+    folder = path and shutil.which("docker", path=path) and ctx["docker_guard"]({**env, "PATH": path})
+    if not folder or path.startswith(f"{folder}{os.pathsep}"):
+        return env
+    return {**env, "PATH": f"{folder}{os.pathsep}{path}"}
+
+
 def context_shell(cmd, ctx, timeout=600, location="host", raw=False):
     """Run a trusted lifecycle/check command at its declared execution location.
 
@@ -1915,7 +1930,7 @@ def context_shell(cmd, ctx, timeout=600, location="host", raw=False):
            child_env(extra, ctx.get("unset_env") or ()))
     if ctx.get("git"):  # check_truth.GitRules
         env = ctx["git"].env(cmd, env)
-    return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
+    return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=guarded(ctx, env), watch=ctx.get("watch_stdout"),
                         left=ctx.get("left_running"), stray=ctx.get("stray"), raw=raw), "location": "host"}
 
 

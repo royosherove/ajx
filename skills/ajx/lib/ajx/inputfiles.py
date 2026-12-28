@@ -2,7 +2,8 @@
 opens. So a run records every file of the trial folder and of the starting files, with its content's
 digest, in <output>/input-files.json, and a later command compares. A file that was there and is changed
 or gone, or a new file in a folder that held files then, means the recorded verdicts are not about today's
-files: `ajx run` refuses the folder and the other surfaces say so. Another new file (notes, a saved log), and
+files: `ajx run` refuses the folder and the other surfaces say so. (An attempt that began is finished after a change of
+starting files only: runner.finishes.) Another new file (notes, a saved log), and
 a file that was written while the trial's own commands ran, is only mentioned.
 
 A person saves what ajx prints beside the trial (`| tee logs/run.txt`, `>> NOTES.md`). What ajx printed counts as
@@ -58,6 +59,8 @@ class InputCheck:
         self.now = {}
         self.out = None       # the output folder
         self.notes = None     # attempt -> its starting_files, read once
+        self.back = False     # a file that was noted as changed is as recorded again
+        self.starting = []    # the paths of those of changed that are only starting files: the trial folder does not hold them
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
         self.differ = {}      # the same for each file that a check can read: see trial_files
 
@@ -129,6 +132,65 @@ class InputCheck:
         """What a new run refuses: what changed since the attempts, and in the folder of an older ajx what changed since
         this one first saw it."""
         return self.changed + self.doubt
+
+    def only_starting(self):
+        """Something is refused, and all of it is starting files. An attempt that has its copy of them is not made with
+        these; the trial folder, where the checks lie, and the settings are as they were."""
+        return 0 < len(self.starting) == len(self.refused())
+
+    def starting_read_by(self, spec, table):
+        """An open command of this table of the trial ("verify") may read a changed starting file where it lies, not in the
+        workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change. Only what is known not to is
+        none: each path in the command, in the [env] values that it uses and in the files of the trial folder that it names
+        leads elsewhere, and nothing there looks further up.
+        shortcut: what such a file starts or reads in turn is not looked at; the run says so before it goes on."""
+        from .owncopy import small_text
+        typed, fixture = os.path.dirname(spec["path"]), str(Path(spec["task"]["fixture_dir"]).resolve())
+        trial, home = str(Path(typed).resolve()), os.environ.get("HOME", "")
+        rel = os.path.relpath(fixture, trial)
+        below, in_home = rel != "." and not rel.startswith(".."), home and specmod._inside(fixture, os.path.realpath(home))
+        plain = re.compile("|".join([r"[\\\"']", r"\$\{AJX_TRIAL_DIR\}", re.escape(typed), re.escape(trial)]))
+        values = [item for env in (spec.get("env"), *(cell.get("env") for cell in spec["cells"])) for item in (env or {}).items()]
+        seen = set()
+
+        def reads(text, file):
+            text = plain.sub(lambda m: "" if m[0] in "\\\"'" else "$AJX_TRIAL_DIR", text)
+            for named in _TRIAL_PATH.findall(text):
+                real = os.path.realpath(trial + named)
+                if not os.path.isfile(real) or ".." in named or not specmod._inside(real, trial) or _only_starting(real, trial, fixture) or real in self.starting:
+                    return True
+                if real not in seen:
+                    seen.add(real)
+                    if os.path.getsize(real) > 8 << 20 or reads(small_text(real), True):
+                        return True
+            text = _TRIAL_PATH.sub("", text)
+            if "AJX_TRIAL_DIR" in text or fixture in text or file and (
+                    _LOOKS_FURTHER.search(text) or text.count("dirname") > 1 or below and rel in text):
+                return True
+            for name, value in values:
+                if name in text and (name, str(value)) not in seen:
+                    seen.add((name, str(value)))
+                    if reads(str(value), False):
+                        return True
+            text = re.sub(r"\$\{HOME\}/|\$HOME/|~/", lambda _: home + "/", text)
+            if in_home and _TO_HOME.search(text):
+                return True
+            for path in _FULL_PATH.findall(text):
+                at = os.path.realpath(os.path.normpath(path))
+                if at.strip("/") and (specmod._inside(at, fixture) or specmod._inside(fixture, at)):
+                    return True
+            return False
+        return any(reads(str(value), False) for command in spec[table] for value in command.values())
+
+    def _put_back(self, key, ended):
+        """The person's change is undone: what a command of the trial writes there from now on is no change of theirs."""
+        self.back, self.ended[key] = True, [ended[0], "put back"]
+
+    def note_start(self, spec):
+        """note_end before a run goes on, when the notes would mislead otherwise: one more save of a changed file while the
+        checks run does not make it a change of theirs."""
+        if self.back or self.refused():
+            self.note_end(spec)
 
     def since(self):
         """The text for the pages and for `ajx report` and `ajx export`: what changed since the attempts, or that
@@ -887,6 +949,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         return
     if today is None:
         c.changed.append(f"{where} (holds more files than ajx can compare)")
+        if label == "fixture":
+            c.starting.append(root)
         return
     # Files that held ajx's output only when the attempts were made. They count as not there.
     opened = _keys_of(c.record.get("opened"), label)
@@ -914,6 +978,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         if not then and not there:
             if ended and ended[0] is not None:
                 c.unsure.append(f"{name} (was there when a run ended)")
+            if ended and ended[1] == "changed":
+                c._put_back(f"{label}/{key}", ended)
             continue
         path = os.path.join(root, key)
         real, info = seen.get(key, (path, None))
@@ -950,6 +1016,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
                 c.unsure.append(f"{name} (not compared when its key was lost)")
             elif ended and ended[0] != mark:
                 c.unsure.append(f"{name} (was different when a run ended)")
+            if ended and ended[1] == "changed":
+                c._put_back(f"{label}/{key}", ended)
             continue
         starting = bool(fixture) and specmod._inside(path, fixture)
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
@@ -978,7 +1046,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
             c.unsure.append(f"{name} (too big to compare whole; its time changed)")
-        elif by_command or before_checks or as_it_ended:
+        elif (by_command or before_checks or as_it_ended) and not (ended and ended[1] == "changed"):   # what was changed before a run went on stays so
             c.ended[f"{label}/{key}"] = [*end, "unsure"]
             c.unsure.append(f"{name} ({what} while the attempts ran)")
         elif new and there and not only and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
@@ -986,6 +1054,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif placed:
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what}{c.who_began(f'{label}/{key}', end[0]) if starting else ''})")
+            if only or label == "fixture":
+                c.starting.append(path)
         else:
             c.unsure.append(f"{name} ({what})")
 
@@ -1004,6 +1074,12 @@ def _empty_mark(mark, secret, name):
     """Whether mark, sealed with secret or not, is the one of an empty file."""
     empty = [f"{hashlib.sha256().hexdigest()} 0{executable}" for executable in ("", " x")]
     return mark in empty or bool(secret) and mark in [_seal(secret, name, text) for text in empty]
+
+
+_TRIAL_PATH = re.compile(r"\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)+)", re.ASCII)
+_LOOKS_FURTHER = re.compile(r"(^|[^.])\.\.($|[^.])|parent|rev-parse")
+_TO_HOME = re.compile(r"HOME|(^|[\s=:(])~(\w|\s*($|[;&|)]))|\bcd\s*($|[;&|)])", re.ASCII)
+_FULL_PATH = re.compile(r"(?:^|[^\w.@%+/-])(/[\w.@%+/-]*)", re.ASCII)
 
 
 def _only_starting(path, base, fixture):
