@@ -9,7 +9,7 @@ copilot      commander, `-p <text>`; piped input is ignored beside -p (docs.gith
 codex        clap; --sandbox and --profile belong to exec, not to resume (openai/codex, codex-rs/exec/src/cli.rs)
 claude       commander; an empty value is one too
 other        an own tool: one positional prompt, --file
-STANDIN_REC names the record; STANDIN_CALLS makes kiro-cli report that many tool calls; STANDIN_FAIL a program
+STANDIN_REC names the record; STANDIN_CALLS makes kiro-cli report that many tool calls; _STANDIN_FAIL a program
 that fails every reporter call.
 """
 import json
@@ -109,7 +109,7 @@ with open(os.environ["STANDIN_REC"], "a", encoding="utf-8") as record:
 if not prompt.strip():
     print("error: no prompt was given", file=sys.stderr)
     raise SystemExit(1)
-if reports and os.environ.get("STANDIN_FAIL") == NAME:
+if reports and os.environ.get("_STANDIN_FAIL") == NAME:
     print("error: no credits left", file=sys.stderr)
     raise SystemExit(1)
 if reports:

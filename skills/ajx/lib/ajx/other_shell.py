@@ -32,7 +32,7 @@ def _kept_out(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
     return not name.isprintable() or env_name_matches(name, _NEVER) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
-        any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
+        name in payers.agents_own(run.spec) or any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
 
 
 def _key(run, create):
@@ -64,7 +64,7 @@ def others(run, cleans, checks):
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
         if not was and "others" in saved and env_name_matches(name, _ONE_DAY):
             continue
-        anew = env_name_matches(name, _ANEW) or was and now and "CI" in os.environ and env_name_matches(name, _JOB)
+        anew = env_name_matches(name, _ANEW) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
         if was != now and (name in due or not anew) and not _kept_out(run, name):
             out[name] = "is not set, and was when this attempt began" if not now else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = {_DAY, *_EACH_DAY} if _DAY in {*saved["values"], *out} else set()

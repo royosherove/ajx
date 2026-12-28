@@ -228,6 +228,23 @@ func TableNames(auth Auth) (names []string) {
 	return names
 }
 
+// AgentsOwn are the variables of the shell that the sign-in tables hand to an agent alone: args, codex_home, its own key.
+func AgentsOwn(spec map[string]any) (names []string) {
+	for _, table := range util.MapOr(spec["auth"]) {
+		conf := util.MapOr(table)
+		names = append(names, EnvRefs(util.S(conf["codex_home"]))...)
+		for _, arg := range util.Strings(conf["args"]) {
+			names = append(names, EnvRefs(arg)...)
+		}
+		for name, value := range util.MapOr(conf["env"]) {
+			if AgentKey(name) {
+				names = append(names, EnvRefs(util.S(value))...)
+			}
+		}
+	}
+	return names
+}
+
 // CommandsMiss are the variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home
 // reach the agent alone, and paysOnly pays it alone.
 func CommandsMiss(auth Auth, env map[string]string) (missing []string) {

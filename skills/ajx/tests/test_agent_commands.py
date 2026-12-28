@@ -366,7 +366,7 @@ harness = "{reporter}"
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'
         self.trial(cells)
-        code, said = self.ajx("run", self.trial(cells), "--no-synthesis", STANDIN_FAIL="kiro-cli")
+        code, said = self.ajx("run", self.trial(cells), "--no-synthesis", _STANDIN_FAIL="kiro-cli")
         self.calls()
         trial = self.trial(cells, reporter="codex")
         run = trial.parent / "out" / "runs" / "c-r1"
