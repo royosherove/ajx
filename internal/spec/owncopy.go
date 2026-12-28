@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -674,7 +673,7 @@ func (c ownCopy) gitFile(src, dst string) error {
 		return nil
 	}
 	gitdir := resolveFrom(src, strings.TrimSpace(named))
-	if !isDir(gitdir) {
+	if !isRepo(gitdir) { // `gitdir: /` would bring the whole disk
 		// Broken for the person too. Written in full: seen from the workspace a relative path may lead to another repository.
 		return rewrite(file, "gitdir: "+gitdir+"\n")
 	}
@@ -1041,7 +1040,7 @@ func copyOne(src, dst string, st os.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if err := util.CopyBytes(nil, out, in, st.Size()); err != nil {
 		out.Close()
 		return err
 	}

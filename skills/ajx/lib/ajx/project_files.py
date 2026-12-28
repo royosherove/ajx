@@ -100,6 +100,7 @@ def look(spec, repos=False):
             return False
         found.own.append(name)
         for state in [*Path(path).glob("runs/*/state.json"), *Path(path).glob("*/*/runs/*/state.json")]:   # of one trial, or of all beside it
+            found.repos.setdefault(name, {})[str(state.parents[2])] = kept.NO_COPY   # its reports: a tool can remove them, and ajx has no copy
             try:
                 paths = (json.loads(state.read_text(encoding="utf-8")).get("paths") or {}).values()
             except (OSError, ValueError, AttributeError):
@@ -117,7 +118,7 @@ def look(spec, repos=False):
         base = os.path.basename(path)
         if stat.S_ISREG(info.st_mode):
             marks[name] = kept.state_of(info)
-            if base == ".git" and os.path.isdir(repo := kept.repository_named(path)) and not _inside(repo, folder):   # a worktree, or a submodule: ajx keeps no copy of that
+            if base == ".git" and kept.is_repo(repo := kept.repository_named(path)) and not _inside(repo, folder):   # a worktree, or a submodule: ajx keeps no copy of that
                 found.repos[name] = {repo: kept.NO_COPY}
         elif stat.S_ISLNK(info.st_mode):
             marks[name] = "l "

@@ -2424,7 +2424,7 @@ class Run(held_sign_in.Holder):
                 os.mkdir(into, 0o700)
             self._copied_here = True
             before = inputfiles.check(self.spec).started_from(self.spec)
-            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out, copy_function=util.copy_file)
             self.state.pop("starting_files", None)
             if before is not None and inputfiles.check(self.spec).started_from(self.spec) == before:   # else one changed while it was copied: not known
                 self.state["starting_files"] = before
@@ -5816,7 +5816,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 warnings += prepared_inside(spec, plan) if not dry_run else []
             for warning in warnings:
                 log(f"WARNING {warning}")
-            for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
+            for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
             for note in unrun_setup.own_notes(spec, starts) if not dry_run else ():
                 if unrun_setup.first_told(spec):

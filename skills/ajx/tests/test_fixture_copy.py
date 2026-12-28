@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import plugins, runner, spec as specmod  # noqa: E402
+from ajx import plugins, runner, spec as specmod, util  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 
 PERSON_FILES = ["ajx-reports/mine.txt", "src/a.txt", "src/runs/mine.txt", "trials/x/task-prompt.md", "trials/x/trial.toml"]
@@ -107,6 +107,24 @@ class FixtureCopyTests(unittest.TestCase):
         self.assertEqual(self.workspaces()["f-r1"], sorted(PERSON_FILES + [
             "docs/example-report/matrix-plan.json", "docs/relative-report/matrix-plan.json",
             "docs/nan-report/matrix-plan.json"]))
+
+    def test_only_files_and_folders_are_copied(self):
+        os.mkfifo(self.repo / "a-pipe")
+        self.links((("odd/null", "/dev/null"), ("odd/way", "../a-pipe")))
+        (self.repo / "sub").mkdir(exist_ok=True)
+        (self.repo / "sub/.git").write_text("gitdir: /\n")   # no repository: its folder would be the whole disk
+        runner.run_matrix(self.load(self.elsewhere), stages=["prepare", "teardown", "release", "archive"], synthesize=False, log=lambda _: None)
+        self.assertEqual(specmod.left_out_notes(self.load(self.elsewhere)), [
+            "the workspace gets a copy of files and folders only, so these of your starting files are not in it: a-pipe (a named pipe), odd/null (a device), odd/way (a named pipe)"])
+        self.assertEqual(self.workspaces()["f-r1"], PERSON_FILES)
+
+    def test_a_file_that_grows_is_copied_as_it_was(self):
+        with open(self.repo / "log", "w+b", buffering=0) as log:
+            log.write(b"x" * 10)
+            real = os.fstat
+            with mock.patch.object(util.os, "fstat", lambda fd: (real(fd), log.write(b"y" * 10))[0]):
+                util.copy_file(self.repo / "log", self.repo / "copy")
+        self.assertEqual((self.repo / "copy").read_bytes(), b"x" * 10)
 
     def test_links_inside_a_fixture_under_ajx_named_folders_are_kept(self):
         # The folders above the fixture never decide what a link inside it means.

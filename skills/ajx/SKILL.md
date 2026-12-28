@@ -120,7 +120,7 @@ check is only a start, so make it test the real outcome.
 When the task calls for fictional input, prepare a small fixture and reference
 it with `task.fixture_dir`; keep the observable expected result in the check.
 What the fixture copy leaves out: AJX copies every file of the fixture into
-each fresh workspace and follows links. It leaves out folders named
+each fresh workspace and follows links. A device, a named pipe or a socket is not copied, and a NOTE names it. It leaves out folders named
 `__pycache__` (Python rebuilds them; the files in them that git tracks are copied), and what it writes itself, when that is
 inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
