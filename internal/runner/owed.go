@@ -20,8 +20,14 @@ import (
 func (r *Run) teardownRuns(stages []string) bool {
 	cut := r.setupStarted() && !r.done("prepare")
 	return util.Contains(stages, "teardown") ||
-		isTerminal(r.Status("execute")) && !r.done("teardown") && r.Status("teardown") != "interrupted" ||
+		(isTerminal(r.Status("execute")) || !util.Contains(stages, "execute")) && r.addsTeardown(stages) && r.Status("teardown") != "interrupted" ||
 		cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
+}
+
+// checksRun: these stages (none: a plain run) ask the checks of an attempt whose worker ended, named or before the cleanup (inOrder).
+func (r *Run) checksRun(stages []string) bool {
+	return util.Contains(stages, "verify") || isTerminal(r.Status("execute")) && !r.skip("verify") &&
+		(len(stages) == 0 || util.Contains(stages, "teardown") || r.addsTeardown(stages))
 }
 
 // variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here, or one of the
@@ -36,7 +42,13 @@ func (r *Run) variableGone(stages []string) error {
 	}
 	cleans := r.teardownRuns(stages) && r.cleansWithCommand()
 	first, refusal := r.checkAgain() // refused: no variable brings these checks back
-	checks := refusal == "" && isTerminal(r.Status("execute")) && (util.Contains(stages, "verify") || (len(stages) == 0 || cleans) && !r.skip("verify")) && r.asksCommand(first)
+	var due []M                      // the checks still to ask that can reach another place in another shell
+	for i, check := range util.Maps(r.Spec["verify"]) {
+		if (len(first) == 0 || noVerdict(first[i]) || util.Truthy(first[i]["left_running"])) && (check["type"] == "shell" || len(r.addressNames([]M{check})) > 0) {
+			due = append(due, check)
+		}
+	}
+	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (r.asksCommand(first) || len(r.addressNames(due)) > 0)
 	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
 	goesOn := !cleans && !checks // to the worker, and then to all of them
 	if goesOn && (!r.done("prepare") || isTerminal(r.Status("execute")) || len(stages) > 0 && !util.Contains(stages, "execute")) {
@@ -44,11 +56,8 @@ func (r *Run) variableGone(stages []string) error {
 	}
 	why := "auth " + auth.Base().Profile + " has no value for " + missing + ", so the commands could act in another account. The attempt stays as it is. Set " + missing + " and repeat this command"
 	if missing == "" || goesOn {
-		var due []M
-		for i, check := range util.Maps(r.Spec["verify"]) {
-			if check["type"] == "shell" && (goesOn || checks && (len(first) == 0 || noVerdict(first[i]))) {
-				due = append(due, check)
-			}
+		if !checks && !goesOn {
+			due = nil
 		}
 		if why = r.askShell(cleans || goesOn && len(util.List(r.Spec["teardown"])) > 0, due); why == "" {
 			return nil
@@ -127,10 +136,11 @@ var (
 // and does not set. An environment profile says itself which ones they get.
 // shortcut: a name that only a script behind the command reads is not seen.
 func (r *Run) shellNames(commands []M) (names []string) {
-	if r.EnvironmentProfile != nil {
-		return nil
-	}
+	names = r.addressNames(commands)
 	for _, cmd := range commands {
+		if r.EnvironmentProfile != nil {
+			break
+		}
 		text := util.S(cmd["run"])
 		skip := slices.Clone(shellsOwn)
 		for _, found := range setsName.FindAllStringSubmatch(text, -1) {
@@ -150,6 +160,22 @@ func (r *Run) shellNames(commands []M) (names []string) {
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+// addressNames are the variables in the addresses of these checks. ajx itself fills them in, always from the shell.
+func (r *Run) addressNames(checks []M) (names []string) {
+	for _, check := range checks {
+		if check["type"] == "http" {
+			names = append(names, plugin.EnvRefs(util.S(check["url"]))...)
+		}
+	}
+	return names
+}
+
+// addressChanged: a check would ask another server than when the attempt began.
+func (r *Run) addressChanged() bool {
+	found, _, _, _ := r.otherShell(false, slices.DeleteFunc(util.Maps(r.Spec["verify"]), func(check M) bool { return check["type"] != "http" }))
+	return len(found) > 0
 }
 
 // noteOlderShell marks an attempt that an older ajx began and whose cleanup is owed, when

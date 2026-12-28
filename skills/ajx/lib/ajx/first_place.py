@@ -120,8 +120,7 @@ def owed(run, stages):
     if not saved_apart(run) and not project or any(stage in stages and run.status(stage) in _ENDED for stage in ("prepare", "execute")):
         return False, False   # such stages pass over a finished attempt
     cleans = run._teardown_runs(stages) and cleans_with_command(run) and not (confirmed(run) and (project or not at_first_place(run)))
-    asks = ("verify" in stages or (not stages or run._teardown_runs(stages)) and run.status("execute") in _ENDED and not run._skip("verify")) \
-        and not run._checks_refused() and asks_command(run, run._check_again()[0]) \
+    asks = run._checks_run(stages) and not run._checks_refused() and asks_command(run, run._check_again()[0]) \
         and not (run.state.get("execute") or {}).get("runner_problem") and saved_there(run)
     return bool(asks), bool(cleans)
 

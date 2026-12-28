@@ -755,8 +755,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			if recovery && run.changed == "" && run.Auth != nil {
 				if problems := run.Auth.Problems(nil); len(problems) > 0 {
 					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
-				} else if missing := plugin.CommandsMiss(run.Auth, spec.WorkerEnv(run.Spec, run.Cell, run.Auth)); len(missing) > 0 {
-					run.changed = "its sign-in has no value here for " + strings.Join(missing, ", ")
 				}
 			}
 			run.pages = func() {

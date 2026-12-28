@@ -2,6 +2,9 @@ package parity
 
 import (
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,6 +98,82 @@ location = "host"
 				state, _ := os.ReadFile(at("ajx-reports/p/t/runs/s-r1/state.json"))
 				if strings.Contains(string(state), "me@h") || c.begins == "" && strings.Contains(string(state), "SHOP_DB") {
 					t.Error("state.json holds a value, or a name of .env that the shell did not set")
+				}
+			})
+		}
+	}
+}
+
+// However the call is typed, an owed check of a trial without a [[teardown]] waits in another shell, before anything of the call has run: by any
+// stage, by the line that status prints, by ci. A variable that the sign-in lacks holds it the same way, and so does one in the address of an http check.
+func TestParityAnOwedCheckInAnotherShellWaitsByAnyStages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer server.Close()
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	const shell = "[[verify]]\nname = \"w\"\nrun = \"echo $SHOP_DB >> did\"\n"
+	const address = "[[verify]]\nname = \"w\"\ntype = \"http\"\nurl = \"http://127.0.0.1:${SHOP_PORT}/\"\n"
+	account := "[auth.k]\ntype = \"inherit\"\nenv = { SHOP_DB = \"${SHOP_DB}\" }\n"
+	for name, c := range map[string]struct{ table, check, begins, later, says string }{
+		"another value":      {"", shell, "SHOP_DB=test", "SHOP_DB=own", "SHOP_DB has another value than when this attempt began"},
+		"a missing key":      {account, shell, "SHOP_DB=test", "NOTHING=1", "auth k has no value for SHOP_DB, "},
+		"an address":         {"", address, "SHOP_PORT=" + port, "SHOP_PORT=1", "SHOP_PORT has another value than when this attempt began"},
+		"an address, by env": {"[env]\nSHOP_PORT = \"7\"\n", address, "SHOP_PORT=" + port, "NOTHING=1", "SHOP_PORT is not set, and was when this attempt began"},
+	} {
+		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}} {
+			t.Run(order[0]+" then "+order[1]+" "+name, func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				at := func(file string) string { return filepath.Join(dir, file) }
+				auth := ""
+				if c.table == account {
+					auth = "auth = \"k\"\n"
+				}
+				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+				trial := fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%s/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"+
+					"%s[[cells]]\nid = \"s\"\nharness = \"w\"\n%s%s", dir, c.table, auth, strings.ReplaceAll(c.check, ">> did", ">> "+at("did")))
+				os.WriteFile(at("trial.toml"), []byte(trial), 0o644)
+				call := func(which, shell string, args ...string) (string, int) {
+					cmd := exec.Command(goBin, args...)
+					if which == "py" {
+						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+					}
+					cmd.Dir, cmd.Env = dir, append(env(), shell)
+					out, _ := cmd.CombinedOutput()
+					return string(out), cmd.ProcessState.ExitCode()
+				}
+				if said, code := call(order[0], c.begins, "run", "trial.toml", "--stages", "prepare,execute"); code != 0 {
+					t.Fatalf("exit %d\n%s", code, said)
+				}
+				calls := [][]string{{"run", "trial.toml"}}
+				for _, stages := range []string{"narrate", "render", "teardown", "release", "archive", "normalize,extract", "verify"} {
+					calls = append(calls, []string{"run", "trial.toml", "--runs", "s-r1", "--stages", stages})
+				}
+				if order[1] == "go" {
+					calls = append(calls, []string{"ci", "trial.toml", "--allow-reuse"})
+				}
+				before, _ := os.ReadFile(at("ajx-reports/p/t/runs/s-r1/state.json"))
+				for _, args := range calls {
+					said, code := call(order[1], c.later, args...)
+					after, _ := os.ReadFile(at("ajx-reports/p/t/runs/s-r1/state.json"))
+					if code != 2 || !strings.Contains(said, "s-r1: its checks were not run: "+c.says) || string(after) != string(before) {
+						t.Errorf("%v: exit %d, or the attempt changed\n%s", args, code, said)
+					}
+				}
+				if said, _ := call(order[1], c.later, "status", "trial.toml"); !strings.Contains(said, "WAITS s-r1: its checks wait: "+c.says) {
+					t.Errorf("status does not say it\n%s", said)
+				}
+				if _, err := os.Stat(at("did")); err == nil {
+					t.Error("the check ran")
+				}
+				last := []string{"run", "trial.toml", "--stages", "narrate"}
+				if c.check == address && order[1] == "py" { // cleaned up by hand: it is not asked there either
+					call(order[1], c.later, "run", "trial.toml", "--runs", "s-r1", "--stages", "teardown,render", "--cleaned-by-hand")
+					if said, _ := call(order[1], c.later, "run", "trial.toml"); strings.Contains(said, "succeeded") || strings.Contains(said, " failed\n") {
+						t.Errorf("another server gave the verdict\n%s", said)
+					}
+					last = last[:2]
+				}
+				if said, _ := call(order[1], c.begins, last...); !strings.Contains(said, "succeeded") {
+					t.Errorf("where it began:\n%s", said)
 				}
 			})
 		}

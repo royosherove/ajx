@@ -103,15 +103,10 @@ func (r *Run) forgetTeardown() error {
 // checks before anything that takes away what they look at, and the teardown
 // before the environment it runs in goes.
 func (r *Run) inOrder(wanted []string) []string {
-	ended := isTerminal(r.Status("execute"))
-	if ended && !r.done("teardown") && !util.Contains(wanted, "teardown") {
-		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
-	}
-	if util.Contains(wanted, "release") && !isTerminal(r.Status("teardown")) && !util.Contains(wanted, "teardown") &&
-		(util.Contains(wanted, "execute") || r.EnvironmentProfile != nil && r.done("prepare")) {
+	if !util.Contains(wanted, "teardown") && r.addsTeardown(wanted) {
 		wanted = append(wanted, "teardown")
 	}
-	if !ended && !util.Contains(wanted, "execute") {
+	if !isTerminal(r.Status("execute")) && !util.Contains(wanted, "execute") {
 		return wanted
 	}
 	if !util.Contains(wanted, "teardown") || util.Contains(wanted, "verify") || r.skip("verify") {
@@ -126,6 +121,12 @@ func (r *Run) inOrder(wanted []string) []string {
 	}
 	r.Log(fmt.Sprintf("[%s] the checks come first: the cleanup takes away what they look at", r.RunID))
 	return append(wanted, "verify")
+}
+
+// addsTeardown: these stages, which do not name it, bring the teardown with them. A crash between execute and teardown must still tear down.
+func (r *Run) addsTeardown(stages []string) bool {
+	return isTerminal(r.Status("execute")) && !r.done("teardown") || util.Contains(stages, "release") && !isTerminal(r.Status("teardown")) &&
+		(util.Contains(stages, "execute") || r.EnvironmentProfile != nil && r.done("prepare"))
 }
 
 // LeftRunning says that something the worker of an attempt started still runs,

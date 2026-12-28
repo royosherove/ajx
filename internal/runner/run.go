@@ -104,6 +104,7 @@ type Run struct {
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
+	shellTold       string             // how the shell differs where askShell does not ask
 	saidRight       bool               // the file that askShell named was made
 	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
@@ -2463,7 +2464,6 @@ func (r *Run) stageTeardown() error {
 		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 			return r.teardownNotRun(err)
 		}
-		r.tellOtherShell()
 		stays := r.protect(ctx)
 		if stays == "" && !r.interrupted() {
 			stays = r.othersStack(ctx)

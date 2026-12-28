@@ -1245,9 +1245,10 @@ worker, checks, cleanup.
 
 - A request that ends or removes something of an attempt whose worker has ended
   (`--stages normalize,narrate`, `--stages teardown`, `--stages release`) asks the checks
-  that are still owed first. When the trial changed since, or a sign-in it needs is not
-  set in this shell, its checks cannot judge the attempt: the cleanup goes on without
-  them, says so, and the attempt gets no verdict.
+  that are still owed first. When the trial changed since, or its sign-in is not ready
+  here, its checks cannot judge the attempt: the cleanup goes on without them, says so,
+  and the attempt gets no verdict. While a variable that the sign-in names has no value in
+  this shell, or one of the shell differs (below), nothing is done: it waits, whatever the stages.
 - An attempt that was cleaned up before its worker started (`--stages prepare`, then
   `--stages teardown`) starts no worker: what `[[setup]]` made is gone. `ajx run` says so,
   exits with 1 and names the way on: a new `output_dir`, or that attempt's folder
@@ -1391,13 +1392,13 @@ or recorded. Put the values back and repeat it, or clean up by hand as above. aj
 only keyed digests of the values, never the values.
 
 What your shell sets counts too: `DATABASE_URL=.../shop_test ajx run trial.toml` works on the test database, and the cleanup typed
-later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet, when the trial has a `[[teardown]]` or a check that can write (exit 2, `WAITS` in `ajx status`)
+later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, whatever stages you name, and so does a worker that did not start yet, when the trial has a `[[teardown]]` or a check that can write (exit 2, `WAITS` in `ajx status`)
 when a variable of your shell is gone, has another value, or is set and was not. Every variable counts, whatever its name: frameworks join
 names (`ConnectionStrings__Default`, `SHOP_DB_NAME` for `db.name`), so no search in your project could find them all. Only what a terminal, a login, an editor, a CI job or a
 tool of the system sets anew by itself does not ([the list](../skills/ajx/assets/another-terminal.json): `TMPDIR`, `SSH_TTY`, `TMUX`, `VIRTUAL_ENV`, and in CI a new `GITHUB_RUN_ID`), unless a command of the trial names it (`rm -rf "$TMPDIR/shop"`). Repeat the command where
 the variable is as it was. If it is right as it is today, type the `touch` that the line prints: the file's name is made from today's values, so that yes
-holds for them alone, and for every attempt of the trial that began before it and differs in the same way. Many variables are one question; it names six at most. One that is new with every command would ask each time: take it away with `env -u NAME ajx run ...`. Temporary AWS keys (with
-`AWS_SESSION_TOKEN`) are other ones each day, and so is a `GITHUB_TOKEN` in each job of GitHub Actions: for those ajx warns and goes on, as it does when an older ajx began the attempt or
+holds for them alone, and for every attempt of the trial that began before it and differs in the same way. Many variables are one question; it names six at most. One that is new with every command would ask each time: take it away with `env -u NAME ajx run ...`. For an `http` check the variables in its `url` count. Temporary AWS keys (with
+`AWS_SESSION_TOKEN`) are other ones each day, and so is a `GITHUB_TOKEN` in each job of GitHub Actions: for those ajx warns and goes on (not when they are gone, or lasting ones stand there now: then the tools can take another account), as it does when an older ajx began the attempt or
 `.ajx-console/settings.key` is gone. Not seen: another folder or file behind the same value (an `.env`, `~/.aws/config`).
 
 A check that failed while the agent's own key was missing, and the attempt had begun with that key, is recorded as "could not

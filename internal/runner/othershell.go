@@ -50,6 +50,9 @@ const namedInQuestion = 6
 // notAsked: ajx gives the variable or takes it away, or the trial sets it itself; valuesProblem compares that.
 func (r *Run) notAsked(auth plugin.Auth, name string) bool {
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
+	if slices.Contains(r.addressNames(util.Maps(r.Spec["verify"])), name) {
+		return false // no table reaches it
+	}
 	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) || plugin.AgentKey(name) ||
 		!slices.Contains(plugin.TableNames(auth), name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
@@ -68,7 +71,7 @@ func shellMark(key, name string, value ...string) string {
 // recordShell comes before the first command of an attempt.
 func (r *Run) recordShell() {
 	delete(r.State, "shell_values")
-	commands := slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool { return util.S(cmd["run"]) != "" })
+	commands := slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool { return util.S(cmd["run"]) != "" || len(r.addressNames([]M{cmd})) > 0 })
 	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), commands)
 	if key == "" || !commands {
 		return
@@ -120,8 +123,10 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 			found[name] = "is set, and was not when this attempt began"
 		}
 	}
-	if found["AWS_SESSION_TOKEN"] != "" || was["AWS_SESSION_TOKEN"] != nil {
-		told = slices.Clone(eachDay)
+	if !slices.ContainsFunc(eachDay[:3], func(name string) bool {
+		return env[name] == "" || was[name] == nil || was[name] == shellMark(key, name, "")
+	}) {
+		told = slices.Clone(eachDay) // temporary ones then and now
 	}
 	for _, name := range eachJob {
 		if env["GITHUB_ACTIONS"] != "" && found["GITHUB_ACTIONS"] == "" && strings.HasPrefix(found[name], "has") {
@@ -139,9 +144,13 @@ func (r *Run) workspaceNow() string {
 // made from today's values: made for one value, it says nothing of another. It holds for each attempt of the trial that differs in the same way
 // and began before it.
 func (r *Run) askShell(cleans bool, checks []M) string {
-	found, due, told, _ := r.otherShell(cleans, checks)
+	found, due, told, known := r.otherShell(cleans, checks)
+	if !isDir(r.workspaceNow()) {
+		return ""
+	}
 	asked := slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return slices.Contains(told, name) })
-	if len(asked) == 0 || !isDir(r.workspaceNow()) {
+	r.shellTold = r.tellShell(cleans, slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return !slices.Contains(told, name) }), known)
+	if len(asked) == 0 {
 		return ""
 	}
 	path, today := spec.Resolve(util.S(r.Spec["path"])), []string{}
@@ -170,6 +179,9 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 
 // acceptShell: today's values are those of the attempt from now on.
 func (r *Run) acceptShell() error {
+	if r.shellTold != "" {
+		r.Log(r.shellTold)
+	}
 	if !r.saidRight {
 		return nil
 	}
@@ -177,19 +189,25 @@ func (r *Run) acceptShell() error {
 	return r.save()
 }
 
-// tellOtherShell names what differs where variableGone did not ask: a session token is another one each day; or nobody can tell.
-func (r *Run) tellOtherShell() {
-	found, _, _, known := r.otherShell(true, nil)
-	names, what := util.SortedKeys(found), "the cleanup uses variables that had another value when this attempt was made"
+// tellShell names what differs where askShell does not ask: temporary keys are other ones each day; or nobody can tell.
+func (r *Run) tellShell(cleans bool, names []string, known bool) string {
+	what := "variables that had another value when this attempt was made"
 	if !known {
+		if !cleans {
+			return ""
+		}
 		auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
 		names = r.namedVariables(auth, util.Maps(r.Spec["teardown"]))
-		what = "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it, or its key is gone from .ajx-console)"
+		what = "variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it, or its key is gone from .ajx-console)"
 	}
-	if len(names) > 0 {
-		r.Log(fmt.Sprintf("[%s] WARNING %s: %s. If one names what is removed, what this attempt made can stay, also when the cleanup ends well: "+
-			"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", ")))
+	if len(names) == 0 {
+		return ""
 	}
+	if !cleans {
+		return fmt.Sprintf("[%s] WARNING the checks use %s: %s. If one leads to an account, the checks look there now", r.RunID, what, strings.Join(names, ", "))
+	}
+	return fmt.Sprintf("[%s] WARNING the cleanup uses %s: %s. If one names what is removed, what this attempt made can stay, also when the cleanup ends well: "+
+		"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", "))
 }
 
 // keysMissing: the agent's own keys that the attempt began with and this shell lacks, for a failed check that can use one. They hold no cleanup.
