@@ -94,7 +94,7 @@ func (r *Run) usesDocker() bool {
 // askDocker is askShell for the docker of an attempt that uses one.
 func (r *Run) askDocker() string {
 	was := util.S(util.Map(r.State["docker_seen"])["server"])
-	if was == "" || !r.usesDocker() || r.State["docker_right"] == true || r.saidDocker || !isDir(r.workspaceNow()) {
+	if was == "" || !r.usesDocker() || !isDir(r.workspaceNow()) {
 		return ""
 	}
 	docker, env := r.dockerNow()
@@ -115,14 +115,12 @@ func (r *Run) askDocker() string {
 // dockerIsRight: after a yes today's docker is that of the attempt, and nothing that the first one had says what is the person's here.
 func (r *Run) dockerIsRight(docker string, env []string) {
 	r.setupSwitched(docker, env)
-	was, now := util.S(util.Map(r.State["docker_seen"])["server"]), ""
-	if said := r.State["docker_right"] == true; was == "" || !said && len(util.GlobIn(filepath.Dir(r.rightDocker("")), "right-docker-*")) == 0 {
-		delete(r.State, "docker_right")
-	} else if now = util.OrStr(r.whichDocker(docker, env), "unknown"); now == was {
-		delete(r.State, "docker_right")
-	} else if now != "unknown" && said || r.saidYes(now) {
+	was := util.S(util.Map(r.State["docker_seen"])["server"])
+	if was == "" || len(util.GlobIn(filepath.Dir(r.rightDocker("")), "right-docker-*")) == 0 {
+		return
+	}
+	if now := util.OrStr(r.whichDocker(docker, env), "unknown"); now != was && r.saidYes(now) {
 		r.Log(fmt.Sprintf("[%s] WARNING %s. You said that this is right: what this attempt made there stays, remove it yourself", r.RunID, r.dockerMoved(docker, env, now)))
-		delete(r.State, "docker_right")
 		r.takeDocker(docker, env, strings.TrimSuffix(now, "unknown"))
 		_ = r.save()
 	}

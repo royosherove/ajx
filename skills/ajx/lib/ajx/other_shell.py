@@ -125,7 +125,6 @@ def asks(run, cleans, checks):
     yes = path.parent / ".ajx-console" / ("right-" + _mark(_key(run, lost), path.name, "\n".join([where(run)] * lost + [f"{name} {found[name]} {os.environ.get(name, '')}" for name in asked])))   # with a lost key that yes is for the files, too
     if yes.exists() and int(yes.stat().st_mtime) >= run.state["shell_values"].get("at", 0):
         run.said_right, run.said_lost = True, lost
-        run.said_docker = not lost and any(name in found for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"))   # that is the same question
         return ""
     due = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks])
     asked.sort(key=lambda name: (found[name].startswith("cannot"), name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
@@ -156,8 +155,6 @@ def accept(run):
     if said := getattr(run, "shell_told", ""):
         run.log(said)
     if getattr(run, "said_right", False):
-        if run.said_docker:
-            run.state["docker_right"] = True
         record(run)
         if run.said_lost:
             run.state["files_right"] = True

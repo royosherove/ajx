@@ -105,7 +105,6 @@ type Run struct {
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
-	saidDocker      bool               // and a variable that leads to another docker was among them: that is the same question
 	shellTold       string             // how the shell differs where askShell does not ask
 	settingsKey     string             // of the marks that this process made
 	saidRight       bool               // the file that askShell named was made

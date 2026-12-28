@@ -1828,7 +1828,7 @@ class Run(held_sign_in.Holder):
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
-    guard_folder = guard_files = docker_known = docker_ctx = docker_is = said_docker = None   # see docker_guard.py
+    guard_folder = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
     guard_asked, guard_told, guard_missing = False, False, None
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record

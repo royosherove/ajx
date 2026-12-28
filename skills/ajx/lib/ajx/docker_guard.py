@@ -401,7 +401,7 @@ def asks(run):
     global _hung
     _setup_switched(run)   # and was killed
     was = (run.state.get("docker_seen") or {}).get("server")
-    if not was or not _uses(run) or run.state.get("docker_right") or run.said_docker or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
+    if not was or not _uses(run) or not os.path.isdir(other_shell.where(run)) or not _here(run, run.ctx())[0] or _hung:   # waited for once
         return ""
     now = _which(run)
     _hung = run.docker_hangs
@@ -414,16 +414,12 @@ def asks(run):
 def _is_right(run):
     """After a yes today's docker is that of the attempt, and nothing that the first one had says what is the person's here."""
     _setup_switched(run)
-    was, said = (run.state.get("docker_seen") or {}).get("server"), run.state.get("docker_right")
-    if not was or not said and not next(_right(run, "").parent.glob("right-docker-*"), None):
-        run.state.pop("docker_right", None)
+    was = (run.state.get("docker_seen") or {}).get("server")
+    if not was or not next(_right(run, "").parent.glob("right-docker-*"), None):
         return
     now = _which(run) or "unknown"
-    if now == was:
-        run.state.pop("docker_right", None)
-    elif now != "unknown" and said or _said_yes(run, now):
+    if now != was and _said_yes(run, now):
         run.log(f"[{run.run_id}] WARNING {_moved(run, now)}. You said that this is right: what this attempt made there stays, remove it yourself")
-        run.state.pop("docker_right", None)
         _take(run, now.removesuffix("unknown"))
         run.save()
 

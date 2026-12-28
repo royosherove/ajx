@@ -35,7 +35,7 @@ func TestParityAnotherServer(t *testing.T) {
 		{"switched before an owed cleanup", up, "", first + down, late + go2 + again, asks, "", both},
 		{"a yes: theirs stays there", up, "", first + down, late + go2 + again + "; YES; " + again, "did not make: container shop-db-1, volume shop_data", "", both},
 		{"a yes: its own of there goes", up, "", first + "docker compose down -v", late + go2 + again + "; YES; " + again, "You said that this is right", "did not make", both},
-		{"a yes to another variable is one question", up, "", first + "docker compose down -v", late + "export DOCKER_HOST=2; " + again + "; YES; " + again, "You said that this is right", asks + ". So", both},
+		{"a yes to a variable, then to the docker behind it", up, "", first + "docker compose down -v", late + "export DOCKER_HOST=2; " + again + "; YES; " + again + "; YES; " + again, "You said that this is right", asks + ". So", both},
 		{"the same server at another address", up, "cp HERE/d/id HERE/d2/id; cp HERE/d/c HERE/d/v HERE/d2/; docker context use 2", down, "", "succeeded", "another server", mine + "| "},
 		{"no id any more", up, "rm HERE/d/id", down, "", "server unknown", "", both},
 		{"the command names another one itself", up, "", "docker --context x compose -p shop down -v", "", "succeeded", "another server", no},
