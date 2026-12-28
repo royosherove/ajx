@@ -2189,15 +2189,18 @@ class Run(held_sign_in.Holder):
     def keep_output(self, begins=False):
         """What a paid call printed cannot be made again. A command that ran can have deleted it, so it comes back before a stage
         reads it, and has a second name again before the next command runs (kept_reports)."""
-        if self.reports and self.status("execute") and self.status("archive") != "done":
+        if self.reports and self.status("prepare") and self.status("archive") != "done":
             self.reports.keep_output(self.run_id, begins)
             self.output_there()
 
     def output_there(self):
         """Notes that the worker's output is gone for good. project_files.gone_reports tells it."""
         there = os.path.lexists(self.run_dir / "execute.raw.jsonl")
-        if self.had_output and not there and self.state_path.exists() and not self.state.get("output_gone"):
-            self.state["output_gone"] = True
+        gone = self.had_output and not there and not self.reports.still_has(self.run_id, "execute.raw.jsonl")
+        if gone and self.state_path.exists() or there and self.state.get("output_gone"):
+            self.state.pop("output_gone", None)
+            if gone:
+                self.state["output_gone"] = True
             with suppress(OSError):
                 self.save()
         self.had_output = there
@@ -6090,11 +6093,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", meta)
 
-        for run in runs:
-            if run.run_id in reports.back and run.status("execute") in ("running", "interrupted"):
-                run.state["came_back"] = True   # gone_reports tells why no worker starts
-                with suppress(OSError):
-                    run.save()
         reports.begin()
         try:
             if parallel == 1:

@@ -388,10 +388,12 @@ of the finished attempts has a second name in the store.
   or an `ajx status` that finds all reports there. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
-- Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only these files have second names: `state.json`
-  and what ajx wrote down of its paid calls (`execute`, `reconstruct`, `narrate`, `extract`: `.raw.jsonl` and `.stderr.txt`). Its folder can still hold a
+- Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only the files that ajx itself writes have second names: `state.json`,
+  the raw output of its paid calls, the checks, the cleanup, the setup and the report. Its folder can still hold a
   sign-in, so nothing else in it is kept. The worker's output has its second name from the first line on, so it comes back also when the worker or a check of
   the same attempt deletes it. Without a copy `run`, `ci`, `status` and the console name the attempt (`output_gone` in `state.json`), and the exit code is not 0.
+- When ajx was killed while a worker ran, and the attempt's folder was deleted, nobody knows who did it. The next `ajx run` puts back what it has, starts no
+  second worker, says how to get a fresh attempt and ends with 1 (`ajx ci`: 4).
 - The folders of ajx's own report calls (`*.reporter`) and `host-environment` never get second names: after a kill a copy of your sign-in can lie there.
 - When the store is on another disk, ajx copies up to 100 MB. The rest has no copy.
 - An `output_dir` outside your project is safe from a tool that cleans the project.

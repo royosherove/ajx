@@ -682,8 +682,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
 	}
 	var reports *spec.Reports
-	var back []string
 	if !o.DryRun {
+		var back []string
 		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
 			log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
 		}
@@ -903,12 +903,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	for _, run := range runs {
 		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
 	}
-	for _, run := range runs {
-		if st := run.Status("execute"); util.Contains(back, run.RunID) && (st == "running" || st == "interrupted") {
-			run.State["came_back"] = true // GoneReports tells why no worker starts
-			_ = run.save()
-		}
-	}
 	reports.Begin()
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	back, lost := reports.End()
@@ -1043,7 +1037,7 @@ func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
 // keepOutput: what a paid call printed cannot be made again. A command that ran can have deleted it, so it comes back before a
 // stage reads it, and has a second name again before the next command runs (spec.KeepOutput).
 func (r *Run) keepOutput(begins bool) {
-	if r.reports != nil && r.Status("execute") != "" && !r.done("archive") {
+	if r.reports != nil && r.Status("prepare") != "" && !r.done("archive") {
 		r.reports.KeepOutput(r.RunID, begins)
 		r.outputThere()
 	}
@@ -1052,8 +1046,10 @@ func (r *Run) keepOutput(begins bool) {
 // outputThere notes that the worker's output is gone for good. GoneReports tells it.
 func (r *Run) outputThere() {
 	there := lexists(filepath.Join(r.RunDir, "execute.raw.jsonl"))
-	if r.hadOutput && !there && lexists(r.StatePath) && r.State["output_gone"] == nil {
-		r.State["output_gone"] = true
+	if gone := r.hadOutput && !there && !r.reports.StillHas(r.RunID, "execute.raw.jsonl"); gone && lexists(r.StatePath) || there && r.State["output_gone"] != nil {
+		if delete(r.State, "output_gone"); gone {
+			r.State["output_gone"] = true
+		}
 		_ = r.save()
 	}
 	r.hadOutput = there

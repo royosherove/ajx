@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -43,6 +44,14 @@ func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 		r.ids = append(r.ids, outFiles...)
 		back, _ = r.End()
 	}
+	for _, id := range back {
+		path := r.kept.out + "/runs/" + id + "/state.json"
+		state := util.ReadMap(path)
+		if st := util.Get(state, "stages", "execute", "status"); st == "running" || st == "interrupted" {
+			state["came_back"] = true // no worker starts for it; what tells it is runner.GoneReports
+			_ = util.WriteJSON(path, state)
+		}
+	}
 	return r, back
 }
 
@@ -71,16 +80,21 @@ func reportsMiss(copied, there string) bool {
 	}) != nil
 }
 
-// archived: the attempt is finished. In the folder of another one a sign-in can lie, so only its state and what ajx itself wrote down
-// of the output of its paid calls has a second name (outputFiles). ajx never takes these away, so they are missed at any time.
+// archived: the attempt is finished.
 func archived(folder string) bool {
 	return util.Get(util.ReadMap(folder+"/state.json"), "stages", "archive", "status") == "done"
 }
 
-var outputFiles = []string{"execute.raw.jsonl", "execute.stderr.txt", "reconstruct.raw.jsonl", "reconstruct.stderr.txt", "narrate.raw.jsonl", "narrate.stderr.txt", "extract.raw.jsonl", "extract.stderr.txt"}
+// ownFiles are what ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home,
+// host-environment), so only these files have a second name. ajx never takes one of them away, so they are missed at any time.
+var ownFiles = strings.Fields(`environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+	telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
+	journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
+	execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
+	state.json`)
 
-// KeepOutput is for an attempt that is not finished: what is gone of these files comes back, and all have a second name then. begins:
-// the files grow from now on, so a copy is no use.
+// KeepOutput is for an attempt that is not finished: what is gone of its ownFiles comes back, and all have a second name then. begins:
+// the raw output grows from now on, so a copy of it is no use.
 func (r *Reports) KeepOutput(id string, begins bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
@@ -89,26 +103,36 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	if KeptHome() == "" || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
 		return
 	}
-	give := func(source, target string, st fs.FileInfo) bool {
-		if os.Link(source, target) == nil {
-			return true
-		} else if begins || r.room < st.Size() {
-			return false
+	give := func(source, target string, room bool) (linked, copied bool) {
+		if os.Link(source, target) == nil || !room {
+			return lexistsThere(target), false
 		}
-		r.room -= st.Size()
-		return copyKept(source, target) == nil
+		err := copyKept(source, target)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			_ = os.Remove(target) // half of it is worse than none
+		}
+		return false, err == nil
 	}
-	for _, name := range append(slices.Clone(outputFiles), "state.json") {
+	for _, name := range ownFiles {
 		is, gone := os.Lstat(from + "/" + name)
 		was, none := os.Lstat(to + "/" + name)
 		switch {
-		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil && give(to+"/"+name, from+"/"+name, was):
-			r.back = append(r.back, id)
-		case gone == nil && is.Mode().IsRegular() && (none != nil || !os.SameFile(is, was) && (is.Size() != was.Size() || name == "state.json")):
+		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil:
+			if linked, copied := give(to+"/"+name, from+"/"+name, true); linked || copied {
+				r.back = append(r.back, id)
+			}
+		case gone == nil && is.Mode().IsRegular() && (none != nil || !os.SameFile(is, was) && (is.Size() != was.Size() || !is.ModTime().Equal(was.ModTime()))):
 			_ = os.Remove(to + "/" + name)
-			give(from+"/"+name, to+"/"+name, is)
+			if _, copied := give(from+"/"+name, to+"/"+name, r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute."))); copied {
+				r.room -= is.Size()
+			}
 		}
 	}
+}
+
+// StillHas: ajx has a second name of this file of an attempt.
+func (r *Reports) StillHas(id, name string) bool {
+	return KeptHome() != "" && lexistsThere(r.kept.Reports()+reportsAt(id)+"/"+name)
 }
 
 // Reports is where the second names lie.

@@ -425,8 +425,11 @@ def gone_reports(out):
         if isinstance(owed, bool):
             tell(name, f"its reports are gone from `{out}`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
                  + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * owed)
+    order = (read_json(Path(out) / "matrix-plan.json", {}) or {}).get("order")
     for path in sorted(Path(out).glob("runs/*/state.json")):
-        with suppress(OSError, ValueError, AttributeError, RecursionError):
+        if order and path.parent.name not in order:   # the trial does not plan it any more
+            continue
+        with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
             state, folder = read_json(path), path.parent
             if state.get("came_back") is True:
                 cleaned = state["stages"].get("archive", {}).get("status") == "done" and (state.get("teardown") or {}).get("status") == "ok"   # else a cleanup needs the folder

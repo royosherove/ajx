@@ -232,6 +232,20 @@ func TestOutputOfAnUnfinishedAttemptComesBack(t *testing.T) {
 	}
 }
 
+func TestTheVerdictOfAnUnfinishedAttemptComesBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 2)
+	check := fmt.Sprintf(`run = "[ -e '%s/n' ] && rm -rf '%s/runs' || { touch '%s/n'; exit 1; }"`, k.root, out, k.root) // the first attempt fails, and the check of the second deletes that
+	if err := util.WriteFileAtomic(path, []byte(strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, check, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, "prepare", "execute", "verify", "teardown") // not archived, as with --keep-workspace
+	if said := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]) + " " + util.S(util.ReadMap(out + "/runs/a-r2/verify.json")["outcome"]); said != "failed succeeded" {
+		t.Fatal(said)
+	}
+}
+
 func TestOutputWithoutACopyIsTold(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"

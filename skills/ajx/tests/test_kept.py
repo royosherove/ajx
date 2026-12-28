@@ -670,6 +670,14 @@ class KeptTests(unittest.TestCase):
         self.assertEqual(json.loads((self.out / "runs/a-r1/verify.json").read_text())["outcome"], "succeeded")
         self.assertEqual(("\n".join(self.said).count("NOTE reports of a-r1, a-r2 were gone"), self.gone()), (1, ""), self.said)
 
+    def test_the_verdict_of_an_unfinished_attempt_comes_back(self):
+        self.reports_trial("true", 2)
+        path = self.root / "trial/trial.toml"   # the first attempt fails, and the check of the second deletes that
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"[ -e '{self.root}/n' ] && rm -rf '{self.out}/runs' || {{ touch '{self.root}/n'; exit 1; }}\"", 1))
+        self.spec = specmod.load(str(path))
+        self.run_all(["prepare", "execute", "verify", "teardown"])   # not archived, as with --keep-workspace
+        self.assertEqual([json.loads((self.out / f"runs/{name}/verify.json").read_text())["outcome"] for name in ("a-r1", "a-r2")], ["failed", "succeeded"])
+
     def test_output_without_a_copy_is_told(self):
         self.reports_trial("rm -rf @/runs state", 1)
         self.run_reports()

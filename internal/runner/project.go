@@ -355,8 +355,12 @@ func GoneReports(out string) (parts []M) {
 			tell(id, text)
 		}
 	}
+	order := util.List(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["order"])
 	for _, path := range util.GlobIn(out, "runs/*/state.json") {
 		state, dir := util.ReadMap(path), filepath.Dir(path)
+		if len(order) > 0 && !slices.Contains(util.Strings(order), filepath.Base(dir)) {
+			continue // the trial does not plan it any more
+		}
 		if state["came_back"] == true {
 			way := "use a new output_dir"
 			if util.Get(state, "stages", "archive", "status") == "done" && util.Get(state, "teardown", "status") == "ok" { // else a cleanup needs the folder

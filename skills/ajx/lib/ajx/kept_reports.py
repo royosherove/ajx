@@ -22,9 +22,13 @@ ROOM = 100 << 20   # on another disk each file is copied: that is to cost less t
 HOLDS_SIGN_INS = re.compile(r"[a-z]+\.reporter|host-environment")
 # These stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json")
-# In the folder of an attempt that is not finished a sign-in can lie, so only its state and what ajx itself wrote down of the output
-# of its paid calls has a second name. ajx never takes these away, so they are missed at any time.
-OUTPUT_FILES = tuple(f"{call}.{kind}" for call in ("execute", "reconstruct", "narrate", "extract") for kind in ("raw.jsonl", "stderr.txt"))
+# What ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home, host-environment),
+# so only these files have a second name. ajx never takes one of them away, so they are missed at any time.
+OWN_FILES = tuple("""environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+    telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
+    journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
+    execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
+    state.json""".split())
 
 
 def place(out):
@@ -81,6 +85,13 @@ class Reports:
         if self.ids:
             self.ids += OUT_FILES
             self.back, _ = self.end()
+        for name in self.back:
+            path = f"{self.kept.out}/runs/{name}/state.json"
+            with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+                state = read_json(path)
+                if state["stages"]["execute"]["status"] in ("running", "interrupted"):
+                    state["came_back"] = True   # no worker starts for it; what tells it is project_files.gone_reports
+                    write_json(path, state)
 
     def begin(self):
         """Keeps what is there before the first command."""
@@ -97,17 +108,8 @@ class Reports:
             self.keep(name)
 
     def keep_output(self, name, begins=False):
-        """For an attempt that is not finished: what is gone of OUTPUT_FILES comes back, and all have a second name then.
-        begins: the files grow from now on, so a copy is no use."""
-        def give(path, at, size):
-            try:
-                os.link(path, at)
-            except OSError:
-                if begins or self.room < size:
-                    return False
-                self.room -= size
-                kept._bring(path, at)
-            return True
+        """For an attempt that is not finished: what is gone of its OWN_FILES comes back, and all have a second name then.
+        begins: the raw output grows from now on, so a copy of it is no use."""
         with self.kept.lock, suppress(OSError, ValueError):
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
             folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports/runs/{name}"
@@ -115,17 +117,23 @@ class Reports:
                 return
             self.kept._begin(self.say)
             os.makedirs(copies, 0o700, exist_ok=True)
-            for file in (*OUTPUT_FILES, "state.json"):
-                path, at, is_state = f"{folder}/{file}", f"{copies}/{file}", file == "state.json"
+            for file in OWN_FILES:
+                path, at = f"{folder}/{file}", f"{copies}/{file}"
                 there, copy = _info(path), _info(at)
-                if not there and copy and not is_state:
+                if not there and copy and file != "state.json":
                     os.makedirs(folder, exist_ok=True)
-                    if give(at, path, copy.st_size):
+                    if _gives(at, path):
                         self.came.add(name)
-                elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (is_state or there.st_size != copy.st_size)):
+                elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (there.st_size, there.st_mtime_ns) != (copy.st_size, copy.st_mtime_ns)):
                     if copy:
                         os.unlink(at)
-                    give(path, at, there.st_size)
+                    copies_too = self.room >= there.st_size and not (begins and file.startswith("execute."))
+                    if _gives(path, at, copies_too) == "copied":
+                        self.room -= there.st_size
+
+    def still_has(self, name, file):
+        """ajx has a second name of this file of an attempt."""
+        return bool(kept.home()) and os.path.lexists(f"{self.kept.dir}/reports/runs/{name}/{file}")
 
     def keep(self, name, copies=True):
         """For an attempt that this run is done with."""
@@ -219,6 +227,23 @@ class Reports:
                 if self.room < 0:
                     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), at) from None
                 kept._bring(path, at)
+
+
+def _gives(path, at, copies=True):
+    """A second name for path, or a copy on another disk."""
+    with suppress(OSError):
+        os.link(path, at)
+        return "linked"
+    if copies:
+        try:
+            kept._bring(path, at)
+            return "copied"
+        except FileExistsError:
+            pass
+        except OSError:
+            with suppress(OSError):
+                os.unlink(at)   # half of it is worse than none
+    return ""
 
 
 def _info(path):
