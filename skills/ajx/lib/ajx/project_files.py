@@ -373,11 +373,11 @@ def not_back(spec, attempts, asked=None):
 
 
 def _reports_gone(out):
-    """The record of them in the plan, without those that have reports again."""
+    """The record of them in the plan, without those that have reports again: true, false or where ajx has them."""
     gone = None
     with suppress(OSError, ValueError, AttributeError, RecursionError):
         gone = read_json(Path(out) / "matrix-plan.json", {}).get("reports_gone")
-    return {name: how for name, how in sorted(gone.items()) if not os.path.lexists(f"{out}/runs/{name}/state.json")} if isinstance(gone, dict) else {}
+    return {name: how for name, how in sorted(gone.items()) if isinstance(how, str) or not os.path.lexists(f"{out}/runs/{name}/state.json")} if isinstance(gone, dict) else {}
 
 
 def kept_reports_of(out, all=True):
@@ -393,15 +393,15 @@ def gone_reports(out):
 
     def tell(who, text):
         now = kept.Now()
-        now.lines = [f"its reports are gone from `{out}`{text}"]
+        now.lines = [text]
         said.append(_part(who, "", now, [], False, False) | {"reports": True})
     for name, owed in _reports_gone(out).items():
         if isinstance(owed, bool):
-            tell(name, ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
+            tell(name, f"its reports are gone from `{out}`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
                  + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * owed)
     found = kept_reports_of(out, not runner.at_work(out))
     for name in sorted(found, key=os.fsencode):
-        tell(name, f". ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
+        tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
     return said
 
 
@@ -421,7 +421,7 @@ def note_gone(meta, spec, out, runs, lost):
     """Writes down which attempts have no reports any more, for gone_reports: where ajx has them, or true when no finished
     cleanup is known."""
     meta.pop("reports_gone", None)
-    gone = _reports_gone(out)
+    gone = {name: how for name, how in _reports_gone(out).items() if isinstance(how, bool) and name in (meta.get("order") or [])}   # else the trial does not plan it any more
     states = {run.run_id: run.state for run in runs}
     for name, place in lost.items():
         gone[name] = place or name not in states or bool(spec["task"].get("teardown")) and (states[name].get("teardown") or {}).get("status") != "ok"

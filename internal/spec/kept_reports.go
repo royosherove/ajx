@@ -45,11 +45,24 @@ func ReportsLeft(out string) (ids []string) {
 	k := KeptFor(out)
 	entries, _ := os.ReadDir(k.Reports() + "/runs")
 	for _, e := range entries {
-		if at := "/runs/" + e.Name() + "/state.json"; lexistsThere(k.Reports()+at) && !lexistsThere(k.out+at) {
+		if at := "/runs/" + e.Name(); reportsMiss(k.Reports()+at, k.out+at) {
 			ids = append(ids, e.Name())
 		}
 	}
 	return ids
+}
+
+// reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
+func reportsMiss(copied, there string) bool {
+	if state := copied + "/state.json"; !lexistsThere(state) || lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
+		return false
+	}
+	return filepath.WalkDir(copied, func(path string, _ fs.DirEntry, _ error) error {
+		if !lexistsThere(there + path[len(copied):]) {
+			return fs.ErrNotExist
+		}
+		return nil
+	}) != nil
 }
 
 // Reports is where the second names lie.
@@ -91,9 +104,13 @@ func (r *Reports) keep(id string, copies bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.ids = util.Uniq(append(r.ids, id))
-	if place := r.kept.Reports() + reportsAt(id); copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
+	place, from := r.kept.Reports()+reportsAt(id), r.kept.out+reportsAt(id)
+	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
+		if at := place + "/state.json"; lexistsThere(at) && (!lexistsThere(from+"/state.json") || sameBytes(at, from+"/state.json")) {
+			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
+		}
 		_ = util.RemoveOwnTree(place)
-		if _, err := r.second(r.kept.out+reportsAt(id), place); err != nil {
+		if _, err := r.second(from, place); err != nil {
 			_ = util.RemoveOwnTree(place)
 		}
 	}
@@ -115,7 +132,7 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 		missed := !lexistsThere(there + mark)
 		has := KeptHome() != "" && lexistsThere(copied+mark)
 		made, err := 0, error(syscall.ENOENT)
-		if has && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
+		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			made, err = r.second(copied, there)
 		}
 		switch {
@@ -127,7 +144,7 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 				place["dev"], place["ino"] = util.FileID(there)
 				_ = util.WriteJSON(there+mark, state)
 			}
-		case missed && has:
+		case has && reportsMiss(copied, there):
 			stays, gone[id] = true, copied
 		case missed:
 			gone[id] = ""

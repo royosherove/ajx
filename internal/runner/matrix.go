@@ -686,10 +686,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
 			log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
 		}
-		if kept := keptReports(util.S(util.Get(sp, "trial", "output_dir")), true); len(kept) > 0 && !CleanupOnly(o.Stages) { // else it would be paid again
+		out := util.S(util.Get(sp, "trial", "output_dir"))
+		kept := keptReports(out, true)
+		maps.DeleteFunc(kept, func(id, _ string) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
+		if len(kept) > 0 && !CleanupOnly(o.Stages) { // it would be paid again
 			id := util.SortedKeys(kept)[0]
 			return nil, spec.Errorf("the reports of %s are gone from the output folder. ajx has them in `%s` and cannot put them back: something else stands in their "+
-				"place, or the disk is full. Put that right and run again. When you do not need them, delete that folder", spec.InputList(util.SortedKeys(kept)), kept[id])
+				"place, the disk is full, or the trial was moved. Put that right and run again. When you do not need them, delete that folder", spec.InputList(util.SortedKeys(kept)), kept[id])
 		}
 	}
 	var checked *matrixInspection

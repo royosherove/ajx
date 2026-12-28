@@ -1856,6 +1856,10 @@ def _run_state(run_dir):
     damaged = specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
                                 "or unreadable. Keep this folder as evidence and use a new output folder for "
                                 "another attempt")
+    run, out = path.parent, path.parents[2]
+    if run.name in kept_reports.left(out):
+        damaged = specmod.SpecError(f"missing or invalid run state: {path}. ajx still has the reports of {run.name} in `{kept_reports.place(out)}/runs/{run.name}`: "
+                                    f"move what stands in {run} away, and the next `ajx run` of this trial puts them back")
     for attempt in range(6):
         # List first, read second: a runner saves the state before any other file, so a folder
         # listed with other files had its state by then.

@@ -323,7 +323,7 @@ func keptReports(out string, all bool) map[string]string {
 		kept[id] = filepath.Join(spec.KeptFor(out).Reports(), "runs", id)
 	}
 	for id, at := range util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"]) {
-		if place := util.S(at); place != "" && isDir(place) && !lexists(filepath.Join(out, "runs", id, "state.json")) {
+		if place := util.S(at); place != "" && isDir(place) {
 			kept[id] = place
 		}
 	}
@@ -333,13 +333,13 @@ func keptReports(out string, all bool) map[string]string {
 // GoneReports are parts of NotBack for attempts whose reports went while ajx ran, or before it was killed.
 func GoneReports(out string) (parts []M) {
 	tell := func(id, text string) {
-		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"its reports are gone from `" + out + "`" + text}}, nil, false, false))
+		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{text}}, nil, false, false))
 		parts[len(parts)-1]["reports"] = true
 	}
 	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
 	for _, id := range util.SortedKeys(gone) {
 		if owed, lost := gone[id].(bool); lost && !lexists(filepath.Join(out, "runs", id, "state.json")) {
-			text := ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
+			text := "its reports are gone from `" + out + "`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
 			if owed {
 				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
 			}
@@ -348,7 +348,7 @@ func GoneReports(out string) (parts []M) {
 	}
 	kept := keptReports(out, LockError(out) == nil)
 	for _, id := range util.SortedKeys(kept) {
-		tell(id, ". ajx still has them in `"+kept[id]+"`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
+		tell(id, "reports of it are gone from `"+out+"`. ajx still has them in `"+kept[id]+"`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
 	}
 	return parts
 }
@@ -368,7 +368,9 @@ func SeesReports(out string) {
 // cleanup is known.
 func noteGone(meta, sp M, out string, runs []*Run, lost map[string]string) {
 	gone := util.Copy(util.MapOr(meta["reports_gone"]))
-	maps.DeleteFunc(gone, func(id string, _ any) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
+	maps.DeleteFunc(gone, func(id string, how any) bool { // or the trial does not plan it any more
+		return util.S(how) != "" || lexists(filepath.Join(out, "runs", id, "state.json")) || !slices.Contains(util.List(meta["order"]), any(id))
+	})
 	for id, place := range lost {
 		if place != "" {
 			gone[id] = place

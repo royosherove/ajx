@@ -5765,9 +5765,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if reports.back:
                 log(f"NOTE reports of {inputfiles.listing(reports.back)} were gone, and an ajx before this one was killed or could not put them back. "
                     "ajx did it now. For new attempts, use a new output_dir.")
-            if (left := project_files.kept_reports_of(out)) and not cleanup_only(stages):   # else it would be paid again
+            left = {name: place for name, place in project_files.kept_reports_of(out).items() if not (out / "runs" / name / "state.json").exists()}
+            if left and not cleanup_only(stages):   # it would be paid again
                 raise specmod.SpecError(f"the reports of {inputfiles.listing(sorted(left, key=os.fsencode))} are gone from the output folder. ajx has them in `{left[min(left, key=os.fsencode)]}` and cannot "
-                                        "put them back: something else stands in their place, or the disk is full. Put that right and run again. When you do not need them, delete that folder")
+                                        "put them back: something else stands in their place, the disk is full, or the trial was moved. Put that right and run again. When you do not need them, delete that folder")
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:

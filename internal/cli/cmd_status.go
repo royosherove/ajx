@@ -211,6 +211,11 @@ func reportCut(row runRow) bool {
 
 // damagedRun is the refusal for a run folder that started and lost its state.
 func damagedRun(path string) error {
+	out, id := filepath.Dir(filepath.Dir(filepath.Dir(path))), filepath.Base(filepath.Dir(path))
+	if slices.Contains(spec.ReportsLeft(out), id) {
+		return spec.Errorf("missing or invalid run state: %s. ajx still has the reports of %s in `%s`: move what stands in %s away, and the next `ajx run` of this trial puts them back",
+			path, id, filepath.Join(spec.KeptFor(out).Reports(), "runs", id), filepath.Dir(path))
+	}
 	return spec.Errorf("missing or invalid run state: %s; this attempt started and its state is gone or unreadable. "+
 		"Keep this folder as evidence and use a new output folder for another attempt", path)
 }

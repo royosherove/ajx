@@ -30,9 +30,23 @@ def left(out):
     runs, there = f"{place(out)}/runs", f"{os.path.realpath(out)}/runs"
     with suppress(OSError):
         if kept.home():
-            return [name for name in sorted(os.listdir(runs), key=os.fsencode)
-                    if os.path.lexists(f"{runs}/{name}/state.json") and not os.path.lexists(f"{there}/{name}/state.json")]
+            return [name for name in sorted(os.listdir(runs), key=os.fsencode) if _miss(f"{runs}/{name}", f"{there}/{name}")]
     return []
+
+
+def _same_state(copy, there):
+    try:
+        with open(f"{copy}/state.json", "rb") as one, open(f"{there}/state.json", "rb") as other:
+            return one.read() == other.read()
+    except OSError:
+        return False
+
+
+def _miss(copy, there):
+    """A file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself."""
+    if not os.path.lexists(f"{copy}/state.json") or os.path.lexists(f"{there}/state.json") and not _same_state(copy, there):
+        return False
+    return not os.path.lexists(there) or any(not os.path.lexists(f"{there}{at[len(copy):]}/{name}") for at, folders, names in os.walk(copy) for name in folders + names)
 
 
 def drop(out):
@@ -72,9 +86,12 @@ class Reports:
             at = f"{self.kept.dir}/reports/{_at(name)}"
             try:
                 self.kept._begin(self.say)
+                source = f"{self.kept.out}/{_at(name)}"
+                if os.path.lexists(f"{at}/state.json") and (not os.path.lexists(f"{source}/state.json") or _same_state(at, source)):
+                    return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
                 if os.path.lexists(at):
                     kept._drop(at)
-                self._second(f"{self.kept.out}/{_at(name)}", at)
+                self._second(source, at)
             except (OSError, ValueError):
                 with suppress(OSError):
                     kept._drop(at)
@@ -89,15 +106,17 @@ class Reports:
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
-                if has and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
+                if has and (not mark or _miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
                         made = self._second(copy, there)
                 if made and mark:
                     back.append(name)
                     if missed:
                         _made_here(there)
-                elif missed and mark:
-                    gone[name], stays = copy if has else "", stays or has
+                elif mark and has and _miss(copy, there):
+                    gone[name], stays = copy, True
+                elif mark and missed:
+                    gone[name] = ""
             if kept.home() and not stays:
                 if os.path.isdir(f"{self.kept.dir}/reports"):
                     kept._drop(f"{self.kept.dir}/reports")
