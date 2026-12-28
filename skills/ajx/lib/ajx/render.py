@@ -272,7 +272,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
-        "verification_scope": _verification_scope(verify, state),
+        "verification_scope": _checks_gone(spec, verify, state) or _verification_scope(verify, state),
         **({"checks_with_auth_errors": _auth_error_checks(verify, state)} if _auth_error_checks(verify, state) else {}),
         **({"checks_without_program": _checks_without_program(verify, state)} if _checks_without_program(verify, state) else {}),
         **({"check_notes": verify["check_notes"]} if verify.get("check_notes") and not envcheck.was_cut(state) else {}),
@@ -542,6 +542,14 @@ def _auth_error_checks(verify, state):
 def _checks_without_program(verify, state):
     """The checks that did not find a program they need."""
     return [] if envcheck.was_cut(state) else envcheck.without_program(verify)
+
+
+def _checks_gone(spec, verify, state):
+    """The trial has checks and there is no verify.json, so nothing here knows how they ended."""
+    if verify or not spec.get("verify") or envcheck.no_verdict(state):
+        return ""
+    done = ((state.get("stages") or {}).get("verify") or {}).get("status") == "done"
+    return "the results of its checks are gone: something deleted them" if done else "its checks were not asked yet"
 
 
 def _verification_scope(verify, state):
