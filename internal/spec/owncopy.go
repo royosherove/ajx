@@ -85,6 +85,13 @@ func (c ownCopy) settled() error {
 			}
 		}
 	}
+	for _, repo := range c.made.repos {
+		if c.links && isFile(filepath.Join(repo.from, ".git")) {
+			if err := c.linkedHooks(repo.from, repo.at); err != nil {
+				return err
+			}
+		}
+	}
 	if c.rest {
 		for _, repo := range c.made.repos {
 			c.trackedCaches(repo.from, repo.at)
@@ -869,6 +876,48 @@ func (c ownCopy) ownHooks(gitdir, dst, top string) error {
 	}
 	_ = os.Remove(origin + ".lock") // of a git that was at work in the starting files
 	askGit(dst, time.Now().Add(20*time.Second), "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
+	return nil
+}
+
+// linkedHooks is for a worktree or submodule src whose repository, elsewhere, has its hooks folder or a hook as a link to a folder that
+// the repository has its files in (.git/hooks -> ../.githooks). In top, its copy, the link leads to the workspace's own: a hook finds
+// its scripts from there. A hooks folder with a hook that the workspace's own has not stays a copy, as what is elsewhere does.
+func (c ownCopy) linkedHooks(src, top string) error {
+	gitdir, copied := gitDirOf(src), gitDirOf(top)
+	if gitdir == "" || copied == "" || !inside(gitCommon(copied), c.workspace) {
+		return nil
+	}
+	names := []string{"hooks"}
+	hooks, _ := os.ReadDir(filepath.Join(gitCommon(gitdir), "hooks"))
+	for _, e := range hooks {
+		names = append(names, "hooks/"+e.Name())
+	}
+	for _, name := range names {
+		from, at := filepath.Join(gitCommon(gitdir), name), filepath.Join(gitCommon(copied), name)
+		if _, err := os.Readlink(from); err != nil {
+			continue
+		}
+		what, rel := c.hooksIn(Resolve(from), gitdir)
+		folder := map[string]string{"fixture": c.workspace, "checkout": top}[what]
+		own := filepath.Join(folder, rel)
+		is, err := os.Lstat(at)
+		if err == nil && is.IsDir() && what == "checkout" && inside(Resolve(own), c.workspace) && !lexistsThere(own) { // see ownHooks
+			hooksFolder(Resolve(from), own, rel, filepath.Join(gitCommon(copied), "info", "exclude"))
+		}
+		if st, none := os.Stat(own); folder == "" || err != nil || none != nil || st.IsDir() != is.IsDir() || !inside(Resolve(own), c.workspace) {
+			continue
+		}
+		if is.IsDir() && slices.ContainsFunc(hooks, func(e os.DirEntry) bool { _, err := os.Stat(filepath.Join(own, e.Name())); return err != nil }) {
+			continue
+		}
+		link, err := filepath.Rel(filepath.Dir(at), own)
+		if err != nil {
+			return err
+		}
+		if err := c.replaceByLink(at, link); err != nil || is.IsDir() {
+			return err
+		}
+	}
 	return nil
 }
 

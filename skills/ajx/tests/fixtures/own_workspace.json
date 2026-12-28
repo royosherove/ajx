@@ -638,6 +638,34 @@
    "fixture": "repo",
    "persons": ["repo"],
    "work": "test -d .hooks\ntest \"$(git rev-parse --show-toplevel)\" = \"$(pwd -P)\"\ntest -z \"$(git status --porcelain)\"\necho two > a\ngit checkout -q -- a\ngrep one a"
+  },
+  {
+   "name": "the hooks folder of the main checkout is a link",
+   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../wt -b w",
+   "fixture": "wt",
+   "persons": ["repo", "wt"],
+   "work": "readlink .git/hooks | grep -x ../.githooks\necho two > app.txt\ngit commit -qam two\necho bad > app.txt\nif git commit -qam three; then exit 1; fi\nprintf '#!/bin/sh\\nexit 0\\n' > .githooks/pre-commit\ngit commit -qam three\ntest -z \"$(git status --porcelain)\""
+  },
+  {
+   "name": "a hook of the main checkout is a link",
+   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && ln -s \"$PWD/.githooks/pre-commit\" .git/hooks/pre-commit && git worktree add -q ../wt -b w",
+   "fixture": "wt",
+   "persons": ["repo", "wt"],
+   "work": "readlink .git/hooks/pre-commit | grep -x ../../.githooks/pre-commit\necho two > app.txt\ngit commit -qam two\necho bad > app.txt\nif git commit -qam three; then exit 1; fi\nprintf '#!/bin/sh\\nexit 0\\n' > .githooks/pre-commit\ngit commit -qam three\ntest -z \"$(git status --porcelain)\""
+  },
+  {
+   "name": "linked hooks of the main checkout that the worktree has not",
+   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../wt -b w && printf '#!/bin/sh\\nexit 1\\n' > .githooks/commit-msg && chmod +x .githooks/commit-msg",
+   "fixture": "wt",
+   "persons": ["repo", "wt"],
+   "work": "test ! -L .git/hooks\nif git commit -q --no-gpg-sign --allow-empty -m two; then exit 1; fi"
+  },
+  {
+   "name": "the hooks folder of the main checkout is a link to a folder that the worktree has not",
+   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../wt -b w && cd ../wt && git rm -rq .githooks && git commit -qm none --no-verify",
+   "fixture": "wt",
+   "persons": ["repo", "wt"],
+   "work": "readlink .git/hooks | grep -x ../.githooks\ntest -z \"$(git status --porcelain)\"\necho two > app.txt\ngit commit -qam two\necho bad > app.txt\nif git commit -qam three; then exit 1; fi"
   }
  ]
 }
