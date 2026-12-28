@@ -648,6 +648,62 @@ class KeptTests(unittest.TestCase):
         self.assertEqual("\n".join(self.said).count("NOTE older reports stood in the place of those of a-r1: "), 1)
         self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && ! grep -q succeeded {self.out}/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
 
+    def test_other_reports_in_the_place_of_an_attempt_at_work(self):
+        # The same in each stage: what it reads and what stays is its own
+        stages = ["prepare", "execute", "verify", "teardown", "normalize", "render", "archive"]
+        for stage in ("worker", "check", "cleanup"):
+            with self.subTest(stage):
+                self.begin()
+
+                def comes(of):   # as git does it: new files, the old ones go
+                    return f"[ ! -e '{self.root}/old' ] || [ {of} != {stage} ] || tar -C '{self.root}/old' -cf - . | tar -C '@/runs' -xUf -"
+                self.reports_trial(f"echo from worker $(cat '{self.root}/n'); " + comes("worker"), 2)
+                path = self.root / "trial/trial.toml"
+                path.write_text(path.read_text().replace('run = "true"', f"run = \"{comes('check')}; [ $(cat '{self.root}/n') = 1 ]\"", 1).replace("@", str(self.out)) + f"\n[[teardown]]\nrun = \"{comes('cleanup')}\"\n".replace("@", str(self.out)))
+                self.spec = specmod.load(str(path))
+                self.sh("echo 1 > n")
+                self.run_all(stages)
+                self.sh(f"sed -i.b s/20[2-9][0-9]-/2009-/g {self.out}/runs/*/state.json && rm {self.out}/runs/*/*.b && mv {self.out}/runs old && rm -rf trial/ajx-reports && echo 2 > n")
+                self.said.clear()
+                self.run_all(stages)
+                said = "\n".join(self.said)
+                self.assertEqual((said.count("NOTE other files stood in the place of those of a-r"), said.count("NOTE a folder of a-r2 came back before that attempt began")), (2, 1), said)
+                for name in ("a-r1", "a-r2"):
+                    at = self.out / "runs" / name
+                    self.assertEqual(json.loads((at / "verify.json").read_text())["outcome"], "failed")
+                    self.sh(f"grep -q 'from worker 2' {at}/execute.raw.jsonl && ! grep -q 'from worker 1' {at}/events.jsonl {at}/digest.md && grep -q 'from worker 1' {self.out}/replaced/{name}-*/execute.raw.jsonl")
+                self.sh("test ! -e state/ajx/kept/*/reports")
+
+    def test_other_reports_written_into_those_of_an_attempt_at_work(self):
+        # `cp -r` of a backup writes into the files that are there
+        self.reports_trial("true", 1)
+        path = self.root / "trial/trial.toml"
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"[ ! -e '{self.root}/old' ]\"", 1)
+                        + f"\n[[teardown]]\nrun = \"[ ! -e '{self.root}/old' ] || cp -R '{self.root}/old/.' '{self.out}/runs/'\"\n")
+        self.spec = specmod.load(str(path))
+        self.run_reports()
+        self.sh(f"mv {self.out}/runs old")
+        self.said.clear()
+        self.run_reports()
+        said = "\n".join(self.said)
+        self.assertEqual(json.loads((self.out / "runs/a-r1/verify.json").read_text())["outcome"], "failed", said)
+        self.assertEqual(said.count("NOTE other files stood in the place of those of a-r1"), 1, said)
+        self.sh(f"grep -q '\"succeeded\"' {self.out}/replaced/a-r1-*/verify.json")
+
+    def test_other_reports_in_the_place_of_an_attempt_that_a_kill_cut(self):
+        self.reports_trial("echo x >> starts", 1)
+        self.run_reports()
+        self.sh(f"sed -i.b s/20[2-9][0-9]-/2009-/g {self.out}/runs/a-r1/state.json; mv {self.out}/runs old")
+        self.run_all(["prepare", "execute"])
+        kept_reports.Reports(self.out, self.said.append).begin()
+        kept.store(self.out).finish()
+        self.sh(f"tar -C old -cf - . | tar -C {self.out}/runs -xUf - ; echo made-up > {self.out}/runs/a-r1/auth.json")
+        self.said.clear()
+        self.run_all(["verify", "teardown", "render", "archive"])
+        self.sh(f"grep -c x starts | grep -x 2 && ! grep -q 2009- {self.out}/runs/a-r1/state.json && grep -q 2009- {self.out}/replaced/a-r1-*/state.json && test ! -e {self.out}/replaced/a-r1-*/auth.json")
+        said = "\n".join(self.said)
+        self.assertEqual((said.count("NOTE other files stood in the place of those of a-r1"), said.count("were gone")), (1, 0), said)
+
     def test_reports_without_a_copy_are_told_as_lost(self):
         self.reports_trial("[ -e n ] && rm -rf @/runs/a-r1 state; touch n", 2)
         self.run_reports()

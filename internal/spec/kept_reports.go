@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -29,6 +30,7 @@ type Reports struct {
 	room int64    // for bytes that have to be copied
 
 	Killed bool              // an ajx before this one was killed, or left them for what is owed
+	known  map[string]bool   // attempts of which this process knows each file that is their own
 	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
 }
 
@@ -88,10 +90,10 @@ func reportsMiss(copied, there string) bool {
 
 var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
 
-// olderReports: the copy is of a finished attempt, and the state that is there was written before the one of the copy: `git checkout` can
-// bring back reports that were committed. What an ajx did since for the attempt has newer times.
+// olderReports: the state that is there was written before the one of the copy: `git checkout` can bring back reports that were
+// committed. What an ajx did since for the attempt has newer times.
 func olderReports(there, copied string) bool {
-	return lexistsThere(there+"/state.json") && archived(copied) && lastTime(there) < lastTime(copied)
+	return lexistsThere(there+"/state.json") && lastTime(there) < lastTime(copied)
 }
 
 // lastTime is the newest one in the state of an attempt, as it is written there.
@@ -125,23 +127,113 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 		return
 	}
 	r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
+	r.know(id)
+	r.own(id)
 	if r.keepFiles(from, to, ownFiles, begins) {
 		r.back = append(r.back, id)
 	}
 }
 
+// Starts is for an attempt whose turn has come. began: it has a stage on record. When not, all that is in its folder was put there
+// by something else since the run began.
+func (r *Reports) Starts(id string, began bool) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	from := r.kept.out + reportsAt(id)
+	if entries, _ := os.ReadDir(from); began || r.known[id] || Resolve(from) != from {
+		return
+	} else if len(entries) > 0 {
+		aside := r.aside(id)
+		if err := cmp.Or(os.MkdirAll(filepath.Dir(aside), 0o755), os.Rename(from, aside), os.Mkdir(from, 0o755)); err != nil {
+			return // its launch is refused then
+		}
+		r.say(fmt.Sprintf("NOTE a folder of %s came back before that attempt began: something put it there, maybe `git checkout`. It is not of this run, so ajx moved it to `%s`.", id, aside))
+	}
+	r.know(id)
+}
+
+// Own puts back the files of an attempt at work in whose place something else put others: they are never read, nor written over.
+func (r *Reports) Own(id string) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	r.own(id)
+}
+
+func (r *Reports) aside(id string) string { return r.kept.out + "/replaced/" + id + "-" + randomName() }
+
+// know: what stands there now is this attempt's; from now on only what this process writes.
+func (r *Reports) know(id string) {
+	if r.known[id] {
+		return
+	} else if r.known == nil {
+		r.known = map[string]bool{}
+	}
+	r.known[id] = true
+	for _, name := range ownFiles {
+		util.Wrote(r.kept.out+reportsAt(id)+"/"+name, false)
+	}
+}
+
+// own does that. The caller holds the lock.
+func (r *Reports) own(id string) {
+	from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id)
+	if !r.known[id] || Resolve(from) != from {
+		return
+	}
+	aside, moved := r.aside(id), false
+	for _, name := range ownFiles {
+		path, second := from+"/"+name, to+"/"+name
+		is, err := os.Lstat(path)
+		if err != nil || util.WroteIt(is) {
+			continue
+		}
+		was, none := os.Lstat(second)
+		switch {
+		case none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)): // `git stash` and `pop` give the same again
+			util.Wrote(path, false)
+			continue
+		case none == nil && is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size()): // or what had been printed until then
+			err = os.Remove(path)
+		default:
+			err = cmp.Or(os.MkdirAll(aside, 0o755), os.Rename(path, aside+"/"+name))
+			moved = moved || err == nil
+		}
+		if err == nil && none == nil {
+			give(second, path, true)
+			util.Wrote(path, false)
+		}
+	}
+	if moved {
+		r.say(fmt.Sprintf("NOTE other files stood in the place of those of %s while ajx worked on it: something put them there, maybe `git checkout`. ajx put back what it has of its own, and moved the others to `%s`.", id, aside))
+	}
+}
+
+// grows: a command prints into it.
+func grows(name string) bool {
+	return strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")
+}
+
+// give: a second name, or a copy on another disk. What ajx writes at once is copied everywhere, when it is small: `cp -r` of older
+// reports writes into the file that is there, and with it into each name of it.
+func give(source, target string, room bool) (linked, copied bool) {
+	if is, err := os.Lstat(source); err == nil && !slices.Contains(outFiles, filepath.Base(source)) && !grows(source) && is.Size() <= 10<<20 {
+		if copyKept(source, target) == nil {
+			return true, false // it costs no room
+		}
+		_ = os.Remove(target) // half of it is worse than none
+	}
+	if os.Link(source, target) == nil || !room {
+		return lexistsThere(target), false
+	}
+	err := copyKept(source, target)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		_ = os.Remove(target)
+	}
+	return false, err == nil
+}
+
 // keepFiles gives these files second names in to; came: one that was gone came back.
 func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came bool) {
-	give := func(source, target string, room bool) (linked, copied bool) {
-		if os.Link(source, target) == nil || !room {
-			return lexistsThere(target), false
-		}
-		err := copyKept(source, target)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
-			_ = os.Remove(target) // half of it is worse than none
-		}
-		return false, err == nil
-	}
 	for _, name := range names {
 		is, gone := os.Lstat(from + "/" + name)
 		was, none := os.Lstat(to + "/" + name)
@@ -149,9 +241,13 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil:
 			linked, copied := give(to+"/"+name, from+"/"+name, true)
 			came = came || linked || copied
+			util.Wrote(from+"/"+name, false)
 		case gone == nil && is.Mode().IsRegular() && (none != nil || !os.SameFile(is, was) && (is.Size() != was.Size() || !is.ModTime().Equal(was.ModTime()))):
 			next := r.kept.Reports() + "/next" // a kill leaves the old one or the new one
 			_ = os.Remove(next)
+			if from != r.kept.out && !util.WroteIt(is) {
+				continue // it came just now: the next look sees to it
+			}
 			linked, copied := give(from+"/"+name, next, name == "state.json" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
 			if copied {
 				r.room -= is.Size()
@@ -202,6 +298,7 @@ func (r *Reports) Begin() {
 		} else {
 			// shortcut: five seconds for those of earlier runs, some 200,000 files; what comes after has no copy, and its loss is told
 			r.keep(id, time.Since(began) < 5*time.Second)
+			r.know(id)
 		}
 	}
 	r.kept.mu.Lock()
@@ -303,8 +400,16 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 				_ = util.WriteJSON(there+mark, state)
 			}
 		}
-		if has && mark != "" && olderReports(there, copied) && Resolve(there) == there {
-			aside := r.kept.out + "/replaced/" + id + "-" + randomName() // nobody's file is written over
+		if older := has && mark != "" && olderReports(there, copied) && Resolve(there) == there; older && !archived(copied) {
+			if r.known == nil { // of what an ajx that was killed wrote, only the second names tell
+				r.known = map[string]bool{}
+			}
+			r.known[id] = true
+			r.own(id)
+			madeHere()
+			continue
+		} else if older {
+			aside := r.aside(id) // nobody's file is written over
 			if err = os.MkdirAll(filepath.Dir(aside), 0o755); err == nil {
 				err = os.Rename(there, aside)
 			}

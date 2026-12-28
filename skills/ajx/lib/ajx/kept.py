@@ -26,7 +26,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .util import stop_requested, write_json
+from .util import stop_requested, write_json, wrote
 
 FEW = 200 << 20   # bytes of commits, for a disk without links to them
 LIMIT = 2 << 30   # of bytes that are copied, for one look; a clone takes no room
@@ -74,6 +74,7 @@ def write_records(path, head, pairs):
         with open(os.open(f"{path}.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
             handle.write(os.fsencode(text))
         os.replace(f"{path}.tmp", path)
+        wrote(path)
     except BaseException:
         Path(f"{path}.tmp").unlink(missing_ok=True)   # the attempt needs that room
         raise

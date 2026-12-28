@@ -16,7 +16,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import inputfiles, kept
-from .util import file_id, read_json, write_json
+from .util import file_id, read_json, write_json, wrote, wrote_it
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -79,9 +79,9 @@ def last_time(folder):
 
 
 def _older(there, copy):
-    """The copy is of a finished attempt, and the state that is there was written before the one of the copy: `git checkout` can bring back
-    reports that were committed. What an ajx did since for the attempt has newer times."""
-    return os.path.lexists(f"{there}/state.json") and _archived(copy) and last_time(there) < last_time(copy)
+    """The state that is there was written before the one of the copy: `git checkout` can bring back reports that were committed. What an
+    ajx did since for the attempt has newer times."""
+    return os.path.lexists(f"{there}/state.json") and last_time(there) < last_time(copy)
 
 
 def _cut_off(folder):
@@ -121,6 +121,7 @@ class Reports:
         self.ended = False   # the run has seen to it
         self.killed = os.path.isdir(place(out))   # an ajx before this one was killed, or left them for what is owed
         self.owed = lambda name: False   # this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
+        self.known = set()   # attempts of which this process knows each file that is their own
         self.came = set()    # the attempts of which something came back before the end
         if bring and os.path.isdir(place(out)):
             self.back, *_ = self._bring()   # the second names stay: this run can be refused
@@ -143,6 +144,7 @@ class Reports:
             else:
                 # shortcut: five seconds for those of earlier runs, some 100,000 files; what comes after has no copy, and its loss is told
                 self.keep(name, time.monotonic() - began < 5)
+                self._know(name)
         with self.kept.lock, suppress(OSError, ValueError):
             if kept.home():
                 self.kept._begin(self.say)
@@ -161,8 +163,70 @@ class Reports:
             self.kept._begin(self.say)
             os.makedirs(copies, 0o700, exist_ok=True)
             self._keep_files(self.kept.out, f"{self.kept.dir}/reports", OUT_FILES)
+            self._know(name)
+            self._own(name)
             if self._keep_files(folder, copies, OWN_FILES, begins):
                 self.came.add(name)
+
+    def starts(self, name, began):
+        """For an attempt whose turn has come. began: it has a stage on record. When not, all that is in its folder was put there by
+        something else since the run began."""
+        folder = f"{self.kept.out}/runs/{name}"
+        with self.kept.lock, suppress(OSError):   # its launch is refused then
+            if began or name in self.known or os.path.realpath(folder) != folder:
+                return
+            if os.path.isdir(folder) and os.listdir(folder):
+                aside = self._aside(name)
+                os.makedirs(os.path.dirname(aside), exist_ok=True)
+                os.rename(folder, aside)
+                os.mkdir(folder)
+                self.say(f"NOTE a folder of {name} came back before that attempt began: something put it there, maybe `git checkout`. "
+                         f"It is not of this run, so ajx moved it to `{aside}`.")
+            self._know(name)
+
+    def own(self, name):
+        """Puts back the files of an attempt at work in whose place something else put others: they are never read, nor written over."""
+        with self.kept.lock:
+            self._own(name)
+
+    def _aside(self, name):
+        return f"{self.kept.out}/replaced/{name}-{secrets.token_hex(4)}"
+
+    def _know(self, name):
+        """What stands there now is this attempt's; from now on only what this process writes."""
+        if name not in self.known:
+            self.known.add(name)
+            for file in OWN_FILES:
+                wrote(f"{self.kept.out}/runs/{name}/{file}")
+
+    def _own(self, name):
+        folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports/runs/{name}"
+        if name not in self.known or os.path.realpath(folder) != folder:
+            return
+        aside, moved = self._aside(name), False
+        for file in OWN_FILES:
+            path, second = f"{folder}/{file}", f"{copies}/{file}"
+            there, copy = _info(path), _info(second)
+            if not there or wrote_it(there):
+                continue
+            if copy and (os.path.samestat(there, copy) or there.st_size == copy.st_size and _starts_as(second, path)):   # `git stash` and `pop` give the same again
+                wrote(path)
+                continue
+            try:
+                if copy and there.st_size < copy.st_size and _grows(file) and _starts_as(second, path):   # or what had been printed until then
+                    os.unlink(path)
+                else:
+                    os.makedirs(aside, exist_ok=True)
+                    os.rename(path, f"{aside}/{file}")
+                    moved = True
+            except OSError:
+                continue
+            if copy:
+                _gives(second, path)
+                wrote(path)
+        if moved:
+            self.say(f"NOTE other files stood in the place of those of {name} while ajx worked on it: something put them there, maybe `git checkout`. "
+                     f"ajx put back what it has of its own, and moved the others to `{aside}`.")
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
@@ -173,9 +237,12 @@ class Reports:
             if not there and copy and file != "state.json":
                 os.makedirs(folder, exist_ok=True)
                 came = bool(_gives(at, path)) or came
+                wrote(path)
             elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (there.st_size, there.st_mtime_ns) != (copy.st_size, copy.st_mtime_ns)):
                 with suppress(FileNotFoundError):
                     os.unlink(new)
+                if folder != self.kept.out and not wrote_it(there):
+                    continue   # it came just now: the next look sees to it
                 how = _gives(path, new, file == "state.json" or self.room >= there.st_size and not (begins and file.startswith("execute.")))
                 self.room -= there.st_size if how == "copied" else 0
                 if how:
@@ -241,8 +308,14 @@ class Reports:
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
-                if has and mark and _older(there, copy) and os.path.realpath(there) == there:
-                    aside = f"{self.kept.out}/replaced/{name}-{secrets.token_hex(4)}"   # nobody's file is written over
+                older = has and mark and _older(there, copy) and os.path.realpath(there) == there
+                if older and not _archived(copy):
+                    self.known.add(name)   # of what an ajx that was killed wrote, only the second names tell
+                    self._own(name)
+                    _made_here(there)
+                    continue
+                if older:
+                    aside = self._aside(name)   # nobody's file is written over
                     try:
                         os.makedirs(os.path.dirname(aside), exist_ok=True)
                         os.rename(there, aside)
@@ -316,8 +389,33 @@ class Reports:
                 kept._bring(path, at)
 
 
+def _starts_as(longer, path):
+    """What is at path is how the other file begins."""
+    try:
+        with open(longer, "rb") as one, open(path, "rb") as two:
+            while part := two.read(1 << 20):
+                if one.read(len(part)) != part:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def _grows(file):
+    """A command prints into it."""
+    return file.endswith((".raw.jsonl", ".stderr.txt"))
+
+
 def _gives(path, at, copies=True):
-    """A second name for path, or a copy on another disk."""
+    """A second name for path, or a copy on another disk. What ajx writes at once is copied everywhere, when it is small: `cp -r` of older
+    reports writes into the file that is there, and with it into each name of it."""
+    if os.path.basename(path) not in OUT_FILES and not _grows(path) and (info := _info(path)) and info.st_size <= 10 << 20:
+        try:
+            kept._bring(path, at)
+            return "whole"   # it costs no room
+        except OSError:
+            with suppress(OSError):
+                os.unlink(at)
     with suppress(OSError):
         os.link(path, at)
         return "linked"

@@ -193,6 +193,44 @@ def file_id(path):
     return str(info.st_dev), str(info.st_ino)
 
 
+# Which files this process wrote: `git checkout` and others can put a file of the same name in the place of one, and only who wrote
+# it tells them apart. A file is known by its number on the disk, with its size and time, as a number is given again. The Go CLI does
+# the same (util.Wrote).
+_WRITTEN = {}   # (device, number) -> (size, time); None while it can still grow
+OUTPUTS = {}    # folder of an attempt at work -> what to do when a command began to print into a file there, and when it ended: before ajx reads that file. And when its launch record was written
+
+
+def wrote(path, grows=False):
+    """ajx wrote what stands at path now. grows: a command goes on writing into it."""
+    with suppress(OSError):
+        info = os.lstat(path)
+        _WRITTEN[info.st_dev, info.st_ino] = None if grows else (info.st_size, info.st_mtime_ns)
+
+
+def _printed_all(file):
+    """The command ended, so this does not grow any more. Else a file that gets the number of one that is gone counts as ajx's."""
+    with suppress(OSError, ValueError):
+        info = os.fstat(file.fileno())
+        _WRITTEN[info.st_dev, info.st_ino] = (info.st_size, info.st_mtime_ns)
+
+
+def wrote_it(info):
+    """This process wrote that file."""
+    return _WRITTEN.get((info.st_dev, info.st_ino), ()) in (None, (info.st_size, info.st_mtime_ns))
+
+
+def write_text(path, text):
+    """For a file of an attempt."""
+    try:
+        Path(path).write_text(text, encoding="utf-8")
+    finally:
+        wrote(path)
+
+
+def outputs_at(folder):
+    OUTPUTS.get(str(folder), lambda: None)()
+
+
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -210,6 +248,7 @@ def write_json(path, data):
         with handle:
             handle.write(text)
         tmp.replace(path)
+        wrote(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -290,6 +329,7 @@ def write_page(path, text):
         if path.is_file():  # a page others may read stays one
             tmp.chmod(stat.S_IMODE(path.stat().st_mode))
         tmp.replace(path)
+        wrote(path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -648,6 +688,7 @@ class _Recording:
         if not self.lines:
             self.error = None
         try:
+            _printed_all(self.file)
             self.file.close()
         except OSError as exc:
             self.error = self.error or exc
@@ -774,6 +815,9 @@ class _capture:
             self.__exit__()
             raise
         self.stdout, self.stderr = self.outputs[0].worker_end, self.err_file or self.outputs[1].worker_end
+        wrote(self.out_path, grows=True)
+        wrote(self.err_path, grows=True)
+        outputs_at(self.out_path.parent)
         return self
 
     def launched(self):
@@ -814,7 +858,9 @@ class _capture:
         if self.feed_fd is not None:  # the launch failed
             os.close(self.feed_fd)
         if self.err_file:
+            _printed_all(self.err_file)
             self.err_file.close()
+        outputs_at(self.out_path.parent)
 
     def _feed(self, fd):
         data = memoryview(self.stdin_data.encode("utf-8", "replace"))
