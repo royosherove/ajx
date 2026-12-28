@@ -1843,6 +1843,8 @@ class Run(held_sign_in.Holder):
     _older_owes = False  # an older ajx left the mark `preflight_made` to this one
     remade = False  # this call did narrate or extract again
 
+    _settings_key = ""   # of the marks that this process made
+
     def __init__(self, spec, cell, rep, log, read_only=False):
         """`read_only` checks what is recorded and writes nothing."""
         said = never_raising(log)
@@ -1977,7 +1979,6 @@ class Run(held_sign_in.Holder):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
         is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
         self.project = project_files.Watch(self)
-        self._settings_key = ""   # of the marks that this process made
         self._look_owed = None   # the look after a [[setup]] that ended well was stopped: that look, and the number of the [[setup]]
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
@@ -2058,6 +2059,8 @@ class Run(held_sign_in.Holder):
             return
         if (cleans or checks and commands) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
             why = f"auth {self.auth.profile} has no value for {missing}, so the commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command"
+        elif cleans and other_shell.marks_lost(self) and self._other_values():
+            return   # refuse_values says it: the lost key is needed for more
         else:
             goes_on = not cleans and not checks   # to the worker, and then to all of them
             why = other_shell.asks(self, cleans or goes_on and bool(self.spec["teardown"]), due if checks or goes_on else [])

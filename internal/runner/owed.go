@@ -66,6 +66,9 @@ func (r *Run) variableGone(stages []string) error {
 	}
 	why := "auth " + auth.Base().Profile + " has no value for " + missing + ", so the commands could act in another account. The attempt stays as it is. Set " + missing + " and repeat this command"
 	if missing == "" {
+		if cleans && r.marksLost() && r.otherValues() != "" {
+			return nil // valuesProblem says it: the lost key is needed for more
+		}
 		if !checks && !goesOn {
 			due = nil
 		}
