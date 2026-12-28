@@ -1561,9 +1561,9 @@ def cmd_status(args):
     def image():   # asked once, and only when a command that is printed hangs on it
         return "The docker image" if trial and runner.image_refused(trial) else ""
 
-    def refused():
-        """What changed since the attempts, so that `ajx run` refuses to go on."""
-        return "The trial" if since and since.refused() else image()
+    def refused(run_id):
+        """What changed since the attempts, so that `ajx run` refuses to go on with this one."""
+        return "The trial" if since and since.refused() and not runner.finishes_attempt(trial, since, run_id) else image()
 
     @functools.cache
     def out_of_plan():
@@ -1590,7 +1590,7 @@ def cmd_status(args):
 
     def named(text, run_id=None):
         if run_id and "`ajx run <trial> --runs " in text and (
-                what := "The trial" if run_id in out_of_plan() else refused() or (trial and made_otherwise(run_id) and "The trial")):
+                what := "The trial" if run_id in out_of_plan() else refused(run_id) or (trial and made_otherwise(run_id) and "The trial")):
             plain = f"`ajx run <trial> --runs {run_id}"
             ends = (f"{what} changed since, so it cannot be finished: {plain} --stages teardown` checks and ends it" if what == "The docker image"
                     else f"{what} changed since, so it gets no verdict: {plain} --stages teardown` ends it")   # the checks do not run in the image
@@ -1731,7 +1731,7 @@ def cmd_status(args):
             print(named(f"  WAITS {text}"))
         if trial and not left and not older_worker and stopped:
             for cell, rep in specmod.run_plan(trial):
-                if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused()))):
+                if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused(d.name)))):
                     print(f"  {never}")
         if note := envcheck.not_run(st.get("teardown")):
             print(f"  {d.name}: {note}")
@@ -1801,7 +1801,7 @@ def _repair(left, path, out, run_id, spec, image):
         except (runner.ProcessRecoveryError, runner.WaitsForVariable):
             pass   # the trial did not change: an attempt waits for a person, and says so itself
         except (specmod.SpecError, render.ForeignFileError, OSError, ValueError):
-            refused = "The trial"
+            refused = "" if runner.finishes_attempt(full, runner.inputs_since(full), run_id) else "The trial"
     return abandoned.repair(left, spec, os.path.abspath(path) if path.is_file() else "", os.path.abspath(out), run_id, own, refused, consolemod.CLI)
 
 
