@@ -1520,6 +1520,8 @@ def cmd_status(args):
         raise specmod.SpecError(f"status input does not exist or is not readable: {path}; pass a trial.toml or matrix output directory{kept_reports.way_back(path)}")
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path
+    if spec and (dead := specmod.dead_output(spec)) and not runner.live_record(out, spec["_output_name"]) and not any(left_worker.problems_of(spec, consolemod.CLI)):   # else that comes first
+        raise specmod.SpecError(dead)
     # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
     try:
         runs = sorted(p for p in (out / "runs").iterdir() if p.is_dir())

@@ -40,6 +40,14 @@ type MatrixOpts struct {
 // archive) and returns an error satisfying util.Interrupted; the lock is
 // always released.
 func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
+	if dead := spec.DeadOutput(sp); dead != "" { // before anything makes that folder
+		if left, _ := LeftProblem(sp); left != "" {
+			return nil, &LockedError{left}
+		} else if err := LockError(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"])); err != nil {
+			return nil, err
+		}
+		return nil, spec.Errorf("%s", dead)
+	}
 	out, tell := util.S(util.Get(sp, "trial", "output_dir")), o.Log
 	if tell == nil {
 		tell = func(m string) { fmt.Println(m) }
@@ -432,6 +440,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	trial := util.MapOr(sp["trial"])
 	out := util.S(trial["output_dir"])
+	if dead := spec.DeadOutput(sp); dead != "" {
+		return nil, spec.Errorf("%s", dead)
+	}
 	if recovery && !isDir(out) {
 		return nil, spec.Errorf("cleanup requires an existing matrix output directory")
 	}
@@ -753,6 +764,9 @@ func ReportsAreBack(trial, out string, once bool, log func(string)) (back, owed 
 
 // BringReports is for a command that names the attempts in out: they can be gone, and ajx still has them.
 func BringReports(out string, log func(string)) error {
+	if dead := spec.DeadLink(out); dead != "" {
+		return spec.Errorf("%s", dead)
+	}
 	if out == "" || len(spec.ReportsLeft(out)) == 0 {
 		return nil
 	}
@@ -776,6 +790,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = reportsOf(out, log)
+		reports.Owed = func(id string) bool { return owes(out, id) }
 		looksAgain(sp, out, log)
 		kept := keptReports(out, true)
 		maps.DeleteFunc(kept, func(id, _ string) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
@@ -827,7 +842,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			for _, run := range cut {
 				run.signInEnds(o.Stages, false, err)
 			}
-			if len(cut) > 0 { // the killed ajx's copy has done its work: who deletes the reports now begins anew
+			if len(cut) > 0 { // the killed ajx's copy has done its work: who deletes the reports now begins anew, but for what is owed
 				reports.End()
 				spec.KeptFor(out).Finish()
 			}

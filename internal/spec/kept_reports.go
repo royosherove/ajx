@@ -27,6 +27,9 @@ type Reports struct {
 	ids  []string // the attempts that had reports
 	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
+
+	killed bool              // an ajx before this one was killed, or left them for what is owed
+	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
 }
 
 const reportsRoom = int64(100 << 20) // on another disk each file is copied: that is to cost less than a second
@@ -41,7 +44,7 @@ var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "inp
 // ReportsOf is how a run begins: what an ajx that was killed still had comes back first. back: these attempts.
 func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 	r = &Reports{kept: KeptFor(out), say: say, room: reportsRoom, ids: ReportsLeft(out)}
-	if isDir(r.kept.Reports()) {
+	if r.killed = isDir(r.kept.Reports()); r.killed {
 		back, _, _ = r.bring() // the second names stay: this run can be refused
 	}
 	for _, id := range back {
@@ -247,7 +250,14 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
 	runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
 	if !stays && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.out + "/runs/" + e.Name()) }) {
-		r.Drop()
+		done := slices.DeleteFunc(slices.Clone(runs), func(e os.DirEntry) bool { return r.killed && r.Owed != nil && r.Owed(e.Name()) })
+		if len(done) == len(runs) {
+			r.Drop()
+		} else {
+			for _, e := range done { // a person who deletes one of these means it
+				dropKept(r.kept.Reports() + "/runs/" + e.Name())
+			}
+		}
 	}
 	return util.Uniq(append(back, r.back...)), gone
 }

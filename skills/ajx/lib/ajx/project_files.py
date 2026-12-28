@@ -520,14 +520,19 @@ def gone_reports(out):
                 tell(folder.name, f"what its worker printed is gone from `{folder}`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. {way}")
     found = kept_reports_of(out, not runner.at_work(out))
     for name in sorted(found, key=os.fsencode):
-        tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
+        plan = {}
+        with suppress(OSError, ValueError, RecursionError):
+            plan = read_json(Path(f"{kept_reports.place(out)}/matrix-plan.json"), {})
+        owed = cleanup_owed(str(plan.get("trial_file") or "") if isinstance(plan, dict) else "", out, name, state_folder(out, name))
+        tell(name, f"reports of it are gone from `{out}`. ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
+             + (f"I{owed[1:]} After that: if" if owed else "If") + " you deleted them yourself, delete that folder too.")
     return said
 
 
 def sees_reports(out):
     """For a command that looked at out: nothing is missing there, so no second name of a report stays behind."""
     from . import left_worker, runner
-    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out) and not left_worker.look(out, every=True):   # else it can still delete them
+    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out) and not left_worker.look(out, every=True) and not owes(out):   # else it can still delete them
         with suppress(OSError, ValueError, runner.LockedError):
             lock = runner.acquire_lock(Path(out))
             try:
@@ -597,18 +602,27 @@ def cleanup_left_in(out, folder, state):
     return leftover.left_cleanup(state if folder.is_relative_to(out) else {key: value for key, value in state.items() if key != "place"}, folder)   # it is no copy that a person made
 
 
+def owes(out, only=None):
+    """The cleanup of an attempt in out is not confirmed."""
+    return any(cleanup_owed("", out, name, folder) for name, folder in attempts_of(out) if only in (None, name))
+
+
+def cleanup_owed(trial, out, name, folder):
+    """What the cleanup of an attempt owes, with the command; "" for nothing."""
+    with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+        why, again = cleanup_left_in(out, folder, read_json(folder / "state.json", {}))
+        if why:
+            why += f". This goes on with it: `{again}`" if again else ""
+            text = specmod.name_output({"trial": {"output_dir": out}, "_own_output_dir": "?"}, why).replace("<trial>", shlex.quote(trial))
+            return f"its cleanup is not confirmed: {text}."
+    return ""
+
+
 def _owed_elsewhere(spec):
     """Parts of not_back for the cleanups that they owe."""
-    said, trial = [], str(spec.get("path") or "")
-    for out in killed_elsewhere(trial, spec["trial"]["output_dir"]):
-        for name, folder in attempts_of(out):
-            with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
-                why, again = cleanup_left_in(out, folder, read_json(folder / "state.json", {}))
-                if why:
-                    why += f". This goes on with it: `{again}`" if again else ""
-                    text = specmod.name_output({"trial": {"output_dir": out}, "_own_output_dir": "?"}, why).replace("<trial>", shlex.quote(trial))
-                    said.append(_part(_earlier([f"{name} in {out}"]), f"its cleanup is not confirmed: {text}.", kept.Now(), [], False, True))
-    return said
+    trial = str(spec.get("path") or "")
+    return [_part(_earlier([f"{name} in {out}"]), owed, kept.Now(), [], False, True) for out in killed_elsewhere(trial, spec["trial"]["output_dir"])
+            for name, folder in attempts_of(out) if (owed := cleanup_owed(trial, out, name, folder))]
 
 
 def _earlier(names):

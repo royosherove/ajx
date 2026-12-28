@@ -187,9 +187,9 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 	}
 }
 
-// TestCIFinishesAndDoesNotPassOlderFiles: the gate asks about today's files, so an attempt that is finished with the ones
+// TestParityCIFinishesAndDoesNotPassOlderFiles: the gate asks about today's files, so an attempt that is finished with the ones
 // that it began with is no pass.
-func TestCIFinishesAndDoesNotPassOlderFiles(t *testing.T) {
+func TestParityCIFinishesAndDoesNotPassOlderFiles(t *testing.T) {
 	standin, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "fixtures", "agent-standin"))
 	if err != nil {
 		t.Fatal(err)

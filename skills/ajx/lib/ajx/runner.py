@@ -5629,6 +5629,8 @@ def _reports_of(out, log):
 
 def bring_reports(out, log):
     """For a command that names the attempts in out: they can be gone, and ajx still has them."""
+    if dead := specmod.dead_link(out):
+        raise specmod.SpecError(dead)
     if str(out or "") and kept_reports.left(out):
         os.makedirs(out, exist_ok=True)
         lock = acquire_lock(Path(out))
@@ -5851,6 +5853,8 @@ def refuse_output(spec, plan=None, stages=None):
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck."""
     out = Path(spec["trial"]["output_dir"])
+    if dead := specmod.dead_output(spec):
+        raise specmod.SpecError(dead)
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
         raise render.ForeignFileError(found)
@@ -5920,7 +5924,7 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, re
             for run in cut:
                 run._leave_no_sign_in()
                 run._sign_ins_checked()
-        reports.end()   # the killed ajx's copy has done its work: who deletes the reports now begins anew
+        reports.end()   # the killed ajx's copy has done its work: who deletes the reports now begins anew, but for what is owed
         kept.store(Path(spec["trial"]["output_dir"])).finish()
         project_files.stopped_says(spec, cut, log)
         raise
@@ -6004,6 +6008,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     if recovery and not cleanup_only(stages):
         raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
     out = Path(spec["trial"]["output_dir"])
+    if dead := specmod.dead_output(spec):   # before anything makes that folder
+        from . import left_worker
+        left_worker.refuse(spec)
+        if problem := lock_problem(out, spec.get("_output_name")):
+            raise LockedError(problem)
+        raise specmod.SpecError(dead)
     if recovery and not out.is_dir():
         bring_reports(out, log)
     if recovery and not out.is_dir():
@@ -6045,6 +6055,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
             reports = _reports_of(out, log)
+            reports.owed = lambda name: project_files.owes(out, name)
             project_files.looks_again(spec, out, log)
             left = {name: place for name, place in project_files.kept_reports_of(out).items() if not (out / "runs" / name / "state.json").exists()}
             if left and not cleanup_only(stages):   # it would be paid again
