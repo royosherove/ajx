@@ -128,13 +128,14 @@ func TestAStartAsksByWhatIsTrueNowAndNotByAnOldCheck(t *testing.T) {
 		t.Helper()
 		_ = os.WriteFile(file, []byte(says), 0o600)
 		runs, before := count("job_started"), count("checked")
-		_, err := start(d.trial, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept}, d.plan(), "", func(cmd *exec.Cmd, _ M) { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		_, err := start(d.trial, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept}, d.plan(), "", func(cmd *exec.Cmd, _ M) { _ = cmd.Wait() })
 		if (err != nil) != refused || refused && !strings.Contains(err.Error(), ownLine) || count("job_started") == runs != refused || count("checked") != before+checks {
 			t.Fatalf("%s: %v, %d runs, %d checks", what, err, count("job_started")-runs, count("checked")-before)
 		}
 		if ready := readiness(d.trial, *d.plan()); ready["status"] != "ready" || ready["shell"] != shellID() {
 			t.Fatalf("%s: what is kept: %v", what, ready)
 		}
+		_ = os.RemoveAll(d.out()) // the run has ended there, and a folder whose attempts are all finished starts nothing more
 	}
 	try("the first start checks all", "NOTE a", false, false, 1)
 	try("nothing changed", "NOTE b", false, false, 0)

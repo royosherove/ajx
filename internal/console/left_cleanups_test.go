@@ -159,3 +159,55 @@ func TestOnlyFoldersThatWereLeftAreNamed(t *testing.T) {
 		t.Fatalf("no restart: %v", left)
 	}
 }
+
+// After "Stop it and clean up" ended the worker and the cleanup was refused, the page and `since` go on saying that it is owed
+// and what comes first, as `ajx status` does, in both consoles.
+func TestARefusedCleanupStaysOwedOnThePage(t *testing.T) {
+	d := newDemo(t, "0")
+	if err := os.WriteFile(d.trial, append(must(os.ReadFile(d.trial)), []byte("\n[[teardown]]\nrun = \"true\"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(status string) M { return M{"status": status, "at": "2026-01-01T00:00:00.000Z"} }
+	at := filepath.Join(d.out(), "runs", "demo-r1", "state.json")
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"order": []any{"demo-r1"}, "task_inputs": M{"teardown": []any{M{"run": "true"}}}})
+	writeJSONFile(t, filepath.Join(filepath.Dir(at), "asks.json"), M{"extraction_status": "in progress"})
+	for name, c := range map[string]struct {
+		stages M
+		more   M
+		owed   bool
+	}{
+		"refused":  {M{"prepare": mark("done"), "execute": mark("interrupted")}, nil, true},
+		"it ended": {M{"prepare": mark("done"), "execute": mark("interrupted"), "teardown": mark("done")}, M{"teardown": M{"status": "ok"}}, false},
+		"a pause":  {M{"prepare": mark("done"), "execute": mark("done")}, M{"wanted": []any{"prepare", "execute"}}, false},
+	} {
+		state := M{"stages": c.stages}
+		for key, value := range c.more {
+			state[key] = value
+		}
+		writeJSONFile(t, at, state)
+		snap, err := Snapshot(d.trial, SnapshotOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, since := util.Maps(snap["runs"])[0], must(Since(d.trial, 0, false))
+		left, told := util.MapOr(run["cleanup_left"]), strings.Contains(util.S(since["headline"]), "The cleanup of demo-r1 is not confirmed: no finished teardown is on record.")
+		if (run["cleanup_left"] != nil) != c.owed || told != c.owed || c.owed && !strings.Contains(util.S(left["command"]), " --runs demo-r1 --stages teardown") {
+			t.Errorf("%s: %v\n%v", name, left, since["headline"])
+		}
+		if util.Get(run, "asks", "status") != "pending" { // nobody extracts them any more
+			t.Errorf("%s: asks %v", name, run["asks"])
+		}
+		got := python(t, `
+print(json.dumps({"left": console.snapshot(data["trial"])["runs"][0]["cleanup_left"], "headline": console.since(data["trial"], touch=False)["headline"]}))`, M{"trial": d.trial})
+		if util.PyJSON(util.Get(got, "left")) != util.PyJSON(snapshotJSON(t, run["cleanup_left"])) || util.Get(got, "headline") != since["headline"] {
+			t.Errorf("%s: Python says\n%v\nGo\n%v\n%v", name, got, left, since["headline"])
+		}
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}

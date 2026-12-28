@@ -412,7 +412,7 @@ in `warnings[]` with `--json`.
 | Line | When | Way out |
 |---|---|---|
 | `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
-| `NOTE The cleanup ... works with your project's own settings` | a `[[teardown]]` can reach more than the attempt's own things, and neither a `[[setup]]` nor `[env]` tells the attempt's own by the run token or an address | a [`[[setup]]` that sets the trial apart](../skills/ajx/references/artifacts.md#each-attempt-has-its-own-docker-compose-project), or nothing: it is only to know |
+| `NOTE The cleanup ... works with your project's own settings` | a `[[teardown]]` can reach more than the attempt's own things, no file with an address can be named, no `[[setup]]` has the run token, and `[env]` has no address | a [`[[setup]]` that sets the trial apart](../skills/ajx/references/artifacts.md#each-attempt-has-its-own-docker-compose-project), or nothing: it is only to know |
 | `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an address of this machine | `parallel = 1` |
 | `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
 | `WARNING the worker in image ... works as user ..., who cannot write in ...` (`doctor` and the run; also beside a failed verdict) | the same, and the user of the image or of `args` has no right to write in the starting folder or a file in it: another number than yours, no group of yours. Rootless Docker: any user but root | the same; `"--user", "0:0"` with rootless Docker |
@@ -544,7 +544,8 @@ of your project, and ajx does not know it. Each check that runs a command is nam
 that it is fair only as far as ajx looked. The pair is not fair either when the two output folders' records
 (`input-files.json`) differ in the files in the trial folder (a check can read each of them) or in the starting files; then the text does not call the checks the same, and
 names each file with a short digest or `not there`. Each attempt notes how its starting files differ from that record as it begins (`starting_files` in its `state.json`), so two attempts of one
-folder are compared by what each of them got. An attempt without that note (an older ajx) has starting files that are not known. A folder without
+folder are compared by what each of them got. It notes the same of the files in the trial folder before its `[[setup]]` and before and after its checks (`trial_files`): a check's file that was edited while a later attempt
+worked makes the pair not fair, and one that changed while the checks ran, or that a command of the trial may have changed, is `not_checked[]`. A file that only came there while the attempts ran (`junit.xml`, a snapshot, your notes) and a log that grew hold nothing up: they are named at the end of `not_compared[]`, for a check can have read them. An attempt without these notes (an older ajx) has files that are not known. A folder without
 that record (an older ajx, a run folder copied out of its output folder), a saved output
 of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
 `files in the trial folder` or `starting files`. The text then names the conditions that are the same and the
@@ -601,7 +602,7 @@ It performs these steps, in order:
 | `--result FILE`, `--junit FILE` | where to write them (default: in the output folder); an existing file is replaced only when it is empty or AJX wrote it |
 | `--policy FILE` | acceptance policy, below |
 | `--min-success-rate R` | the verified-success rate each cell needs, 0 to 1 (default 1: every attempt) |
-| `--require-cleanup` | unconfirmed cleanup fails the evaluation |
+| `--require-cleanup` | unconfirmed cleanup fails the evaluation. After a failed `[[setup]]` ajx starts no `[[teardown]]` that could reach your own things, and in CI nobody can answer: let a last step that always runs remove what carries the run's token (`run_token` in each attempt's `state.json`) |
 | `--allow-reuse` | resume an output folder that already holds attempts |
 | `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then end what still runs, write the result and exit 130 (see [below](#when-the-grace-time-ends)) |
 | `--cells A,B` | evaluate only these cells or model groups |

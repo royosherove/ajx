@@ -251,6 +251,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		}
 	}
 
+	var came []string
 	differ, unchecked, same := compare.Conditions(plain["before"], plain["after"])
 	differences := []any{}
 	for _, d := range differ {
@@ -313,6 +314,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		}
 		unchecked = append(unchecked, clean(settings.Unknown)...)
 		checked, starting := spec.CompareInputs(was, is)
+		came = checked.Came
 		for _, d := range []struct {
 			what string
 			spec.InputDiff
@@ -350,7 +352,10 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	if commands = slices.Compact(commands); len(commands) > 0 {
 		outside += " (checks: " + strings.Join(commands, ", ") + ")"
 	}
-	doc["_checks"] = len(commands)
+	if len(came) > 0 {
+		outside += ", and files that came into the trial folder, or logs that grew there, while the attempts ran (" + spec.InputList(came) + ")"
+	}
+	doc["_checks"], doc["_came"] = len(commands), len(came)
 	doc["not_compared"] = strs(append(slices.Clone(compare.NotCompared), outside))
 
 	code := 0
@@ -459,7 +464,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 	delete(doc, "_unsure")
 	commands := util.Int(doc["_checks"], 0)
 	delete(doc, "_same")
+	came := util.Int(doc["_came"], 0)
 	delete(doc, "_checks")
+	delete(doc, "_came")
 	if ns.Bool("json") {
 		emitJSON(doc)
 		return code, nil
@@ -541,6 +548,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 			!(what == "reporter" && oneOf("reporter's ")) {
 			if what == "checks" && commands > 0 { // what their commands read elsewhere can be another
 				what = "checks as the trial file has them"
+			}
+			if what == compareCheckFiles && came > 0 {
+				what = "the other " + what
 			}
 			same = append(same, what)
 		}
