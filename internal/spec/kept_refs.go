@@ -56,7 +56,7 @@ func (l *lostFiles) findRefs(torn map[string]bool) {
 		for _, ref := range util.SortedKeys(was) {
 			one := was[ref]
 			state := loose[[2]string{ref, one.id}]
-			if state == "" || state == "gone" && (repo[0] != '/' || is[ref].id != "") || one.text != "" && stands(place, one.top, one.id) { // gone from a repository in the project: Lacks says it
+			if state == "" || state == "gone" && (repo[0] != '/' || is[ref].id != "") { // gone from a repository in the project: Lacks says it
 				continue
 			}
 			one.repo = repo
@@ -171,7 +171,7 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 
 // looseRefs are those of the refs that nothing leads to now, by ref and commit: "loose", or "gone" when git does not know the commit.
 // While a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does
-// not count: it goes on when a branch is deleted and made anew.
+// not count: it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands somewhere.
 func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	is, there := refsAt(repo), map[string]bool{}
 	for _, one := range is {
@@ -211,8 +211,11 @@ func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	for _, id := range strings.Split(out, "\n") {
 		loose[id] = true
 	}
-	for key, id := range commit {
-		if (problem != "" || loose[id]) && (is[key[0]].id == "" || !inOwnLog(repo, key[0], key[1])) {
+	for _, one := range refs {
+		key := [2]string{one.ref, one.id}
+		if id := commit[key]; id == "" || problem == "" && !loose[id] || is[one.ref].id != "" && inOwnLog(repo, one.ref, one.id) {
+			continue
+		} else if one.text == "" || !stands(repo, cmp.Or(one.top, filepath.Dir(repo)), one.id) {
 			said[key] = "loose"
 		}
 	}
@@ -289,15 +292,17 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 // stands: what the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to.
 // That a file was written since says nothing. The third parent has the files that git did not know.
 func stands(repo, top, id string) bool {
+	until := time.Now().Add(20 * time.Second)
 	ask := func(args ...string) string {
-		said, _ := askGit(repo, time.Now().Add(20*time.Second), "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
+		said, _ := askGit(repo, until, "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
 		return said
 	}
 	count, held := 0, ""
 	for _, of := range [][]string{{id + "^1", id}, {"--root", "--no-commit-id", id + "^3"}} {
 		parts := strings.Split(ask(append([]string{"diff-tree", "-r", "-z", "--no-renames"}, of...)...), "\x00")
 		for i := 0; i+1 < len(parts); i += 2 {
-			head, path := strings.Split(parts[i], " "), top+"/"+parts[i+1]
+			head, name := strings.Split(parts[i], " "), parts[i+1]
+			path := top + "/" + name
 			if count++; len(head) < 5 {
 				return false
 			} else if head[1] == "160000" { // a submodule: a pop leaves its files alone
@@ -308,7 +313,7 @@ func stands(repo, top, id string) bool {
 				data, err = []byte(text), nil
 			}
 			if strings.Trim(head[3], "0") == "" { // the stash deleted it
-				if err == nil {
+				if err == nil && ask("log", "-1", "--format=%H", "--all", "--not", id+"^1", "--full-history", "--no-renames", "--diff-filter=D", "--", ":(top,literal)"+name) == "" {
 					return false
 				}
 				continue
@@ -318,22 +323,38 @@ func stands(repo, top, id string) bool {
 			if len(head[3]) == 64 {
 				sum = fmt.Sprintf("%x", sha256.Sum256(whole))
 			}
-			if err == nil && (sum == head[3] || bringsNothing(ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3]), string(data))) {
+			if err == nil && sum == head[3] {
+				continue
+			}
+			base, stash := ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3])
+			if err == nil && bringsNothing(base, stash, string(data)) {
 				continue
 			}
 			if held == "" {
 				held = "\n" + ask("rev-list", "--objects", "--all", "--not", id+"^1")
 			}
-			if !strings.Contains(held, "\n"+head[3]) {
+			there := strings.Contains(held, "\n"+head[3])
+			for tries, rest := 0, held; !there && tries < 100; tries++ { // the file as it was in the newest commits
+				at := strings.Index(rest, " "+name+"\n")
+				if at < 0 {
+					break
+				}
+				there = bringsNothing(base, stash, ask("cat-file", "blob", rest[strings.LastIndex(rest[:at], "\n")+1:at]))
+				rest = rest[at+len(name)+1:]
+			}
+			if !there {
 				return false
 			}
 		}
 	}
-	return count > 0
+	return count > 0 && time.Now().Before(until) // else an answer can be missing
 }
 
-// bringsNothing: each line that the stash brought to a file is in it now, and when it took lines away, one of those is away. Or the
-// stash has only the name of a large file that git keeps beside its own.
+var hasWord = regexp.MustCompile(`\w`)
+
+// bringsNothing: each line that the stash brought to a file is in it now, and each that it took away is away; a bracket or an empty line
+// can have come anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash
+// has only the name of a large file that git keeps beside its own.
 func bringsNothing(base, stash, now string) bool {
 	lines := func(text string) map[string]int {
 		count := map[string]int{}
@@ -343,20 +364,22 @@ func bringsNothing(base, stash, now string) bool {
 		return count
 	}
 	was, has, is := lines(base), lines(stash), lines(now)
-	more, less, away := false, false, false
+	changed, left := len(has) == 0, len(has) == 0
 	for line, count := range has {
-		if count > was[line] {
-			if more = true; is[line] < count {
+		if left = left || is[line] > 0 && hasWord.MatchString(line); count > was[line] {
+			if changed, left = true, true; is[line] < count {
 				return strings.Contains(stash, fmt.Sprintf("oid sha256:%x\n", sha256.Sum256([]byte(now))))
 			}
 		}
 	}
 	for line, count := range was {
 		if count > has[line] {
-			less, away = true, away || is[line] <= has[line]
+			if changed = true; is[line] > has[line] && hasWord.MatchString(line) {
+				return false
+			}
 		}
 	}
-	return away || !less && (more || len(has) == 0)
+	return changed && left
 }
 
 // bringsRef is the command that names the commit again, "" when there is none. A name that is taken now, or that a screen cannot
@@ -367,7 +390,7 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 		git = "git -C " + util.ShellQuote(filepath.Dir(u.repo))
 	}
 	if _, problem := askGit(u.repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "cat-file", "-e", u.kept); problem != "" { // git cleaned it up since
-		if !isFile(u.own + "/HEAD") {
+		if _, problem = askGit(u.own, time.Now().Add(20*time.Second), "", "--git-dir=.", "cat-file", "-e", u.kept); problem != "" {
 			return ""
 		}
 		git += " fetch --no-tags " + util.ShellQuote(u.own) + " refs/kept/" + u.kept + " && " + git

@@ -1584,7 +1584,7 @@ func headOf(path string) string {
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" {
-		return !isRepo(u.repo) || len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept}})) == 0
+		return !isRepo(u.repo) || len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
 	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
