@@ -49,6 +49,14 @@ const (
 	fieldSep   = `\\{0,8}["']?[ \t]*(?:=>|:=|[:=])[ \t]*`
 )
 
+// plainMark is in front of a hidden value that is a plain word: it is not
+// hidden elsewhere, but named.
+const plainMark = "\ue001"
+
+func smallWords(between string) *regexp.Regexp {
+	return regexp.MustCompile("(?:^|[^a-z0-9_])([a-z]{3,8}(?:" + between + "[a-z]{3,8}){11,})(?:$|[^a-z0-9_])")
+}
+
 func ownWord(words string) string { return `(?:^|[^a-z])(?:` + words + `)` + notLetter }
 
 func whole(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)\z`) }
@@ -171,6 +179,17 @@ var (
 	secretWordRe = regexp.MustCompile(`[^ \t\n"'\x60,;(){}<>|=\[\]\\\x02\x03]+`)
 	runsRe       = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+|[0-9]+`)
 	joinsRe      = regexp.MustCompile(`[-_.]+`)
+	noCallRe     = whole(`[A-Za-z0-9]+(?:[(\[{<][A-Za-z0-9!@#$%^&*~?+_-]+[)\]}>])+[A-Za-z0-9!@#$%^&*~?+_-]+`) // Tiger(moon)45: right behind a call stands no word
+	signWithinRe = whole(`[A-Za-z0-9_.-]*[A-Za-z0-9][!@#$%^&*~+?]+[A-Za-z0-9][A-Za-z0-9_.-]*`)                // p@ssword
+	// Twelve or more small words in a row, and none that every sentence has: the words that open a wallet.
+	phraseRe     = smallWords(" ")
+	wordListRe   = smallWords("(?:[ \t\n,;.()\"'`|\x03\\[\\]\\\\#0-9-]|[0-9]:){1,12}")
+	smallWordRe  = regexp.MustCompile("[a-z]+")
+	commonWords  = strings.Fields("the and for from are was not with has its but were been had his her our than")
+	phraseNameRe = regexp.MustCompile("mnemonic|phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
+	listedRe     = whole("[A-Za-z0-9 \t\n,.:)\"'\x03-]+")
+	aloneFromRe  = regexp.MustCompile("(?:^|[\n\"'`=]|: *|  )\\z")
+	aloneToRe    = atStart("[.]?(?:[\n\"'`]|  |\\z)")
 	splitRe      = regexp.MustCompile(`[^/:]+`)
 	everydayRe   = whole(`[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}` +
 		`|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[a-z0-9-]+-[a-z0-9]{8,10}-[a-z0-9]{5}|[A-Za-z0-9_.@-]*[.][a-z]{1,5}[0-9]?` +
@@ -636,7 +655,14 @@ func (r *nameReader) signed() {
 	otherKey := func(from, to int) bool { return otherKeyRe.MatchString(r.low[max(0, from-12):to]) }
 	for _, m := range signedRe.FindAllStringSubmatchIndex(r.low, -1) {
 		bare := strings.Trim(r.low[m[4]:m[5]], "\\\"'`.!?:*")
-		if !noValue(bare) && !oneOf(bare, 0, "/.") && !oneOf(r.low, m[5], "(") && !inAddressRe.MatchString(r.low[max(0, m[0]-60):m[4]]) && (m[2] >= 0 || (oddWord(bare) && !otherKey(m[0], m[4]))) {
+		called := ""
+		if oneOf(r.low, m[5], "(") {
+			called = wordHereRe.FindString(r.low[m[4]:])
+		}
+		if called != "" && (noCallRe.MatchString(called) || strings.Contains(r.low[m[0]:m[1]], " key")) { // Secret Key: Tiger(moon)45
+			m[5], called = m[4]+len(called), ""
+		}
+		if !noValue(bare) && !oneOf(bare, 0, "/.") && called == "" && !inAddressRe.MatchString(r.low[max(0, m[0]-60):m[4]]) && (m[2] >= 0 || (oddWord(bare) && !otherKey(m[0], m[4]))) {
 			r.add(m[4], m[5])
 		}
 	}
@@ -742,6 +768,47 @@ func (r *nameReader) places() {
 			r.add(r.lines[j][0], at)
 		}
 	}
+}
+
+// phrases are the spans of the word lists that open a wallet, and what looks
+// like one with no name in front or in the middle of something else.
+func phrases(text string) (spans [][2]int, runs []string) {
+	plain, starts := asciiCopy(text)
+	low := lowerASCII(writtenRe.ReplaceAllStringFunc(plain, asBlanks))
+	for _, re := range []*regexp.Regexp{phraseRe, wordListRe} { // on one line, and in any other form behind its name
+		for _, m := range re.FindAllStringSubmatchIndex(low, -1) {
+			rows := [][][]int{nil}
+			for _, word := range smallWordRe.FindAllStringIndex(low[m[2]:m[3]], -1) {
+				if slices.Contains(commonWords, low[m[2]+word[0]:m[2]+word[1]]) {
+					rows = append(rows, nil)
+				} else {
+					rows[len(rows)-1] = append(rows[len(rows)-1], []int{m[2] + word[0], m[2] + word[1]})
+				}
+			}
+			for _, row := range rows {
+				if len(row) < 12 {
+					continue
+				}
+				start, end := row[0][0], row[len(row)-1][1]
+				if slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] < end && start < s[1] }) {
+					continue
+				}
+				from := max(0, start-200)
+				if names := phraseNameRe.FindAllStringIndex(low[from:row[3][1]], -1); names != nil { // the name can be a part of the row
+					if k := slices.IndexFunc(row[:len(row)-11], func(word []int) bool { return word[0] >= from+names[len(names)-1][1] }); k > 0 {
+						start = row[k][0]
+					}
+					spans = append(spans, [2]int{start, end})
+				} else if re == phraseRe && plain[start:end] == low[start:end] && aloneFromRe.MatchString(low[max(0, start-20):start]) && aloneToRe.MatchString(low[end:]) {
+					spans = append(spans, [2]int{start, end})
+				} else if listedRe.MatchString(plain[start:end]) {
+					at := inText([][2]int{{start, end}}, starts)[0]
+					runs = append(runs, plainMark+text[at[0]:at[1]])
+				}
+			}
+		}
+	}
+	return inText(spans, starts), runs
 }
 
 // structures are the spans of the values that the layout ties to a name.
@@ -910,6 +977,7 @@ var (
 	onlyJoinsRe   = whole(`[A-Za-z0-9_./:,@-]+`)
 	lowerCaseRe   = regexp.MustCompile(`[a-z]`)
 	upperCaseRe   = regexp.MustCompile(`[A-Z]`)
+	anyMarkRe     = regexp.MustCompile("[\ue000-\ue003]|removed>|://")
 )
 
 const (
@@ -1023,6 +1091,9 @@ func standsAlone(word string, isQuoted bool) bool {
 	if utf8.RuneCountInString(core) < 4 || noSecretRe.MatchString(core) || noSecretRe.MatchString(word) || (!isQuoted && hostAndPortRe.MatchString(core)) {
 		return false
 	}
+	if noCallRe.MatchString(core) || signWithinRe.MatchString(core) {
+		return true
+	}
 	if !isQuoted {
 		if m := callRe.FindStringSubmatch(core); m != nil {
 			if mixed, _, _ := letterRuns(m[1]); !mixed || len(m[1]) >= 8 {
@@ -1117,7 +1188,8 @@ func wholeValues(text string, start, end int) (out []string) {
 		reads = append(reads, reading{anInnerRe.ReplaceAllString(word, "'"), false}, // -H 'X-Api-Key: it'\''s'
 			reading{word, false}, reading{toAQuoteRe.FindString(word), false}, reading{toAnEndRe.FindString(word), false})
 	}
-	for _, r := range append(reads, reading{piece, false}) {
+	reads = append(reads, reading{piece, false})
+	for _, r := range reads {
 		word := r.word[schemeOf(r.word):]
 		if !r.quoted { // a sign behind it is mostly not its own
 			word = strings.TrimRight(word, ",;:.\"')]}`")
@@ -1147,6 +1219,18 @@ func wholeValues(text string, start, end int) (out []string) {
 				}
 			}
 			word = unescaped(word)
+		}
+	}
+	if k := slices.IndexFunc(reads, func(r reading) bool { return r.word != "" }); k >= 0 {
+		first := reads[k].word
+		if !reads[k].quoted {
+			first = strings.Trim(first, edgeSigns)
+		}
+		first = first[len(userPartRe.FindString(first)):]
+		low := lowerASCII(first)
+		if n := utf8.RuneCountInString(first); 4 <= n && n <= mostLetters && !slices.Contains(out, first) && !oneOf(first, 0, "$-/.") && smallWordRe.MatchString(low) && !plainRe.MatchString(low) && !ordinaryRe.MatchString(low) &&
+			!anyMarkRe.MatchString(first) && !(strings.Contains(first, "_") && nameRe.MatchString(low)) {
+			out = append(out, plainMark+first)
 		}
 	}
 	return out

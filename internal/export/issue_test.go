@@ -871,7 +871,7 @@ func TestValueIsHiddenWhereItsNameDoesNotStand(t *testing.T) {
 	}
 	mustContain(t, text, "started with <secret removed>\nand <secret removed>\n", "issue text")
 	mustContain(t, text, "api-6d5f7c9b8-x2x7q   1/1   Running", "issue text")
-	if !strings.HasPrefix(text, "> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n") {
+	if !strings.HasPrefix(text, "> **Read this whole text once before you post it.** AJX cannot know every secret: a password, a token or a key\n") {
 		t.Errorf("the text must open with the warning:\n%.300s", text)
 	}
 }
@@ -934,15 +934,18 @@ func TestWhatNoRuleHidesIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Text string
-		Want []string
+		Text         string
+		Hidden, Want []string
 	}
 	if err := json.Unmarshal(data, &cases); err != nil || len(cases) < 20 {
 		t.Fatal(err, len(cases))
 	}
 	for _, c := range cases {
 		got := []string{}
-		for _, word := range wordsLeft("a\n" + c.Text) {
+		for i := range c.Hidden {
+			c.Hidden[i] = plainMark + c.Hidden[i]
+		}
+		for _, word := range wordsLeft("a\n"+c.Text, c.Hidden) {
 			got = append(got, word.word)
 			if len(word.lines) != 1 || word.lines[0] != int64(2) {
 				t.Errorf("%q: lines %v", c.Text, word.lines)
@@ -951,6 +954,19 @@ func TestWhatNoRuleHidesIsNamed(t *testing.T) {
 		if strings.Join(got, "\n") != strings.Join(c.Want, "\n") {
 			t.Errorf("%q: got %q, want %q", c.Text, got, c.Want)
 		}
+	}
+}
+
+// A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase.
+func TestAWordHiddenAtOnePlaceIsNamedAtTheOther(t *testing.T) {
+	packages := "curl make wget nano tree gawk grep patch sudo zip unzip rsync"
+	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001", "E-002")}, []util.M{
+		tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", true), tool("E-002", "apt-get install -y "+packages+" && psql -U postgres", "", true)}, nil)
+	text, summary := issueText(t, runDir, l, "ASK-001")
+	mustContain(t, text, "apt-get install -y "+packages+" && psql -U postgres", "issue text")
+	left := util.List(summary["could_be_secret"])
+	if len(left) != 2 || util.Map(left[0])["word"] != "postgres" || util.Map(left[1])["word"] != packages {
+		t.Errorf("named: %v", left)
 	}
 }
 
@@ -967,7 +983,7 @@ func TestTheLogOfAnInstallPushesNoWordOut(t *testing.T) {
   line 10: app:shop-dev-2024!
   lines 5 to 9: 20 words in lines that are alike, such as libfont10, libx10, libgtk10, libssl10, libfont11
 All 23 words are in ASK-001-words.txt, in the same folder. Look there too before you post.`
-	left := leftItems(text)
+	left := leftItems(text, nil)
 	if got := LeftLines(left, "ASK-001-issue.md"); got != want {
 		t.Errorf("got\n%s", got)
 	}
@@ -988,7 +1004,7 @@ All 23 words are in ASK-001-words.txt, in the same folder. Look there too before
 		}
 	}
 	for _, text := range []string{hosts, pasted + "```\nOutput:\n\n```text\nas dragon22\n```"} {
-		if first := wordsLeft(text)[0]; first.word != "dragon22" || (first.crowd == 1) != (text == hosts) {
+		if first := wordsLeft(text, nil)[0]; first.word != "dragon22" || (first.crowd == 1) != (text == hosts) {
 			t.Errorf("first: %+v", first)
 		}
 	}

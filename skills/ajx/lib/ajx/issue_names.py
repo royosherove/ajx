@@ -141,6 +141,17 @@ _WORD = re.compile("[^ \t\n\"'`,;(){}<>|=\\[\\]\\\\\u2502\u2551\u2192]+")
 _RUNS = re.compile("[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 _LOWER_CASE, _UPPER_CASE = re.compile("[a-z]"), re.compile("[A-Z]")
 _JOINS = re.compile("[-_.]+")
+NO_CALL = re.compile("[A-Za-z0-9]+(?:[(\\[{<][A-Za-z0-9!@#$%^&*~?+_-]+[)\\]}>])+[A-Za-z0-9!@#$%^&*~?+_-]+")   # Tiger(moon)45: right behind a call stands no word
+_SIGN_WITHIN = re.compile("[A-Za-z0-9_.-]*[A-Za-z0-9][!@#$%^&*~+?]+[A-Za-z0-9][A-Za-z0-9_.-]*")   # p@ssword
+PLAIN = "\ue001"   # in front of a hidden value that is a plain word: it is not hidden elsewhere, but named
+# Twelve or more small words in a row, and none that every sentence has: the words that open a wallet.
+_SMALL = "(?:^|[^a-z0-9_])([a-z]{3,8}(?:%s[a-z]{3,8}){11,})(?:$|[^a-z0-9_])"
+_PHRASE, _WORD_LIST = re.compile(_SMALL % " "), re.compile(_SMALL % "(?:[ \t\n,;.()\"'`|\u2502\u2551\\[\\]\\\\#0-9-]|[0-9]:){1,12}")
+_SMALL_WORD = re.compile("[a-z]+")
+_COMMON = set("the and for from are was not with has its but were been had his her our than".split())
+_PHRASE_NAME = re.compile("mnemonic|phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
+_LISTED = re.compile("[A-Za-z0-9 \t\n,.:)\"'\u2502\u2551-]+")
+_ALONE_FROM, _ALONE_TO = re.compile("(?:^|[\n\"'`=]|: *|  )\\Z"), re.compile("[.]?(?:[\n\"'`]|  |\\Z)")
 _SPLIT = re.compile("[^/:]+")
 _EVERYDAY = re.compile(
     "[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}"
@@ -454,7 +465,10 @@ class _Reader:
         for match in _SIGNED.finditer(self.low):
             start, end = match.span(2)
             bare = match.group(2).strip("\\\"'`.!?:*")
-            if bare and bare[0] not in "-$/." and not _PLAIN.fullmatch(bare) and not _ORDINARY.fullmatch(bare) and self.low[end:end + 1] != "(" and not _IN_ADDRESS.search(self.low[max(0, match.start() - 60):start]) and (match.group(1) or (_odd(bare) and not _OTHER_KEY.search(self.low, max(0, match.start() - 12), start))):
+            called = _BLANKS.match(self.low, start).group() if self.low[end:end + 1] == "(" else ""
+            if called and (NO_CALL.fullmatch(called) or " key" in match.group()):   # Secret Key: Tiger(moon)45
+                end, called = start + len(called), ""
+            if bare and bare[0] not in "-$/." and not _PLAIN.fullmatch(bare) and not _ORDINARY.fullmatch(bare) and not called and not _IN_ADDRESS.search(self.low[max(0, match.start() - 60):start]) and (match.group(1) or (_odd(bare) and not _OTHER_KEY.search(self.low, max(0, match.start() - 12), start))):
                 self.add(start, end)
         for match in _CAMEL_SIGNED.finditer(self.view):
             if _odd(lower(match.group(1)).strip("\"'`\\")) and not _OTHER_KEY.search(self.low, max(0, match.start() - 12), match.start(1)):
@@ -518,6 +532,32 @@ class _Reader:
                 while j > 0 and _KEY_LINE.fullmatch(self.line(j - 1)):
                     j -= 1
                 self.add(self.lines[j][0], at)
+
+
+def phrases(text):
+    """(spans of the word lists that open a wallet, what looks like one with no name in front or in the middle of something else)"""
+    low, spans, runs = lower(_WRITTEN.sub(_as_blanks, text)), [], []
+    for pattern in (_PHRASE, _WORD_LIST):   # on one line, and in any other form behind its name
+        for match in pattern.finditer(low):
+            rows = [[]]
+            for word in _SMALL_WORD.finditer(low, *match.span(1)):
+                if word.group() in _COMMON:
+                    rows.append([])
+                else:
+                    rows[-1].append(word)
+            for row in rows:
+                if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in spans):
+                    continue
+                start, end = row[0].start(), row[-1].end()
+                named = [m.end() for m in _PHRASE_NAME.finditer(low, max(0, start - 200), row[3].end())]
+                if named:   # the name can be a part of the row
+                    spans.append((next((word.start() for word in row[:-11] if word.start() >= named[-1]), start), end))
+                else:
+                    if pattern is _PHRASE and text[start:end] == low[start:end] and _ALONE_FROM.search(low, max(0, start - 20), start) and _ALONE_TO.match(low, end):
+                        spans.append((start, end))
+                    elif _LISTED.fullmatch(text, start, end):
+                        runs.append(PLAIN + text[start:end])
+    return spans, runs
 
 
 def structures(text):
@@ -632,6 +672,7 @@ _EDGES = ".,:;!?*~()[]{}<>\"'`"
 _AN_ADDRESS = re.compile("[A-Za-z]:\\\\|[^:]*:(?://|[0-9]{1,5}(?:/|\\Z))")   # C:\\x, https://x, host:80/x
 _CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
+_LETTER, _ANY_MARK = re.compile("[A-Za-z]"), re.compile("[\ue000-\ue003]|removed>|://")
 
 
 def _shuffled(word):
@@ -699,6 +740,8 @@ def stands_alone(word, quoted):
         return True
     if len(core) < 4 or _NO_SECRET.fullmatch(core) or _NO_SECRET.fullmatch(word) or (not quoted and _HOST_AND_PORT.fullmatch(core)):
         return False
+    if NO_CALL.fullmatch(core) or _SIGN_WITHIN.fullmatch(core):
+        return True
     call = None if quoted else _CALL.match(core)
     if call and (len(call.group(1)) >= 8 or not _runs(call.group(1))[0]):
         return False
@@ -779,6 +822,11 @@ def whole_values(text, start, end):
                     if form not in out and stands_alone(form, quoted):
                         out.append(form)
             word = _unescaped(word)
+    first = next((word if quoted else word.strip(_EDGES) for word, quoted in reads if word), "")
+    user = _USER_PART.match(first)
+    first = first[user.end():] if user else first
+    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _ORDINARY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and _NAME.search(lower(first))):
+        out.append(PLAIN + first)
     return out
 
 

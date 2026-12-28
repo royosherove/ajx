@@ -256,9 +256,8 @@ func noteExport(out string, sp util.M, dest string, names []string) {
 var askIDRe = regexp.MustCompile(`^[Aa][Ss][Kk]-[0-9]{1,9}$`)
 
 // issueReadFirst is printed on standard error after every issue text.
-const issueReadFirst = "Read %s before you paste it anywhere: AJX masks by pattern only (private keys, tokens and " +
-	"passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of " +
-	"the command output stays as recorded."
+const issueReadFirst = "Read %s once, from top to bottom, before you post it: AJX cannot know every secret, and one can stand there " +
+	"that no line above names."
 
 // exportAskIssue is `export --ask ID --format issue`: one ask as a Markdown file.
 func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error), noteExport func([]string)) (int, error) {

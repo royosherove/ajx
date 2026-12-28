@@ -459,7 +459,7 @@ class AskIssueTest(unittest.TestCase):
             self.assertNotIn(bad, text)
         self.assertIn("started with <secret removed>\nand <secret removed>\n", text)
         self.assertIn("api-6d5f7c9b8-x2x7q   1/1   Running", text)
-        self.assertTrue(text.startswith("> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n"))
+        self.assertTrue(text.startswith("> **Read this whole text once before you post it.** AJX cannot know every secret: a password, a token or a key\n"))
 
     def test_what_is_found_once_is_known_in_other_forms_and_counted_once(self):
         value = "Kq8wFakePw7"
@@ -488,7 +488,7 @@ class AskIssueTest(unittest.TestCase):
     def test_what_no_rule_hides_is_named(self):
         """The list is shared with the Go CLI's TestWhatNoRuleHidesIsNamed."""
         for case in json.loads((HERE / "fixtures" / "issue-left.json").read_text(encoding="utf-8")):
-            got = export_issue.issue_left.words_left("a\n" + case["text"])
+            got = export_issue.issue_left.words_left("a\n" + case["text"], [issue_names.PLAIN + word for word in case.get("hidden", [])])
             self.assertEqual([item["word"] for item in got], case["want"], case["text"])
             self.assertTrue(all(item["lines"] == [2] for item in got), got)
         twice = export_issue.issue_left.words_left("Falcon2019!\nx\nit was **Falcon2019!**.")
@@ -498,6 +498,16 @@ class AskIssueTest(unittest.TestCase):
         told = export_issue.issue_left.told(many, "ASK-001-issue.md").split("\n")
         self.assertEqual((told[1], told[2], told[21]), ("  line 1: Falcon10", "  line 2: Falcon11", "  and 24 more like these"))
         self.assertEqual((told[22], len(told)), ("All 44 words are in ASK-001-words.txt, in the same folder. Look there too before you post.", 23))
+
+    def test_a_word_hidden_at_one_place_is_named_at_the_other(self):
+        """A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase."""
+        packages = "curl make wget nano tree gawk grep patch sudo zip unzip rsync"
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir, lay = _issue_run(tmp, [_ask("ASK-001", "Login fails", "E-001", "E-002")], [
+                _tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", True), _tool("E-002", f"apt-get install -y {packages} && psql -U postgres", "", True)])
+            text, summary = export_issue.ask_issue(run_dir, "ASK-001", home=lay["home"])
+        self.assertIn(f"apt-get install -y {packages} && psql -U postgres", text)
+        self.assertEqual([item["word"] for item in summary["could_be_secret"]], ["postgres", packages])
 
     def test_the_log_of_an_install_pushes_no_word_out(self):
         """The list is shared with the Go CLI's TestTheLogOfAnInstallPushesNoWordOut."""
@@ -633,9 +643,7 @@ class ExportAskCliTest(unittest.TestCase):
             share = out / "share" / "baseline-codex-r1"
             self.assertEqual(stdout.splitlines()[0], str(share / "ASK-001-issue.md"))
             self.assertIn("masked by pattern: 0 values (this does not mean that the text holds no secret)\n", stderr)
-            self.assertIn("Read ASK-001-issue.md before you paste it anywhere: AJX masks by pattern only", stderr)
-            self.assertIn("It can miss a secret", stderr)
-            self.assertIn("AJX names no other word in ASK-001-issue.md.", stderr)
+            self.assertIn("AJX names no word in ASK-001-issue.md. That proves nothing.\nRead ASK-001-issue.md once, from top to bottom, before you post it: AJX cannot know every secret", stderr)
             self.assertEqual([p.name for p in share.iterdir()], ["ASK-001-issue.md"])
             code, _, stderr = _run_cli(base + ["--ask", "ASK-001", "--format", "issue"])
             self.assertEqual(code, 1)

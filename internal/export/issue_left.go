@@ -18,8 +18,9 @@ import (
 // The question is turned round: each word of six signs or more with letters and
 // digits, odd signs or changing case is named, but for one that its look
 // explains: a version, a date, a number with a unit, an option, a variable, a
-// file, a package, an ordinary word or name, a digest or an id with its name in
-// front. A password that looks like one of these is not seen. First come the
+// file, a package, a call, an ordinary word or name, a digest or an id with its
+// name in front. A password that looks like one of these is not seen, but where
+// it was hidden beside a name and stands again. First come the
 // words that look like a password and those that somebody typed (not a
 // program's output); last the words that stand in a crowd: many of one kind in
 // lines that are alike, as in the log of an install.
@@ -39,14 +40,16 @@ var (
 	leftStringRe = regexp.MustCompile("[^\"'`]+")
 	stringWordRe = regexp.MustCompile("[^ \t\n\"'`]+")
 	signedAsRe   = regexp.MustCompile("=|:-?")
-	// A word is read in ever smaller parts: Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
-	leftPartRes = []*regexp.Regexp{partRe(""), partRe(",;"), partRe(",;:@")}
-	joinedRe    = regexp.MustCompile(`[,;(){}<>|=\[\]\\/:&?]`)
+	// A word is read in ever smaller parts: Tiger(moon)45, Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
+	queryRe     = regexp.MustCompile(`[?&][A-Za-z0-9_.-]*=|&[a-z]+;`) // there a & parts
+	andRe       = regexp.MustCompile(`[A-Za-z0-9][&?][A-Za-z0-9]`)
+	leftPartRes = []*regexp.Regexp{regexp.MustCompile(`[^<>|=\\/,;]+`), partRe(""), partRe(",;"), partRe(",;:@")}
+	joinedRe    = regexp.MustCompile(`[,;(){}<>|=\[\]\\/:]`)
 	anIDRe      = whole(idText)
 	leftIDRe    = regexp.MustCompile(`(?:` + idName + `)\z`)
 	idInRe      = regexp.MustCompile(`(?:` + idName + `)` + idText)
 	namedIDRe   = whole("(?:[a-z_./@-]*(?:" + idName + `))` + idText + `|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+`)
-	namedRe     = whole(`[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}` +
+	namedRe     = whole(`map\[[A-Za-z]+\][A-Za-z.*]*|(?:ctrl|alt|shift|cmd)[+][a-z+]+|[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}` +
 		`|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}` +
 		`|` + plainName + `(?:[-_./]` + plainName + `)*`)
 	fileRe     = whole(`[A-Za-z0-9_./@+-]*[.][a-z]{1,5}[0-9]?(?:(?::[0-9]+)+(?::[a-z]*)?)?`)
@@ -60,9 +63,10 @@ var (
 	byHandRe     = whole(`[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}`)
 	codeRe       = whole(`[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+`)
 	codeBeforeRe = regexp.MustCompile(`(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|mfa|login|your) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\z`)
-	leftMarkerRe = regexp.MustCompile(markers + `|^removed>`) // one that was broken over two lines
-	withSignRe   = whole(`[A-Z][a-z]{3,}[:;,][0-9]{2,4}`)     // Welcome:123
-	signWithinRe = regexp.MustCompile(`[A-Za-z0-9][!#$%^&*~?+]+[A-Za-z0-9]`)
+	leftMarkerRe = regexp.MustCompile(markers + `|^removed>`)                                                       // one that was broken over two lines
+	withSignRe   = whole(`[A-Z][a-z]{3,}[:;,][0-9]{2,4}`)                                                           // Welcome:123
+	oddSignRe    = regexp.MustCompile(`[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\z|^![a-z]{5,}\z`) // silver#river, letmein!
+	signFirstRe  = atStart(`[!#%^&~*][A-Za-z0-9]`)                                                                  // '!letmein'
 	leftFenceRe  = regexp.MustCompile("^`{3,}")
 	alikeRe      = regexp.MustCompile(`[A-Za-z0-9_.+~-]+`)
 	nameLikeRe   = whole(`[A-Za-z0-9#][A-Za-z0-9_.:+#-]*`)
@@ -100,6 +104,8 @@ func madeWord(word, before string) int {
 			return 4
 		}
 		return 3
+	case noCallRe.MatchString(word):
+		return 2
 	case fileRe.MatchString(word) || leftCallRe.MatchString(word):
 		return 0
 	case mixed && size > 3 && strings.ContainsAny(word[1:], oddSigns):
@@ -113,7 +119,7 @@ func madeWord(word, before string) int {
 		return 0
 	case mixed && runs > 2 && (size >= 10 && size <= runs*4 || size >= 8 && within(27) || runs > 3 && size == len(word)):
 		return 2
-	case mixed || low && up && signWithinRe.MatchString(word):
+	case mixed || oddSignRe.MatchString(word) || endsWithAny(before, "\"'`/=") && signFirstRe.MatchString(word):
 		return 1
 	}
 	return 0
@@ -201,8 +207,9 @@ func lineLooks(line string) (string, []int) {
 	return out.String() + line[last:], starts
 }
 
-// wordsLeft lists them with their lines, the most likely first.
-func wordsLeft(text string) (found []leftWord) {
+// wordsLeft lists them with their lines, the most likely first. hidden is what
+// was hidden somewhere; a plain word of these that stands elsewhere is named.
+func wordsLeft(text string, hidden []string) (found []leftWord) {
 	at := map[string]int{} // where a word is in found
 	inCrowd, crowds := map[crowdKind]map[string]bool{}, []crowdKind{}
 	typed := map[int]int{0: 0} // the lines of each block that is no output
@@ -283,7 +290,8 @@ func wordsLeft(text string) (found []leftWord) {
 		parts = func(start, end, size int) {
 			for _, p := range leftPartRes[size].FindAllStringIndex(line[start:end], -1) {
 				from, to := start+p[0], start+p[1]
-				if last := size == len(leftPartRes)-1; (!last && utf8.RuneCountInString(line[from:to]) > mostShown || !look(from, to, 1)) && !last {
+				tooEarly := size == 0 && !andRe.MatchString(line[from:to]) && !noCallRe.MatchString(line[from:to])
+				if last := size == len(leftPartRes)-1; (!last && utf8.RuneCountInString(line[from:to]) > mostShown || tooEarly || !look(from, to, 1)) && !last {
 					parts(from, to, size+1)
 				}
 			}
@@ -301,14 +309,36 @@ func wordsLeft(text string) (found []leftWord) {
 			if namedIDRe.MatchString(lowerASCII(strings.Trim(word, leftOpen+leftClose))) {
 				continue
 			}
+			size := 0
+			if queryRe.MatchString(word) {
+				size = 1
+			}
 			for _, s := range leftStringRe.FindAllStringIndex(word, -1) {
 				if utf8.RuneCountInString(word[s[0]:s[1]]) > mostShown || !look(w[0]+s[0], w[0]+s[1], least) {
-					parts(w[0]+s[0], w[0]+s[1], 0)
+					parts(w[0]+s[0], w[0]+s[1], size)
 				}
 			}
 			if told == count && quotedInRe.MatchString(word) && !idInRe.MatchString(lowerASCII(word)) {
 				look(w[0], w[1], 3)
 			}
+		}
+	}
+	line := leftMarkerRe.ReplaceAllStringFunc(text, asBlanks)
+	body := max(0, strings.Index(line, "\n\n# ")) // behind the words of our own
+	for _, word := range hidden {
+		word, plain := strings.CutPrefix(word, plainMark)
+		word = strings.Join(strings.Fields(word), " ")
+		if _, seen := at[word]; seen || !plain {
+			continue
+		}
+		var lines []any
+		for _, m := range regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(word), " ", "[ \t\n]+")).FindAllStringIndex(line[body:], -1) {
+			if n := int64(1 + strings.Count(text[:body+m[0]], "\n")); !letterAt(line, body+m[0]-1) && !letterAt(line, body+m[1]) && !slices.Contains(lines, any(n)) {
+				lines = append(lines, n)
+			}
+		}
+		if lines != nil {
+			at[word], found = len(found), append(found, leftWord{word: word, score: 9, lines: lines, kinds: []crowdKind{{block: -1, looks: word}}})
 		}
 	}
 	crowds = slices.DeleteFunc(crowds, func(kind crowdKind) bool { return len(inCrowd[kind]) < aCrowd })
@@ -332,10 +362,14 @@ func wordsLeft(text string) (found []leftWord) {
 	return found
 }
 
+func letterAt(text string, at int) bool {
+	return oneOf(text, at, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+}
+
 // leftItems is could_be_secret: lines, word, and crowd for a word in a crowd.
-func leftItems(text string) []any {
+func leftItems(text string, hidden []string) []any {
 	items := []any{}
-	for _, word := range wordsLeft(text) {
+	for _, word := range wordsLeft(text, hidden) {
 		item := M{"lines": word.lines, "word": word.word}
 		if word.crowd > 0 {
 			item["crowd"] = int64(word.crowd)
@@ -369,7 +403,7 @@ func shortWord(item M) string {
 // AskIssue's summary.
 func LeftLines(left []any, name string) string {
 	if len(left) == 0 {
-		return "AJX names no other word in " + name + ". That is no proof: it misses a password that looks like an ordinary word or name."
+		return "AJX names no word in " + name + ". That proves nothing."
 	}
 	if len(left) <= mostTold {
 		lines := []string{"Still in " + name + ", and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post:"}
