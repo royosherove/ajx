@@ -587,7 +587,7 @@ class KeptTests(unittest.TestCase):
         self.run_reports()
         self.sh(f"ls -lR {self.out}/runs/a-r1/workspace | awk '{{print $1, $5, $9}}' | cmp - before && test -L {self.out}/runs/a-r1/workspace/s/l && test -e {self.out}/.gitignore "
                 f"&& test -e {self.out}/task-prompt.md && test ! -e state/ajx/kept/*/reports")
-        self.assertEqual((" ".join(self.said).count("NOTE reports of a-r1 were gone: something deleted them"), self.gone()), (1, ""))
+        self.assertEqual((" ".join(self.said).count("NOTE reports of a-r1, a-r2 were gone: something deleted them"), self.gone()), (1, ""))
         self.clean_up()   # it is no copy of another attempt
         self.sh(f"chmod -R u+w {self.out}; rm -rf {self.out}/runs/a-r1")   # by the person, between two commands
         self.said.clear()
@@ -609,7 +609,7 @@ class KeptTests(unittest.TestCase):
         self.run_reports()
 
         def kill(then):
-            kept_reports.Reports(self.out, self.said.append).begin([])
+            kept_reports.Reports(self.out, self.said.append).begin()
             kept.store(self.out).finish()
             self.sh(then)
         kill("true")
@@ -655,13 +655,62 @@ class KeptTests(unittest.TestCase):
                 self.sh(f"test -e {self.out}/runs/a-r1/verify.json")
                 self.assertEqual(self.gone(), "")
 
+    def test_output_of_an_unfinished_attempt_comes_back(self):
+        self.reports_trial("echo from the worker $$; echo x >> starts; rm -rf @/runs", 2)   # each worker deletes what it prints itself
+        path = self.root / "trial/trial.toml"
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"! grep -rl 'made-up-sign-i[n]' '{self.root}/state' && rm -rf '{self.out}/runs'\"", 1))
+        self.spec = specmod.load(str(path))
+        self.run_all(["prepare", "execute"])
+        self.sh(f"cat {self.out}/runs/*/execute.raw.jsonl | tee all | grep -c 'from the worker' | grep -x 2")
+        for name in ("auth.json", "harness-config/auth.json", "extract.reporter/config/auth.json", "host-environment/.env"):   # only what ajx wrote itself gets a second name
+            self.sh(f"mkdir -p $(dirname {self.out}/runs/a-r1/{name}); echo made-up-sign-in > {self.out}/runs/a-r1/{name}")
+        self.said.clear()
+        self.run_all(["verify", "teardown", "render", "archive"])
+        self.sh(f"cat {self.out}/runs/*/execute.raw.jsonl | cmp - all && grep -c x starts | grep -x 2 && test ! -e state/ajx/kept/*/reports")
+        self.assertEqual(json.loads((self.out / "runs/a-r1/verify.json").read_text())["outcome"], "succeeded")
+        self.assertEqual(("\n".join(self.said).count("NOTE reports of a-r1, a-r2 were gone"), self.gone()), (1, ""), self.said)
+
+    def test_the_verdict_of_an_unfinished_attempt_comes_back(self):
+        self.reports_trial("true", 2)
+        path = self.root / "trial/trial.toml"   # the first attempt fails, and the check of the second deletes that
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"[ -e '{self.root}/n' ] && rm -rf '{self.out}/runs' || {{ touch '{self.root}/n'; exit 1; }}\"", 1))
+        self.spec = specmod.load(str(path))
+        self.run_all(["prepare", "execute", "verify", "teardown"])   # not archived, as with --keep-workspace
+        self.assertEqual([json.loads((self.out / f"runs/{name}/verify.json").read_text())["outcome"] for name in ("a-r1", "a-r2")], ["failed", "succeeded"])
+
+    def test_the_second_name_of_the_state_knows_of_the_cleanup_that_began(self):
+        # After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.
+        self.reports_trial("true", 1)
+        path = self.root / "trial/trial.toml"
+        path.write_text(path.read_text() + f"\n[[teardown]]\nrun = \"cp '{self.root}'/state/ajx/kept/*/reports/runs/a-r1/state.json '{self.root}/seen'\"\n")
+        self.spec = specmod.load(str(path))
+        self.run_all(["prepare", "execute", "verify", "teardown"])
+        self.assertEqual(json.loads((self.root / "seen").read_text())["teardown"]["status"], "unfinished")
+
+    def test_output_without_a_copy_is_told(self):
+        self.reports_trial("rm -rf @/runs state", 1)
+        self.run_reports()
+        self.assertTrue(self.gone().startswith(f"a-r1: what its worker printed is gone from `{self.out}/runs/a-r1`"), self.gone())
+
+    def test_an_unfinished_attempt_that_a_killed_run_still_has(self):
+        self.reports_trial("echo x >> starts", 1)
+        self.run_all(["prepare", "execute"])
+        kept_reports.Reports(self.out, self.said.append).begin()
+        kept.store(self.out).finish()
+        self.sh(f"rm -rf {self.out}/runs/a-r1")
+        self.assertTrue(self.gone().startswith("a-r1: reports of it are gone from"), self.gone())
+        self.assertIn("/reports/runs/a-r1", str(project_files.state_folder(self.out, "a-r1")))
+        self.run_all(["verify", "teardown", "render", "archive"])
+        self.sh(f"grep -c x starts | grep -x 1 && test -e {self.out}/runs/a-r1/execute.raw.jsonl")
+        self.assertEqual(self.gone(), "")
+
     def test_a_finished_attempt_keeps_its_first_copy(self):
         self.reports_trial("true", 2)
         self.run_reports()
         reports = kept_reports.Reports(self.out, self.said.append)
         for name in ("extract.reporter/config", "host-environment"):   # a killed ajx left a copy of a sign-in there
             self.sh(f"mkdir -p {self.out}/runs/a-r2/{name}; echo x > {self.out}/runs/a-r2/{name}/auth.json")
-        reports.begin([])
+        reports.begin()
         self.sh(f'test -z "$(find state -name auth.json)" && rm -rf {self.out}/runs/a-r2/extract.reporter {self.out}/runs/a-r2/host-environment')
         self.sh(f"rm -rf {self.out}/runs/a-r1 {self.out}/runs/a-r2/verify.json")
         reports.keep("a-r1")   # its turn comes in the plan, and nothing is to do for it

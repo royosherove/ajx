@@ -304,7 +304,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		if LockError(one.Out) == nil {
 			reports := ""
 			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
-				reports = " The finished reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
+				reports = " The reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
 			}
 			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
 				spec.Now{Left: []string{one.Store}}, nil, true, true))
@@ -330,6 +330,15 @@ func keptReports(out string, all bool) map[string]string {
 	return kept
 }
 
+// StateOf is the state file of an attempt, or the one that ajx still has when its reports are gone: the next run starts no worker for it.
+func StateOf(out, id string) string {
+	path := filepath.Join(out, "runs", id, "state.json")
+	if kept := filepath.Join(spec.KeptFor(out).Reports(), "runs", id, "state.json"); !lexists(path) && isFile(kept) {
+		return kept
+	}
+	return path
+}
+
 // GoneReports are parts of NotBack for attempts whose reports went while ajx ran, or before it was killed.
 func GoneReports(out string) (parts []M) {
 	tell := func(id, text string) {
@@ -344,6 +353,23 @@ func GoneReports(out string) (parts []M) {
 				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
 			}
 			tell(id, text)
+		}
+	}
+	order := util.List(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["order"])
+	for _, path := range util.GlobIn(out, "runs/*/state.json") {
+		state, dir := util.ReadMap(path), filepath.Dir(path)
+		if len(order) > 0 && !slices.Contains(util.Strings(order), filepath.Base(dir)) {
+			continue // the trial does not plan it any more
+		}
+		way := "For a fresh attempt, which is paid again, use a new output_dir"
+		if util.Get(state, "stages", "archive", "status") == "done" && util.Get(state, "teardown", "status") == "ok" { // else a cleanup needs the folder
+			way += ", or delete `" + dir + "` and run again"
+		}
+		if state["came_back"] == true {
+			tell(filepath.Base(dir), "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. "+way+".")
+		}
+		if state["output_gone"] == true {
+			tell(filepath.Base(dir), "what its worker printed is gone from `"+dir+"`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "+way+".")
 		}
 	}
 	kept := keptReports(out, LockError(out) == nil)

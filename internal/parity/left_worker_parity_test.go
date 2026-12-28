@@ -122,6 +122,22 @@ func TestParityWorkerWhoseReportsAreGone(t *testing.T) {
 					t.Errorf("%d workers were started", starts())
 				}
 				put(t, dir+"quick", "")
+				if !moved { // nobody knows who deleted them, and the worker was paid: what it printed is back, and a new start is for the person to ask
+					r := runCLI(t, other, dir, "status", "trial.toml")
+					kept := regexp.MustCompile("a-r1: reports of it are gone from .* ajx still has them in `([^`]+)`.*delete that folder too").FindStringSubmatch(r.stdout)
+					again := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis")
+					checked := runCLI(t, "go", dir, "ci", "trial.toml", "--output", "own", "--allow-reuse", "--no-synthesis", "--skip-doctor")
+					says := "a-r1: no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. " +
+						"For a fresh attempt, which is paid again, use a new output_dir, or delete `" + dir + "own/runs/a-r1` and run again."
+					lines := strings.Split(strings.TrimSpace(again.stdout), "\n")
+					if last := strings.Join(lines[max(0, len(lines)-4):], "\n"); kept == nil || r.code != 1 || again.code != 1 || checked.code == 0 || starts() != 1 ||
+						!here(dir+"own/runs/a-r1/execute.raw.jsonl") || !strings.Contains(last, says) || !strings.Contains(checked.stdout+checked.stderr, says) {
+						t.Fatalf("%d workers, exit %d, %d and %d\n%s%s%s%s%s", starts(), r.code, again.code, checked.code, r.stdout, again.stdout, again.stderr, checked.stdout, checked.stderr)
+					}
+					if err := os.RemoveAll(dir + "own/runs/a-r1"); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if r := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis"); starts() != 2 {
 					t.Errorf("a start after that: exit %d, %d workers\n%s%s", r.code, starts(), r.stdout, r.stderr)
 				}
