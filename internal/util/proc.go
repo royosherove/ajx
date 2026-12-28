@@ -110,6 +110,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	defer outputsAt(filepath.Dir(outPath)) // the last: the files are closed
 	if record, ok := ctx.Value(processRecordKey{}).(string); ok {
 		return runRecordedStreaming(ctx, record, argv, cwd, outPath, errPath, timeout, o)
 	}
@@ -133,6 +134,9 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		return nil, err
 	}
 	defer errf.Close()
+	Wrote(outPath, true)
+	Wrote(errPath, true)
+	outputsAt(filepath.Dir(outPath))
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -910,6 +914,8 @@ func writeSynced(path string, data []byte) error {
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
+	Wrote(path, false)
+	outputsAt(filepath.Dir(path)) // of a launch record: the worker can only be ended with it
 	d, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -1603,6 +1609,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return nil, err
 	}
 	defer errFile.Close()
+	Wrote(outPath, true)
+	Wrote(errPath, true)
+	outputsAt(filepath.Dir(outPath))
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return nil, err

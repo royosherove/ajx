@@ -55,7 +55,7 @@ from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
-                   write_record)
+                   write_record, write_text)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -2149,6 +2149,8 @@ class Run(held_sign_in.Holder):
         if not self.copied:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.state["place"] = _place_of(self.run_dir)
+        if self.reports:
+            self.reports.own(self.run_id)   # before it is written over
         write_record(self.state_path, self.state)
         self._unsaved = False
         if self.reports and self.status("archive") != "done":
@@ -2755,6 +2757,7 @@ class Run(held_sign_in.Holder):
             for name in ("execute.raw.jsonl", "execute.stderr.txt") if self.reports else ():   # a second name from the first line on: the worker can delete them
                 with suppress(OSError):
                     (self.run_dir / name).touch()
+                    util.wrote(self.run_dir / name, grows=True)
             self.keep_output(begins=True)
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
         except BaseException as exc:
@@ -4181,20 +4184,17 @@ class Run(held_sign_in.Holder):
         if self.status("execute") != "done":
             tel["limitations"].append(f"execute stage status {self.status('execute')}: evidence may be partial")
         write_json(self.run_dir / "telemetry.execute.json", tel)
-        with (self.run_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
-            for ev in tel["events"]:
-                fh.write(json.dumps({k: v for k, v in ev.items() if k != "input_raw"}, ensure_ascii=False) + "\n")
+        write_text(self.run_dir / "events.jsonl", "".join(
+            json.dumps({k: v for k, v in ev.items() if k != "input_raw"}, ensure_ascii=False) + "\n" for ev in tel["events"]))
         verify = read_json(self.run_dir / "verify.json", {})
         environment = read_json(self.run_dir / "environment.json", {})
-        (self.run_dir / "digest.md").write_text(
-            build_digest(self.spec, self.cell, self.state, tel, verify, environment), encoding="utf-8")
-        (self.run_dir / "digest.narrator.md").write_text(
-            build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False),
-            encoding="utf-8")
+        write_text(self.run_dir / "digest.md", build_digest(self.spec, self.cell, self.state, tel, verify, environment))
+        write_text(self.run_dir / "digest.narrator.md",
+                   build_digest(self.spec, self.cell, self.state, tel, verify, environment, include_verification=False))
 
     def _write_journey(self, text, provenance):
         header = f"<!-- provenance: {provenance} -->\n"
-        (self.run_dir / "journey.md").write_text(header + text.strip() + "\n", encoding="utf-8")
+        write_text(self.run_dir / "journey.md", header + text.strip() + "\n")
         self.state["journey_provenance"], self.retold = provenance, True
         self.save()
 
@@ -4228,7 +4228,7 @@ class Run(held_sign_in.Holder):
         narrator_digest = self.run_dir / "digest.narrator.md"
         digest = (narrator_digest if narrator_digest.exists() else self.run_dir / "digest.md").read_text(encoding="utf-8")
         prompt = reporter.narrate_prompt(self.spec, self.cell, self.run_id, digest)
-        (self.run_dir / "narrate.prompt.md").write_text(prompt, encoding="utf-8")
+        write_text(self.run_dir / "narrate.prompt.md", prompt)
         proc, text, ntel = None, "", {}
         self.state.pop("narration_failure", None)
         failure = {"category": "resume_unsupported", "message": "the harness does not support session resumption"}
@@ -5642,9 +5642,21 @@ def bring_reports(out, log):
 
 def _goes(run, stages, keep_workspace):
     """run.go, and keeps the reports then: a command of a later attempt can delete them."""
+    archived = run.status("archive") == "done"
+
+    def printed():   # a paid call did, and ajx reads it next
+        if archived:
+            run.reports.own(run.run_id)
+        else:
+            run.reports.keep_output(run.run_id, True)
+
     try:
+        if run.reports:
+            run.reports.starts(run.run_id, bool(run.state["stages"]))
+            util.OUTPUTS[str(run.run_dir)] = printed
         return run.go(stages, keep_workspace)
     finally:
+        util.OUTPUTS.pop(str(run.run_dir), None)
         run.keep_output()
         if run.reports and run.status("archive") == "done":
             run.reports.keep(run.run_id)
@@ -6188,6 +6200,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if reports.ended:
                 return
             reports.ended = True
+            for run in runs:   # a stop can come before the turn of some
+                reports.starts(run.run_id, bool(run.state["stages"]))
             back, lost = reports.end()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "

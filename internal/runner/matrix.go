@@ -1034,6 +1034,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	reports.Begin()
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	for _, run := range runs { // a stop can come before the turn of some
+		reports.Starts(run.RunID, len(run.stages()) > 0)
+	}
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {
@@ -1155,6 +1158,18 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 
 // goes is Go, and keeps the reports then: a command of a later attempt can remove them.
 func (r *Run) goes(ctx context.Context, stages []string, keep bool) error {
+	if r.reports != nil {
+		r.reports.Starts(r.RunID, len(r.stages()) > 0)
+		archived := r.done("archive")
+		util.Outputs.Store(r.RunDir, func() { // a paid call printed, and ajx reads it next
+			if archived {
+				r.reports.Own(r.RunID)
+			} else {
+				r.reports.KeepOutput(r.RunID, true)
+			}
+		})
+		defer util.Outputs.Delete(r.RunDir)
+	}
 	_, err := r.Go(ctx, stages, keep)
 	r.keepOutput(false)
 	if r.reports != nil && r.done("archive") {
