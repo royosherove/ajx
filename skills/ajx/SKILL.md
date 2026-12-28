@@ -164,7 +164,7 @@ check imports what the worker wrote. One-file programs over 1 MB still name the
 user's folder. A link from one file or folder of the fixture to another
 (`node_modules/.bin`, a workspace package in `node_modules`) is the same link in
 the workspace, with its text where that leads to the same place there; a link out of the fixture, or to a Python environment, becomes a
-copy. Two links to one place outside are two copies: `validate`, `doctor` and `run` warn of it, and when the copies differ
+copy. Files, folders and links keep the times that they have in the fixture, also where ajx writes a file anew: `make` compares them. Two links to one place outside are two copies: `validate`, `doctor` and `run` warn of it, and when the copies differ
 after the worker, each check carries a note (in doubt; the verdict stands). They do the same for a dev server of the user that runs in the
 fixture's folder: `npm test` can ask that one and not the workspace's, so ask the user to stop it for the run. They warn too of a link with a full path
 that git tracks, here, on a branch, in a tag or in the stash: git puts it back as it was, and it leads to the user's files. When
