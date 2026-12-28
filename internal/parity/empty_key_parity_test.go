@@ -104,7 +104,7 @@ func TestParityAnEmptyNamedKeyStartsNothing(t *testing.T) {
 			}
 
 			// The worker is done, the report call failed.
-			if code, out, calls = ajx("MY_KEY", "ANTHROPIC_AUTH_TOKEN", "STANDIN_FAIL=claude"); code != 1 || len(calls) != 3 {
+			if code, out, calls = ajx("MY_KEY", "ANTHROPIC_AUTH_TOKEN", "AJX_STANDIN_FAIL=claude"); code != 1 || len(calls) != 3 {
 				t.Fatalf("exit %d, %d calls\n%s", code, len(calls), out)
 			}
 			if _, out, calls = ajx("ANTHROPIC_AUTH_TOKEN"); len(calls) != 0 || strings.Count(out, "extract failed: "+says) != 1 {

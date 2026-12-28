@@ -180,8 +180,8 @@ func TestWhatIsToldOfTheProjectsOwnSettings(t *testing.T) {
 	var shared struct {
 		Told []struct {
 			leftCase
-			Warns, Note, Late string
-			StillOwn          bool `json:"still_own"`
+			Warns, Late string
+			StillOwn    bool `json:"still_own"`
 		}
 	}
 	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Told) == 0 {
@@ -217,9 +217,6 @@ func TestWhatIsToldOfTheProjectsOwnSettings(t *testing.T) {
 		if said := strings.Join(ownSettings(sp, plan), ""); said != c.Warns {
 			t.Errorf("%s: %q", c.Name, said)
 		}
-		if said := strings.Join(OwnNotes(sp, plan), ""); said != c.Note {
-			t.Errorf("%s, note: %q", c.Name, said)
-		}
 		left := NewLeft(workspace, project, "t0k", "salt")
 		for _, run := range c.Setup {
 			cmd := exec.Command("/bin/sh", "-c", run)
@@ -234,11 +231,52 @@ func TestWhatIsToldOfTheProjectsOwnSettings(t *testing.T) {
 		if text, err := json.Marshal(left.Record()); err != nil || json.Unmarshal(text, &record) != nil || StillOwn(M(record["files"].(map[string]any)), workspace, project) != c.StillOwn {
 			t.Errorf("%s: still own is not %v", c.Name, c.StillOwn)
 		}
-		for range 2 { // again when the text of a command changes
-			if !FirstTold(sp) || FirstTold(sp) {
-				t.Errorf("%s: not told once", c.Name)
+	}
+}
+
+// The line before the start, in the words of both CLIs.
+func TestWhatRunsAsThePersonIsNamed(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct {
+		Starts      []map[string]any
+		Harmless    []string
+		NotHarmless []string `json:"not_harmless"`
+		Secrets     [][2]string
+	}
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Starts) == 0 {
+		t.Fatal(err)
+	}
+	for quiet, runs := range map[bool][]string{true: shared.Harmless, false: shared.NotHarmless} {
+		for _, run := range runs {
+			if harmless(run) != quiet {
+				t.Errorf("%s: harmless is not %v", run, quiet)
 			}
-			teardown[0] = M{"run": "make other"}
+		}
+	}
+	for _, c := range shared.Secrets {
+		if said := inShort(c[0], 80); said != c[1] {
+			t.Errorf("%s: %s", c[1], said)
+		}
+	}
+	for _, c := range shared.Starts {
+		sp := M{"task": M{}, "trial": M{}}
+		if c["network"] != nil {
+			sp = M{"task": M{}, "trial": M{"environment": "box"}, "environments": M{"box": M{"backend": "container", "network": c["network"]}}}
+		}
+		for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+			cmds := []any{}
+			for _, one := range util.List(c[key]) {
+				if run, ok := one.(string); ok {
+					one = M{"type": "shell", "run": run, "location": map[bool]string{true: "host", false: "environment"}[key == "verify"]}
+				} else {
+					one = M(one.(map[string]any))
+				}
+				cmds = append(cmds, one)
+			}
+			sp[key] = cmds
+		}
+		if said := strings.Join(OwnNotes(sp, []PlanItem{{Cell: M{"id": "a", "harness": "claude-code"}, Rep: 1}}), ""); said != c["says"] {
+			t.Errorf("%s: %q", c["name"], said)
 		}
 	}
 }

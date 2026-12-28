@@ -2035,8 +2035,8 @@ class Run(held_sign_in.Holder):
         return why
 
     def _refuse_missing(self, stages):
-        """Raise while a variable that the sign-in names for the checks and the cleanup has no value here, or one that leads to a database or an
-        account is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
+        """Raise while a variable that the sign-in names for the checks and the cleanup has no value here, or one of the
+        shell is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
         if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
             return
         cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
@@ -2340,6 +2340,8 @@ class Run(held_sign_in.Holder):
         drop = (*unset, *self.harness.strip_env)
         owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker", drop)
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
+        if config_dir and hasattr(self.auth, "sign_in_source"):   # ajx's copy, which a stopped run can have left
+            known_values.sign_in(os.path.join(config_dir, "auth.json"))
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
             "config_dir": config_dir, "cache_dir": paths.get("cache_dir", ""),
@@ -2571,8 +2573,6 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if self.spec["setup"]:   # it can have brought the project
-            other_shell.record(self, ctx["workspace"])
         if left:
             self._note_left(left)
             if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):
@@ -4423,6 +4423,8 @@ class Run(held_sign_in.Holder):
             try:
                 if "config_dir" in roots:
                     self._note_renewal(roots["config_dir"][0])
+                    if isinstance(self.state.get("given"), dict):   # the last look at the copy: a renewal is known to a later ajx
+                        given.add(self)
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
@@ -6017,12 +6019,18 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
-            for note in unrun_setup.own_notes(spec, starts) if not dry_run else ():
-                if unrun_setup.first_told(spec):
-                    log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")
+        if not dry_run:
+            left = dict(spec)   # the commands that this call can still run
+            if stages and not {"prepare", "execute"} & set(stages) or all(run.status("execute") in TERMINAL for run in runs):
+                left["setup"] = left["preflight"] = []
+                for key in ("verify", "teardown"):   # what is owed runs with other stages too
+                    if key not in (stages or ()) and all(run.status(key) in TERMINAL for run in runs):
+                        left[key] = []
+            for note in unrun_setup.own_notes(left, plan):
+                log(f"NOTE {note}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back

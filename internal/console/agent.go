@@ -241,7 +241,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"changes":            changes,
 		"messages_for_agent": messages,
 		"plan": M{"sha": short, "complete": plan["complete"], "approval": plan["approval"],
-			"ready_to_start": plan["ready_to_start"], "not_ready": plan["not_ready"]},
+			"ready_to_start": plan["ready_to_start"], "not_ready": plan["not_ready"], "runs_as_you": util.S(util.Get(snap, "trial", "runs_as_you"))},
 		"readiness": M{"status": ready["status"], "current": ready["current"], "problems": problems, "warnings": warnings,
 			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"]), "note": util.S(ready["note"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced"),

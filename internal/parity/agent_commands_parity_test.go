@@ -193,7 +193,7 @@ func TestParityLongRunReported(t *testing.T) {
 // reporter may take the folder; then it stays.
 func TestParityReporterTakesOver(t *testing.T) {
 	c := newAgentCase(t)
-	c.cells, c.env = "[[cells]]\nid = \"c\"\nharness = \"kiro-cli\"\n", []string{"STANDIN_FAIL=kiro-cli"}
+	c.cells, c.env = "[[cells]]\nid = \"c\"\nharness = \"kiro-cli\"\n", []string{"AJX_STANDIN_FAIL=kiro-cli"}
 	c.both(t, "a failed reporter", "run", "--no-synthesis")
 	c.reporter = "codex"
 	py, gov := c.both(t, "another reporter", "run", "--stages", "extract,measure,render", "--no-synthesis")

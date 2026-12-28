@@ -104,7 +104,7 @@ type Run struct {
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
-	saidRight       bool               // the touch that askShell printed was typed
+	saidRight       bool               // the file that askShell named was made
 	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
 	retold          bool               // this call wrote a journey
@@ -542,6 +542,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 	drop := append(append([]string{}, unset...), r.Harness.Base().StripEnv...)
 	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker", drop)
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
+	if _, ok := r.Auth.(plugin.SignInCopier); ok && configDir != "" { // ajx's copy, which a stopped run can have left
+		util.SignInFile(filepath.Join(configDir, "auth.json"))
+	}
 	runToken := util.S(r.State["run_token"])
 	if runToken != "" { // what the worker tags with it, a teardown finds by it
 		env[envcheck.RunTokenVar] = runToken
@@ -1108,7 +1111,7 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
-	r.recordShell("")
+	r.recordShell()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
@@ -1229,9 +1232,6 @@ func (r *Run) stagePrepare() error {
 	}
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
-	}
-	if len(util.List(r.Spec["setup"])) > 0 { // it can have brought the project
-		r.recordShell(ctx.Workspace)
 	}
 	if left != nil {
 		if err := r.noteLeft(left); err != nil {
@@ -3141,6 +3141,9 @@ func (r *Run) purgeCredentials(again bool) error {
 	}
 	if cfg, ok := roots["config_dir"]; ok {
 		r.noteRenewal(cfg.path)
+		if _, ok := r.State["given"].(M); ok { // the last look at the copy: a renewal is known to a later ajx
+			r.addGiven()
+		}
 	}
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker

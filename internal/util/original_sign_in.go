@@ -173,5 +173,6 @@ func CopySignIn(src, dst string) error {
 	renewals.mu.Lock()
 	renewals.made[dst] = src
 	renewals.mu.Unlock()
+	SignInFile(dst)
 	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }

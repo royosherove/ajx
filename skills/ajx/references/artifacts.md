@@ -53,7 +53,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of checks and cleanup reads `not kept: ...`. Missing: an older ajx made the attempt |
-| `state.json` | `shell_values` | Keyed digests of the variables of the shell that began the attempt, never the values. `values`: those that can lead to a database or an account, by name. `others`: the rest, the names as digests too. Owed checks and cleanups wait while one differs |
+| `state.json` | `shell_values` | A keyed digest of each variable of the shell that began the attempt, by its name (`values`), never the value, and when (`at`). Owed checks and cleanups wait while one differs that no terminal sets anew |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `teardown.not_run` | The `[[teardown]]` commands that had not ended well when a person confirmed the cleanup (`--cleaned-by-hand`): they were not run again. In `run.json` their number |
 | `state.json` | `teardown.ended_well`, `teardown.each_ended_well` | The `[[teardown]]` commands that ended well at some run of a cleanup that is not confirmed yet, and whether each one did: a removal that is repeated can fail because it had worked |
@@ -577,13 +577,13 @@ doctor names the folder, which can hold copies of your starting files, and print
 
   `ajx status`, `results`, the end of the run and the page say which `[[setup]]` failed or which file differs, never a value, and what to do. When the cleanup may use the workspace as it is, give its folder the date `touch -t 0102030405 <workspace>`: the line has it ready to type. That holds for this attempt only, and ends when its worker or a `[[setup]]` runs again. The notes are short marks in the attempt's own `setup-left.json`, made with the key in `.ajx-console/settings.key` beside the trial, so an edit of the trial or of your project after a stop changes nothing. An attempt of an older ajx has none, and without the key they cannot be read: then its cleanup asks.
 
-  What no `[[setup]]` sets apart is not held back: a `prisma migrate reset` in `[[teardown]]` then works on what your project's own `.env` leads to, as you wrote it. It is told before the first command, by the names of the files: "runs with your project's own .env, unless a [[setup]] changes it". `validate`, `doctor`, `run` and the page say so, and `console start` waits for your yes. Meant are a `.env`, a file that git leaves out by its name, one with an address that is no web page's (`jdbc:postgresql://`), when it holds an address, `localhost` or a full path, a sample that a `[[setup]]` copies, and a file that gives a name of `[env]` another value: a command that reads the file itself (`source .env`, `include .env`, `load_dotenv(override=True)`) goes where the file says, whatever `[env]` has.
+  What no `[[setup]]` sets apart is not held back: a `prisma migrate reset` in `[[teardown]]` then works on what your project's own `.env` leads to, as you wrote it. When no `[[setup]]` has the run token, it is told before the first command, by the names of the files: "runs with your project's own .env, unless a [[setup]] changes it". `validate`, `doctor`, `run` and the page say so, and `console start` waits for your yes. Meant are a `.env`, a file that git leaves out by its name, one with an address that is no web page's (`jdbc:postgresql://`), when it holds an address, `localhost` or a full path, a sample that a `[[setup]]` copies, and a file that gives a name of `[env]` another value: a command that reads the file itself (`source .env`, `include .env`, `load_dotenv(override=True)`) goes where the file says, whatever `[env]` has.
 
   The line prints no command that would cure it: none is right for all that read such a file (`source` and `include` of a Makefile want other quotes, a later copy or a script can win). It names what a `[[setup]]` must lead elsewhere. A sample that a script or a `make` target copies is not seen.
 
-  Names that are the same in each attempt are the weak place: when the worker types `cp .env .env.local` or `git clean -fdx`, a file of the trial can be gone or another one, and ajx does not see each of these. Write `$AJX_RUN_TOKEN` into the name in a `[[setup]]` (`[env]` does not fill it in): then each loss of it is seen, and nothing of this is said. When the setups use the token and no file that they wrote has it (`createdb shop_$AJX_RUN_TOKEN` alone), nothing is said before the start: `run` looks after the last `[[setup]]`, before the worker, and names your own files then, unless one of them led away.
+  Names that are the same in each attempt are the weak place: when the worker types `cp .env .env.local` or `git clean -fdx`, a file of the trial can be gone or another one, and ajx does not see each of these. Write `$AJX_RUN_TOKEN` into the name in a `[[setup]]` (`[env]` does not fill it in): then each loss of it is seen, and this line is not said. When the setups use the token and no file that they wrote has it (`createdb shop_$AJX_RUN_TOKEN` alone), `run` looks after the last `[[setup]]`, before the worker, and names your own files then, unless one of them led away.
 
-  Where ajx has no file to name (a `database.yml` without a host, Django's `settings.py`), it says one plain NOTE in its place: "The cleanup `rails db:drop` works with your project's own settings. What they lead to (a database, a server) is not a copy." It is no warning and asks nothing. A run says it once for a trial, and again when the text of a `[[setup]]` or `[[teardown]]` changes (the mark is in `.ajx-console/seen/`); `validate`, `doctor`, the dry run and the page after a check always have it. It is not said when a `[[setup]]` or the command itself has the run token, or when `[env]` holds an address that is no web page's and sets each store that a sample of the project names. ajx does not look whether there is a database at all, so it also speaks in a project that has none, or whose database is a file in the folder.
+  Whatever ajx finds, one NOTE before the start names the commands themselves: see [What the trial's commands can reach](#what-the-trials-commands-can-reach).
 
   You stop the run before its worker started (Ctrl-C, Stop on the page): when ajx sees no `[[setup]]` that leads away from your project's own settings, no `[[teardown]]` command is started, for it can only work on what is yours. Leading away is the run token in a file, a changed text in source code, another value for a name of a file that was there (a number alone does not count), or a new `.env` that is no copy of yours or of a sample. The way on is the same `touch`, or `--cleaned-by-hand`.
 
@@ -602,6 +602,37 @@ doctor names the folder, which can hold copies of your starting files, and print
 - An attempt that an older AJX began had no such name. Its cleanup runs with it now, so it cannot take
   your project, and says that things can be left under the other name; its checks look where its worker worked. So a check that stops
   its project can reach yours: `ajx validate`, `ajx doctor` and `ajx run` say so first.
+
+## What the trial's commands can reach
+
+`[[setup]]`, `[[preflight]]`, `[[verify]]` and `[[teardown]]` commands run as you. An `npm test` that resets the database first, a
+`rails db:drop` or a `prisma migrate reset` works on whatever its settings lead to. When the trial does not lead it to a database of its own, that is yours,
+and it is emptied: the run still ends well. ajx cannot see which database, server or account a command uses. So it says before each start, in one line:
+
+```text
+NOTE These commands run as you: [[teardown]] `npm run db:drop`; [[verify]] `npm test`. Which database, server or account they use, ajx cannot see. Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network.
+```
+
+- `validate`, `doctor`, `run`, its dry run, `ci` and the page's Start card say it. It asks nothing and stops nothing. `run` says it once for each call, not for each attempt, and names what that call can still run.
+- Not named are commands that only read (`test -f out.csv`, `grep`), that only change files in the workspace (`git init`, `mkdir`, `cp a b`, `rm -rf out`), that can only reach the
+  attempt's own things (`dropdb shop_$AJX_RUN_TOKEN`), and those in a container of ajx with `network = "none"`. A trial with nothing else gets no line.
+  Only a few plain programs count so. `find`, `awk`, a script and `git commit` (it runs the project's hooks) are named: ajx cannot tell what they do.
+- With `$AJX_RUN_TOKEN` somewhere in the trial the end is another one: "ajx cannot see whether each command uses it". One command, one file or one address with
+  the token says nothing of the others, and a worker that copies a settings sample can lead all of them back to yours.
+- A long command is cut, and a password that ajx knows by its place (`--password x`, `://me:x@host`) is shown as `***`. Better: no password in a trial file.
+
+A pattern that keeps yours apart, for a project whose `.env` has `DATABASE_URL=postgres://localhost/shop_dev`:
+
+```toml
+[[setup]]
+run = 'sed -i.bak "s/shop_dev/shop_$AJX_RUN_TOKEN/" .env && createdb shop_$AJX_RUN_TOKEN && npm run db:migrate'
+
+[[teardown]]
+run = 'dropdb --if-exists shop_$AJX_RUN_TOKEN'
+```
+
+Do it for each address (`DIRECT_URL` too), in each file that a command reads (`.env.local`, the `.env` of each app). A value in front of one command
+(`DATABASE_URL=... npm run db:migrate`) holds for that command only. Look once by hand which database a check and a cleanup really use.
 
 ## Decode captured process output
 

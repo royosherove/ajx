@@ -1236,6 +1236,7 @@ def copy_sign_in(src, dst):
             shutil.copyfileobj(own, copy)
             os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode))
     os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+    known_values.sign_in(dst)
 
 
 # A copy of the person's sign-in is made only where nothing takes it along: not in the output folder, which people
@@ -1518,6 +1519,7 @@ def note_renewal(auth, config_dir):
     file = getattr(auth, "sign_in_source", None)
     if file is None or not str(config_dir):
         return ""
+    known_values.signed_in()   # the last look: the new tokens stay hidden
     file = str(file())
     try:
         theirs, their_time = _last_renewal(file)

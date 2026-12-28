@@ -52,8 +52,8 @@ const (
 	maxPart                        = 10000     // characters read at each end of a longer text
 	maxEvents                      = 5         // evidence events shown in full
 	maxListed                      = 20        // further event ids named
-	readFirst                      = "> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n" +
-		"> A password, a token or a key may still stand below. Take it out by hand, then delete this note.\n"
+	readFirst                      = "> **Read this whole text once before you post it.** AJX cannot know every secret: a password, a token or a key\n" +
+		"> may still stand below. Take it out by hand, then delete this note.\n"
 	followUp = "ajx ci trial.toml --output <new-folder>"
 )
 
@@ -344,6 +344,9 @@ func (k *masker) mask(text string, named bool) string {
 	for _, value := range k.known { // before any rule: a rule can hide a part of a value, and then the rest is no longer known
 		text = strings.ReplaceAll(text, value, hiddenBare)
 	}
+	spans, runs := phrases(text)
+	k.found = append(k.found, runs...)
+	text = (&masker{}).hide(text, spans, "") // a piece of a phrase is no value of its own
 	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
 		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
@@ -732,6 +735,9 @@ func written(value string) []string {
 func knownValues(found []string) []string {
 	known := map[string]bool{}
 	for _, value := range found {
+		if strings.HasPrefix(value, plainMark) {
+			continue
+		}
 		texts := written(value)
 		plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(value, "="))
 		if err == nil && !bytes.ContainsFunc(plain, func(r rune) bool { return r >= utf8.RuneSelf }) {
@@ -868,7 +874,8 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	// Twice: a value that the first pass takes for a secret beside its name is hidden everywhere in the second.
 	w := newWriter(rules, nil)
 	w.ask(askID, ask, name, run, state, events)
-	w = newWriter(rules, knownValues(w.found))
+	hidden := w.found
+	w = newWriter(rules, knownValues(hidden))
 	w.ask(askID, ask, name, run, state, events)
 	masked, maskedOrder := M{}, []any{}
 	for _, kind := range MaskKinds {
@@ -883,7 +890,7 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	}
 	text := strings.Join(w.parts, "\n")
 	return text, M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
-		"masked": masked, "masked_order": maskedOrder, "could_be_secret": leftItems(text), "warnings": warnings}, nil
+		"masked": masked, "masked_order": maskedOrder, "could_be_secret": leftItems(text, hidden), "warnings": warnings}, nil
 }
 
 func (w *writer) ask(askID string, ask M, name string, run, state M, events map[string]M) {

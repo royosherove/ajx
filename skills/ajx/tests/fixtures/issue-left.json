@@ -33,7 +33,7 @@
 {"text": "TokenVerifier2.verify(TokenVerifier2.java:88) getByRole('button', { name: 'Sign in' })", "want": []},
 {"text": "api-7d9f8b6c5d-x2x4k claude-opus-5.5 eu-central-1 ssh-ed25519 x86-64 utf8 uint32 S3_ACCESS_V4", "want": []},
 {"text": "<secret removed> <private key removed>", "want": []},
-{"text": "removed>/work/x 482913 and Welcome! 28fb6ac598", "want": []},
+{"text": "removed>/work/x 482913 and Welcome! 28fb6ac598", "want": ["Welcome!"]},
 {"text": "shop.test/x v1.2.3 h1:OuVbFODueb089Lh128TAcimifWaLhJwVflnrgM17wHk= SHA256:abc3kQ9vX2mLpR7tY5wZ8nB1cD4eF6gH0jK2lM3nO4", "want": []},
 {"text": "sed -i 's/changeme/Welcome@123/' docker-compose.yml", "want": ["Welcome@123"]},
 {"text": "curl http://localhost:8080/api/auth/admin/Welcome@123", "want": ["Welcome@123"]},
@@ -44,5 +44,13 @@
 {"text": "ASK-001 python3.12 sha256 aes256-ctr id_ed25519 #ff00aa cache@v4 Makefile:12", "want": []},
 {"text": "shop,P@ssword,admin shop,Welcome:123,admin", "want": ["P@ssword", "Welcome:123"]},
 {"text": "main.main() main.go:12 +0x1fc1", "want": []},
-{"text": "{\"ref\":\"KMmDARvXTi\",\"n\":5}", "want": ["ref\":\"KMmDARvXTi\",\"n\":5"]}
+{"text": "{\"ref\":\"KMmDARvXTi\",\"n\":5}", "want": ["ref\":\"KMmDARvXTi\",\"n\":5"]},
+{"text": "sed -i 's/changeme/silver#river/' x.yml && smtp.login('me','p@ssword')", "want": ["silver#river", "p@ssword"]},
+{"text": "I typed `letmein!` and '!tiger' and silver&river, then `Tiger(moon)45`", "want": ["letmein!", "!tiger", "silver&river", "Tiger(moon)45"]},
+{"text": "sed 's/a/Tiger(moon)45/;s/b/tiger&moon/' x", "want": ["Tiger(moon)45", "tiger&moon"]},
+{"text": "map[string]any ctrl+c run(name) run(name). /login?next=/home&tab=billing password? *.conf %s", "want": []},
+{"text": "psql -U postgres on postgres:16, not mypostgres; and correct horse battery", "hidden": ["postgres", "correct horse battery"], "want": ["postgres", "correct horse battery"]},
+{"text": "bob:Tiger(moon)45 app:Zq7mFi9x 'letmein?' '#letmein' s/letmein@/letmein&/", "want": ["app:Zq7mFi9x", "Tiger(moon)45", "letmein?", "#letmein", "letmein@", "letmein&"]},
+{"text": "npm i react@latest as root@localhost, image/svg+xml, feat(api)!", "want": []},
+{"text": "no 1. abandon 2. ability 3. absent 4. absorb 5. [... 9 lines cut by ajx ...]", "hidden": ["abandon 2. ability 3. absent 4. absorb 5. abstract 6. absurd"], "want": ["abandon 2. ability 3.", "absent 4. absorb 5."]}
 ]

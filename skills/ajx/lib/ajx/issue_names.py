@@ -87,13 +87,15 @@ _COMMA = re.compile(",")
 _WIDE = re.compile("[ \t]{2,}|\t")
 _RULE, _RULED = re.compile("[-=+| \t:\u2500-\u257f]+"), re.compile("[-=\u2500-\u257f]{2}")
 
-_ORDINARY = re.compile(
-    "[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager"
+_EACH_DAY = (
+    "(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager"
     "|error|errors|failure|invalid|valid|wrong|incorrect|empty|again|limit|limits|usage|count|counts|refresh|auth|login|user|users|username|found|only|here|below|above"
     "|true|false|null|none|string|bytes|text|data|list|create|update|show|help|rotate|then|before|after|policy|server|service|request|response|header|headers|cookie"
     "|token|tokens|secret|secrets|password|passwords|passphrase|provider|input|output|prompt|hash|hashes|scope|scopes|expiry|exists|mismatch|should|because|which|your"
     "|into|over|size|parser|stream|bucket|first|last|next|also|keys|side|where|would|could|cannot|flag|flags|option|options|argument|instead|without|good|fine|from"
     "|pass|fail|success|done|okay|opaque|page|form|link|reset|change|strength|length|hidden|blank|there|have|were|been|than|more|same|both|every|some|config|client|code|codes)")
+_ORDINARY = re.compile("[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|" + _EACH_DAY)
+_EACH_DAY = re.compile(_EACH_DAY)
 _NAME_ALONE = re.compile("[ \t\"'`*]*[^ \t\"'`*$<>:=,|\u2502\u2551]{1,40}(?: [^ \t\"'`*$<>:=,|\u2502\u2551]{1,20}){0,3}[ \t\"'`*:=]*")
 _NAME_LAST = re.compile(_STRONG + "|^(?:keys?|value|hash|string|id|" + _SHORT + "|[0-9]+|data)" + _END)
 _HEADING = re.compile("[ \t\"]*[a-z][a-z0-9_ -]{0,30}[ \t\"]*")
@@ -141,6 +143,20 @@ _WORD = re.compile("[^ \t\n\"'`,;(){}<>|=\\[\\]\\\\\u2502\u2551\u2192]+")
 _RUNS = re.compile("[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 _LOWER_CASE, _UPPER_CASE = re.compile("[a-z]"), re.compile("[A-Z]")
 _JOINS = re.compile("[-_.]+")
+NO_CALL = re.compile("[A-Za-z0-9]+(?:[(\\[{<][A-Za-z0-9!@#$%^&*~?+_-]+[)\\]}>])+[A-Za-z0-9!@#$%^&*~?+_-]+")   # Tiger(moon)45: right behind a call stands no word
+_SIGN_WITHIN = re.compile("[A-Za-z0-9_.-]*[A-Za-z0-9][!@#$%^&*~+?]+[A-Za-z0-9][A-Za-z0-9_.-]*")   # p@ssword
+PLAIN = "\ue001"   # in front of a hidden value that is a plain word: it is not hidden elsewhere, but named
+# Twelve or more small words in a row, and none that every sentence has: the words that open a wallet.
+_SMALL = "(?:^|[^a-z0-9_])([a-z]{3,8}(?:%s[a-z]{3,8}){11,})"
+_PHRASE, _LISTED, _WORD_LIST = re.compile(_SMALL % " "), re.compile(_SMALL % "[ \t\n,.)\"'\u2502\u25510-9-]{1,60}"), re.compile(_SMALL % "(?:[ \t\n,;.()\"'`|\u2502\u2551\\[\\]\\\\#0-9-]|[0-9]:){1,60}")
+_QUOTE = ("'", '"', "`")
+_SMALL_WORD = re.compile("[a-z]+")
+_NUMBER = re.compile("[0-9]")
+_WORD_ON = re.compile("[a-z0-9_]")
+_COMMON = set("the and for from are was not with has its but were been had his her our than".split())
+_PHRASE_NAME = re.compile("mnemonic|(?:^|[^s])phrase|(?:seed|recovery|secret|12|24)[ _-]?words")
+_WALLET = (12, 15, 18, 21, 24, 25)   # so many words has such a phrase
+_SIGNED_BY = re.compile("(?:[:=][^a-z]*|\n[^a-z-]*[^a-z \t\n-][^a-z-]*)\\Z")   # NAME: V, or V on the next lines behind a sign or a number
 _SPLIT = re.compile("[^/:]+")
 _EVERYDAY = re.compile(
     "[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}"
@@ -454,7 +470,10 @@ class _Reader:
         for match in _SIGNED.finditer(self.low):
             start, end = match.span(2)
             bare = match.group(2).strip("\\\"'`.!?:*")
-            if bare and bare[0] not in "-$/." and not _PLAIN.fullmatch(bare) and not _ORDINARY.fullmatch(bare) and self.low[end:end + 1] != "(" and not _IN_ADDRESS.search(self.low[max(0, match.start() - 60):start]) and (match.group(1) or (_odd(bare) and not _OTHER_KEY.search(self.low, max(0, match.start() - 12), start))):
+            called = _BLANKS.match(self.low, start).group() if self.low[end:end + 1] == "(" else ""
+            if called and (NO_CALL.fullmatch(called) or " key" in match.group()):   # Secret Key: Tiger(moon)45
+                end, called = start + len(called), ""
+            if bare and bare[0] not in "-$/." and not _PLAIN.fullmatch(bare) and not _ORDINARY.fullmatch(bare) and not called and not _IN_ADDRESS.search(self.low[max(0, match.start() - 60):start]) and (match.group(1) or (_odd(bare) and not _OTHER_KEY.search(self.low, max(0, match.start() - 12), start))):
                 self.add(start, end)
         for match in _CAMEL_SIGNED.finditer(self.view):
             if _odd(lower(match.group(1)).strip("\"'`\\")) and not _OTHER_KEY.search(self.low, max(0, match.start() - 12), match.start(1)):
@@ -518,6 +537,42 @@ class _Reader:
                 while j > 0 and _KEY_LINE.fullmatch(self.line(j - 1)):
                     j -= 1
                 self.add(self.lines[j][0], at)
+
+
+def phrases(text):
+    """(spans of the word lists that open a wallet, all rows that can be one: what stands of them is named)"""
+    low, spans, runs, taken = lower(_WRITTEN.sub(_as_blanks, text)), [], [], []
+    for pattern in (_PHRASE, _WORD_LIST, _LISTED):   # on one line; in any other form behind its name; a list of words
+        for match in pattern.finditer(low):
+            rows = [[]]
+            for word in _SMALL_WORD.finditer(low, *match.span(1)):
+                if word.group() in _COMMON or _WORD_ON.match(low, word.end()):   # the first letters of a longer one
+                    rows.append([])
+                else:
+                    rows[-1].append(word)
+            for row in rows:
+                if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in (taken if pattern is _WORD_LIST else taken + spans)):
+                    continue
+                start, end = row[0].start(), row[-1].end()
+                named = [max(0, start - 200) + m.end() for m in _PHRASE_NAME.finditer(low[max(0, start - 200):row[3].end()])]
+                if named:   # the name can be a part of the row
+                    row = row[next((i for i, word in enumerate(row[:-11]) if word.start() >= named[-1]), 0):]
+                    blank = next((i for i in range(1, len(row)) if "\n\n" in low[row[i - 1].end():row[i].start()]), 0)
+                    if blank in _WALLET:   # the phrase ends at the first blank line
+                        row = row[:blank]
+                    if pattern is _WORD_LIST and _SIGNED_BY.search(low, named[-1], row[0].start()) and (   # behind it more can follow
+                            not _NUMBER.search(low, named[-1], row[0].start()) or _NUMBER.search(low, row[0].end(), row[1].start())):   # not "1. Check that every word"
+                        row = row[:max(n for n in _WALLET if n <= len(row))]
+                    start, end = row[0].start(), row[-1].end()
+                hide = named and len(row) in _WALLET or pattern is _PHRASE and text[start:end] == low[start:end] and len(row) in _WALLET and low[max(0, start - 1):start] in _QUOTE and low[end:end + 1] in _QUOTE
+                if hide:
+                    spans.append((start, end))
+                elif named or pattern is not _WORD_LIST:
+                    taken.append((start, end))
+                else:
+                    continue
+                runs.append(PLAIN + text[start:end])
+    return spans, runs
 
 
 def structures(text):
@@ -632,6 +687,7 @@ _EDGES = ".,:;!?*~()[]{}<>\"'`"
 _AN_ADDRESS = re.compile("[A-Za-z]:\\\\|[^:]*:(?://|[0-9]{1,5}(?:/|\\Z))")   # C:\\x, https://x, host:80/x
 _CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
+_LETTER, _ANY_MARK = re.compile("[A-Za-z]|[^\x00-\x7f]"), re.compile("[\ue000-\ue003]|removed>|://")
 
 
 def _shuffled(word):
@@ -699,6 +755,8 @@ def stands_alone(word, quoted):
         return True
     if len(core) < 4 or _NO_SECRET.fullmatch(core) or _NO_SECRET.fullmatch(word) or (not quoted and _HOST_AND_PORT.fullmatch(core)):
         return False
+    if NO_CALL.fullmatch(core) or _SIGN_WITHIN.fullmatch(core):
+        return True
     call = None if quoted else _CALL.match(core)
     if call and (len(call.group(1)) >= 8 or not _runs(call.group(1))[0]):
         return False
@@ -779,6 +837,13 @@ def whole_values(text, start, end):
                     if form not in out and stands_alone(form, quoted):
                         out.append(form)
             word = _unescaped(word)
+    first, quoted = next(((word, quoted) for word, quoted in reads if word), ("", True))
+    if not quoted:   # <password>V</password>: what the rule took ends where V does
+        first = (piece if piece and first.startswith(piece) else first).strip(_EDGES)
+    user = _USER_PART.match(first)
+    first = first[user.end():] if user else first
+    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _EACH_DAY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and not _LOWER_CASE.search(first) and _NAME.search(lower(first))):   # not DB_PASSWORD
+        out.append(PLAIN + first)
     return out
 
 

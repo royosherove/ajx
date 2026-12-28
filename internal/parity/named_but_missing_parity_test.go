@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 						}
 					}
 					cmd := exec.Command(argv[0], argv[1:]...)
-					cmd.Env = append(append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+at("rec")), more...)
+					cmd.Env = append(append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+at("rec")), slices.DeleteFunc(slices.Clone(more), func(one string) bool { return strings.HasPrefix(one, "STAGES=") || strings.HasPrefix(one, "ARG=") })...)
 					return cmd
 				}
 				ajx := func(verb string, more ...string) (code int, out string, calls int) {
@@ -83,7 +84,7 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 
 				// The worker is done, the report call failed.
 				set := "WORK_CODEX=" + at("work")
-				if code, out, calls := ajx("run", set, "STANDIN_FAIL=codex"); code != 1 || calls != 3 {
+				if code, out, calls := ajx("run", set, "AJX_STANDIN_FAIL=codex"); code != 1 || calls != 3 {
 					t.Fatalf("exit %d, %d calls\n%s", code, calls, out)
 				}
 				if _, out, calls := ajx("run"); calls != 0 || strings.Count(out, "extract failed: "+says) != 1 {
