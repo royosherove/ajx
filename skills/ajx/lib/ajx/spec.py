@@ -11,7 +11,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import asks, closed_folder, erroroutput, kept, known_values, plugins, printed, root_inside, shellchecks
+from . import asks, closed_folder, erroroutput, given, kept, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs, withheld
 from .payers import LOGIN_ALONE, PAYER_CHANGES, TOKEN_FIRST, named_but_missing, signs_in
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
@@ -552,21 +552,21 @@ def note_url(url):
     """A server can print a url's value as it came or decoded."""
     for name in env_refs(url):
         value = os.environ.get(name, "")
-        known_values.note(name, value)
-        known_values.note(name, urllib.parse.unquote(value))
+        given.note(name, value)
+        given.note(name, urllib.parse.unquote(value))
 
 
 def auth_env(auth):
     """auth.env(), and known_values gets every value the profile brings: a command can print it."""
     env = auth.env()
     for name, value in env.items():
-        known_values.note(name, value, known_values.LONG)
+        given.note(name, value, known_values.LONG)
     typed = _note_named(auth)
     if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
         try:
             for arg in auth.extra_args():
                 if arg not in typed:
-                    known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+                    given.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
         except Exception:  # noqa: BLE001 - it may need what prepare() makes; the launch asks again and says so
             pass
     return env
@@ -579,12 +579,12 @@ def _note_named(auth):
     typed = conf.get("args") if isinstance(conf.get("args"), list) else []
     for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
         for ref in env_refs(raw):
-            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
+            given.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
     required, others = ([n for names in lists if isinstance(names, (tuple, list)) for n in names]
                         for lists in ((auth.required_env, conf.get("required_env")), (auth.model_env,)))
     for name in required + others:
         if name in required or known_values.names_a_secret(name):
-            known_values.note(name, os.environ.get(name))
+            given.note(name, os.environ.get(name))
     return typed
 
 
@@ -592,7 +592,7 @@ def note_typed(spec, env):
     """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
     for name, value in env.items():
         if known_values.typed_value_is_secret(name, str(value)):   # typed into the trial file: "true" or "none" is none
-            known_values.note("" if known_values.may_show(name) else name, str(value), 6)
+            given.note("" if known_values.may_show(name) else name, str(value), 6)
     for check in spec.get("verify") or []:
         if check.get("type") == "http":
             note_url(check.get("url"))
@@ -613,8 +613,8 @@ def _note_proxy(name, address):
         found.append((name, user))
     for key, part in found:
         for value in (part, *re.split("[/?#@:]", part)):
-            known_values.note(key, value)
-            known_values.note(key, urllib.parse.unquote(value))
+            given.note(key, value)
+            given.note(key, urllib.parse.unquote(value))
 
 
 def note_settings(layers):
@@ -634,7 +634,7 @@ def note_callers(spec, folder):
     for name, value in os.environ.items():
         if (name in keys or env_name_matches(name, known) and known_values.names_a_secret(name)
                 or (name in others or env_name_matches(name, known)) and known_values.typed_value_is_secret(name, value)):
-            known_values.note(name, value, 6 if name in others else known_values.LONG)
+            given.note(name, value, 6 if name in others else known_values.LONG)
         if name.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
             _note_proxy(name, value)
 

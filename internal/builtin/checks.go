@@ -676,7 +676,7 @@ func urllibProxy(req *http.Request) (*url.URL, error) {
 // NoteURL notes the values that a url's ${VAR} references bring.
 func NoteURL(written string) {
 	for _, name := range plugin.EnvRefs(written) {
-		util.NoteURLSecret(name, os.Getenv(name))
+		util.GiveURL(name, os.Getenv(name))
 	}
 }
 

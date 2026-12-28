@@ -1343,7 +1343,7 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	b.Profile = ref
 	b.Account, b.AccountIn = account, accountIn
 	worker := slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) // the reporter is on this machine
-	if worker && cid != "reporter" && typ != "codex-chatgpt" && EnvironmentFor(spec, cell) == nil { // a cell can be called so too
+	if worker && cid != "reporter" && typ != "codex-chatgpt" && EnvironmentFor(spec, cell) == nil {                                            // a cell can be called so too
 		b.Elsewhere = func(name string) bool { return onAnotherSide(spec, cell, name) }
 	}
 	b.Harness = harnessName
@@ -1567,7 +1567,7 @@ func noteTyped(spec M, env map[string]string) {
 			if util.MayShow(k) {
 				k = ""
 			}
-			util.NoteSecret(k, v, 6)
+			util.Give(k, v, 6)
 		}
 	}
 	for _, check := range util.Maps(spec["verify"]) {
@@ -1597,7 +1597,7 @@ func noteProxy(name, address string) {
 	user, password, _ := strings.Cut(address, ":")
 	note := func(name, part string) {
 		for _, piece := range append(strings.FieldsFunc(part, func(r rune) bool { return strings.ContainsRune("/?#@:", r) }), part) {
-			util.NoteURLSecret(name, piece)
+			util.GiveURL(name, piece)
 		}
 	}
 	note(name+"_PASSWORD", password)
@@ -1636,7 +1636,7 @@ func NoteCallers(spec M, folder string) {
 			if util.Contains(others, name) {
 				least = 6
 			}
-			util.NoteSecret(name, value, least)
+			util.Give(name, value, least)
 		}
 		if util.Contains([]string{"http_proxy", "https_proxy", "ftp_proxy", "all_proxy"}, strings.ToLower(name)) {
 			noteProxy(name, value)
