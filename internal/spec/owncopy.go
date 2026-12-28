@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -78,16 +80,21 @@ func (c ownCopy) settled() error {
 			continue
 		}
 		if there, err := os.Stat(filepath.Dir(l.at) + "/" + l.text); err == nil && os.SameFile(now, there) {
-			if err := replaceByLink(l.at, l.text); err != nil {
+			if err := c.replaceByLink(l.at, l.text); err != nil {
 				return err
 			}
 		}
 	}
+	if c.rest {
+		for _, repo := range c.made.repos {
+			c.trackedCaches(repo.from, repo.at)
+		}
+		if err := c.keepTimes(); err != nil { // before git notes them
+			return err
+		}
+	}
 	for _, repo := range c.made.repos {
 		top := repo.at
-		if c.rest {
-			c.trackedCaches(repo.from, top)
-		}
 		if c.links {
 			args := []string{"-c", "core.hooksPath=" + os.DevNull}
 			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
@@ -102,10 +109,21 @@ func (c ownCopy) settled() error {
 					args = append(args, "-c", name)
 				}
 			}
-			askGit(top, soon(), "", append(args, "update-index", "-q", "--refresh")...)
 			said, _ := askGit(top, soon(), "", "rev-parse", "--git-path", "index.lock")
-			if lock := strings.TrimSpace(said); lock != "" { // it took too long
-				_ = os.Remove(resolveFrom(top, lock))
+			lock, index := strings.TrimSpace(said), ""
+			if lock != "" {
+				lock = resolveFrom(top, lock)
+				index = strings.TrimSuffix(lock, ".lock")
+			}
+			ofIndex, none := os.Stat(index)
+			ofFolder, gone := os.Stat(filepath.Dir(index))
+			askGit(top, soon(), "", append(args, "update-index", "-q", "--refresh")...)
+			if lock != "" { // it took too long
+				_ = os.Remove(lock)
+			}
+			if none == nil && gone == nil {
+				setTime(index, ofIndex)
+				setTime(filepath.Dir(index), ofFolder)
 			}
 		}
 	}
@@ -130,6 +148,33 @@ func (c ownCopy) trackedCaches(from, top string) {
 			_ = copyOne(filepath.Join(from, name), filepath.Join(top, name), st)
 		}
 	}
+}
+
+// keepTimes gives what ajx wrote, removed or linked in the workspace the time that it has in the starting files, as a plain copy
+// has it: make and the like compare times, also those of folders. What is newer in the starting files was changed there since.
+func (c ownCopy) keepTimes() error {
+	return filepath.WalkDir(c.workspace, func(path string, d os.DirEntry, err error) error {
+		if c.stop.Err() != nil {
+			return util.ErrInterrupted
+		} else if err != nil {
+			return nil // a folder that cannot be listed
+		}
+		look := os.Stat // the copy followed links
+		if d.Type()&os.ModeSymlink != 0 {
+			look = os.Lstat
+		}
+		is, err := d.Info()
+		if was, gone := look(c.fixture + path[len(c.workspace):]); err == nil && gone == nil && was.ModTime().Before(is.ModTime()) {
+			setTime(path, was)
+		}
+		return nil
+	})
+}
+
+// setTime gives path, a link itself too, the time of st.
+func setTime(path string, st os.FileInfo) {
+	at := unix.NsecToTimespec(st.ModTime().UnixNano())
+	_ = unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{at, at}, unix.AT_SYMLINK_NOFOLLOW)
 }
 
 type madeInCopy struct {
@@ -171,22 +216,28 @@ func (c ownCopy) walk(src, dst string) error {
 			"of its own of; without one the worker's git commands would change yours: %w", repo, err)
 	}
 	if isFile(filepath.Join(dst, "HEAD")) && isDir(filepath.Join(dst, "objects")) && isDir(filepath.Join(dst, "refs")) {
-		if !c.rest {
-			return nil
-		}
-		if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
-			return unsafe(src, err)
-		}
-		if err := c.ownHooks(src, dst, filepath.Dir(dst)); err != nil {
-			return unsafe(src, err)
-		}
-		// Below it: the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
 		parts, err := os.ReadDir(dst)
 		if err != nil {
 			return err
 		}
+		parts = slices.DeleteFunc(parts, func(e os.DirEntry) bool { return util.Contains([]string{"objects", "refs", "worktrees"}, e.Name()) })
+		linked := map[string]bool{} // .git/hooks -> ../.githooks
 		for _, e := range parts {
-			if !e.IsDir() || util.Contains([]string{"objects", "refs", "worktrees"}, e.Name()) {
+			if linked[e.Name()], err = c.relink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+		}
+		if c.rest {
+			if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
+				return unsafe(src, err)
+			}
+			if err := c.ownHooks(src, dst, filepath.Dir(dst)); err != nil {
+				return unsafe(src, err)
+			}
+		}
+		// Below it: single hooks, the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
+		for _, e := range parts {
+			if !e.IsDir() || linked[e.Name()] {
 				continue
 			}
 			if err := c.walk(Resolve(filepath.Join(src, e.Name())), filepath.Join(dst, e.Name())); err != nil {
@@ -313,7 +364,7 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 	for at := filepath.Clean(step); at != c.fixture && inside(at, c.fixture); at = filepath.Dir(at) {
 		if bazelLink(at) || millOutput(at) { // dist -> bazel-bin/dist: it leads nowhere until the tool builds here
 			link, _ := filepath.Rel(filepath.Dir(from), step)
-			return true, replaceByLink(to, link)
+			return true, c.replaceByLink(to, link)
 		}
 	}
 	for _, target := range []string{Resolve(from), filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step)), step} {
@@ -332,13 +383,14 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 			return false, err
 		}
 		c.made.links = append(c.made.links, struct{ at, text string }{to, text})
-		return true, replaceByLink(to, link)
+		return true, c.replaceByLink(to, link)
 	}
 	return false, nil
 }
 
-// replaceByLink puts a link in the place of path, also where the copied folders are read-only.
-func replaceByLink(path, link string) error {
+// replaceByLink puts a link in the place of path, also where the copied folders are read-only. The link has the time of the one that it
+// is a copy of, and its folder keeps its own.
+func (c ownCopy) replaceByLink(path, link string) error {
 	parent := filepath.Dir(path)
 	st, err := os.Stat(parent)
 	if err != nil {
@@ -359,7 +411,14 @@ func replaceByLink(path, link string) error {
 	if err := os.RemoveAll(path); err != nil {
 		return err
 	}
-	return os.Symlink(link, path)
+	if err := os.Symlink(link, path); err != nil {
+		return err
+	}
+	if was, err := os.Lstat(c.fixture + path[len(c.workspace):]); err == nil {
+		setTime(path, was)
+	}
+	setTime(parent, st)
+	return nil
 }
 
 func isDir(path string) bool {
@@ -1002,9 +1061,11 @@ func copyInto(src, dst, rel string, leaveOut func(rel string) bool) error {
 	if err := os.MkdirAll(filepath.Join(dst, rel), 0o755); err != nil {
 		return err
 	}
-	if st, err := os.Stat(filepath.Join(src, rel)); err == nil {
-		_ = os.Chmod(filepath.Join(dst, rel), st.Mode().Perm()|0o700)
+	st, err := os.Stat(filepath.Join(src, rel))
+	if err != nil {
+		return err
 	}
+	_ = os.Chmod(filepath.Join(dst, rel), st.Mode().Perm()|0o700)
 	for _, e := range entries {
 		name := strings.TrimPrefix(rel+"/"+e.Name(), "/")
 		if leaveOut(name) {
@@ -1026,6 +1087,7 @@ func copyInto(src, dst, rel string, leaveOut func(rel string) bool) error {
 			return err
 		}
 	}
+	setTime(filepath.Join(dst, rel), st)
 	return nil
 }
 
