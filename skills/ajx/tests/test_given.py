@@ -137,9 +137,8 @@ class GivenTest(unittest.TestCase):
 
     def test_an_attempt_that_is_prepared_again(self):
         # The sign-in check of the first try fails, and the person sets another key.
-        self.trial.write_text(self.trial.read_text() + f'[[preflight]]\nname = "in"\nrun = "echo key=$OPENAI_API_KEY >> {self.root}/app.log; cat {self.root}/app.log; test -e {self.root}/right"\n')
+        self.trial.write_text(self.trial.read_text() + f'[[preflight]]\nname = "in"\nrun = "echo key=$OPENAI_API_KEY >> {self.root}/app.log; cat {self.root}/app.log; exit 1"\n')
         self.ajx("", OPENAI_API_KEY=self.key)
-        (self.root / "right").touch()
         said = self.ajx("", OPENAI_API_KEY=self.new)
         text = (self.run_dir / "preflight.json").read_text()
         self.assertNotIn(self.key, text + said)
