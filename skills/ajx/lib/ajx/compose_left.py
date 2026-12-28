@@ -72,9 +72,9 @@ def docker_in(env):
 
 
 def ask(docker, env, *args, most=10):
-    """The lines of docker's answer, and whether it gave a whole one."""
+    """The lines of docker's answer, and whether it gave a whole one. docker can be the script of docker_guard: it lets ajx's own questions through."""
     try:
-        res = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=most)
+        res = subprocess.run([docker, *args], env={**(os.environ if env is None else env), "AJX_DOCKER_ASKS": "1"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=most)
     except (OSError, subprocess.SubprocessError):
         return [], False
     return [line for line in res.stdout.decode("utf-8", "replace").split("\n") if line], res.returncode == 0

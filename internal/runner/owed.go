@@ -73,6 +73,9 @@ func (r *Run) variableGone(stages []string) error {
 			due = nil
 		}
 		if why = r.askShell(cleans || goesOn && len(util.List(r.Spec["teardown"])) > 0, due); why == "" {
+			why = r.askDocker()
+		}
+		if why == "" {
 			return nil
 		}
 	}
