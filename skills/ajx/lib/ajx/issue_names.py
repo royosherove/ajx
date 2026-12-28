@@ -155,7 +155,7 @@ _WORD_ON = re.compile("[a-z0-9_]")
 _COMMON = set("the and for from are was not with has its but were been had his her our than".split())
 _PHRASE_NAME = re.compile("mnemonic|(?:^|[^s])phrase|(?:seed|recovery|secret|12|24)[ _-]?words")
 _WALLET = (12, 15, 18, 21, 24, 25)   # so many words has such a phrase
-_SIGNED_BY = re.compile("[:=][^a-z]*\\Z")
+_SIGNED_BY = re.compile("(?:[:=][^a-z]*|\n[^a-z-]*[^a-z \t\n-][^a-z-]*)\\Z")   # NAME: V, or V on the next lines behind a sign or a number
 _SPLIT = re.compile("[^/:]+")
 _EVERYDAY = re.compile(
     "[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}"
@@ -543,32 +543,31 @@ def phrases(text):
     low, spans, runs, taken = lower(_WRITTEN.sub(_as_blanks, text)), [], [], []
     for pattern in (_PHRASE, _WORD_LIST, _LISTED):   # on one line; in any other form behind its name; a list of words
         for match in pattern.finditer(low):
-            rows, last = [[]], match.end()
+            rows = [[]]
             for word in _SMALL_WORD.finditer(low, *match.span(1)):
-                if "\n\n" in low[last:word.start()]:
-                    rows.append([])
-                last = word.end()
-                if word.group() in _COMMON or _WORD_ON.match(low, last):   # the first letters of a longer one
+                if word.group() in _COMMON or _WORD_ON.match(low, word.end()):   # the first letters of a longer one
                     rows.append([])
                 else:
                     rows[-1].append(word)
             for row in rows:
-                if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in taken):
+                if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in (taken if pattern is _WORD_LIST else taken + spans)):
                     continue
                 start, end = row[0].start(), row[-1].end()
                 named = [m.end() for m in _PHRASE_NAME.finditer(low, max(0, start - 200), row[3].end())]
                 if named:   # the name can be a part of the row
                     row = row[next((i for i, word in enumerate(row[:-11]) if word.start() >= named[-1]), 0):]
+                    blank = next((i for i in range(1, len(row)) if "\n\n" in low[row[i - 1].end():row[i].start()]), 0)
+                    if blank in _WALLET:   # the phrase ends at the first blank line
+                        row = row[:blank]
                     if pattern is _WORD_LIST and _SIGNED_BY.search(low, named[-1], row[0].start()):   # behind it more can follow
                         row = row[:max(n for n in _WALLET if n <= len(row))]
                     start, end = row[0].start(), row[-1].end()
                 hide = named and len(row) in _WALLET or pattern is _PHRASE and text[start:end] == low[start:end] and len(row) in _WALLET and low[max(0, start - 1):start] in _QUOTE and low[end:end + 1] in _QUOTE
-                if hide or pattern is not _WORD_LIST:
+                if hide:
+                    spans.append((start, end))
+                elif named or pattern is not _WORD_LIST:
                     taken.append((start, end))
-                    if hide:
-                        spans.append((start, end))
-                    else:
-                        runs.append(PLAIN + text[start:end])
+                    runs.append(PLAIN + text[start:end])
     return spans, runs
 
 

@@ -190,8 +190,8 @@ var (
 	smallWordRe  = regexp.MustCompile("[a-z]+")
 	commonWords  = strings.Fields("the and for from are was not with has its but were been had his her our than")
 	phraseNameRe = regexp.MustCompile("mnemonic|(?:^|[^s])phrase|(?:seed|recovery|secret|12|24)[ _-]?words")
-	signedByRe   = regexp.MustCompile(`[:=][^a-z]*\z`)
-	walletWords  = []int{25, 24, 21, 18, 15, 12} // so many words has such a phrase
+	signedByRe   = regexp.MustCompile(`(?:[:=][^a-z]*|\n[^a-z-]*[^a-z \t\n-][^a-z-]*)\z`) // NAME: V, or V on the next lines behind a sign or a number
+	walletWords  = []int{25, 24, 21, 18, 15, 12}                                          // so many words has such a phrase
 	listedRe     = smallWords("[ \t\n,.)\"'\x030-9-]{1,60}")
 	splitRe      = regexp.MustCompile(`[^/:]+`)
 	everydayRe   = whole(`[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}` +
@@ -778,18 +778,14 @@ func (r *nameReader) places() {
 func phrases(text string) (spans [][2]int, runs []string) {
 	plain, starts := asciiCopy(text)
 	low := lowerASCII(writtenRe.ReplaceAllStringFunc(plain, asBlanks))
-	var taken [][2]int
+	var taken, hidden [][2]int
 	for _, re := range []*regexp.Regexp{phraseRe, wordListRe, listedRe} { // on one line; in any other form behind its name; a list of words
 		for _, m := range re.FindAllStringSubmatchIndex(low, -1) {
-			rows, last := [][][]int{nil}, m[3]
+			rows := [][][]int{nil}
 			for _, word := range smallWordRe.FindAllStringIndex(low[m[2]:m[3]], -1) {
 				word[0] += m[2]
 				word[1] += m[2]
-				if last < word[0] && strings.Contains(low[last:word[0]], "\n\n") {
-					rows = append(rows, nil)
-				}
-				last = word[1]
-				if slices.Contains(commonWords, low[word[0]:last]) || oneOf(low, last, "abcdefghijklmnopqrstuvwxyz0123456789_") { // the first letters of a longer one
+				if slices.Contains(commonWords, low[word[0]:word[1]]) || oneOf(low, word[1], "abcdefghijklmnopqrstuvwxyz0123456789_") { // the first letters of a longer one
 					rows = append(rows, nil)
 				} else {
 					rows[len(rows)-1] = append(rows[len(rows)-1], word)
@@ -800,29 +796,38 @@ func phrases(text string) (spans [][2]int, runs []string) {
 					continue
 				}
 				start, end := row[0][0], row[len(row)-1][1]
-				if slices.ContainsFunc(taken, func(s [2]int) bool { return s[0] < end && start < s[1] }) {
+				overlaps := func(s [2]int) bool { return s[0] < end && start < s[1] }
+				if slices.ContainsFunc(taken, overlaps) || re != wordListRe && slices.ContainsFunc(hidden, overlaps) {
 					continue
 				}
-				from, hide := max(0, start-200), false
+				from, named, hide := max(0, start-200), false, false
 				if names := phraseNameRe.FindAllStringIndex(low[from:row[3][1]], -1); names != nil { // the name can be a part of the row
 					behind := from + names[len(names)-1][1]
 					row = row[max(0, slices.IndexFunc(row[:len(row)-11], func(word []int) bool { return word[0] >= behind })):]
+					for i := 1; i < len(row); i++ {
+						if strings.Contains(low[row[i-1][1]:row[i][0]], "\n\n") {
+							if slices.Contains(walletWords, i) { // the phrase ends at the first blank line
+								row = row[:i]
+							}
+							break
+						}
+					}
 					if re == wordListRe && behind <= row[0][0] && signedByRe.MatchString(low[behind:row[0][0]]) { // behind it more can follow
 						row = row[:walletWords[slices.IndexFunc(walletWords, func(n int) bool { return n <= len(row) })]]
 					}
 					start, end = row[0][0], row[len(row)-1][1]
-					hide = slices.Contains(walletWords, len(row))
+					named, hide = true, slices.Contains(walletWords, len(row))
 				} else if re == phraseRe && plain[start:end] == low[start:end] && slices.Contains(walletWords, len(row)) && oneOf(low, start-1, "\"'`") && oneOf(low, end, "\"'`") {
 					hide = true
 				}
-				if !hide && re == wordListRe {
+				if !hide && !named && re == wordListRe {
 					continue
 				}
-				taken = append(taken, [2]int{start, end})
 				at := inText([][2]int{{start, end}}, starts)[0]
 				if hide {
-					spans = append(spans, at)
+					hidden, spans = append(hidden, [2]int{start, end}), append(spans, at)
 				} else {
+					taken = append(taken, [2]int{start, end})
 					runs = append(runs, plainMark+text[at[0]:at[1]])
 				}
 			}
