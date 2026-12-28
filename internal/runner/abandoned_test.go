@@ -167,7 +167,7 @@ echo "$PROBLEM" >&2; exit 1
 		if err := util.WriteJSON(filepath.Join(run, "execute.process.json"), M{"version": 1, "pid": 99999999, "token": strings.Repeat("a", 64), "socket": "/x/control.sock", "stopped": true}); err != nil {
 			t.Fatal(err)
 		}
-		id, want := fmt.Sprintf("%064x", 1<<60+i), c.host
+		id, want := fmt.Sprintf("%064x", int64(1)<<60+int64(i)), c.host
 		if at := strings.LastIndex(c.env, `":"`); at > 0 {
 			want = strings.TrimSuffix(c.env[at+3:], `"}`)
 		}

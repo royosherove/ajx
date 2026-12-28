@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -519,7 +520,8 @@ func journalProgress(trial, out string, sp M) bool {
 
 func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	d := filepath.Join(out, "runs", rid)
-	st := readMap(filepath.Join(d, "state.json"))
+	kept := filepath.Dir(runner.StateOf(out, rid)) // of reports that are gone and come back with the next run
+	st := readMap(filepath.Join(kept, "state.json"))
 	older := util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 	if util.OlderSetupBegan(st, sp, d) {
 		st["setup_started"] = true
@@ -548,7 +550,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			execStarted = execMark["at"]
 		}
 	}
-	verify := readMapOrNil(filepath.Join(d, "verify.json"))
+	verify := readMapOrNil(filepath.Join(kept, "verify.json"))
 	if envcheck.NoVerdict(st) != "" {
 		verify = nil
 	}
@@ -859,27 +861,31 @@ const noSuccessCheck = "No success check: AJX can only report what the worker sa
 // check; a warning of that check and a missing success check count too.
 // plan.complete alone only says that the plan can be fingerprinted.
 // foreignLock names a lock in the output folder that ajx run refuses and the process view does
-// not show: one of another machine, or a file that is no lock record. An empty file that can be
-// written is no lock.
+// not show: one of another machine, or a file that ajx run cannot take over. An empty file is no
+// lock, and the record of a run on this machine that ended is replaced.
 func foreignLock(out string) string {
 	path := filepath.Join(out, ".lock")
+	wayOut := " Remove " + path + " only if no ajx is at work in that folder."
 	info, err := os.Lstat(path) // ajx run follows no link here
 	if err != nil {
 		return ""
 	}
-	if lock := lockInfo(out); lock != nil {
-		if util.Truthy(lock["same_host"]) {
-			return ""
-		}
-		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there."
+	lock := lockInfo(out)
+	if lock != nil && !util.Truthy(lock["same_host"]) {
+		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there." + wayOut
 	}
-	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
+	if lock != nil && util.Truthy(lock["alive"]) {
 		return ""
 	}
-	if readMapOrNil(path) != nil && runner.LockUnusable(out) == "" {
-		return "" // it came along in a copy of the folder that run is in
+	opens := info.Mode().IsRegular() && syscall.Access(path, 6) == nil // 6: read and write
+	// A record that lockInfo leaves out came along in a copy of the folder that run is in.
+	if opens && (info.Size() == 0 || lock != nil || readMapOrNil(path) != nil && runner.LockUnusable(out) == "") {
+		return ""
 	}
-	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+	if now, err := os.Lstat(path); err != nil || !os.SameFile(info, now) || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
+		return "" // a run took or released it while this looked
+	}
+	return "The output folder holds a lock file that cannot be used. A start is refused while it is there." + wayOut
 }
 
 func startReadiness(sp M, loadErr string, complete bool, ready, process, output M, lock string) (bool, []any) {
@@ -900,7 +906,7 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	if util.Truthy(process["stale_lock"]) {
 		reasons = append(reasons, "The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
 	}
-	if lock != "" {
+	if lock != "" && lock != output["blocker"] {
 		reasons = append(reasons, lock)
 	}
 	if len(util.Maps(sp["verify"])) == 0 {
@@ -1069,6 +1075,9 @@ func outputView(sp M, out string, runs []M) M {
 		if leftWorker != "" {
 			kind, blocker = "left_worker", strings.ToUpper(leftWorker[:1])+leftWorker[1:]
 		}
+	}
+	if lock := foreignLock(out); kind == nil && lock != "" {
+		kind, blocker = "lock", lock
 	}
 	pending, unstarted, toStart := []any{}, []any{}, []any{}
 	for _, r := range started {

@@ -2,6 +2,7 @@ package parity
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -181,6 +182,9 @@ func TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup(t *testing.T) {
 		defer syscall.Kill(worker, syscall.SIGKILL)
 		gone := filepath.Join(filepath.Dir(run), "b-r2") // the attempt of a repetition that is not planned
 		if err := os.Rename(run, gone); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(home, ".local/state/ajx/kept", fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Join(base, "trial", "out"))))[:12], "reports")); err != nil { // else a-r1 comes back
 			t.Fatal(err)
 		}
 		state := filepath.Join(gone, "state.json") // it says which cell it was made with
