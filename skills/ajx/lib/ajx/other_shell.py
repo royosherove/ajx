@@ -20,6 +20,7 @@ _ANEW, _JOB, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["job"].sp
 _DAY = {"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
 _EACH_DAY = {"AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 _EACH_JOB = {"GITHUB_TOKEN", "GH_TOKEN"}
+_LEADS_ANYWAY = re.compile(r"(?:^|_)(?:DB|DATABASE|HOME)(?:_|$)")   # KIRO_HOME, KITTY_DB: no prefix of the list takes it
 _NAMED = 6   # so many variables are named in a question
 
 
@@ -50,6 +51,11 @@ def _set_here(run, name):
         any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
 
 
+def _terminal_sets(name, names):
+    """The list has the name, or a prefix of it."""
+    return name in names or env_name_matches(name, names) and not _LEADS_ANYWAY.search(name)
+
+
 def _key(run, create):
     return inputfiles.settings_key(Path(run.spec["path"]).resolve(), create)
 
@@ -72,7 +78,7 @@ def record(run):
     if not any(can_reach(check) for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
         run.state.pop("shell_values", None)
         return
-    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True,
+    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "ajx_names": True,
                                  "values": {name: _mark(key, name, os.environ[name]) for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
@@ -91,9 +97,10 @@ def others(run, cleans, checks):
             continue
         if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
-        anew = env_name_matches(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
+        anew = _terminal_sets(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and _terminal_sets(name, _JOB)
+        unknown = was and lost or not was and name.startswith("AJX_") and "ajx_names" not in saved   # an older ajx kept no mark of these
         if was != now and (name in due or not anew):
-            out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if was and lost else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
+            out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if unknown else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = _DAY | _EACH_DAY if all(os.environ.get(name) and saved["values"].get(name) not in (None, _mark(key, name, "")) for name in _DAY) else set()   # temporary ones then and now
     if os.environ.get("GITHUB_ACTIONS") and "GITHUB_ACTIONS" not in out:
         told |= {name for name in _EACH_JOB if out.get(name, "").startswith("has")}

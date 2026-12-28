@@ -22,6 +22,7 @@ _SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[
 _QUOTED_PART = re.compile(r"""((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'""", re.A)
 _COMMAND_IN = re.compile(r"[$<>]\(([^()`]*)\)|`([^`]*)`", re.A)
 _PLAIN_WORD = re.compile(r"[\w.@=:,%+/~$-]+\Z", re.A)
+_IS_UP = re.compile(r"https?://[^/?#\s]+(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?", re.A)
 _QUIET_OUTPUT = re.compile(r"\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+", re.A)
 _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+", re.A)
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
@@ -189,11 +190,15 @@ def _setup_texts(spec):
 def own_notes(spec, plan):
     """The one line before the first command that names what runs as the person and can do more than read. ajx does not judge whether that is
     safe: a run token in one place says nothing of the next command, and the worker can change a setting."""
-    folder, token, me, named = spec["task"].get("fixture_dir") or "/nowhere", False, False, {}
+    folder, token, me, program, named = spec["task"].get("fixture_dir") or "/nowhere", False, False, False, {}
     for kind in ("teardown", "verify", "preflight", "setup"):   # what most often deletes comes first
         for cmd in spec.get(kind) or ():
             run = cmd.get("run") or ""
             token = token or "AJX_RUN_TOKEN" in run
+            if away := _away_from_here(cmd):
+                if plan:
+                    me = named.setdefault(kind, {})[away] = True
+                continue
             if (cmd.get("type") or "shell") != "shell" or _harmless(run):
                 continue
             for cell, _ in plan:
@@ -202,15 +207,26 @@ def own_notes(spec, plan):
                 env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
                 unseen = "compose" in run and (env.get(compose_name.NAME) or (folder == "/nowhere" or env.get("COMPOSE_FILE")) and _has(r" (?:-v|--volumes)\b", run))
                 if not only_its_own({**spec, "teardown": [{"run": run, "location": cmd.get("location")}]}, cell, folder) or unseen and not (inside and box.get("network") == "none"):
-                    me = me or not inside
+                    me, program = me or not inside, True
                     named.setdefault(kind, {})[run] = True
     if not named:
         return []
     room = 40 if sum(map(len, named.values())) > 8 else 80   # each is named still
     said = "; ".join(f"[[{kind}]] {', '.join(f'`{_in_short(run, room)}`' for run in runs)}" for kind, runs in named.items())
+    cut = _cut_says(*(run for runs in named.values() for run in runs), room=room)
     way = ("The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own." if token
-           else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network.")
-    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}"]
+           else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network." if program
+           else "Look that each leads to a server of the trial's own.")   # no token and no container leads an address elsewhere
+    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}{cut}"]
+
+
+def _away_from_here(check):
+    """What a check that is no command asks for, on this machine: an address, or a plugin's check by its type. "" for a command, for a file,
+    and for an address that only says whether a server is up."""
+    kind = check.get("type") or "shell"
+    if kind in ("shell", "file_exists") or kind == "http" and _IS_UP.fullmatch(check.get("url") or ""):
+        return ""
+    return f"GET {check.get('url')}" if kind == "http" else kind
 
 
 def _harmless(run):
@@ -246,8 +262,19 @@ def _harmless(run):
     return not (makes and away)
 
 
+_CUT = " [...] "
+
+
 def _in_short(run, room=80):
-    return _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))[:room]
+    """The start and the end of a long command: a reset often stands last.
+    shortcut: of more than 2000 letters only the start, for a password behind them could not be told; split those setups to see each."""
+    end = 0 if len(run) > 2000 else (room - len(_CUT)) // 2
+    short = _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))
+    return short if end and len(short) <= room else f"{short[:room - len(_CUT) - end]}{_CUT}{short[len(short) - end:]}".strip()
+
+
+def _cut_says(*runs, room=80):
+    return " The trial file has what [...] leaves out." if any("[...]" in _in_short(run, room) and "[...]" not in run for run in runs) else ""
 
 
 def _fixed(setups):

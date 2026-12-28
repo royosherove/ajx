@@ -169,7 +169,7 @@ func (r *Run) shellNames(commands []M) (names []string) {
 			}
 		}
 		for _, found := range shellName.FindAllStringSubmatch(text, -1) {
-			if name := found[1]; name != "" && !strings.HasPrefix(name, "AJX_") && !slices.Contains(skip, name) {
+			if name := found[1]; name != "" && !slices.Contains(skip, name) {
 				names = append(names, name)
 			}
 		}

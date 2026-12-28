@@ -42,10 +42,16 @@ var (
 	// Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 	eachDay     = []string{"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 	eachJob     = []string{"GITHUB_TOKEN", "GH_TOKEN"}
-	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV") // it is named first in a question
+	leadsAnyway = regexp.MustCompile("(?:^|_)(?:DB|DATABASE|HOME)(?:_|$)") // KIRO_HOME, KITTY_DB: no prefix of the list takes it
+	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV")      // it is named first in a question
 )
 
 const namedInQuestion = 6
+
+// terminalSets: the list has the name, or a prefix of it.
+func terminalSets(name string, list []string) bool {
+	return slices.Contains(list, name) || cloudauth.Matches(name, list) && !leadsAnyway.MatchString(name)
+}
 
 // notAsked: ajx gives the variable or takes it away, or the trial sets it itself; valuesProblem compares that.
 func (r *Run) notAsked(auth plugin.Auth, name string) bool {
@@ -87,7 +93,7 @@ func (r *Run) recordShell() {
 			values[name] = shellMark(key, name, value)
 		}
 	}
-	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "at": time.Now().Unix(), "addresses": true, "values": values}
+	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "at": time.Now().Unix(), "addresses": true, "ajx_names": true, "values": values}
 }
 
 // otherShell: how each variable differs for what is due now, those that the due commands name, and which are told and not asked. known: false for
@@ -117,12 +123,12 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
 		if set && then == shellMark(key, name, value) || !set && then == "" || r.keptOut(auth, name) && (!slices.Contains(addressNames(checks), name) || then == "" && saved["addresses"] == nil) { // an older ajx kept no mark of the last ones
 			continue
-		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
+		} else if itsOwn := terminalSets(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && terminalSets(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {
 			continue
 		} else if !set {
 			found[name] = "is not set, and was when this attempt began"
-		} else if then != "" && lost {
+		} else if then != "" && lost || then == "" && strings.HasPrefix(name, "AJX_") && saved["ajx_names"] == nil { // an older ajx kept no mark of these
 			found[name] = "cannot be compared with how it was when this attempt began"
 		} else if then != "" {
 			found[name] = "has another value than when this attempt began"

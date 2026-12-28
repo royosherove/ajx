@@ -45,6 +45,7 @@ var (
 	commandEnds = regexp.MustCompile(`&&|;|\n`)
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
 	namedVolume = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
+	isUp        = regexp.MustCompile(`^https?://[^/?#\s]+(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
 	secretURL   = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
 	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
 	quotedPart  = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
@@ -412,24 +413,27 @@ const runToken = "AJX_RUN_TOKEN"
 // OwnNotes is the one line before the first command that names what runs as the person and can do more than read. ajx does not judge
 // whether that is safe: a run token in one place says nothing of the next command, and the worker can change a setting.
 func OwnNotes(sp M, plan []PlanItem) []string {
-	folder, token, me := util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), false, false
+	folder, token, me, program, cut := util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), false, false, false, false
 	named, all := []string{}, 0
 	list := map[string][]string{}
 	for _, kind := range []string{"teardown", "verify", "preflight", "setup"} { // what most often deletes comes first
 		for _, cmd := range util.Maps(sp[kind]) {
 			run, reaches := util.S(cmd["run"]), false
 			token = token || strings.Contains(run, runToken)
-			if util.OrStr(util.S(cmd["type"]), "shell") != "shell" || harmless(run) {
+			items := plan
+			if away := awayFromHere(cmd); away != "" && len(plan) > 0 {
+				run, reaches, me, items = away, true, true, nil
+			} else if util.OrStr(util.S(cmd["type"]), "shell") != "shell" || harmless(run) {
 				continue
 			}
-			for _, item := range plan {
+			for _, item := range items {
 				env, one := trialEnv(sp, item.Cell), maps.Clone(sp)
 				one["teardown"] = []any{M{"run": run, "location": cmd["location"]}}
 				unseen := strings.Contains(run, "compose") && (env[ComposeName] != "" || (folder == "/nowhere" || env["COMPOSE_FILE"] != "") && withVolumes.MatchString(run))
 				box := EnvironmentFor(sp, item.Cell)
 				inside := box["backend"] == "container" && cmd["location"] != "host"
 				if !OnlyItsOwn(one, item.Cell, folder) || unseen && !(inside && box["network"] == "none") {
-					reaches, me = true, me || !inside
+					reaches, program, me = true, true, me || !inside
 				}
 			}
 			if reaches && !slices.Contains(list[kind], run) {
@@ -448,7 +452,8 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 	for _, kind := range []string{"teardown", "verify", "preflight", "setup"} {
 		said := []string{}
 		for _, run := range list[kind] {
-			said = append(said, "`"+inShort(run, room)+"`")
+			short := inShort(run, room)
+			said, cut = append(said, "`"+short+"`"), cut || isCut(run, short)
 		}
 		if len(said) > 0 {
 			named = append(named, "[["+kind+"]] "+strings.Join(said, ", "))
@@ -458,10 +463,29 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 	if !me {
 		who = "in a container with a network"
 	}
+	if !program { // no token and no container leads an address elsewhere
+		way = "Look that each leads to a server of the trial's own."
+	}
 	if token {
 		way = "The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own."
 	}
+	if cut {
+		way += cutSays
+	}
 	return []string{fmt.Sprintf("These commands run %s: %s. Which database, server or account they use, ajx cannot see. %s", who, strings.Join(named, "; "), way)}
+}
+
+// awayFromHere is what a check that is no command asks for, on this machine: an address, or a plugin's check by its type. "" for a
+// command, for a file, and for an address that only says whether a server is up.
+func awayFromHere(check M) string {
+	switch kind := util.OrStr(util.S(check["type"]), "shell"); {
+	case kind == "shell" || kind == "file_exists" || kind == "http" && isUp.MatchString(util.S(check["url"])):
+		return ""
+	case kind == "http":
+		return "GET " + util.S(check["url"])
+	default:
+		return kind
+	}
 }
 
 // harmless: each program of the command only reads, or makes files in the workspace. What this does not surely know is not harmless.
@@ -510,12 +534,27 @@ func harmless(run string) bool {
 
 const fixedNamesSay = " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data."
 
+const (
+	cutMark = " [...] "
+	cutSays = " The trial file has what [...] leaves out."
+)
+
+// inShort shows the start and the end of a long command: a reset often stands last.
+// shortcut: of more than 2000 letters only the start, for a password behind them could not be told; split those setups to see each.
 func inShort(run string, room int) string {
+	end := (room - len(cutMark)) / 2
 	if long := []rune(run); len(long) > 2000 {
-		run = string(long[:2000])
+		run, end = string(long[:2000]), 0
 	}
 	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(run), " "), "$1$2***@"), "$1***"))
-	return string(short[:min(room, len(short))])
+	if end > 0 && len(short) <= room {
+		return string(short)
+	}
+	return strings.TrimSpace(string(short[:min(room-len(cutMark)-end, len(short))]) + cutMark + string(short[len(short)-end:]))
+}
+
+func isCut(run, short string) bool {
+	return strings.Contains(short, strings.TrimSpace(cutMark)) && !strings.Contains(run, strings.TrimSpace(cutMark))
 }
 
 // OwnSettingsLeft is the same after the last [[setup]], where nothing was said before the start: the setups use the run token, but no
