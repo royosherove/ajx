@@ -146,7 +146,7 @@ auth = "k"
 				call(order[0], "made-up-1", "--stages", "prepare,execute")
 				said := call(order[1], "", "--stages", "verify,teardown")
 				product, file := checks()
-				if detail := fmt.Sprint(product["detail"]); product["not_made"] != true || !strings.HasPrefix(detail, "could not check: the attempt began with OPENAI_API_KEY, and it was missing") || strings.Contains(detail, "make a new attempt") != (down != "") {
+				if detail := fmt.Sprint(product["detail"]); product["not_made"] != true || !strings.HasPrefix(detail, "could not check: OPENAI_API_KEY was missing") || strings.Contains(detail, "make a new attempt") != (down != "") {
 					t.Errorf("%v\n%s", product, said)
 				}
 				if file["passed"] != false || file["not_made"] == true {

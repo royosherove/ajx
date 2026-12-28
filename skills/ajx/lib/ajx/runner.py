@@ -2950,7 +2950,7 @@ class Run(held_sign_in.Holder):
                 last = self.spec["teardown"] and (not self._wanted or "teardown" in self._wanted)
                 way = "The cleanup comes next, so this check cannot be asked again: for a verdict make a new attempt" if last else (
                     f"{', '.join(keys)} is missing. Set it, then `ajx run <trial> --runs {self.run_id} --stages verify,render`")
-                res = {**res, "not_made": True, "detail": f"could not check: the attempt began with {', '.join(keys)}, and it was missing ({res['detail']}). {way}"}
+                res = {**res, "not_made": True, "detail": f"could not check: {', '.join(keys)} was missing, and the attempt began with it ({res['detail']}). {way}"}
                 self.log(f"[{self.run_id}] check {check['name']}: {res['detail']}")
                 if not last:
                     self.state["checks_wait"] = way

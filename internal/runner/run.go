@@ -1867,7 +1867,7 @@ func (r *Run) stageVerify() (err error) {
 				} else {
 					r.State["checks_wait"] = way
 				}
-				res["not_made"], res["detail"] = true, fmt.Sprintf("could not check: the attempt began with %s, and it was missing (%s). %s", names, util.Str(res["detail"]), way)
+				res["not_made"], res["detail"] = true, fmt.Sprintf("could not check: %s was missing, and the attempt began with it (%s). %s", names, util.Str(res["detail"]), way)
 				r.Log(fmt.Sprintf("[%s] check %s: %s", r.RunID, util.Str(check["name"]), util.S(res["detail"])))
 			}
 		}
