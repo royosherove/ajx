@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,18 +20,29 @@ import (
 // lostRef is a branch, a tag or a stash of a repository that is gone, and nothing leads to its commit now. text: of a stash.
 type lostRef struct{ repo, ref, id, text string }
 
+// seenRefs are those of a repository when ajx looked first, where its files do not tell them later. top: the folder of its files.
+type seenRefs struct {
+	top  string
+	refs map[string]lostRef
+}
+
 var (
 	packedRef = regexp.MustCompile(`(?m)^([0-9a-f]{40,64}) (refs/(?:heads|tags)/[^\n]+)$`)
+	cameFrom  = regexp.MustCompile(`(?m)^\w+ checkout: moving from (\S+) to (\S+)$`)
 	stashLine = regexp.MustCompile(`(?m)^[0-9a-f]+ ([0-9a-f]{40,64}) [^\t\n]*\t?(.*)$`)
 	wholeID   = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 )
 
 // findRefs: the repository is there, but for a branch, a tag or a stash.
 func (l *lostFiles) findRefs(torn map[string]bool) {
-	for _, repo := range util.SortedKeys(l.gitRepos) {
+	repos := maps.Clone(l.gitRepos)
+	for repo := range l.before.refs {
+		repos[repo] = true
+	}
+	for _, repo := range util.SortedKeys(repos) {
 		at := l.place(repo)
 		place := at[0] + "/" + at[1]
-		if l.inRepos[repo+"/objects"] == "" || torn[repo] || !isRepo(place) {
+		if torn[repo] || !isRepo(place) || l.gitRepos[repo] && l.inRepos[repo+"/objects"] == "" {
 			continue
 		}
 		files := map[string]string{}
@@ -39,14 +51,20 @@ func (l *lostFiles) findRefs(torn map[string]bool) {
 				files["/"+rel] = l.k.have[[2]string{name, state}]
 			}
 		}
-		was, is := refsIn(files), refsAt(place)
+		was, is, top := refsIn(files), refsAt(place), filepath.Dir(place)
+		if seen, more := l.before.refs[repo]; more {
+			top = seen.top
+			maps.Copy(was, seen.refs)
+		}
 		for _, ref := range util.SortedKeys(was) {
 			one := was[ref]
-			if leadsTo(place, ref, one.id, is) != 0 || one.text != "" && l.popped(place, one.id) {
+			if leadsTo(place, ref, one.id, is) != 0 || one.text != "" && l.popped(place, top, one.id) {
 				continue
 			}
 			one.repo = repo
-			l.refs = append(l.refs, one)
+			if l.refs = append(l.refs, one); repo[0] == '/' {
+				continue
+			}
 			name, what := repo+"/"+ref, "gone"
 			if one.text != "" {
 				name, what = repo+"/refs/stash", "changed"
@@ -79,6 +97,10 @@ func refsIn(files map[string]string) map[string]lostRef {
 }
 
 func refsAt(repo string) map[string]lostRef {
+	if isDir(repo + "/reftable") {
+		refs, _ := askedRefs(repo)
+		return refs
+	}
 	files := map[string]string{"/packed-refs": repo + "/packed-refs", "/logs/refs/stash": repo + "/logs/refs/stash"}
 	for _, part := range []string{"heads", "tags"} {
 		_ = filepath.WalkDir(repo+"/refs/"+part, func(path string, d fs.DirEntry, err error) error {
@@ -89,6 +111,58 @@ func refsAt(repo string) map[string]lostRef {
 		})
 	}
 	return refsIn(files)
+}
+
+// askedRefs are the same from git itself, and the commit that each leads to.
+func askedRefs(repo string) (refs map[string]lostRef, commits map[string]string) {
+	refs, commits = map[string]lostRef{}, map[string]string{}
+	said, _ := askGit(repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "for-each-ref", "--format=%(objectname) %(*objectname) %(refname)", "refs/heads", "refs/tags")
+	for _, line := range strings.Split(strings.TrimSpace(said), "\n") {
+		if one := strings.SplitN(line, " ", 3); len(one) == 3 {
+			refs[one[2]], commits[one[2]] = lostRef{ref: one[2], id: one[0]}, cmp.Or(one[1], one[0])
+		}
+	}
+	said, _ = askGit(repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "reflog", "show", "--format=%H %gs", "refs/stash", "--")
+	lines := strings.Split(strings.TrimSpace(said), "\n")
+	slices.Reverse(lines) // the oldest first
+	for i, line := range lines {
+		if id, text, _ := strings.Cut(line, " "); wholeID.MatchString(id) {
+			ref := fmt.Sprintf("refs/stash-%05d-%s", i, id[:12])
+			refs[ref], commits[ref] = lostRef{ref: ref, id: id, text: cmp.Or(text, "stash")}, id
+		}
+	}
+	return refs, commits
+}
+
+// refsOfFolder are, by repository, the branches, tags and stashes that were made or checked out in the folder, for `git worktree`
+// lets many people and programs work on one repository at once. gitdirs: the folder that git has for the files in a folder, and that one.
+func refsOfFolder(gitdirs map[string]string) map[string]seenRefs {
+	found := map[string]seenRefs{}
+	for _, gitdir := range util.SortedKeys(gitdirs) {
+		repo := Resolve(gitCommon(gitdir))
+		said, _ := askGit(gitdir, time.Now().Add(20*time.Second), "", "--git-dir="+gitdir, "--work-tree=.", "reflog", "show", "--format=%H %gs", "HEAD", "--")
+		ids, names := map[string]bool{}, map[string]bool{strings.TrimPrefix(strings.TrimSpace(smallText(gitdir+"/HEAD")), "ref: refs/heads/"): true}
+		for _, line := range strings.Split(said, "\n") {
+			id, _, _ := strings.Cut(line, " ")
+			ids[id] = true
+		}
+		for _, one := range cameFrom.FindAllStringSubmatch(said, -1) {
+			names[one[1]], names[one[2]] = true, true
+		}
+		seen, more := found[repo]
+		if !more {
+			seen = seenRefs{gitdirs[gitdir], map[string]lostRef{}}
+		}
+		refs, commits := askedRefs(repo)
+		for ref, one := range refs {
+			first, _, _ := strings.Cut(one.text, ":") // WIP on NAME, On NAME
+			if one.text != "" && names[first[strings.LastIndex(first, "n ")+1:]] || one.text == "" && (ids[commits[ref]] || names[strings.TrimPrefix(ref, "refs/heads/")]) {
+				seen.refs[ref] = one
+			}
+		}
+		found[repo] = seen
+	}
+	return found
 }
 
 // leadsTo: 1 when something leads to the commit now, 0 for nothing, -1 when git does not know the commit. While the branch is
@@ -112,46 +186,36 @@ func leadsTo(repo, ref, id string, is map[string]lostRef) int {
 	return 1
 }
 
-// keepCommits makes a repository in tmp of what was kept of the objects of this one's, for git can clean the commits up before
-// the person looks, and gives its name.
+// keepCommits packs what nothing leads to any more, for git can clean it up before the person looks, and gives the name of the
+// folder in tmp. The person's repository is only read.
 func (l *lostFiles) keepCommits(tmp string, one lostRef) string {
 	var repos []string
+	ids := ""
 	for _, other := range l.refs {
 		repos = append(repos, other.repo)
+		if other.repo == one.repo {
+			ids += other.id + "\n"
+		}
 	}
 	name := fmt.Sprintf("commits-%d", slices.Index(slices.Compact(slices.Sorted(slices.Values(repos))), one.repo))
-	own := tmp + "/" + name
-	if !isDir(own) {
-		for path, state := range l.repos {
-			rel, is := strings.CutPrefix(path, one.repo+"/")
-			copied := l.k.have[[2]string{path, state}]
-			if !is || !strings.HasPrefix(rel, "objects/") && rel != "shallow" || !lexistsThere(copied) {
-				continue
-			}
-			if os.MkdirAll(filepath.Dir(own+"/"+rel), 0o755) == nil && os.Link(copied, own+"/"+rel) != nil {
-				_ = copyKept(copied, own+"/"+rel)
-			}
-		}
-		if !isDir(own + "/objects") {
-			return name // it was too large
-		}
-		_ = os.WriteFile(own+"/HEAD", []byte("ref: refs/heads/none\n"), 0o644)
+	if os.Mkdir(tmp+"/"+name, 0o700) == nil {
+		at := l.place(one.repo)
+		there, _ := askGit(at[0]+"/"+at[1], time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "for-each-ref", "--format=^%(objectname)")
+		_, _ = askGit(at[0]+"/"+at[1], time.Now().Add(20*time.Second), ids+there, "--git-dir=.", "--work-tree=.", "pack-objects", "-q", "--revs", tmp+"/"+name+"/pack")
 	}
-	_ = os.MkdirAll(own+"/refs/kept", 0o755)
-	_ = os.WriteFile(own+"/refs/kept/"+one.id, []byte(one.id+"\n"), 0o644)
 	return name
 }
 
 // popped: each file of the stash stands in the project as it was stashed, or was written since: `git stash pop` did that. The
 // third parent has the files that git did not know.
-func (l *lostFiles) popped(repo, id string) bool {
+func (l *lostFiles) popped(repo, top, id string) bool {
 	count := 0
 	for _, of := range [][]string{{id + "^1", id}, {"--root", "--no-commit-id", id + "^3"}} {
 		args := append([]string{"--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames"}, of...)
 		said, _ := askGit(repo, time.Now().Add(20*time.Second), "", args...)
 		parts := strings.Split(said, "\x00")
 		for i := 0; i+1 < len(parts); i += 2 {
-			head, path := strings.Split(parts[i], " "), filepath.Dir(repo)+"/"+parts[i+1]
+			head, path := strings.Split(parts[i], " "), top+"/"+parts[i+1]
 			if count++; len(head) < 5 {
 				return false
 			}
@@ -190,10 +254,18 @@ func (u keptUnit) bringsRef() string {
 	}
 	there, short := refsAt(u.repo), u.kept[:7]
 	if leadsTo(u.repo, u.ref, u.kept, there) < 0 { // git cleaned it up since
-		if !isDir(u.own) {
+		pack := ""
+		if entries, err := os.ReadDir(u.own); err == nil {
+			for _, e := range entries {
+				if strings.HasSuffix(e.Name(), ".pack") {
+					pack = u.own + "/" + e.Name()
+				}
+			}
+		}
+		if pack == "" {
 			return ""
 		}
-		git += " fetch --no-tags " + util.ShellQuote(u.own) + " refs/kept/" + u.kept + " && " + git
+		git += " unpack-objects -q < " + util.ShellQuote(pack) + " && " + git
 	}
 	if u.text != "" {
 		return git + " stash store -m " + util.ShellQuote(ProjectName(u.text)) + " " + u.kept

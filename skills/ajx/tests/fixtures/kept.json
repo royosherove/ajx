@@ -3,7 +3,7 @@
  "sentences": {
   "databases": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`.",
   "link": "In `@/p`, % is a link now: what you copy there goes into the folder that it leads to. Move it away, then ask `ajx status` again: ajx can bring back what stood there.",
-  "loose": "Deleted, and no branch or tag leads to its commits now: %. To bring it back, which writes over nothing, type `*`. If that was you, and you need nothing else from there, delete `K`, and ajx says no more of it.",
+  "loose": "Deleted while the attempt ran, and no branch or tag leads to its commits now: %. To bring it back, which writes over nothing, type `*`. If that was you, and you need nothing else from there, delete `K`, and ajx says no more of it.",
   "gone": "ajx kept what is gone now: %. This brings it back and writes over nothing: `ajx put-back K`.",
   "left": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`. End each program that writes to one of them before you copy it back.",
   "database": "Before you open % again: it can be a database, which is whole only with all its files. End the programs that use it, then copy back from `K/0`: %.",

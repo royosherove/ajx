@@ -1974,7 +1974,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 		if len(steps) > 0 {
 			how = " To bring it back, which writes over nothing, type `" + strings.Join(steps, " && ") + "`."
 		}
-		said = append(said, fmt.Sprintf("Deleted, and no branch or tag leads to its commits now: %s.%s If that was you, and you need nothing else from there, delete `%s`, "+
+		said = append(said, fmt.Sprintf("Deleted while the attempt ran, and no branch or tag leads to its commits now: %s.%s If that was you, and you need nothing else from there, delete `%s`, "+
 			"and ajx says no more of it.", firstFive(shown, 0), how, strings.Join(util.Uniq(looseIn), "` and `")))
 	}
 	named := func(all []copied) (names, places []string) {

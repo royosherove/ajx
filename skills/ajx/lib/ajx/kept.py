@@ -673,44 +673,37 @@ class _Lost:
                     self.add(name, self.repos[name][0], self.repos[name][2:])
                 else:
                     self.file(name, self.repos[name])
-        for repo in sorted(self.git_repos, key=os.fsencode):
+        for repo in sorted({*self.git_repos, *self.before.refs}, key=os.fsencode):
             place = "/".join(self.place(repo))
-            if f"{repo}/objects" not in self.in_repos or repo in torn or not is_repo(place):
+            if repo in torn or not is_repo(place) or repo in self.git_repos and f"{repo}/objects" not in self.in_repos:
                 continue
             packed = self.there(f"{repo}/packed-refs")   # else that file brings them back
             was = _refs((name[len(repo):], self.store.have.get((name, state), "")) for name, state in self.repos.items()
                         if name.startswith(repo + "/") and (packed or not name.endswith("/packed-refs")))
+            top, seen = self.before.refs.get(repo, (os.path.dirname(place), {}))
             now_is = _refs_at(place)
-            for ref, (ident, text) in sorted(was.items()):
-                if _leads(place, ref, ident, now_is) == "" and not (text and self.popped(place, ident)):
+            for ref, (ident, text) in sorted((was | seen).items()):
+                if _leads(place, ref, ident, now_is) == "" and not (text and self.popped(place, top, ident)):
                     self.refs.append((repo, ref, ident, text))
-                    self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
+                    if repo[0] != "/":
+                        self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
         missing = set(self.missing)   # what is in a folder that is missing itself says nothing
         self.missing = sorted((name for name in missing if not any(name[:i] in missing for i, c in enumerate(name) if c == "/")), key=os.fsencode)
         return self.write() if self.items or self.refs else "", self.missing
 
-    def keep_commits(self, repo, own, ident):
-        """Makes a repository of what was kept of its objects, for git can clean these commits up before the person looks."""
-        if not os.path.isdir(own):
-            for name, state in self.repos.items():
-                rel, copy = name[len(repo) + 1:], self.store.have.get((name, state), "")
-                if name.startswith(repo + "/") and rel.startswith(("objects/", "shallow")) and os.path.lexists(copy):
-                    os.makedirs(os.path.dirname(f"{own}/{rel}"), exist_ok=True)
-                    try:
-                        os.link(copy, f"{own}/{rel}")
-                    except OSError:
-                        _bring(copy, f"{own}/{rel}")
-            if not os.path.isdir(f"{own}/objects"):
-                return   # it was too large
-            os.makedirs(f"{own}/refs/kept")
-            Path(f"{own}/HEAD").write_text("ref: refs/heads/none\n")
-        Path(f"{own}/refs/kept/{ident}").write_text(f"{ident}\n")
+    def keep_commits(self, repo, own):
+        """Packs what nothing leads to any more, for git can clean it up before the person looks. The person's repository is only read."""
+        from .owncopy import ask_git   # it imports this module
+        os.mkdir(own, 0o700)
+        place, ids = "/".join(self.place(repo)), "".join(f"{one[2]}\n" for one in self.refs if one[0] == repo)
+        there, _ = ask_git(place, None, "", "--git-dir=.", "--work-tree=.", "for-each-ref", "--format=^%(objectname)")
+        ask_git(place, None, ids + there, "--git-dir=.", "--work-tree=.", "pack-objects", "-q", "--revs", f"{own}/pack")
 
-    def popped(self, repo, ident):
+    def popped(self, repo, top, ident):
         """Each file of the stash stands in the project as it was stashed, or was written since: `git stash pop` did that. The third
         parent has the files that git did not know."""
         from .owncopy import ask_git   # it imports this module
-        top, count = os.path.dirname(repo), 0
+        count = 0
         for of in ([f"{ident}^1", ident], ["--root", "--no-commit-id", f"{ident}^3"]):
             parts = ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames", *of)[0].split("\0")
             for head, name in zip(parts[::2], parts[1::2]):
@@ -778,9 +771,10 @@ class _Lost:
                 if root not in roots:
                     roots.append(root)
                     os.mkdir(f"{tmp}/{roots.index(root)}", 0o700)
-                own = f"commits-{sorted({one[0] for one in self.refs}).index(repo)}"
+                own = f"commits-{sorted({one[0] for one in self.refs}, key=os.fsencode).index(repo)}"
                 copied.append((f"{roots.index(root)}/{rel}/{ref}", f"c {ident} {ref} {own}\n{text}"))
-                self.keep_commits(repo, f"{tmp}/{own}", ident)
+                if not os.path.isdir(f"{tmp}/{own}"):
+                    self.keep_commits(repo, f"{tmp}/{own}")
             for name in self.git_repos:   # what of it lies here goes only into it
                 root, rel = self.place(name)
                 if root in roots and os.path.lexists(f"{tmp}/{roots.index(root)}/{rel}"):
@@ -1067,10 +1061,43 @@ def _refs(files):
 
 
 def _refs_at(repo):
+    if os.path.isdir(f"{repo}/reftable"):
+        return {ref: one[:2] for ref, one in _asked_refs(repo).items()}
     names = ["/packed-refs", "/logs/refs/stash"]
     for part in ("heads", "tags"):
         names += [f"{at[len(repo):]}/{name}" for at, _, files in os.walk(f"{repo}/refs/{part}") for name in files]
     return _refs((name, repo + name) for name in names)
+
+
+def _asked_refs(repo):
+    """The same from git itself: {the ref: (what it names, the text of a stash, the commit that a tag leads to)}."""
+    from .owncopy import ask_git   # it imports this module
+    said, _ = ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "for-each-ref", "--format=%(objectname) %(*objectname) %(refname)", "refs/heads", "refs/tags")
+    found = {ref: (ident, "", commit or ident) for ident, commit, ref in (line.split(" ", 2) for line in said.splitlines())}
+    said, _ = ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "reflog", "show", "--format=%H %gs", "refs/stash", "--")
+    for i, line in enumerate(reversed(said.splitlines())):   # the oldest first
+        ident, _, text = line.partition(" ")
+        found[f"refs/stash-{i:05}-{ident[:12]}"] = ident, text or "stash", ident
+    return found
+
+
+def refs_of_folder(folder, gitdirs):
+    """{a repository that lies outside of the folder: (the folder of its files, its branches, tags and stashes that were made or checked out
+    here)}, for `git worktree` lets many people and programs work on one at once. gitdirs: {the folder that git has for the files in a
+    folder: that folder}."""
+    from .owncopy import _git_common, _read, ask_git   # it imports this module
+    found = {}
+    for gitdir, top in sorted(gitdirs.items(), key=lambda one: os.fsencode(one[0])):
+        repo = os.path.realpath(_git_common(gitdir))
+        said, _ = ask_git(gitdir, None, "", f"--git-dir={gitdir}", "--work-tree=.", "reflog", "show", "--format=%H %gs", "HEAD", "--")
+        ids = {line[:line.find(" ")] for line in said.splitlines()}
+        names = {name for one in re.findall(r"(?m)^\w+ checkout: moving from (\S+) to (\S+)$", said) for name in one}
+        with suppress(OSError):
+            names.add(_read(f"{gitdir}/HEAD").strip().removeprefix("ref: refs/heads/"))
+        own = {ref: (ident, text) for ref, (ident, text, commit) in _asked_refs(repo).items()
+               if (text.split(":")[0].rpartition("n ")[2] in names if text else commit in ids or ref.removeprefix("refs/heads/") in names)}
+        found[repo] = found[repo][0] if repo in found else top, own | (found[repo][1] if repo in found else {})
+    return found
 
 
 def _leads(repo, ref, ident, now_is):
@@ -1365,7 +1392,7 @@ def not_back(folders, told=(), asked=None):
         shown = [f"the {'stash' if unit.text else 'tag' if unit.ref.startswith('refs/tags/') else 'branch'} "
                  f"{_plain(unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if _brings_ref(unit) else ', which git has cleaned up since, and ajx has no copy'})" for unit, _ in loose.values()]
         steps, at = " && ".join(filter(None, (_brings_ref(unit) for unit, _ in loose.values()))), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
-        said.append(f"Deleted, and no branch or tag leads to its commits now: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
+        said.append(f"Deleted while the attempt ran, and no branch or tag leads to its commits now: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
                     + f"If that was you, and you need nothing else from there, delete `{at}`, and ajx says no more of it.")
 
     def names(all):
@@ -1417,10 +1444,11 @@ def _brings_ref(unit):
     git = f"git -C {shlex.quote(os.path.dirname(unit.repo))}" if os.path.basename(unit.repo) == ".git" else f"git --git-dir={shlex.quote(unit.repo)}"
     there, short = _refs_at(unit.repo), unit.kept[:7]
     gone = _leads(unit.repo, unit.ref, unit.kept, there) == "?"   # git cleaned it up since
-    if gone and not os.path.isdir(unit.own):
-        return ""
     if gone:
-        git = f"{git} fetch --no-tags {shlex.quote(unit.own)} refs/kept/{unit.kept} && {git}"
+        packs = glob.glob(f"{glob.escape(unit.own)}/*.pack")
+        if not packs:
+            return ""
+        git = f"{git} unpack-objects -q < {shlex.quote(packs[0])} && {git}"
     if unit.text:
         return f"{git} stash store -m {shlex.quote(_plain(unit.text))} {unit.kept}"
     _, kind, name = unit.ref.split("/", 2)
