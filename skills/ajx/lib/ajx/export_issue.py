@@ -769,7 +769,8 @@ def mask(text, counts=None, found=None, named=False, known=()):
         text = text.replace(value, _HIDDEN_BARE)
     spans, runs = issue_names.phrases(text)
     found += runs
-    text = _hide(text, spans + issue_names.structures(text), found, None)
+    text = _hide(text, spans, [], None)   # a piece of a phrase is no value of its own
+    text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
     else:

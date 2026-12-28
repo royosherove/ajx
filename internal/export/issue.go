@@ -346,7 +346,8 @@ func (k *masker) mask(text string, named bool) string {
 	}
 	spans, runs := phrases(text)
 	k.found = append(k.found, runs...)
-	text = k.hide(text, append(spans, structures(text)...), "")
+	text = (&masker{}).hide(text, spans, "") // a piece of a phrase is no value of its own
+	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
 		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
 	} else {

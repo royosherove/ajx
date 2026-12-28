@@ -773,8 +773,8 @@ func (r *nameReader) places() {
 	}
 }
 
-// phrases are the spans of the word lists that open a wallet, and what looks
-// like one with no name in front or in the middle of something else.
+// phrases are the spans of the word lists that open a wallet, and all rows that
+// can be one: what stands of them is named.
 func phrases(text string) (spans [][2]int, runs []string) {
 	plain, starts := asciiCopy(text)
 	low := lowerASCII(writtenRe.ReplaceAllStringFunc(plain, asBlanks))
@@ -812,7 +812,8 @@ func phrases(text string) (spans [][2]int, runs []string) {
 							break
 						}
 					}
-					if re == wordListRe && behind <= row[0][0] && signedByRe.MatchString(low[behind:row[0][0]]) { // behind it more can follow
+					if re == wordListRe && behind <= row[0][0] && signedByRe.MatchString(low[behind:row[0][0]]) &&
+						(!digitsRe.MatchString(low[behind:row[0][0]]) || digitsRe.MatchString(low[row[0][1]:row[1][0]])) { // behind it more can follow; not "1. Check that every word"
 						row = row[:walletWords[slices.IndexFunc(walletWords, func(n int) bool { return n <= len(row) })]]
 					}
 					start, end = row[0][0], row[len(row)-1][1]
@@ -828,8 +829,8 @@ func phrases(text string) (spans [][2]int, runs []string) {
 					hidden, spans = append(hidden, [2]int{start, end}), append(spans, at)
 				} else {
 					taken = append(taken, [2]int{start, end})
-					runs = append(runs, plainMark+text[at[0]:at[1]])
 				}
+				runs = append(runs, plainMark+text[at[0]:at[1]])
 			}
 		}
 	}

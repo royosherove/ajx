@@ -151,6 +151,7 @@ _SMALL = "(?:^|[^a-z0-9_])([a-z]{3,8}(?:%s[a-z]{3,8}){11,})"
 _PHRASE, _LISTED, _WORD_LIST = re.compile(_SMALL % " "), re.compile(_SMALL % "[ \t\n,.)\"'\u2502\u25510-9-]{1,60}"), re.compile(_SMALL % "(?:[ \t\n,;.()\"'`|\u2502\u2551\\[\\]\\\\#0-9-]|[0-9]:){1,60}")
 _QUOTE = ("'", '"', "`")
 _SMALL_WORD = re.compile("[a-z]+")
+_NUMBER = re.compile("[0-9]")
 _WORD_ON = re.compile("[a-z0-9_]")
 _COMMON = set("the and for from are was not with has its but were been had his her our than".split())
 _PHRASE_NAME = re.compile("mnemonic|(?:^|[^s])phrase|(?:seed|recovery|secret|12|24)[ _-]?words")
@@ -539,7 +540,7 @@ class _Reader:
 
 
 def phrases(text):
-    """(spans of the word lists that open a wallet, what looks like one with no name in front or in the middle of something else)"""
+    """(spans of the word lists that open a wallet, all rows that can be one: what stands of them is named)"""
     low, spans, runs, taken = lower(_WRITTEN.sub(_as_blanks, text)), [], [], []
     for pattern in (_PHRASE, _WORD_LIST, _LISTED):   # on one line; in any other form behind its name; a list of words
         for match in pattern.finditer(low):
@@ -553,13 +554,14 @@ def phrases(text):
                 if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in (taken if pattern is _WORD_LIST else taken + spans)):
                     continue
                 start, end = row[0].start(), row[-1].end()
-                named = [m.end() for m in _PHRASE_NAME.finditer(low, max(0, start - 200), row[3].end())]
+                named = [max(0, start - 200) + m.end() for m in _PHRASE_NAME.finditer(low[max(0, start - 200):row[3].end()])]
                 if named:   # the name can be a part of the row
                     row = row[next((i for i, word in enumerate(row[:-11]) if word.start() >= named[-1]), 0):]
                     blank = next((i for i in range(1, len(row)) if "\n\n" in low[row[i - 1].end():row[i].start()]), 0)
                     if blank in _WALLET:   # the phrase ends at the first blank line
                         row = row[:blank]
-                    if pattern is _WORD_LIST and _SIGNED_BY.search(low, named[-1], row[0].start()):   # behind it more can follow
+                    if pattern is _WORD_LIST and _SIGNED_BY.search(low, named[-1], row[0].start()) and (   # behind it more can follow
+                            not _NUMBER.search(low, named[-1], row[0].start()) or _NUMBER.search(low, row[0].end(), row[1].start())):   # not "1. Check that every word"
                         row = row[:max(n for n in _WALLET if n <= len(row))]
                     start, end = row[0].start(), row[-1].end()
                 hide = named and len(row) in _WALLET or pattern is _PHRASE and text[start:end] == low[start:end] and len(row) in _WALLET and low[max(0, start - 1):start] in _QUOTE and low[end:end + 1] in _QUOTE
@@ -567,7 +569,9 @@ def phrases(text):
                     spans.append((start, end))
                 elif named or pattern is not _WORD_LIST:
                     taken.append((start, end))
-                    runs.append(PLAIN + text[start:end])
+                else:
+                    continue
+                runs.append(PLAIN + text[start:end])
     return spans, runs
 
 
