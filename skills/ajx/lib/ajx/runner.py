@@ -2530,11 +2530,8 @@ class Run(held_sign_in.Holder):
         write_record(self.run_dir / "setup.json", setup_results)
         if left:
             self._note_left(left)
-            said, note = unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture)
-            if said:
+            if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):
                 self.log(f"[{self.run_id}] WARNING {said}")
-            if note and unrun_setup.first_told(self.spec):
-                self.log(f"NOTE {note}")
         if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
@@ -3653,9 +3650,10 @@ class Run(held_sign_in.Holder):
         if setups and setups["ended"] < setups["of"]:
             self.held_back = {"why": f"[[setup]] {setups['ended'] + 1} of {setups['of']} did not end well, so the workspace can still lead to your own databases or servers", "step": look}
         elif told is not None:
-            if not told:
+            fixture = self.spec["task"].get("fixture_dir")
+            if not told and (not self.state.get("interruption_cleanup") or (self.state.get("execute") or {}).get("started_at") or not fixture or not unrun_setup.still_own(left["files"], workspace, fixture)):
                 return ""
-            self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
+            self.held_back = {"why": "the worker never started, and ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to", "step": look} if not told else {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
                               "step": ("Put back what the [[setup]] commands had there" if setups and setups["of"] else "Take out what was put there again") + f", in {workspace}", "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
@@ -5810,6 +5808,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
                 log(f"NOTE {note}")
+            for note in unrun_setup.own_notes(spec, starts) if not dry_run else ():
+                if unrun_setup.first_told(spec):
+                    log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")

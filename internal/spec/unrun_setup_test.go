@@ -110,127 +110,6 @@ func TestWhatIsNotAsTheSetupsLeftIt(t *testing.T) {
 	}
 }
 
-func TestATeardownThatRunsWithTheProjectsOwnSettings(t *testing.T) {
-	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
-	var shared struct{ Beside []leftCase }
-	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Beside) == 0 {
-		t.Fatal(err)
-	}
-	for _, c := range shared.Beside {
-		project := t.TempDir()
-		for name, text := range c.Files {
-			path := filepath.Join(project, name)
-			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if c.Git {
-			if err := exec.Command("git", "init", "-q", project).Run(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		commands := func(runs []string) (out []any) {
-			for _, run := range runs {
-				out = append(out, M{"run": run})
-			}
-			return out
-		}
-		if len(c.Teardown) == 0 {
-			c.Teardown = []string{"make reset"}
-		}
-		sp := M{"task": M{"fixture_dir": project}, "env": M(c.Env), "setup": commands(c.Setup), "teardown": commands(c.Teardown)}
-		said := ownSettings(sp, []PlanItem{{Cell: M{"harness": "claude-code"}, Rep: 1}})
-		if (len(said) == 1) != (c.Says != "") || len(said) == 1 && (!strings.HasPrefix(said[0], c.Says) || strings.Contains(said[0], "shop")) {
-			t.Errorf("%s: %q", c.Name, said)
-		}
-	}
-}
-
-func TestTheSameAfterTheSetups(t *testing.T) {
-	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
-	var shared struct{ After []leftCase }
-	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.After) == 0 {
-		t.Fatal(err)
-	}
-	for _, c := range shared.After {
-		project, workspace, setup := t.TempDir(), t.TempDir(), []any{}
-		for name, text := range c.Files {
-			for _, folder := range []string{project, workspace} {
-				path := filepath.Join(folder, name)
-				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		left := NewLeft(workspace, project, "t0k", "salt")
-		for _, run := range c.Setup {
-			cmd := exec.Command("/bin/sh", "-c", run)
-			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
-			_ = cmd.Run()
-			left = left.After()
-			setup = append(setup, M{"run": run})
-		}
-		sp := M{"task": M{"fixture_dir": project}, "setup": setup, "teardown": []any{M{"run": "make reset"}}}
-		if said, _ := OwnSettingsLeft(sp, M{"harness": "claude-code"}, left, workspace, project); !strings.HasPrefix(said, c.Says) || (said == "") != (c.Says == "") {
-			t.Errorf("%s: %q", c.Name, said)
-		}
-	}
-}
-
-func TestTheCalmLineWhereNoFileIsNamed(t *testing.T) {
-	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
-	var shared struct {
-		Notes []struct {
-			leftCase
-			Before, After string
-		}
-	}
-	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Notes) == 0 {
-		t.Fatal(err)
-	}
-	for _, c := range shared.Notes {
-		project, workspace, setup, teardown := t.TempDir(), t.TempDir(), []any{}, []any{}
-		for name, text := range c.Files {
-			for _, folder := range []string{project, workspace} {
-				path := filepath.Join(folder, name)
-				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		for _, run := range c.Setup {
-			setup = append(setup, M{"run": run})
-		}
-		if len(c.Teardown) == 0 {
-			c.Teardown = []string{"make reset"}
-		}
-		for _, run := range c.Teardown {
-			teardown = append(teardown, M{"run": run})
-		}
-		cell := M{"id": "a", "harness": "claude-code"}
-		sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{"fixture_dir": project}, "env": M(c.Env), "setup": setup, "teardown": teardown}
-		if said := strings.Join(OwnNotes(sp, []PlanItem{{Cell: cell, Rep: 1}}), ""); said != c.Before {
-			t.Errorf("%s, before: %q", c.Name, said)
-		}
-		left := NewLeft(workspace, project, "t0k", "salt")
-		for _, run := range c.Setup {
-			cmd := exec.Command("/bin/sh", "-c", run)
-			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
-			_ = cmd.Run()
-			left = left.After()
-		}
-		if _, note := OwnSettingsLeft(sp, cell, left, workspace, project); note != c.After {
-			t.Errorf("%s, after: %q", c.Name, note)
-		}
-		for range 2 { // again when the text of a command changes
-			if !FirstTold(sp) || FirstTold(sp) {
-				t.Errorf("%s: not told once", c.Name)
-			}
-			teardown[0] = M{"run": "make other"}
-		}
-	}
-}
-
 func TestARecordThatIsNotWhole(t *testing.T) {
 	for text, whole := range map[string]bool{`{"files": {".env": [false, {"id": "a"}]}, "names": []}`: true, `{}`: false, `{"x": 1}`: false, `{"files": [], "names": []}`: false,
 		`{"files": {}}`: false, `{"files": {".env": []}, "names": []}`: false, `{"files": {".env": [false, {}]}, "names": []}`: false} {
@@ -267,5 +146,74 @@ func TestALookAtOneLongLineIsShort(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("B="+line), 0o644)
 	if told := Changed(left.Record(), dir, "", "t0k", "salt"); len(told) != 1 || time.Since(at) > 5*time.Second {
 		t.Errorf("%q in %s", told, time.Since(at))
+	}
+}
+
+// What is told of the project's own settings, in the words of both CLIs, and when a stop before the worker holds the cleanup.
+func TestWhatIsToldOfTheProjectsOwnSettings(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/unrun_setup.json")
+	var shared struct {
+		Told []struct {
+			leftCase
+			Warns, Note, Late string
+			StillOwn          bool `json:"still_own"`
+		}
+	}
+	if err != nil || json.Unmarshal(data, &shared) != nil || len(shared.Told) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.Told {
+		project, workspace, setup, teardown := t.TempDir(), t.TempDir(), []any{}, []any{}
+		for name, text := range c.Files {
+			for _, folder := range []string{project, workspace} {
+				path := filepath.Join(folder, name)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if c.Git {
+			if err := exec.Command("git", "init", "-q", project).Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(c.Teardown) == 0 {
+			c.Teardown = []string{"make reset"}
+		}
+		for _, run := range c.Setup {
+			setup = append(setup, M{"run": run})
+		}
+		for _, run := range c.Teardown {
+			teardown = append(teardown, M{"run": run})
+		}
+		cell := M{"id": "a", "harness": "claude-code"}
+		sp := M{"path": filepath.Join(t.TempDir(), "trial.toml"), "task": M{"fixture_dir": project}, "env": M(c.Env), "setup": setup, "teardown": teardown}
+		plan := []PlanItem{{Cell: cell, Rep: 1}}
+		if said := strings.Join(ownSettings(sp, plan), ""); said != c.Warns {
+			t.Errorf("%s: %q", c.Name, said)
+		}
+		if said := strings.Join(OwnNotes(sp, plan), ""); said != c.Note {
+			t.Errorf("%s, note: %q", c.Name, said)
+		}
+		left := NewLeft(workspace, project, "t0k", "salt")
+		for _, run := range c.Setup {
+			cmd := exec.Command("/bin/sh", "-c", run)
+			cmd.Dir, cmd.Env = workspace, []string{"PATH=/usr/bin:/bin", "AJX_RUN_TOKEN=t0k"}
+			_ = cmd.Run()
+			left = left.After()
+		}
+		if said := OwnSettingsLeft(sp, cell, left, workspace, project); said != c.Late {
+			t.Errorf("%s, late: %q", c.Name, said)
+		}
+		var record M
+		if text, err := json.Marshal(left.Record()); err != nil || json.Unmarshal(text, &record) != nil || StillOwn(M(record["files"].(map[string]any)), workspace, project) != c.StillOwn {
+			t.Errorf("%s: still own is not %v", c.Name, c.StillOwn)
+		}
+		for range 2 { // again when the text of a command changes
+			if !FirstTold(sp) || FirstTold(sp) {
+				t.Errorf("%s: not told once", c.Name)
+			}
+			teardown[0] = M{"run": "make other"}
+		}
 	}
 }
