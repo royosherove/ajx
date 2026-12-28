@@ -593,13 +593,14 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 
 // endCut ends what a killed ajx left at work in these attempts, and returns them. Until then nobody can ask about their checks and
 // their cleanup, and a worker that does not end refuses the call: both come before anything of the call starts.
-func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, log func(string)) (cut []*Run, err error) {
+func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, reports *spec.Reports, log func(string)) (cut []*Run, err error) {
 	for _, it := range checked.plan {
 		run, err := loadRun(sp, it.Cell, it.Rep, log, true)
 		if err == nil && run.workerLeft() {
 			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
-				run.endsOnly, run.cleanedByHand = true, o.CleanedByHand
+				run.endsOnly, run.cleanedByHand, run.reports = true, o.CleanedByHand, reports // else what comes back later says that it still runs
 				cut = append(cut, run)
+				reports.Killed = true // whatever could be read of the copy
 			}
 		}
 		if err != nil {
@@ -830,7 +831,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 	}
 	if !o.DryRun {
-		cut, err := endCut(ctx, sp, checked, o, logf)
+		cut, err := endCut(ctx, sp, checked, o, reports, logf)
 		if err == nil && len(cut) > 0 { // each can be asked now: before a new attempt begins
 			if problem, stopped := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err }); stopped != nil {
 				err = &interruptError{}
@@ -857,6 +858,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			run, err := NewRun(sp, it.Cell, it.Rep, logf)
 			if err != nil {
 				return nil, err
+			}
+			if !lexists(run.StatePath) && reports.StillHas(run.RunID, "state.json") { // else its worker would start again
+				return nil, spec.Errorf("the reports of %s were deleted while ajx got ready. Nothing new was started. ajx still has them: the next `ajx run` puts them back", run.RunID)
 			}
 			run.cleanedByHand = o.CleanedByHand
 			runs = append(runs, run)
@@ -1040,7 +1044,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {
-		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put the files back. What was written into one of them before is still in it.", spec.InputList(back)))
+		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
 	}
 	for _, run := range runs {
 		run.outputThere()
