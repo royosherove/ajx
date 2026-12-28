@@ -313,7 +313,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		}
 		if has && mark != "" && olderReports(there, copied) && Resolve(there) == there {
 			aside := r.kept.out + "/replaced/" + id + "-" + randomName() // nobody's file is written over
-			if err = os.MkdirAll(filepath.Dir(aside), 0o755); err == nil {
+			if _, err = (util.OwnFolder{Ours: true, Top: r.kept.out, Siblings: true}).Make(filepath.Dir(aside)); err == nil {
 				err = os.Rename(there, aside)
 			}
 			if err == nil {

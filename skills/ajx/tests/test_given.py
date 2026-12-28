@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,8 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
+
+from ajx import given, runner  # noqa: E402
 
 TRIAL = """[trial]
 id = "t"
@@ -132,6 +135,22 @@ class GivenTest(unittest.TestCase):
                     self.assertTrue(one.startswith("client key=<redacted>\n" if kept else "not kept: another attempt of this trial was given a value of OPENAI_API_KEY that ajx"), (one, said))
                 self.assertEqual(said.count("what its commands print is not kept"), int(not kept), said)
 
+    def test_a_version_that_is_hidden_is_still_compared(self):
+        spec = {"path": str(self.trial), "trial": {"output_dir": str(self.root / "out")}, "cells": []}
+        run = mock.Mock(state={}, run_dir=self.root / "out/runs/c-r2")
+        run.spec = spec
+        with mock.patch.object(given, "_why", lambda run: ("not kept: ...", "")):
+            shown = given.version(run, "tool 1", "tool 1")
+        self.assertRegex(shown, r"^<redacted> \[hidden part [0-9a-f]{12}-[0-9a-f]{4}\]$")
+        self.assertEqual([runner.same_version(spec, shown, line) for line in ("tool 1", "tool 2")], [True, False])
+
+    def test_a_trial_folder_that_nobody_can_write(self):
+        self.trial.write_text(self.trial.read_text().replace("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2"))
+        (self.root / ".ajx-console").write_text("in the way")
+        self.assertNotIn("could not write .ajx-console/settings.key", self.ajx("prepare,execute,verify", OPENAI_API_KEY=self.key))
+        self.assertEqual(self.ajx("prepare,execute,verify", "c-r2", OPENAI_API_KEY=self.key).count("could not write .ajx-console/settings.key"), 1)
+        self.assertEqual(json.loads((self.root / "out/runs/c-r2/verify.json").read_text())["checks"][0]["stdout"], "client key=<redacted>\n")
+
     def later_without_cleanup(self):
         said = self.ajx("verify", OPENAI_API_KEY=self.key)
         if yes := re.search("settings.key` is gone.*`touch ([^`]+)`", said):   # nothing can be compared then
@@ -151,7 +170,7 @@ class GivenTest(unittest.TestCase):
 
     def test_the_products_version_after_the_worker(self):
         plain = self.trial.read_text()
-        for command, after in (("echo tool 1.2.3", "tool 1.2.3"), ("cat dev.log", "unavailable (not kept")):
+        for command, after in (("echo tool 1.2.3", "tool 1.2.3"), ("cat dev.log", "<redacted> [hidden part ")):
             with self.subTest(command):
                 self.setUp()
                 self.trial.write_text(plain.replace(str(json.loads(plain.partition("workspace_root = ")[2].partition("\n")[0])), str(self.root / "ws"))

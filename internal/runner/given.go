@@ -3,6 +3,7 @@ package runner
 import (
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,13 +27,16 @@ import (
 // onlyHere makes the marks where there is no key: only this process can read them again.
 var onlyHere = rand.Text()
 
-var toldOlder sync.Once
+// noKey begins their sign.
+const noKey = "no key "
+
+var toldOlder, toldKeyless sync.Once
 
 // marks is how a value is marked, and a sign of the key.
 func (r *Run) marks(create bool) (mark func(string) string, sign string) {
 	salt, sign := r.salt(create)
 	if sign == "" {
-		salt, sign = onlyHere, spec.KeyedDigest(onlyHere, "key")
+		salt, sign = onlyHere, noKey+spec.KeyedDigest(onlyHere, "key")
 	}
 	return func(value string) string { return spec.KeyedDigest(salt, value)[:16] }, sign
 }
@@ -50,6 +54,13 @@ func (r *Run) addGiven() {
 		})
 	}
 	r.goneElsewhere() // the command can delete those reports
+	if slices.ContainsFunc(r.lookedElsewhere(), func(g givenThere) bool { return g.keyless }) {
+		toldKeyless.Do(func() {
+			r.Log(fmt.Sprintf("[%s] WARNING ajx could not write .ajx-console/settings.key beside the trial file when another attempt began, so it cannot tell whether that one was "+
+				"given a key or password that is missing or another one in this terminal. If so, a log or a file that still holds it shows it in what the commands print: "+
+				"look at verify.json and teardown.json before you share them", r.RunID))
+		})
+	}
 	values := util.Given()
 	if len(values) == 0 {
 		return
@@ -106,9 +117,10 @@ var givenElsewhere = struct {
 }{keys: map[string]string{}, runs: map[string]givenThere{}}
 
 type givenThere struct {
-	stamp  string   // of its state.json, and how many values were known
-	names  []string // of the variables whose value is gone
-	unread bool     // its marks need a settings.key that is not there
+	stamp   string   // of its state.json, and how many values were known
+	names   []string // of the variables whose value is gone
+	unread  bool     // its marks need a settings.key that is not there
+	keyless bool     // there was no settings.key: nobody can read them
 }
 
 // goneElsewhere is goneValues for the other attempts of this output folder. unread: the marks of one cannot be read.
@@ -123,7 +135,6 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 	}
 	runs := filepath.Dir(r.RunDir)
 	givenElsewhere.Lock()
-	defer givenElsewhere.Unlock()
 	for _, path := range util.GlobIn(runs, "*/state.json") {
 		st, err := os.Stat(path)
 		if err != nil || filepath.Dir(path) == r.RunDir {
@@ -137,19 +148,37 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 			givenElsewhere.runs[path] = found
 		}
 	}
-	for path, found := range givenElsewhere.runs {
-		if dir := filepath.Dir(path); filepath.Dir(dir) == runs && dir != r.RunDir {
-			names, unread = append(names, found.names...), unread || found.unread
-		}
+	givenElsewhere.Unlock()
+	for _, found := range r.lookedElsewhere() {
+		names, unread = append(names, found.names...), unread || found.unread
 	}
 	slices.Sort(names)
 	return slices.Compact(names), unread
 }
 
+func (r *Run) lookedElsewhere() (all []givenThere) {
+	givenElsewhere.Lock()
+	defer givenElsewhere.Unlock()
+	for path, found := range givenElsewhere.runs {
+		if dir := filepath.Dir(path); filepath.Dir(dir) == filepath.Dir(r.RunDir) && dir != r.RunDir {
+			all = append(all, found)
+		}
+	}
+	return all
+}
+
 func lookGiven(path string, known map[string]bool) (found givenThere) {
-	state := util.ReadMap(path) // a damaged one is told elsewhere
+	state := util.ReadMap(path)                                                                  // a damaged one is told elsewhere
+	if copied := util.S(util.Get(state, "paths", "config_dir")) + "/auth.json"; isFile(copied) { // that worker can have renewed its sign-in just before ajx was killed or stopped
+		util.SignInFile(copied)
+		known = maps.Clone(known)
+		for value := range util.Given() {
+			known[value] = true
+		}
+	}
 	for sign, marks := range util.MapOr(state["given"]) {
-		if sign == spec.KeyedDigest(onlyHere, "key") { // this process gave them
+		if strings.HasPrefix(sign, noKey) { // of this process, or nobody can read them
+			found.keyless = found.keyless || !strings.HasSuffix(sign, spec.KeyedDigest(onlyHere, "key"))
 			continue
 		}
 		here := map[string]string{}
@@ -248,12 +277,13 @@ func (r *Run) tellGone(why, more string) {
 	}
 }
 
-// versionGiven is for the product's version, which a command prints too. One that is on record already, of before or of another attempt, is no news.
-func (r *Run) versionGiven(version, before any) any {
-	if util.S(version) == "" || version == before {
+// versionGiven is for the product's version, which a command prints too, and its line. One that is on record already, of before or of another
+// attempt, is no news. Another one is hidden as a whole, with the mark that tells whether a later one is the same (sameVersion).
+func (r *Run) versionGiven(version, line string, before any) any {
+	if line == "" || version == before {
 		return version
 	}
-	why, _ := r.whyNotKept()
+	why, more := r.whyNotKept()
 	if why == "" {
 		return version
 	}
@@ -264,5 +294,6 @@ func (r *Run) versionGiven(version, before any) any {
 			}
 		}
 	}
-	return "unavailable (" + why + ")"
+	r.tellGone(why, more)
+	return util.Redacted + hiddenVersion(r.Spec, line, true)
 }

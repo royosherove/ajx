@@ -20,7 +20,7 @@ from . import inputfiles, kept, kept_reports, known_values
 from . import spec as specmod
 from .owncopy import small_text
 from .spec import _inside
-from .util import _ignore_marked, now, read_json
+from .util import ignore_marked, now, read_json
 
 # Written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
 QUIET = re.compile(
@@ -142,7 +142,7 @@ def look(spec, repos=False):
         for base in listed(place, rel):
             path, name = f"{place}/{base}", f"{rel}/{base}"
             folder_too = os.path.isdir(path) and not os.path.islink(path)
-            if base == ".gitignore" and _ignore_marked(place):   # without it git would take in the reports that come back
+            if base == ".gitignore" and ignore_marked(place):   # without it git would take in the reports that come back
                 if repos and real != output:
                     report(path, name, True)
                 continue

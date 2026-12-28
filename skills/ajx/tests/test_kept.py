@@ -713,6 +713,9 @@ class KeptTests(unittest.TestCase):
             self.assertTrue((out / "runs" / name / ".gitignore").read_text().startswith("# ajx made this file"))
         self.assertTrue((out / "runs/a-r1/.gitignore").read_text().endswith("# mine\n"))
         self.assertFalse((out / ".gitignore").exists())
+        self.sh(f"rm -rf {out} seen state; mkdir {out}; touch state")   # nobody can write there, so there are no second names
+        self.run_reports()
+        self.sh(f"head -1 seen | grep -Fx .gitignore && test -e {out}/runs/a-r2/.gitignore")
 
     def test_the_second_name_of_the_state_knows_of_the_cleanup_that_began(self):
         # After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.

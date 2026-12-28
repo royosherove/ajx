@@ -19,7 +19,8 @@ from .util import read_json
 
 _values = {}   # value: the variable that it came with
 _HERE = secrets.token_hex(32)   # makes the marks where there is no key: only this process can read them again
-_told_older = []
+_NO_KEY = "no key "   # their sign begins so
+_told_older, _told_keyless = [], []
 keys = {}         # the sign of each settings.key that this process had: the key
 _elsewhere = {}   # state.json of another attempt: (its stamp and how many values were known, what _look found in it)
 # Claude Code gives each of its sessions a new one, for messages on this machine: it would hold back the output of whoever goes on in a new session.
@@ -42,7 +43,7 @@ def _marks(run, create):
     """(how a value is marked, a sign of the key)"""
     salt, sign = run._salt(create)
     if not sign:
-        salt, sign = _HERE, inputfiles.keyed_digest(_HERE, "key")
+        salt, sign = _HERE, _NO_KEY + inputfiles.keyed_digest(_HERE, "key")
     return (lambda value: inputfiles.keyed_digest(salt, value)[:16]), sign
 
 
@@ -57,6 +58,11 @@ def add(run):
                     "them. This is so for each attempt that an older ajx began")
     _take_sign_ins()
     _gone_elsewhere(run)   # the command can delete those reports
+    if any(keyless for *_, keyless in _elsewhere_of(run)) and not _told_keyless:
+        _told_keyless.append(run.run_id)
+        run.log(f"[{run.run_id}] WARNING ajx could not write .ajx-console/settings.key beside the trial file when another attempt began, so it cannot tell whether that one was "
+                "given a key or password that is missing or another one in this terminal. If so, a log or a file that still holds it shows it in what the commands print: "
+                "look at verify.json and teardown.json before you share them")
     if not _values:
         return
     mark, sign = _marks(run, True)
@@ -95,16 +101,26 @@ def _gone_elsewhere(run):
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
             if path.parent != run.run_dir and _elsewhere.get(path, ("",))[0] != stamp:
                 _elsewhere[path] = stamp, _look(path, known)
-    found = [gone for path, (_, gone) in list(_elsewhere.items()) if path.parent.parent == runs and path.parent != run.run_dir]
-    return sorted({name for names, _ in found for name in names}), any(unread for _, unread in found)
+    found = _elsewhere_of(run)
+    return sorted({name for names, *_ in found for name in names}), any(unread for _, unread, _ in found)
+
+
+def _elsewhere_of(run):
+    return [gone for path, (_, gone) in list(_elsewhere.items()) if path.parent.parent == run.run_dir.parent and path.parent != run.run_dir]
 
 
 def _look(path, known):
-    names, unread = set(), False
+    names, unread, keyless = set(), False, False
     with contextlib.suppress(OSError, ValueError, AttributeError, TypeError, RecursionError):   # a damaged one is told elsewhere
         state = read_json(path, {})
+        copy = f"{(state.get('paths') or {}).get('config_dir')}/auth.json"
+        if os.path.isfile(copy):   # that worker can have renewed its sign-in just before ajx was killed or stopped
+            known_values.sign_in(copy)
+            _take_sign_ins()
+            known = {*known, *_values}
         for sign, marks in (state.get("given") or {}).items():
-            if sign == inputfiles.keyed_digest(_HERE, "key"):   # this process gave them
+            if sign.startswith(_NO_KEY):   # of this process, or nobody can read them
+                keyless = keyless or not sign.endswith(inputfiles.keyed_digest(_HERE, "key"))
                 continue
             salt = inputfiles.keyed_digest(keys[sign], state.get("run_token") or "") if sign in keys else ""
             here = {inputfiles.keyed_digest(salt, value)[:16]: value for value in known} if salt else {}
@@ -114,7 +130,7 @@ def _look(path, known):
                     known_values.note(name, here[mark])   # hidden from now on, and not given to this attempt
                 else:
                     names.add(name or "a variable")
-    return names, unread
+    return names, unread, keyless
 
 
 def _why(run):
@@ -172,11 +188,14 @@ def _tell(run, why, more):
     run.log(f"[{run.run_id}] what its commands print is {why}{more}")
 
 
-def version(run, text, before=None):
-    """The product's version, which a command prints too. One that is on record already, of `before` or of another attempt, is no news."""
-    if not text or text == before or not (why := _why(run)[0]):
+def version(run, text, line, before=None):
+    """The product's version, which a command prints too, and its line. One that is on record already, of `before` or of another attempt, is no
+    news. Another one is hidden as a whole, with the mark that tells whether a later one is the same (runner.same_version)."""
+    if not line or text == before:
         return text
-    from .runner import recorded_versions   # it imports this module
-    if any(text in was.values() for attempts in recorded_versions(run.spec).values() for was in attempts.values()):
+    why, more = _why(run)
+    from .runner import _version_mark, recorded_versions   # it imports this module
+    if not why or any(text in was.values() for attempts in recorded_versions(run.spec).values() for was in attempts.values()):
         return text
-    return f"unavailable ({why})"
+    _tell(run, why, more)
+    return f"{known_values.REDACTED} [hidden part {'-'.join(_version_mark(run.spec, line, True)) or 'unknown'}]"

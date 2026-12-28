@@ -16,7 +16,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import inputfiles, kept
-from .util import file_id, read_json, write_json
+from .util import file_id, own_folder, read_json, write_json
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
 # In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
@@ -241,7 +241,7 @@ class Reports:
                 if has and mark and _older(there, copy) and os.path.realpath(there) == there:
                     aside = f"{self.kept.out}/replaced/{name}-{secrets.token_hex(4)}"   # nobody's file is written over
                     try:
-                        os.makedirs(os.path.dirname(aside), exist_ok=True)
+                        own_folder(os.path.dirname(aside), ours=True, top=self.kept.out, siblings=True)
                         os.rename(there, aside)
                         try:
                             self._second(copy, there)

@@ -83,6 +83,7 @@ type Run struct {
 	goctx           context.Context
 	signInGone      func()             // ends holdsSignIn
 	gitAsked        bool               // whether git leaves the run folder out is settled
+	ignored         []string           // the folders of the reports with a .gitignore of ajx
 	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
@@ -435,16 +436,26 @@ func (r *Run) save() error {
 	}
 	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
 	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
+	for _, folder := range []string{r.OutDir, r.RunDir} {
+		if util.IgnoreMarked(folder) {
+			r.ignored = append(r.ignored, folder)
+		}
+	}
 	return err
 }
 
 // oursBack: a command that ran can have deleted the key of the marks, and the reports: their .gitignore comes back before ajx writes anything there.
 func (r *Run) oursBack() {
 	if path := spec.Resolve(util.S(r.Spec["path"])); r.settingsKey != "" && exists(path) {
-		spec.SettingsKey(path, true)
+		spec.KeyBack(path, r.settingsKey)
 	}
 	if r.reports != nil {
 		r.reports.OutOfGit(r.RunID)
+	}
+	for _, folder := range r.ignored {
+		if !lexists(filepath.Join(folder, ".gitignore")) { // no second name of it, as in a home that nobody can write
+			_, _ = util.OwnFolder{Ours: true, Siblings: true}.Make(folder)
+		}
 	}
 }
 
@@ -1308,20 +1319,19 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
-	productVersion, err := r.productVersion(ctx)
+	productVersion, err := r.productVersion(ctx, nil)
 	if err != nil {
 		return err
 	}
-	productVersion = r.versionGiven(productVersion, nil)
 	// Asked again as a later run will ask it: only the two answers outside an attempt can be compared.
 	var outside any
 	if v := util.S(productVersion); v != "" && !strings.HasPrefix(v, noVersion) {
-		o, _, err := versionOutside(r.goctx, r.Spec, r.Cell)
+		o, line, err := versionOutside(r.goctx, r.Spec, r.Cell)
 		if err != nil {
 			return err
 		}
 		if o != "" {
-			outside = r.versionGiven(o, v)
+			outside = r.versionGiven(o, line, nil)
 		}
 	}
 	hb := r.Harness.Base()
@@ -1431,19 +1441,20 @@ func pyOrEmpty(v any) string {
 	return pyStr(v)
 }
 
-func (r *Run) productVersion(ctx *plugin.Ctx) (any, error) {
+func (r *Run) productVersion(ctx *plugin.Ctx, before any) (any, error) {
 	cmd := util.S(util.Get(r.Spec, "trial", "product_version_cmd"))
 	if cmd == "" {
 		return nil, nil
 	}
 	open := *ctx
 	open.Raw = true
+	r.addGiven()
 	res, err := r.contextShell(cmd, &open, 60, "environment")
 	if err != nil {
 		return nil, err
 	}
-	shown, _ := printedVersion(r.Spec, res, true)
-	return shown, nil
+	shown, line := printedVersion(r.Spec, res, true)
+	return r.versionGiven(shown, line, before), nil
 }
 
 // printedVersion is the version in the result of product_version_cmd, in which
@@ -1465,13 +1476,17 @@ func printedVersion(sp, res M, create bool) (shown, line string) {
 		return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"])), ""
 	}
 	if strings.Contains(shown, util.Redacted) {
-		mark := "unknown"
-		if own, key := versionMark(sp, line, create); key != "" {
-			mark = own + "-" + key
-		}
-		shown += " [hidden part " + mark + "]"
+		shown += hiddenVersion(sp, line, create)
 	}
 	return shown, line
+}
+
+func hiddenVersion(sp M, line string, create bool) string {
+	mark := "unknown"
+	if own, key := versionMark(sp, line, create); key != "" {
+		mark = own + "-" + key
+	}
+	return " [hidden part " + mark + "]"
 }
 
 // versionMark is what stands for a version's line, and for the key; "" without a key.
@@ -2658,11 +2673,11 @@ func (r *Run) stageTeardown() error {
 	if r.workerRan { // a cleanup that comes later says nothing about the product the worker had
 		env["product_version_after"] = nil
 		if exists(ctx.Workspace) {
-			pv, err := r.productVersion(ctx)
+			pv, err := r.productVersion(ctx, env["product_version_before"])
 			if err != nil {
 				return err
 			}
-			env["product_version_after"] = r.versionGiven(pv, env["product_version_before"])
+			env["product_version_after"] = pv
 		}
 	}
 	if err := r.writeJSON("environment.json", env); err != nil && !util.DiskFull(err) {

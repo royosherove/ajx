@@ -278,6 +278,9 @@ func TestReportsThatComeBackStayOutOfGit(t *testing.T) {
 			t.Errorf("%s: %q", id, got)
 		}
 	}
+	k.sh("rm -rf " + out + " seen state; mkdir " + out + "; touch state") // nobody can write there, so there are no second names
+	k.run(path, false, withArchive...)
+	k.sh("head -1 seen | grep -Fx .gitignore && test -e " + out + "/runs/a-r2/.gitignore")
 }
 
 // After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.

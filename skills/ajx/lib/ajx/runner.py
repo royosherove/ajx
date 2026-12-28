@@ -1858,6 +1858,7 @@ class Run(held_sign_in.Holder):
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._beside_before = None  # what lay in a closed workspace_root before this attempt; None: not known
         self._git_asked = False     # whether git leaves the run folder out is settled
+        self._ignored = []          # the folders of the reports with a .gitignore of ajx
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
         self.state_path = self.run_dir / "state.json"
@@ -2157,13 +2158,18 @@ class Run(held_sign_in.Holder):
         if not self._git_asked:   # after the state: a folder with another file and no state is a damaged attempt
             self._git_asked = True
             util.own_folder(self.run_dir, ours=True, top=self.out_dir, siblings=True)
+            self._ignored = [folder for folder in (Path(self.out_dir), self.run_dir) if util.ignore_marked(folder)]
 
     def _ours_back(self):
         """A command that ran can have deleted the key of the marks, and the reports: their .gitignore comes back before ajx writes anything there."""
         if self._settings_key and os.path.isfile(self.spec["path"]):
-            inputfiles.settings_key(Path(self.spec["path"]).resolve(), True)
+            inputfiles.settings_key(Path(self.spec["path"]).resolve(), True, self._settings_key)
         if self.reports:
             self.reports.out_of_git(self.run_id)
+        for folder in self._ignored:
+            if not os.path.lexists(folder / ".gitignore"):   # no second name of it, as in a home that nobody can write
+                with suppress(OSError):
+                    util.own_folder(folder, ours=True, siblings=True)
 
     def status(self, stage):
         return self.state["stages"].get(stage, {}).get("status")
@@ -2629,9 +2635,9 @@ class Run(held_sign_in.Holder):
             "harness": {"name": self.harness.name, **harness_facts, "verified_live": self.harness.verified_live,
                         "clean_supported": self.harness.clean_supported, "can_resume": self.harness.can_resume,
                         "telemetry": self.harness.telemetry},
-            "product_version_before": (version := given.version(self, self._product_version(ctx))),
+            "product_version_before": (version := given.version(self, *self._product_version(ctx))),
             # asked again as a later run will ask it: only the two answers outside an attempt can be compared
-            "product_version_outside": given.version(self, version_outside(self.spec, self.cell)[0], version) if version and not version.startswith(NO_VERSION) else None,
+            "product_version_outside": given.version(self, *version_outside(self.spec, self.cell)) if version and not version.startswith(NO_VERSION) else None,
             "auth": {**self.auth.describe(), "profile": self.auth.profile, "problems": problems,
                      "identity": checks["auth_identity"],
                      **({"provider_hint": self.auth.provider_hint(view["effective"])}
@@ -2713,7 +2719,10 @@ class Run(held_sign_in.Holder):
 
     def _product_version(self, ctx):
         cmd = self.spec["trial"].get("product_version_cmd")
-        return product_version(self.spec, lambda: context_shell(cmd, ctx, timeout=60, location="environment", raw=True), create=True)[0] if cmd else None
+        if not cmd:
+            return None, ""
+        given.add(self)
+        return product_version(self.spec, lambda: context_shell(cmd, ctx, timeout=60, location="environment", raw=True), create=True)
 
     def _harness_facts(self, ctx, refresh=False):
         manifest = self.state.get("agent_configuration")
@@ -4177,7 +4186,7 @@ class Run(held_sign_in.Holder):
         else:
             env["harness_version_after"] = self.harness.version()
         if self.worker_ran:   # a cleanup that comes later says nothing about the product the worker had
-            env["product_version_after"] = given.version(self, self._product_version(ctx), env.get("product_version_before")) if Path(ctx["workspace"]).exists() else None
+            env["product_version_after"] = given.version(self, *self._product_version(ctx), env.get("product_version_before")) if Path(ctx["workspace"]).exists() else None
         try:
             write_record(self.run_dir / "environment.json", env)
         except OSError as exc:
