@@ -1,0 +1,22 @@
+[
+{"command": "acme 2fa on", "output": "Secret key: JQ7M WX2K PLRT 5NVG HZQA T3YS\nThen enter the code.", "prose": "I put JQ7M WX2K PLRT 5NVG HZQA T3YS and JQ7MWX2KPLRT5NVGHZQAT3YS into the app", "gone": ["JQ7M", "WX2K", "T3YS", "JQ7MWX2KPLRT5NVGHZQAT3YS"], "named": []},
+{"command": "acme 2fa on", "output": "Setup key: jq7m wx2k plrt 5nvg hzqa t3ys\nPrivate key: JQ7M WX2K PLRT 5NVG HZQA T3YS RB", "prose": "It was refused", "gone": ["jq7m", "wx2k", "t3ys", "WX2K", " RB"], "named": []},
+{"command": "curl localhost/2fa", "output": "{\"success\":\"OK\",\"key\":\"jq7m wx2k plrt 5nvg hzqa t3ys\",\"qr\":\"data:\"}", "prose": "It was refused", "gone": ["wx2k", "t3ys"], "named": []},
+{"command": "curl localhost/2fa", "output": "<p>Enter this key <kbd>jq7m wx2k plrt 5nvg hzqa t3ys</kbd> into your app.</p>", "prose": "It was refused", "gone": ["wx2k", "t3ys"], "named": []},
+{"command": "SETUP_KEY=JQ7M WX2K PLRT 5NVG HZQA T3YS acme", "output": "no", "prose": "It was refused", "gone": ["WX2K", "T3YS"], "named": []},
+{"command": "cat a.txt", "output": "Private key: abcd efgh ijkl mnop", "prose": "It was refused", "gone": ["efgh", "mnop"], "named": []},
+{"command": "acme 2fa on", "output": "Secret key: JQ7M WX2K\nMaster key: 4821 9034 5517 2206", "prose": "It was refused", "gone": ["JQ7M", "4821"], "named": ["WX2K", "9034 5517 2206"]},
+{"command": "oathtool --totp -b JQ7M WX2K PLRT 5NVG HZQA T3YS", "output": "web1 web2 web3 web4\nNote: this that with from\nkey sizes 1px 2px 3px 4px\nbut not the 2.3.2 one", "prose": "no", "gone": [], "named": ["JQ7M WX2K PLRT 5NVG HZQA T3YS"]},
+{"command": "{C} -d 'user=admin&password=tigermoon&remember=1' localhost/login", "output": "401", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=tigermoon/' .env", "output": "no", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon", "^DB_PASSWORD"]},
+{"command": "{C} --user app:tigermoon localhost/x", "output": "401", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "{C} -H 'Authorization: Basic {U}' localhost", "output": "401", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "kubectl get secret db -o yaml", "output": "kind: Secret\ndata:\n  password: {V}", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "cat config.json", "output": "{\"auths\":{\"r.x.dev\":{\"auth\":\"{U}\"}}}", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "printf 'tigermoon\\ntigermoon\\n' | passwd app", "output": "no", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "cat login.exp", "output": "expect \"Password:\"\nsend \"tigermoon\\r\"", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "cat c.yml", "output": "password: ${DB_PASSWORD:-tigermoon}", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "acme login", "output": "Login: bob / tigermoon", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "{C} 'localhost/?password=%74igermoon'", "output": "401", "prose": "The page did not take tigermoon either", "gone": [], "named": ["tigermoon"]},
+{"command": "{C} -d 'user=admin&password=tigermoon' localhost/orders", "output": "401", "prose": "The orders on localhost for admin and password", "gone": [], "named": []}
+]

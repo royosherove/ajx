@@ -298,7 +298,10 @@ var notItsValueRe = regexp.MustCompile(`((?:(?:^|[^A-Za-z0-9_\\-]|\\[nrt])(?:[A-
 
 const nameStop = "\ue000"
 
-var anyHiddenRe = regexp.MustCompile("[\ue001-\ue003]")
+var (
+	anyHiddenRe = regexp.MustCompile("[\ue001-\ue003]")
+	ourSignRe   = regexp.MustCompile("[\ue001-\ue004]")
+)
 
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
@@ -316,6 +319,8 @@ type masker struct {
 // take notes the value between start and end as one that is a secret.
 func (k *masker) take(text string, start, end int) {
 	k.found = append(k.found, wholeValues(text, start, end)...)
+	k.found = append(k.found, plainWords(text[start:end], false)...)
+	k.found = append(k.found, keyRows(text[start:end])...)
 	k.takeMade(text[start:end])
 }
 
@@ -334,7 +339,7 @@ func (k *masker) mask(text string, named bool) string {
 	text = shorten(text)
 	before := strings.Count(text, secretMarker)
 	// What is hidden first is one character while the rules run, as they take a value up to the next blank.
-	text = anyHiddenRe.ReplaceAllString(text, "\ufffd")
+	text = ourSignRe.ReplaceAllString(text, "\ufffd")
 	k.found = append(k.found, inAddresses(text)...)
 	if len(k.known) == 0 { // as they stand, before a rule for something else takes a part of one
 		for _, span := range toolPlaces(text) {
@@ -347,6 +352,7 @@ func (k *masker) mask(text string, named bool) string {
 	spans, runs := phrases(text)
 	k.found = append(k.found, runs...)
 	text = (&masker{}).hide(text, spans, "") // a piece of a phrase is no value of its own
+	text = joinGroups(text)
 	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
 		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
@@ -362,6 +368,8 @@ func (k *masker) mask(text string, named bool) string {
 	}
 	text = k.maskLater(laterRes[1], k.maskTools(text))
 	text = k.hide(text, nearby(text, named), secretMarker)
+	k.found = append(k.found, leftBehind(text)...)
+	text = strings.ReplaceAll(text, grouped, " ")
 	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
 		k.counts["secret"] += n
 	}
@@ -472,6 +480,7 @@ func (k *masker) maskFirst(text string) string {
 			}
 			if r.kind == "account" {
 				k.takeMade(text[kept:m[1]])
+				k.found = append(k.found, plainWords(text[kept:m[1]], true)...) // Login: bob / V
 			}
 			b.WriteString(r.replacement)
 			break
@@ -738,7 +747,7 @@ func knownValues(found []string) []string {
 		if strings.HasPrefix(value, plainMark) {
 			continue
 		}
-		texts := written(value)
+		texts := append(written(strings.ReplaceAll(value, grouped, " ")), written(strings.ReplaceAll(value, grouped, ""))...)
 		plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(value, "="))
 		if err == nil && !bytes.ContainsFunc(plain, func(r rune) bool { return r >= utf8.RuneSelf }) {
 			texts = append(texts, wholeValues(string(plain), 0, len(plain))...)
