@@ -1037,6 +1037,15 @@ prompt is different: the worker gets its bytes as you wrote them, Windows line
 ends included, and changing them is a changed prompt. The console saves both
 files with the kind of line end they had.
 
+**Only starting files changed.** An attempt that began has its own copy of them, so it can be finished: its checks,
+its cleanup and its report. After Ctrl-C or a failed report call the same command goes on, also when a dev server wrote
+its cache in your project meanwhile. A `NOTE` names what changed, no worker starts, and the pages and `status` go on saying
+it. Still refused: a new attempt (the refusal then prints the `--runs` command that finishes those that began), a folder in which
+nothing is left to do, a change in the trial folder itself, and an attempt whose open check or cleanup may read your own
+folder (`$AJX_TRIAL_DIR/../want.csv`, or a script of the trial folder that looks further up). One that names only plain files of the
+trial folder (`$AJX_TRIAL_DIR/check.sh`) goes on. `ajx ci` finishes the attempt and exits 4 when all passed, for its verdict is not about
+today's files.
+
 Undo the change and the folder is usable again: put a changed or missing file back,
 move a new one, or a saved output that ajx does not know, out of the trial folder or
 delete it. `status`, `results`, `report`,

@@ -352,7 +352,10 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     if task.get("fixture_dir"):
         fixture = (base / task["fixture_dir"]).resolve()
         if not cleanup_only:
-            _need(fixture.is_dir(), f"fixture_dir not found: {fixture}")
+            begun = not fixture.exists() and any(Path(trial["output_dir"]).glob("runs/*/state.json"))
+            _need(fixture.is_dir(), f"fixture_dir not found: {fixture}" + begun * (
+                ". An attempt that began and is not finished has its own copy of it: put the folder back, or make an empty one there, "
+                "and the same command finishes that attempt"))
         task["fixture_dir"] = str(fixture)
     else:
         task["fixture_dir"] = None

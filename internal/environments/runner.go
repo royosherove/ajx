@@ -1558,6 +1558,9 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	if r.backend == "container" && r.hurried == silentDocker {
 		return nil, envError("Docker gave no answer since the stop, so the command was not started")
 	}
+	if r.backend == "local" {
+		fullEnv = ctx.Guarded(fullEnv)
+	}
 	began := time.Now()
 	argv, err := r.self().Wrap([]string{"/bin/sh", "-c", command}, ctx, fullEnv)
 	var result util.M

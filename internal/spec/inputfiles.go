@@ -32,7 +32,8 @@ import (
 // and a later command compares. A file that was there and is changed or gone, or
 // a new file in a folder that held files then, means the recorded verdicts are
 // not about today's files: `ajx run` and `ajx ci` refuse the folder and the other
-// surfaces say so. Another new file (notes, a saved log), and a file that was
+// surfaces say so. (An attempt that began is finished after a change of starting
+// files only: runner.Finishes.) Another new file (notes, a saved log), and a file that was
 // written while the trial's own commands ran, is only mentioned.
 //
 // A person saves what ajx prints beside the trial (`| tee logs/run.txt`, `>>
@@ -75,18 +76,20 @@ func readInputs(out string) M {
 
 // InputCheck is what a comparison of the record with today's files found.
 type InputCheck struct {
-	out     string       // the output folder
-	notes   map[string]M // attempt -> its starting_files, read once
-	Changed []string     // the verdicts are older than these: "expected.csv (changed)"
-	Unsure  []string     // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
-	Doubt   []string     // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
-	Older   bool         // attempts of an older ajx are there: Changed is not known
-	Unknown string       // why (some of) the files cannot be compared; "" when all were
-	Record  M            // the record the attempts were made with, nil when there is none
-	Started bool         // the output folder holds attempts
-	now     M
-	ended   M // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
-	differ  M // the same for each file that a check can read: see TrialFiles
+	out      string       // the output folder
+	notes    map[string]M // attempt -> its starting_files, read once
+	Changed  []string     // the verdicts are older than these: "expected.csv (changed)"
+	Unsure   []string     // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
+	Doubt    []string     // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
+	Older    bool         // attempts of an older ajx are there: Changed is not known
+	Unknown  string       // why (some of) the files cannot be compared; "" when all were
+	Record   M            // the record the attempts were made with, nil when there is none
+	Started  bool         // the output folder holds attempts
+	now      M
+	back     bool     // a file that was noted as changed is as recorded again
+	starting []string // the paths of those of Changed that are only starting files: the trial folder does not hold them
+	ended    M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
+	differ   M        // the same for each file that a check can read: see TrialFiles
 }
 
 type inputFile struct {
@@ -1128,6 +1131,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 	}
 	if r.now == nil {
 		c.Changed = append(c.Changed, show("")+" (holds more files than ajx can compare)")
+		if r.label == "fixture" {
+			c.starting = append(c.starting, r.path)
+		}
 		return
 	}
 	// Files that held ajx's output only when the attempts were made. They count as not there.
@@ -1174,6 +1180,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			if len(ended) == 2 && ended[0] != nil {
 				c.Unsure = append(c.Unsure, show(key)+" (was there when a run ended)")
 			}
+			if len(ended) == 2 && ended[1] == "changed" {
+				c.putBack(r.label+"/"+key, ended)
+			}
 			continue
 		}
 		f, path := r.seen[key], filepath.Join(r.path, filepath.FromSlash(key))
@@ -1219,6 +1228,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				c.Unsure = append(c.Unsure, show(key)+" (not compared when its key was lost)")
 			} else if len(ended) == 2 && ended[0] != markV && ended[0] != any(mark) {
 				c.Unsure = append(c.Unsure, show(key)+" (was different when a run ended)")
+			}
+			if len(ended) == 2 && ended[1] == "changed" {
+				c.putBack(r.label+"/"+key, ended)
 			}
 			continue
 		}
@@ -1282,7 +1294,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+" (longer)")
 		case then && there && sameEnds(old, mark):
 			c.Unsure = append(c.Unsure, show(key)+" (too big to compare whole; its time changed)")
-		case byCommand || beforeChecks || asItEnded:
+		case (byCommand || beforeChecks || asItEnded) && !(len(ended) == 2 && ended[1] == "changed"): // what was changed before a run went on stays so
 			note("unsure")
 			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
 		case isNew && there && !only && justMade(f.info): // made for `| tee logs/run.txt`, or by the person just now
@@ -1293,9 +1305,28 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				what = strings.TrimSuffix(what, ")") + c.whoBegan(r.label+"/"+key, util.List(c.ended[r.label+"/"+key])[0]) + ")"
 			}
 			c.Changed = append(c.Changed, show(key)+what)
+			if only || r.label == "fixture" {
+				c.starting = append(c.starting, path)
+			}
 		default:
 			c.Unsure = append(c.Unsure, show(key)+what)
 		}
+	}
+}
+
+// putBack notes that the person's change is undone: what a command of the trial writes there from now on is no change of theirs.
+func (c *InputCheck) putBack(key string, ended []any) {
+	if c.ended == nil {
+		c.ended = M{}
+	}
+	c.back, c.ended[key] = true, []any{ended[0], "put back"}
+}
+
+// NoteStart does NoteEnd before a run goes on, when the notes would mislead otherwise: one more save of a changed file while
+// the checks run does not make it a change of theirs.
+func (c *InputCheck) NoteStart(sp M) {
+	if c.back || len(c.Refused()) > 0 {
+		c.NoteEnd(sp)
 	}
 }
 
@@ -1692,6 +1723,81 @@ const NotKnown = "It is not known whether"
 // Refused is what a new run refuses: what changed since the attempts, and in the
 // folder of an older ajx what changed since this one first saw it.
 func (c *InputCheck) Refused() []string { return append(slices.Clone(c.Changed), c.Doubt...) }
+
+// OnlyStarting: something is refused, and all of it is starting files. An attempt that has its copy of them is not made with
+// these; the trial folder, where the checks lie, and the settings are as they were.
+func (c *InputCheck) OnlyStarting() bool {
+	return len(c.starting) > 0 && len(c.starting) == len(c.Changed)+len(c.Doubt)
+}
+
+// StartingReadBy: an open command of this table of the trial ("verify") may read a changed starting file where it lies, not in
+// the workspace: `diff out.csv $AJX_TRIAL_DIR/../want.csv`. Then its answer hangs on the change. Only what is known not to
+// is none: each path in the command, in the [env] values that it uses and in the files of the trial folder that it names
+// leads elsewhere, and nothing there looks further up.
+// shortcut: what such a file starts or reads in turn is not looked at; the run says so before it goes on.
+func (c *InputCheck) StartingReadBy(sp M, table string) bool {
+	const inTrial = "$AJX_TRIAL_DIR"
+	fixture, home, typed := Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), os.Getenv("HOME"), filepath.Dir(util.S(sp["path"]))
+	trial := Resolve(typed)
+	rel, err := filepath.Rel(trial, fixture)
+	below, inHome := err == nil && rel != "." && !strings.HasPrefix(rel, ".."), home != "" && inside(fixture, Resolve(home))
+	plain := strings.NewReplacer(`\`, "", `"`, "", "'", "", "${AJX_TRIAL_DIR}", inTrial, typed, inTrial, trial, inTrial)
+	expand := strings.NewReplacer("${HOME}/", home+"/", "$HOME/", home+"/", "~/", home+"/")
+	values := []M{util.MapOr(sp["env"])}
+	for _, cell := range util.Maps(sp["cells"]) {
+		values = append(values, util.MapOr(cell["env"]))
+	}
+	seen := map[string]bool{}
+	var reads func(text string, file bool) bool
+	reads = func(text string, file bool) bool {
+		text = plain.Replace(text)
+		for _, named := range trialPath.FindAllStringSubmatch(text, -1) {
+			at := filepath.Join(trial, named[1])
+			real := Resolve(at)
+			if !isFile(at) || strings.Contains(named[1], "..") || !inside(real, trial) || onlyStarting(real, trial, fixture) || slices.Contains(c.starting, real) {
+				return true
+			} else if !seen[real] {
+				seen[real] = true
+				if st, err := os.Stat(real); err != nil || st.Size() > 8<<20 || reads(smallText(real), true) {
+					return true
+				}
+			}
+		}
+		text = trialPath.ReplaceAllString(text, "")
+		if strings.Contains(text, "AJX_TRIAL_DIR") || strings.Contains(text, fixture) ||
+			file && (looksFurther.MatchString(text) || strings.Count(text, "dirname") > 1 || below && strings.Contains(text, rel)) {
+			return true
+		}
+		for _, env := range values {
+			for name, value := range env {
+				if strings.Contains(text, name) && !seen["$"+name+PyStr(value)] {
+					seen["$"+name+PyStr(value)] = true
+					if reads(PyStr(value), false) {
+						return true
+					}
+				}
+			}
+		}
+		text = expand.Replace(text)
+		if inHome && toHome.MatchString(text) {
+			return true
+		}
+		return slices.ContainsFunc(pathInText.FindAllStringSubmatch(text, -1), func(m []string) bool {
+			at := Resolve(filepath.Clean(m[2]))
+			return at != "/" && (inside(at, fixture) || inside(fixture, at))
+		})
+	}
+	return slices.ContainsFunc(util.Maps(sp[table]), func(command M) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(command)), func(value any) bool { return reads(fmt.Sprint(value), false) })
+	})
+}
+
+var (
+	trialPath    = regexp.MustCompile(`\$AJX_TRIAL_DIR((?:/[\w.@%+-]+)+)`)
+	looksFurther = regexp.MustCompile(`(^|[^.])\.\.($|[^.])|parent|rev-parse`)
+	toHome       = regexp.MustCompile(`HOME|(^|[\s=:(])~(\w|\s*($|[;&|)]))|\bcd\s*($|[;&|)])`)
+	pathInText   = regexp.MustCompile(`(^|[^\w.@%+/-])(/[\w.@%+/-]*)`)
+)
 
 // Since is the text for the pages and for `ajx report` and `ajx export`: what
 // changed since the attempts, or that this is not known. "" for nothing.

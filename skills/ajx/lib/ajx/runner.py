@@ -20,6 +20,7 @@ Rules:
 
 import copy
 import errno
+import functools
 try:
     import fcntl
 except ImportError:  # a platform with no kernel file lock: acquire_lock refuses to run there
@@ -34,6 +35,7 @@ import shutil
 import signal
 import socket
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -556,6 +558,12 @@ def met(spec):
             "cut_images": sorted(cut_images)}
 
 
+@functools.lru_cache(maxsize=None)
+def _tell_once(text):
+    """The version command is asked once for each cell."""
+    print(f"ajx: {text}", file=sys.stderr)
+
+
 def version_outside(spec, cell):
     """What product_version_cmd prints for a cell outside an attempt, in a scratch copy of the starting files (the
     command may be one of them); None for a cell in a container, and when no such copy can be made (an environment
@@ -565,11 +573,12 @@ def version_outside(spec, cell):
         return None, ""
     cmd = spec["trial"]["product_version_cmd"]
     try:
-        with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp, docker_guard.Outside(tmp, _tell_once) as docker:
             envcheck.scratch_workspace(spec, tmp)
             ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
+            ctx["docker_guard"] = docker.guard
             return product_version(
-                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=place.child_env(ctx["check_env"], ctx["unset_env"]), raw=True)
+                spec, lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=util.guarded(ctx, place.child_env(ctx["check_env"], ctx["unset_env"])), raw=True)
                 if profile else context_shell(cmd, ctx, timeout=60, raw=True))
     except (OSError, RuntimeError, ValueError, shutil.Error):
         return None, ""
@@ -1820,7 +1829,8 @@ class Run(held_sign_in.Holder):
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
     guard_folder = guard_files = docker_known = None   # see docker_guard.py
-    docker_hangs, docker_waits = False, 2
+    guard_asked, guard_told, guard_missing = False, False, None
+    docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
@@ -2318,6 +2328,7 @@ class Run(held_sign_in.Holder):
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
             "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "pulled": self._image_pulled, "ends_all": self._ends_all,
         }
+        ctx["docker_guard"] = lambda env: docker_guard.now(self, ctx)
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True, drop)
         if self.environment_profile and ctx["home_dir"] and not archived:
@@ -2336,7 +2347,6 @@ class Run(held_sign_in.Holder):
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
         given.add(self)
-        docker_guard.before(self)
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
 
@@ -2909,7 +2919,6 @@ class Run(held_sign_in.Holder):
                 try:
                     specmod.note_workspace(self.spec, ctx["workspace"])
                     given.add(self)
-                    docker_guard.before(self)
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
@@ -3763,11 +3772,15 @@ class Run(held_sign_in.Holder):
             self._tell_other_shell()
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
+                docker_guard.stands(self, ctx, "teardown")
+                if self.guard_missing and not self.state.get("teardown_may_run"):
+                    self.held_back = self.guard_missing
+                    stays = f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
+            if not stays:
                 if self.spec["teardown"]:
                     self._no_check_waits()   # the cleanup begins: no check is asked after it, also when a later one is held
                     self.state["cleanup_ran"] = True
                 self.save()
-                docker_guard.stands(self, ctx, "teardown")
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -4960,6 +4973,19 @@ class Run(held_sign_in.Holder):
             return False
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
 
+    def _left_to_do(self):
+        """The stages that a plain rerun of this attempt, which began, still does."""
+        ran, left = self.status("execute"), []
+        for stage in STAGES:
+            if self._skip(stage) or not ran and stage not in ("teardown", "archive"):   # no worker comes any more, only the cleanup
+                continue
+            if stage == "verify" and self._checks_refused():
+                continue
+            if stage == "archive" and not self.status(stage) and self.state.get("workspace_kept") is not False:   # --keep-workspace
+                continue
+            left.append(stage)
+        return left
+
     def _asks_owed(self):
         """The extract stage reads done, but it holds no answer and there is a journey to ask about. An older ajx
         called a failed extraction done, also when only the journey was told again later."""
@@ -5681,6 +5707,49 @@ def _how_back(spec, out):
     return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"
 
 
+def finishes(spec, c, plan, stages=None):
+    """Only starting files changed since (c), and these attempts are finished without them. Each began, so it has its copy and
+    no worker starts; one of them at least has something left to do. A finished one is refused as ever: who changes a file and
+    runs again wants to hear about today's."""
+    if not c.only_starting():
+        return False
+    some = False
+    for cell, rep in plan:
+        state, prepare, execute, _ = _stages_of(spec, f"{cell['id']}-r{rep}")
+        if not _has_begun(spec, state, prepare, execute):
+            if not stages or {"prepare", "execute"} & set(stages):
+                return False
+            continue
+        try:
+            run = Run(spec, cell, rep, None, read_only=True)
+            left, (_, asks, cleans) = run._left_to_do(), first_place.put_back(run, None)   # these wait for the person: no command runs now
+        except (specmod.SpecError, OSError, ValueError, TypeError, AttributeError, KeyError):   # a damaged record is refused by itself
+            return False
+        if any(stage in left and not waits and c.starting_read_by(spec, stage) for stage, waits in (("verify", asks), ("teardown", cleans))):
+            return False
+        some = some or bool(left)
+    return some
+
+
+def finishes_attempt(spec, c, run_id):
+    """finishes for one attempt of the trial, by its name."""
+    plan = [(cell, rep) for cell, rep in specmod.run_plan(spec) if f"{cell['id']}-r{rep}" == run_id]
+    return bool(plan) and finishes(spec, c, plan)
+
+
+def finished_as_begun(c):
+    """Says it before that is done."""
+    return (f"Starting files changed since: {inputfiles.listing(c.refused())}. No worker starts: each attempt is finished with the copy that it "
+            "began with. Only a program of a check or a cleanup that looks for your own folder by itself gets today's.")
+
+
+def can_finish(spec, c, plan):
+    """Names the attempts of a refused plan that are finished without the changed starting files, and the command."""
+    names = ",".join(f"{cell['id']}-r{rep}" for cell, rep in plan if finishes(spec, c, [(cell, rep)]))
+    return names and (". What has begun has its own copy of the starting files and can be finished as it is: `"
+                      + specmod.name_output(spec, f"ajx run <trial> --runs {names}").replace("<trial>", shlex.quote(spec["path"]), 1) + "`")
+
+
 def refuse_output(spec, plan=None, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
@@ -5697,20 +5766,21 @@ def refuse_output(spec, plan=None, stages=None):
         if changed := changed_conditions(spec, read_json(out / "matrix-plan.json", {}) or {}, out):
             raise specmod.SpecError(changed[0][1])
     inputs = inputfiles.check(spec)
-    if inputs.changed:
+    plan = specmod.run_plan(spec) if plan is None else plan
+    finished = finishes(spec, inputs, plan, stages)
+    if inputs.changed and not finished:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
             "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts"
-            + _how_back(spec, out))
-    if inputs.doubt:
+            + can_finish(spec, inputs, plan) + _how_back(spec, out))
+    if inputs.doubt and not finished:
         raise specmod.SpecError(
             "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
             f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
             "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
-            "stages to recover the original attempts")
-    plan = specmod.run_plan(spec) if plan is None else plan
+            "stages to recover the original attempts" + can_finish(spec, inputs, plan))
     for cell, rep in plan:
         run = Run(spec, cell, rep, None, read_only=True)
         run.refuse_place(stages)
@@ -5723,7 +5793,7 @@ def refuse_output(spec, plan=None, stages=None):
                 left = {name: way for name, way in left.items() if way}
                 raise WaitsForVariable(f"{exc}" + (f". The worker of {', '.join(left)} still runs.{list(left.values())[-1]}" if left else "")) from None
     refuse_older_workers(spec, plan)
-    refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
+    refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in plan], stages)
     return inputs
 
 
@@ -5837,6 +5907,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
             refuse_today(spec, log)
+        if inputs and inputs.refused():
+            log(f"NOTE {finished_as_begun(inputs)}{_how_back(spec, out).removeprefix('.')}")
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
@@ -5870,7 +5942,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec, skills=False).refused()) if recovery else ""
+        since = inputs_since(spec, skills=False) if recovery else None
+        changed = inputfiles.listing(since.refused()) if recovery else ""
+        if since:
+            since.note_start(spec)
+        if changed and since.only_starting() and not since.starting_read_by(spec, "verify"):
+            changed = ""   # the checks look at the copy
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -5931,6 +6008,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
+                inputs.note_start(spec)
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None
