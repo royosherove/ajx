@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -255,7 +256,7 @@ func TestParityOwedDockerCheck(t *testing.T) {
 
 // TestParityOwedCleanupWithAnotherShell: a variable that only the person's shell
 // sets is another one than when the attempt was made. The cleanup says so, by
-// name, and runs.
+// name, and waits until the person says that today's value is right.
 func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
@@ -273,15 +274,30 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 				}
 				return err
 			})
-			const told = "had another value when this attempt was made: STACK_NAME. If"
+			const told = "its cleanup was not run: STACK_NAME has another value than when this attempt began"
 			if r := run("go", printedCleanup...); strings.Contains(r.stdout, "WARNING the cleanup") || teardownStatus(dir) != "ok" {
 				t.Errorf("the same shell: %+v", r)
 			}
 			stack = "hunter-two"
 			py, gov := run("py", printedCleanup...), run("go", printedCleanup...)
 			same(t, "another shell", py, gov, nil)
-			if !strings.Contains(gov.stdout, told) || strings.Contains(gov.stdout, "hunter-") || teardownStatus(dir) != "ok" {
+			ran, _ := os.ReadFile(dir + "ran")
+			if gov.code != 2 || !strings.Contains(gov.stdout, told) || strings.Contains(gov.stdout, "hunter-") || strings.Contains(string(ran), "hunter-two") {
 				t.Errorf("another shell: %+v", gov)
+			}
+			way := regexp.MustCompile("`(touch -t \\d+ [^`]+)`").FindStringSubmatch(gov.stdout)
+			if way == nil || exec.Command("/bin/sh", "-c", way[1]).Run() != nil {
+				t.Fatalf("no way on: %s", gov.stdout)
+			}
+			if r := run(first, printedCleanup...); r.code == 2 || strings.Contains(r.stdout, "WARNING the cleanup") {
+				t.Errorf("after the touch: %+v", r)
+			}
+			if ran, _ = os.ReadFile(dir + "ran"); !strings.Contains(string(ran), "hunter-two") {
+				t.Errorf("after the touch it ran %q", ran)
+			}
+			stack = "hunter-three"
+			if r := run("go", printedCleanup...); r.code != 2 { // the yes was for that value alone
+				t.Errorf("a third value: %+v", r)
 			}
 			_ = os.Remove(dir + ".ajx-console/settings.key")
 			py, gov = run("py", printedCleanup...), run("go", printedCleanup...)

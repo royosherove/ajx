@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ var (
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
+	notOurs       = regexp.MustCompile(`(?:^|/)(?:go\.sum|npm-shrinkwrap\.json|[\w.-]*[.-]lock(?:b|\.\w+)?)$`) // another project's text
 	anyValue      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue  = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue     = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
@@ -752,6 +754,81 @@ func without(a, b any) []any {
 func StaysAsItIs(workspace string) bool {
 	st, err := os.Stat(workspace)
 	return err == nil && st.ModTime().Sub(stays).Abs() < 24*time.Hour // in any time zone
+}
+
+// IsAddress: the value is an address, and no web page's.
+func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
+
+// Mentions are those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as
+// `db_name` or by its first part alone, as `env_prefix = "DB_"`. Not in a trial file: it says itself which ones the commands get. All of them when a place is closed or there is too much: absent is never guessed.
+func Mentions(trial string, folders, names []string) (out []string) {
+	forms := map[string][]string{} // as it can stand there -> the names
+	for _, name := range names {
+		forms[name] = append(forms[name], name)
+		if first, _, more := strings.Cut(name, "_"); more && len(first) > 1 {
+			forms[strings.ToLower(name)] = append(forms[strings.ToLower(name)], name)
+			forms[first+"_"] = append(forms[first+"_"], name)
+		}
+	}
+	room, seen, buf := 50_000, map[string]bool{}, make([]byte, bigFile) // room: files, folders, and each 16 KB of text
+	todo := append([]string{trial}, slices.DeleteFunc(folders, func(folder string) bool { return folder == "" })...)
+	for i := 0; i < len(todo) && len(names) > 0; i++ {
+		root := Resolve(todo[i])
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			st, gone := os.Stat(path)
+			if os.IsNotExist(gone) {
+				return nil
+			}
+			if room--; room < 0 || err != nil || gone != nil || len(forms) == 0 {
+				room = map[bool]int{true: room, false: -1}[err == nil && gone == nil]
+				return filepath.SkipAll
+			}
+			at, name := strings.TrimPrefix(path, root), filepath.Base(path)
+			skip := at != "" && st.IsDir() && (i == 0 || name == ".git" || name == "node_modules" || name == "vendor" || isVenv(path) || pastFiles.MatchString(at+"/") || knownCache.MatchString(path))
+			if d.IsDir() && (skip || seen[path]) {
+				return filepath.SkipDir
+			} else if seen[path] = d.IsDir() && i > 0; st.IsDir() && !d.IsDir() && !skip {
+				todo = append(todo, path)
+			}
+			if !st.Mode().IsRegular() || i == 0 && strings.HasSuffix(name, ".toml") || i > 0 && (pastFiles.MatchString(at) || notOurs.MatchString(at)) {
+				return nil
+			}
+			file, err := os.Open(path)
+			for n, end := 0, ""; err == nil && len(forms) > 0 && room >= 0; {
+				n, err = file.Read(buf)
+				text := string(buf[:n])
+				if strings.Contains(text, "\x00") {
+					break
+				}
+				for _, word := range strings.FieldsFunc(end+text, func(c rune) bool { return c != '_' && (c > 'z' || !unicode.IsLetter(c) && !unicode.IsDigit(c)) }) {
+					out = append(out, forms[word]...)
+					delete(forms, word)
+				}
+				end, room = text[max(0, n-200):], room-n>>14
+			}
+			_ = file.Close()
+			if err != nil && err != io.EOF {
+				room = -1
+			}
+			return nil
+		})
+	}
+	if room < 0 {
+		return names
+	}
+	return util.Uniq(out)
+}
+
+// OwnKeys are the names that the .env of the project gives a value as long as a key. That of .env.test is made up.
+func OwnKeys(root string) (names []string) {
+	for rel := range smallFiles(root) {
+		for _, found := range givenValue.FindAllStringSubmatch(textOf(root, rel), -1) {
+			if (filepath.Base(rel) == ".env" || filepath.Base(rel) == ".env.local") && len(found[2]) >= 16 && strings.ContainsAny(found[2], "0123456789") {
+				names = append(names, found[1])
+			}
+		}
+	}
+	return names
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.

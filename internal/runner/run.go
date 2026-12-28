@@ -104,6 +104,7 @@ type Run struct {
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
+	saidRight       bool               // the touch that askShell printed was typed
 	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
 	retold          bool               // this call wrote a journey
@@ -1103,9 +1104,7 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
-	if values := r.shellValues(ctx, true); values != nil {
-		r.State["shell_values"] = values
-	}
+	r.recordShell("")
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
@@ -1226,6 +1225,9 @@ func (r *Run) stagePrepare() error {
 	}
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
+	}
+	if len(util.List(r.Spec["setup"])) > 0 { // it can have brought the project
+		r.recordShell(ctx.Workspace)
 	}
 	if left != nil {
 		if err := r.noteLeft(left); err != nil {
@@ -1871,6 +1873,19 @@ func (r *Run) stageVerify() (err error) {
 		if !util.Truthy(check["allow_auth_errors"]) {
 			errs = envcheck.CheckAuthErrors(check, res)
 		}
+		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 {
+			if keys := r.keysMissing(ctx, check); len(keys) > 0 {
+				names := strings.Join(keys, ", ")
+				way := names + " is missing. Set it, then `ajx run <trial> --runs " + r.RunID + " --stages verify,render`"
+				if len(util.List(r.Spec["teardown"])) > 0 && (len(r.wanted) == 0 || util.Contains(r.wanted, "teardown")) {
+					way = "The cleanup comes next, so this check cannot be asked again: for a verdict make a new attempt"
+				} else {
+					r.State["checks_wait"] = way
+				}
+				res["not_made"], res["detail"] = true, fmt.Sprintf("could not check: %s was missing, and the attempt began with it (%s). %s", names, util.Str(res["detail"]), way)
+				r.Log(fmt.Sprintf("[%s] check %s: %s", r.RunID, util.Str(check["name"]), util.S(res["detail"])))
+			}
+		}
 		if changed && !removed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"
 			if util.Truthy(res["passed"]) {
@@ -2444,7 +2459,7 @@ func (r *Run) stageTeardown() error {
 		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 			return r.teardownNotRun(err)
 		}
-		r.tellOtherShell(ctx)
+		r.tellOtherShell()
 		stays := r.protect(ctx)
 		if stays == "" && !r.interrupted() {
 			stays = r.othersStack(ctx)
@@ -2460,8 +2475,8 @@ func (r *Run) stageTeardown() error {
 			}
 		}
 		if stays == "" {
-			r.noCheckWaits() // the cleanup begins: no check is asked after it, also when a later one is held
 			if len(teardown) > 0 {
+				r.noCheckWaits() // the cleanup begins: no check is asked after it, also when a later one is held
 				r.State["cleanup_ran"] = true
 			}
 			if err := r.save(); err != nil {
