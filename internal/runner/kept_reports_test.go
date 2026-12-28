@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -27,16 +28,16 @@ func TestReportsThatALaterAttemptDeletesComeBack(t *testing.T) {
 		"[ -e n ] && { ls -lR "+out+"/runs/a-r1/workspace | awk '{print $1, $5, $9}' > before; chmod -R u+w "+out+"; rm -rf "+out+"; }; touch n", 2)
 	k.run(path, false, withArchive...)
 	k.sh("ls -lR " + out + "/runs/a-r1/workspace | awk '{print $1, $5, $9}' | cmp - before && test -L " + out + "/runs/a-r1/workspace/s/l && test -e " + out + "/.gitignore && test -e " + out + "/task-prompt.md && test ! -e state/ajx/kept/*/reports")
-	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE the reports of a-r1 were gone: something deleted them") != 1 || k.gone(out) != "" {
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1 were gone: something deleted them") != 1 || k.gone(out) != "" {
 		t.Fatal(said, k.gone(out))
 	}
-	k.run(path, true, "teardown", "render") // it is no copy of another attempt
+	k.run(path, true, "teardown", "render")                        // it is no copy of another attempt
 	k.sh("chmod -R u+w " + out + "; rm -rf " + out + "/runs/a-r1") // by the person, between two commands
 	k.said = nil
 	if k.run(path, false, "render"); k.gone(out) != "" || strings.Contains(strings.Join(k.said, "\n"), "were gone") {
 		t.Fatal(k.said, k.gone(out))
 	}
-	k.sh("test ! -e " + out + "/runs/a-r1/report.html")
+	k.sh("test ! -e " + out + "/runs/a-r1/verify.json")
 }
 
 func TestReportsWithoutACopyAreToldAsLost(t *testing.T) {
@@ -76,7 +77,7 @@ func TestReportsThatAKilledRunStillHas(t *testing.T) {
 	k.sh("test ! -e state/ajx/kept/*/reports")
 	kill("mkdir else; rm -rf " + out + "/runs/a-r1; ln -s ../../../../../else " + out + "/runs/a-r1")
 	SeesReports(out)
-	says := "a-r1: its reports are gone from `" + out + "`. ajx still has them in `" + spec.KeptFor(out).Reports() + "`"
+	says := "a-r1: its reports are gone from `" + out + "`. ajx still has them in `" + spec.KeptFor(out).Reports() + "/runs/a-r1`"
 	if said := k.gone(out); !strings.HasPrefix(said, says) {
 		t.Fatal(said)
 	}
@@ -93,6 +94,45 @@ func TestReportsThatAKilledRunStillHas(t *testing.T) {
 		t.Fatal(said, k.gone(out))
 	}
 	k.sh("test ! -e state/ajx/kept/*/reports")
+}
+
+func TestReportsThatCannotComeBackStayInTheStore(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && { rm -rf "+out+"/runs/a-r1; echo mine > "+out+"/runs/a-r1; }; touch n", 2)
+	for _, sig := range []bool{false, true} {
+		k.sh("rm -rf n " + out)
+		k.said = nil
+		ctx, stop := context.WithCancel(t.Context())
+		_, err := RunMatrix(ctx, loadSpec(t, path), MatrixOpts{Stages: withArchive, Log: func(line string) {
+			if k.said = append(k.said, line); sig && strings.HasSuffix(line, "[a-r2] stage execute: done") {
+				stop()
+			}
+		}})
+		stop()
+		says := "a-r1: its reports are gone from `" + out + "`. ajx still has them in `"
+		if util.Interrupted(err) != sig || !strings.HasPrefix(k.gone(out), says) || sig != strings.Contains(strings.Join(k.said, "\n"), says) || k.sh("cat "+out+"/runs/a-r1") != "mine\n" {
+			t.Fatal(sig, err, k.said, k.gone(out))
+		}
+		if _, err := RunMatrix(t.Context(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err == nil || !strings.Contains(err.Error(), "cannot put them back: something else stands in their place") {
+			t.Fatal(err)
+		}
+		k.sh("rm " + out + "/runs/a-r1")
+		k.run(path, true, "render")
+		if k.sh("test -e " + out + "/runs/a-r1/verify.json"); k.gone(out) != "" {
+			t.Fatal(k.gone(out))
+		}
+	}
+}
+
+func TestAReportFileThatALaterAttemptDeletesComesBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && rm "+out+"/runs/a-r1/verify.json; touch n", 2)
+	k.run(path, false, withArchive...)
+	if k.sh("test -s " + out + "/runs/a-r1/verify.json"); strings.Count(strings.Join(k.said, "\n"), "NOTE reports of a-r1 were gone") != 1 {
+		t.Fatal(k.said)
+	}
 }
 
 func TestATrialFileThatIsGoneHasAWayBack(t *testing.T) {

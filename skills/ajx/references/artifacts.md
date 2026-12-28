@@ -64,7 +64,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
 | `state.json` | `starting_files` | How the starting files that this attempt got differ from the record in `input-files.json`: file to digest, `null` for one that was gone, `{}` for no difference. Not there: not known (an older ajx, more files than AJX compares, or one that changed while it was copied) |
 | `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say), `kept[]` (folders outside the reports that hold what was there before), `no_copy` (`count`, `files[]`: changed or gone, and ajx has no earlier copy), `stays` (`why` ajx removed none of its copies, `in` which folder they lie). It changes no verdict. Missing: no starting files, or an older ajx |
-| `matrix-plan.json` | `reports_gone` | Attempts whose reports were deleted while `ajx run` worked, without a copy: `true` when no finished cleanup of the attempt is known. An attempt that has a report again does not count |
+| `matrix-plan.json` | `reports_gone` | Attempts whose reports were deleted while `ajx run` worked, with the folder where ajx still has them. Without a copy: `true` when no finished cleanup of the attempt is known, else `false`. An attempt that has a report again does not count |
 | `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
@@ -374,9 +374,9 @@ of the finished attempts has a second name in the store.
 
 | At the end | What you see |
 |---|---|
-| reports were deleted | ajx puts them back and says so in one line. It writes over nothing and follows no link. The exit code does not change |
+| reports, or some of their files, were deleted | ajx puts them back and says so in one line. It writes over nothing and follows no link. The exit code does not change |
 | they were deleted, and ajx has no copy | `run`, `ci`, `status` and the console name the attempt. The exit code of `run` and `status` is 1 |
-| they were deleted, and ajx cannot put them back now (a full disk, something else stands there), or ajx was killed | the same, with the folder that has them. The next `ajx run` of the trial puts them back |
+| they were deleted, and ajx cannot put them back now (a full disk, something else stands there), or ajx was killed | the same, with the folder that has them. The next `ajx run` of the trial puts them back, or starts nothing and says what is in the way |
 
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
   rewrites a report, both change. ajx does not see that.
@@ -384,6 +384,7 @@ of the finished attempts has a second name in the store.
   or an `ajx status` that finds all reports there. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
+- An attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, has no second names before the run that works on it is done with it.
 - When the store is on another disk, ajx copies up to 100 MB. The rest has no copy.
 - An `output_dir` outside your project is safe from a tool that cleans the project.
 

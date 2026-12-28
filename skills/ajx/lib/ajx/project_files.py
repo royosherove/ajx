@@ -362,12 +362,28 @@ def not_back(spec, attempts, asked=None):
             record = _record(json.loads((path.parent / "state.json").read_text()))
             if record.get("not_looked") == STOPPED:
                 said.append(_part(_earlier([f"{path.parent.name} in {out}"]), note(record), kept.Now(), [], True, True))
-    for left, out, places in kept.orphans(project):
+    for store, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            now.left = left
-            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.", now, [], True, True))
+            now.left = [store]
+            left = kept_reports.left(out)
+            reports = f" The finished reports of {inputfiles.listing(left)} lie in `{kept_reports.place(out)}`, and the next `ajx run` of that trial puts them back." if left else ""
+            said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.{reports}", now, [], True, True))
     return said
+
+
+def _reports_gone(out):
+    """The record of them in the plan, without those that have reports again."""
+    gone = None
+    with suppress(OSError, ValueError, AttributeError, RecursionError):
+        gone = read_json(Path(out) / "matrix-plan.json", {}).get("reports_gone")
+    return {name: how for name, how in sorted(gone.items()) if not os.path.lexists(f"{out}/runs/{name}/state.json")} if isinstance(gone, dict) else {}
+
+
+def kept_reports_of(out, all=True):
+    """The attempts without reports of which ajx still has them, and where. all: also what no run wrote down at its end."""
+    found = {name: f"{kept_reports.place(out)}/runs/{name}" for name in kept_reports.left(out) if all}
+    return found | {name: place for name, place in _reports_gone(out).items() if isinstance(place, str) and os.path.isdir(place)}
 
 
 def gone_reports(out):
@@ -379,16 +395,13 @@ def gone_reports(out):
         now = kept.Now()
         now.lines = [f"its reports are gone from `{out}`{text}"]
         said.append(_part(who, "", now, [], False, False))
-    try:
-        gone = read_json(Path(out) / "matrix-plan.json", {}).get("reports_gone")
-    except (OSError, ValueError, AttributeError, RecursionError):
-        gone = None
-    for name, owed in sorted(gone.items()) if isinstance(gone, dict) else ():
-        if not os.path.lexists(f"{out}/runs/{name}/state.json"):
+    for name, owed in _reports_gone(out).items():
+        if isinstance(owed, bool):
             tell(name, ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
-                 + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * (owed is True))
-    if (left := kept_reports.left(out)) and not runner.at_work(out):
-        tell(inputfiles.listing(left), f". ajx still has them in `{kept_reports.place(out)}`: the next `ajx run` of this trial puts them back. If you deleted them yourself, delete that folder too.")
+                 + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * owed)
+    found = kept_reports_of(out, not runner.at_work(out))
+    for name in sorted(found, key=os.fsencode):
+        tell(name, f". ajx still has them in `{found[name]}`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
     return said
 
 
@@ -405,12 +418,13 @@ def sees_reports(out):
 
 
 def note_gone(meta, spec, out, runs, lost):
-    """Writes down which attempts have no reports any more, for gone_reports: true when no finished cleanup is known."""
-    gone = meta.pop("reports_gone", None)
-    gone = {name: owed for name, owed in gone.items() if not os.path.lexists(f"{out}/runs/{name}/state.json")} if isinstance(gone, dict) else {}
+    """Writes down which attempts have no reports any more, for gone_reports: where ajx has them, or true when no finished
+    cleanup is known."""
+    meta.pop("reports_gone", None)
+    gone = _reports_gone(out)
     states = {run.run_id: run.state for run in runs}
-    for name in lost:
-        gone[name] = name not in states or bool(spec["task"].get("teardown")) and (states[name].get("teardown") or {}).get("status") != "ok"
+    for name, place in lost.items():
+        gone[name] = place or name not in states or bool(spec["task"].get("teardown")) and (states[name].get("teardown") or {}).get("status") != "ok"
     if gone:
         meta["reports_gone"] = gone
 

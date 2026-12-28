@@ -93,42 +93,44 @@ func (r *Reports) keep(id string, copies bool) {
 	r.ids = util.Uniq(append(r.ids, id))
 	if place := r.kept.Reports() + reportsAt(id); copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
 		_ = util.RemoveOwnTree(place)
-		if r.second(r.kept.out+reportsAt(id), place) != nil {
+		if _, err := r.second(r.kept.out+reportsAt(id), place); err != nil {
 			_ = util.RemoveOwnTree(place)
 		}
 	}
 }
 
-// End brings back the reports that are gone. lost: these attempts have none, and ajx has no copy. What has one and cannot come
-// back now, as on a full disk, stays in the store: ReportsLeft names it.
-func (r *Reports) End() (back, lost []string) {
+// End brings back what is gone of the reports. gone: these attempts have none now, and where ajx still has them, as after a full
+// disk or when something stands in their place; "": no copy.
+func (r *Reports) End() (back []string, gone map[string]string) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
+	r.room, gone = reportsRoom, map[string]string{}
 	stays := false
 	for _, id := range r.ids {
 		at, mark := reportsAt(id), "/state.json"
 		if at == "/"+id {
 			mark = ""
 		}
-		if lexistsThere(r.kept.out + at + mark) {
-			continue
+		there, copied := r.kept.out+at, r.kept.Reports()+at
+		missed := !lexistsThere(there + mark)
+		has := KeptHome() != "" && lexistsThere(copied+mark)
+		made, err := 0, error(syscall.ENOENT)
+		if has && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
+			made, err = r.second(copied, there)
 		}
-		has := KeptHome() != "" && lexistsThere(r.kept.Reports()+at+mark)
-		// a link that came in the place of the folder leads elsewhere
-		ok := has && Resolve(r.kept.out+at) == r.kept.out+at && r.second(r.kept.Reports()+at, r.kept.out+at) == nil
 		switch {
 		case mark == "":
-		case ok:
+		case err == nil && made > 0:
 			back = append(back, id)
-			state := util.ReadMap(r.kept.out + at + mark)
-			if place := util.Map(state["place"]); util.S(place["run_dir"]) == r.kept.out+at { // no copy of an attempt that was made elsewhere
-				place["dev"], place["ino"] = util.FileID(r.kept.out + at)
-				_ = util.WriteJSON(r.kept.out+at+mark, state)
+			state := util.ReadMap(there + mark)
+			if place := util.Map(state["place"]); missed && util.S(place["run_dir"]) == there { // no copy of an attempt that was made elsewhere
+				place["dev"], place["ino"] = util.FileID(there)
+				_ = util.WriteJSON(there+mark, state)
 			}
-		case has:
-			stays = true
-		default:
-			lost = append(lost, id)
+		case missed && has:
+			stays, gone[id] = true, copied
+		case missed:
+			gone[id] = ""
 		}
 	}
 	if KeptHome() != "" && !stays {
@@ -137,11 +139,12 @@ func (r *Reports) End() (back, lost []string) {
 			dropEmptyKept(r.kept.dir)
 		}
 	}
-	return back, lost
+	return back, gone
 }
 
 // second gives each file in from a second name in to, where nothing has that name. The state is the last: with it all is there.
-func (r *Reports) second(from, to string) error {
+// made: how many. When it cannot give all, it takes its own away again.
+func (r *Reports) second(from, to string) (int, error) {
 	var made []string
 	give := func(path string) error {
 		at := to + path[len(from):]
@@ -152,15 +155,17 @@ func (r *Reports) second(from, to string) error {
 			return err
 		case no == nil && st.IsDir() && !is.IsDir():
 			return syscall.ENOTDIR // or a link that leads elsewhere
-		case no == nil:
+		case no == nil || !st.IsDir() && st.Mode()&os.ModeSymlink == 0 && !st.Mode().IsRegular():
 			return nil
+		}
+		made = append(made, path)
+		switch {
 		case st.IsDir():
-			made = append(made, path)
 			return os.Mkdir(at, 0o700)
 		case st.Mode()&os.ModeSymlink != 0:
 			text, _ := os.Readlink(path)
 			return os.Symlink(text, at)
-		case !st.Mode().IsRegular() || os.Link(path, at) == nil:
+		case os.Link(path, at) == nil:
 			return nil
 		}
 		if r.room -= st.Size(); r.room < 0 {
@@ -181,11 +186,13 @@ func (r *Reports) second(from, to string) error {
 		err = give(state)
 	}
 	for _, path := range slices.Backward(made) { // now that they are filled
-		if st, no := os.Lstat(path); err == nil && no == nil {
-			err = os.Chmod(to+path[len(from):], st.Mode().Perm())
+		if st, no := os.Lstat(path); err != nil {
+			_ = os.Remove(to + path[len(from):])
+		} else if no == nil && st.IsDir() {
+			err = os.Chmod(to+path[len(from):], st.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky))
 		}
 	}
-	return err
+	return len(made), err
 }
 
 // WayBack is what a person is told of a file or folder that is gone, when a command of a trial took it: where ajx has it. "" for nothing.

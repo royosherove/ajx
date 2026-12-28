@@ -302,11 +302,32 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	}
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
-			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
-				spec.Now{Left: one.Left}, nil, true, true))
+			reports := ""
+			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
+				reports = " The finished reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
+			}
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
+				spec.Now{Left: []string{one.Store}}, nil, true, true))
 		}
 	}
 	return parts
+}
+
+// keptReports: attempts without reports of which ajx still has them, and where. all: also what no run wrote down at its end.
+func keptReports(out string, all bool) map[string]string {
+	kept := map[string]string{}
+	for _, id := range spec.ReportsLeft(out) {
+		if !all {
+			break
+		}
+		kept[id] = filepath.Join(spec.KeptFor(out).Reports(), "runs", id)
+	}
+	for id, at := range util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"]) {
+		if place := util.S(at); place != "" && isDir(place) && !lexists(filepath.Join(out, "runs", id, "state.json")) {
+			kept[id] = place
+		}
+	}
+	return kept
 }
 
 // GoneReports are parts of NotBack for attempts whose reports went while ajx ran, or before it was killed.
@@ -316,18 +337,17 @@ func GoneReports(out string) (parts []M) {
 	}
 	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
 	for _, id := range util.SortedKeys(gone) {
-		if lexists(filepath.Join(out, "runs", id, "state.json")) {
-			continue
+		if owed, lost := gone[id].(bool); lost && !lexists(filepath.Join(out, "runs", id, "state.json")) {
+			text := ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
+			if owed {
+				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
+			}
+			tell(id, text)
 		}
-		text := ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
-		if gone[id] == true {
-			text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
-		}
-		tell(id, text)
 	}
-	if left := spec.ReportsLeft(out); len(left) > 0 && LockError(out) == nil {
-		in := "`" + spec.KeptFor(out).Reports() + "`"
-		tell(spec.InputList(left), ". ajx still has them in "+in+": the next `ajx run` of this trial puts them back. If you deleted them yourself, delete that folder too.")
+	kept := keptReports(out, LockError(out) == nil)
+	for _, id := range util.SortedKeys(kept) {
+		tell(id, ". ajx still has them in `"+kept[id]+"`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
 	}
 	return parts
 }
@@ -343,11 +363,16 @@ func SeesReports(out string) {
 	}
 }
 
-// noteGone writes down which attempts have no reports any more, for GoneReports: true when no finished cleanup is known.
-func noteGone(meta, sp M, out string, runs []*Run, lost []string) {
+// noteGone writes down which attempts have no reports any more, for GoneReports: where ajx has them, or true when no finished
+// cleanup is known.
+func noteGone(meta, sp M, out string, runs []*Run, lost map[string]string) {
 	gone := util.Copy(util.MapOr(meta["reports_gone"]))
 	maps.DeleteFunc(gone, func(id string, _ any) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
-	for _, id := range lost {
+	for id, place := range lost {
+		if place != "" {
+			gone[id] = place
+			continue
+		}
 		at := slices.IndexFunc(runs, func(run *Run) bool { return run.RunID == id })
 		gone[id] = at < 0 || len(util.List(util.Get(sp, "task", "teardown"))) > 0 && util.Get(runs[at].State, "teardown", "status") != "ok"
 	}

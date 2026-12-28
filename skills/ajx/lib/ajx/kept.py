@@ -1538,16 +1538,14 @@ def of_project(project):
 
 def orphans(project):
     """Copies of this project that no report tells of: an ajx was killed, and then the reports were removed.
-    [(what the person deletes when all is well, the output folder, where the copies lie)]"""
-    from . import kept_reports   # it imports this module
+    [(the store, the output folder, where the copies lie)]"""
     found = []
     for place, out in _outputs():
         if not os.path.isdir(f"{out}/runs"):
-            of, left = [], []
+            of = []
             for name in sorted(_alls(place)):
                 with suppress(OSError, ValueError, TypeError, IndexError):
                     if os.fsdecode(base64.b64decode(read_records(f"{place}/{name}/marks")[0][1])) == os.path.realpath(project):
                         of.append(f"`{place}/{name}/f`")
-                        left.append(f"{place}/{name}")
-            found += [(left if kept_reports.left(out) else [place], out, of)] if of else []   # else that folder has these too
+            found += [(place, out, of)] if of else []
     return found

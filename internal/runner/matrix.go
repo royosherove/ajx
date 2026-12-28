@@ -684,7 +684,12 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !o.DryRun {
 		var back []string
 		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
-			log(fmt.Sprintf("NOTE the reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
+			log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
+		}
+		if kept := keptReports(util.S(util.Get(sp, "trial", "output_dir")), true); len(kept) > 0 && !CleanupOnly(o.Stages) { // else it would be paid again
+			id := util.SortedKeys(kept)[0]
+			return nil, spec.Errorf("the reports of %s are gone from the output folder. ajx has them in `%s` and cannot put them back: something else stands in their "+
+				"place, or the disk is full. Put that right and run again. When you do not need them, delete that folder", spec.InputList(util.SortedKeys(kept)), kept[id])
 		}
 	}
 	var checked *matrixInspection
@@ -890,7 +895,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {
-		log(fmt.Sprintf("NOTE the reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put the files back. What was written into one of them before is still in it.", spec.InputList(back)))
+		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put the files back. What was written into one of them before is still in it.", spec.InputList(back)))
 	}
 	if noteGone(meta, sp, out, runs, lost); len(lost) > 0 {
 		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)

@@ -587,13 +587,13 @@ class KeptTests(unittest.TestCase):
         self.run_reports()
         self.sh(f"ls -lR {self.out}/runs/a-r1/workspace | awk '{{print $1, $5, $9}}' | cmp - before && test -L {self.out}/runs/a-r1/workspace/s/l && test -e {self.out}/.gitignore "
                 f"&& test -e {self.out}/task-prompt.md && test ! -e state/ajx/kept/*/reports")
-        self.assertEqual((" ".join(self.said).count("NOTE the reports of a-r1 were gone: something deleted them"), self.gone()), (1, ""))
+        self.assertEqual((" ".join(self.said).count("NOTE reports of a-r1 were gone: something deleted them"), self.gone()), (1, ""))
         self.clean_up()   # it is no copy of another attempt
         self.sh(f"chmod -R u+w {self.out}; rm -rf {self.out}/runs/a-r1")   # by the person, between two commands
         self.said.clear()
         self.run_all(["render"])
         self.assertEqual((" ".join(self.said).count("were gone"), self.gone()), (0, ""))
-        self.sh(f"test ! -e {self.out}/runs/a-r1/report.html")
+        self.sh(f"test ! -e {self.out}/runs/a-r1/verify.json")
 
     def test_reports_without_a_copy_are_told_as_lost(self):
         self.reports_trial("[ -e n ] && rm -rf @/runs/a-r1 state; touch n", 2)
@@ -617,7 +617,7 @@ class KeptTests(unittest.TestCase):
         self.sh("test ! -e state/ajx/kept/*/reports")
         kill(f"mkdir else; rm -rf {self.out}/runs/a-r1; ln -s ../../../../../else {self.out}/runs/a-r1")
         project_files.sees_reports(self.out)
-        self.assertTrue(self.gone().startswith(f"a-r1: its reports are gone from `{self.out}`. ajx still has them in `{kept_reports.place(self.out)}`"), self.gone())
+        self.assertTrue(self.gone().startswith(f"a-r1: its reports are gone from `{self.out}`. ajx still has them in `{kept_reports.place(self.out)}/runs/a-r1`"), self.gone())
         self.assertEqual((kept_reports.Reports(self.out, self.said.append).back, os.listdir(self.root / "else")), ([], []))   # no link is followed
         self.sh(f"rm {self.out}/runs/a-r1; mv trial/trial.toml aside")
         with self.assertRaisesRegex(specmod.SpecError, re.escape(f"The reports of a-r1 are gone from `{self.out}` too.")):
@@ -627,6 +627,39 @@ class KeptTests(unittest.TestCase):
         said = "\n".join(self.said)
         self.assertEqual((self.gone(), said.count("ajx did it now"), said.count("stage execute: running")), ("", 1, 1), said)
         self.sh("test ! -e state/ajx/kept/*/reports")
+
+    def test_reports_that_cannot_come_back_stay_in_the_store(self):
+        self.reports_trial("[ -e n ] && { rm -rf @/runs/a-r1; echo mine > @/runs/a-r1; }; touch n", 2)
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                self.sh(f"rm -rf n {self.out}")
+                self.said.clear()
+
+                def log(line):
+                    self.said.append(line)
+                    if stopped and line.endswith("[a-r2] stage execute: done"):
+                        raise KeyboardInterrupt
+                try:
+                    runner.run_matrix(self.spec, stages=["prepare", "execute", "verify", "teardown", "render", "archive"], log=log)
+                except KeyboardInterrupt:
+                    self.assertTrue(stopped)
+                says = f"a-r1: its reports are gone from `{self.out}`. ajx still has them in `"
+                self.assertTrue(self.gone().startswith(says), self.gone())
+                self.assertEqual(says in "\n".join(self.said), stopped)
+                self.assertEqual(self.sh(f"cat {self.out}/runs/a-r1").stdout, "mine\n")
+                with self.assertRaisesRegex(specmod.SpecError, "cannot put them back: something else stands in their place"):
+                    runner.run_matrix(self.spec, log=self.said.append)
+                self.sh(f"rm {self.out}/runs/a-r1")
+                self.clean_up()
+                self.spec = specmod.load(str(self.root / "trial/trial.toml"))
+                self.sh(f"test -e {self.out}/runs/a-r1/verify.json")
+                self.assertEqual(self.gone(), "")
+
+    def test_a_report_file_that_a_later_attempt_deletes_comes_back(self):
+        self.reports_trial("[ -e n ] && rm @/runs/a-r1/verify.json; touch n", 2)
+        self.run_reports()
+        self.sh(f"test -s {self.out}/runs/a-r1/verify.json")
+        self.assertEqual("\n".join(self.said).count("NOTE reports of a-r1 were gone"), 1)
 
     def test_a_trial_file_that_is_gone_has_a_way_back(self):
         self.sh("echo a > p/a")

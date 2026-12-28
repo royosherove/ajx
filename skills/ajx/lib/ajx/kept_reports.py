@@ -48,6 +48,7 @@ class Reports:
 
     def __init__(self, out, say):
         self.kept, self.say, self.room, self.ids, self.back = kept.store(out), say, ROOM, left(out), []
+        self.ended = False   # the run has seen to it
         if self.ids:
             self.ids += OUT_FILES
             self.back, _ = self.end()
@@ -68,7 +69,7 @@ class Reports:
             self.ids = sorted({*self.ids, name}, key=os.fsencode)
             if not copies or not kept.home():
                 return
-            at = f"{place(self.kept.out)}/{_at(name)}"
+            at = f"{self.kept.dir}/reports/{_at(name)}"
             try:
                 self.kept._begin(self.say)
                 if os.path.lexists(at):
@@ -79,70 +80,69 @@ class Reports:
                     kept._drop(at)
 
     def end(self):
-        """Brings back the reports that are gone: (these attempts, those that have none and of which ajx has no copy). What has
-        one and cannot come back now, as on a full disk, stays in the store: left names it."""
-        back, lost, stays = [], [], False
+        """Brings back what is gone of the reports: (these attempts, {an attempt that has none now: where ajx still has them, as
+        after a full disk or when something stands in their place; "": no copy})."""
+        back, gone, stays = [], {}, False
         with self.kept.lock:
+            self.room = ROOM
             for name in self.ids:
                 mark = "" if name in OUT_FILES else "/state.json"
-                there, copy = f"{self.kept.out}/{_at(name)}", f"{place(self.kept.out)}/{_at(name)}"
-                if os.path.lexists(there + mark):
-                    continue
-                has = bool(kept.home()) and os.path.lexists(copy + mark)
-                try:
-                    if came := has and os.path.realpath(there) == there:   # else a link in the place of the folder leads elsewhere
-                        self._second(copy, there)
-                        if mark:
-                            _made_here(there)
-                except OSError:
-                    came = False
-                if mark:
-                    back += [name] if came else []
-                    lost += [name] if not has else []
-                    stays = stays or has and not came
+                there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
+                missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
+                if has and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
+                    with suppress(OSError):
+                        made = self._second(copy, there)
+                if made and mark:
+                    back.append(name)
+                    if missed:
+                        _made_here(there)
+                elif missed and mark:
+                    gone[name], stays = copy if has else "", stays or has
             if kept.home() and not stays:
-                if os.path.isdir(place(self.kept.out)):
-                    kept._drop(place(self.kept.out))
+                if os.path.isdir(f"{self.kept.dir}/reports"):
+                    kept._drop(f"{self.kept.dir}/reports")
                 if not self.kept.begun:   # else finish does it
                     with suppress(OSError):
                         kept._drop_empty(self.kept.dir)
-        return back, lost
+        return back, gone
 
     def _second(self, source, to):
-        """Gives each file in source a second name in to, where nothing has that name. The state is the last: with it all is there."""
+        """Gives each file in source a second name in to, where nothing has that name. The state is the last: with it all is
+        there. It gives how many. When it cannot give all, it takes its own away again."""
+        made = []
         os.makedirs(os.path.dirname(to), 0o700, exist_ok=True)
-        info = os.lstat(source)
-        if not stat.S_ISDIR(info.st_mode):
-            return self._give(source, to, info)
-        made = not os.path.lexists(to)
-        self._fill(source, to, info)
-        if os.path.lexists(f"{source}/state.json"):
-            self._give(f"{source}/state.json", f"{to}/state.json", os.lstat(f"{source}/state.json"))
-        if made:
-            os.chmod(to, stat.S_IMODE(info.st_mode))
+        try:
+            self._give(source, to, made, f"{source}/state.json")
+            if os.path.lexists(f"{source}/state.json"):
+                self._give(f"{source}/state.json", f"{to}/state.json", made)
+            for at, info in reversed(made):   # now that they are filled
+                if stat.S_ISDIR(info.st_mode):
+                    os.chmod(at, stat.S_IMODE(info.st_mode))
+        except BaseException:
+            for at, info in reversed(made):
+                with suppress(OSError):
+                    os.rmdir(at) if stat.S_ISDIR(info.st_mode) else os.unlink(at)
+            raise
+        return len(made)
 
-    def _fill(self, source, to, info, top=True):
-        made = not os.path.lexists(to)
-        if made:
-            os.mkdir(to, 0o700)
-        elif not stat.S_ISDIR(os.lstat(to).st_mode):
-            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), to)   # or a link that leads elsewhere
-        for name in sorted(os.listdir(source), key=os.fsencode):
-            path, at = f"{source}/{name}", f"{to}/{name}"
-            below = os.lstat(path)
-            if stat.S_ISDIR(below.st_mode):
-                self._fill(path, at, below, False)
-            elif not top or name != "state.json":
-                self._give(path, at, below)
-        if made and not top:   # now that it is filled
-            os.chmod(to, stat.S_IMODE(info.st_mode))
-
-    def _give(self, path, at, info):
-        if os.path.lexists(at):
+    def _give(self, path, at, made, but=""):
+        info, there = os.lstat(path), os.path.lexists(at)
+        if stat.S_ISDIR(info.st_mode):
+            if not there:
+                made.append((at, info))
+                os.mkdir(at, 0o700)
+            elif not stat.S_ISDIR(os.lstat(at).st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
+            for name in sorted(os.listdir(path), key=os.fsencode):
+                if f"{path}/{name}" != but:
+                    self._give(f"{path}/{name}", f"{at}/{name}", made)
+        elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
             return
-        if stat.S_ISLNK(info.st_mode):
+        elif stat.S_ISLNK(info.st_mode):
+            made.append((at, info))
             os.symlink(os.readlink(path), at)
-        elif stat.S_ISREG(info.st_mode):
+        else:
+            made.append((at, info))
             try:
                 os.link(path, at)
             except OSError:
