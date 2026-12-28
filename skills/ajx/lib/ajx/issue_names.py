@@ -147,13 +147,15 @@ NO_CALL = re.compile("[A-Za-z0-9]+(?:[(\\[{<][A-Za-z0-9!@#$%^&*~?+_-]+[)\\]}>])+
 _SIGN_WITHIN = re.compile("[A-Za-z0-9_.-]*[A-Za-z0-9][!@#$%^&*~+?]+[A-Za-z0-9][A-Za-z0-9_.-]*")   # p@ssword
 PLAIN = "\ue001"   # in front of a hidden value that is a plain word: it is not hidden elsewhere, but named
 # Twelve or more small words in a row, and none that every sentence has: the words that open a wallet.
-_SMALL = "(?:^|[^a-z0-9_])([a-z]{3,8}(?:%s[a-z]{3,8}){11,})(?:$|[^a-z0-9_])"
+_SMALL = "(?:^|[^a-z0-9_])([a-z]{3,8}(?:%s[a-z]{3,8}){11,})"
 _PHRASE, _LISTED, _WORD_LIST = re.compile(_SMALL % " "), re.compile(_SMALL % "[ \t\n,.)\"'\u2502\u25510-9-]{1,60}"), re.compile(_SMALL % "(?:[ \t\n,;.()\"'`|\u2502\u2551\\[\\]\\\\#0-9-]|[0-9]:){1,60}")
 _QUOTE = ("'", '"', "`")
 _SMALL_WORD = re.compile("[a-z]+")
+_WORD_ON = re.compile("[a-z0-9_]")
 _COMMON = set("the and for from are was not with has its but were been had his her our than".split())
-_PHRASE_NAME = re.compile("mnemonic|(?:^|[^s])phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
+_PHRASE_NAME = re.compile("mnemonic|(?:^|[^s])phrase|(?:seed|recovery|secret|12|24)[ _-]?words")
 _WALLET = (12, 15, 18, 21, 24, 25)   # so many words has such a phrase
+_SIGNED_BY = re.compile("[:=][^a-z]*\\Z")
 _SPLIT = re.compile("[^/:]+")
 _EVERYDAY = re.compile(
     "[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}"
@@ -541,9 +543,12 @@ def phrases(text):
     low, spans, runs, taken = lower(_WRITTEN.sub(_as_blanks, text)), [], [], []
     for pattern in (_PHRASE, _WORD_LIST, _LISTED):   # on one line; in any other form behind its name; a list of words
         for match in pattern.finditer(low):
-            rows = [[]]
+            rows, last = [[]], match.end()
             for word in _SMALL_WORD.finditer(low, *match.span(1)):
-                if word.group() in _COMMON:
+                if "\n\n" in low[last:word.start()]:
+                    rows.append([])
+                last = word.end()
+                if word.group() in _COMMON or _WORD_ON.match(low, last):   # the first letters of a longer one
                     rows.append([])
                 else:
                     rows[-1].append(word)
@@ -553,8 +558,11 @@ def phrases(text):
                 start, end = row[0].start(), row[-1].end()
                 named = [m.end() for m in _PHRASE_NAME.finditer(low, max(0, start - 200), row[3].end())]
                 if named:   # the name can be a part of the row
-                    start = next((word.start() for word in row[:-11] if word.start() >= named[-1]), start)
-                hide = named or pattern is _PHRASE and text[start:end] == low[start:end] and len(row) in _WALLET and low[max(0, start - 1):start] in _QUOTE and low[end:end + 1] in _QUOTE
+                    row = row[next((i for i, word in enumerate(row[:-11]) if word.start() >= named[-1]), 0):]
+                    if pattern is _WORD_LIST and _SIGNED_BY.search(low, named[-1], row[0].start()):   # behind it more can follow
+                        row = row[:max(n for n in _WALLET if n <= len(row))]
+                    start, end = row[0].start(), row[-1].end()
+                hide = named and len(row) in _WALLET or pattern is _PHRASE and text[start:end] == low[start:end] and len(row) in _WALLET and low[max(0, start - 1):start] in _QUOTE and low[end:end + 1] in _QUOTE
                 if hide or pattern is not _WORD_LIST:
                     taken.append((start, end))
                     if hide:
@@ -676,7 +684,7 @@ _EDGES = ".,:;!?*~()[]{}<>\"'`"
 _AN_ADDRESS = re.compile("[A-Za-z]:\\\\|[^:]*:(?://|[0-9]{1,5}(?:/|\\Z))")   # C:\\x, https://x, host:80/x
 _CALL = re.compile("[*&]*([A-Za-z_][A-Za-z0-9_.]*)[(\\[{]")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
-_LETTER, _ANY_MARK = re.compile("[A-Za-z]"), re.compile("[\ue000-\ue003]|removed>|://")
+_LETTER, _ANY_MARK = re.compile("[A-Za-z]|[^\x00-\x7f]"), re.compile("[\ue000-\ue003]|removed>|://")
 
 
 def _shuffled(word):
@@ -831,7 +839,7 @@ def whole_values(text, start, end):
         first = (piece if piece and first.startswith(piece) else first).strip(_EDGES)
     user = _USER_PART.match(first)
     first = first[user.end():] if user else first
-    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _EACH_DAY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and _NAME.search(lower(first))):
+    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _EACH_DAY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and not _LOWER_CASE.search(first) and _NAME.search(lower(first))):   # not DB_PASSWORD
         out.append(PLAIN + first)
     return out
 

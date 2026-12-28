@@ -331,15 +331,10 @@ func wordsLeft(text string, hidden []string) (found []leftWord) {
 		if !strings.HasPrefix(word, plainMark) {
 			continue
 		}
-		row := strings.Fields(word[len(plainMark):])
-		forms := [][]string{row}
-		if len(row) > 8 { // a long one can be cut in the text
-			forms = append(forms, row[:8], row[len(row)-8:])
-		}
-		for _, form := range forms {
-			word := strings.Join(form, " ")
+		named := func(row []string) bool {
+			word := strings.Join(row, " ")
 			if _, seen := at[word]; seen {
-				break
+				return true
 			}
 			var lines []any
 			for _, m := range regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(word), " ", "[ \t\n]+")).FindAllStringIndex(line[body:], -1) {
@@ -349,7 +344,18 @@ func wordsLeft(text string, hidden []string) (found []leftWord) {
 			}
 			if lines != nil {
 				at[word], found = len(found), append(found, leftWord{word: word, score: 9, lines: lines, kinds: []crowdKind{{block: -1, looks: word}}})
-				break
+			}
+			return lines != nil
+		}
+		row := strings.Fields(word[len(plainMark):])
+		if !named(row) && len(row) > 8 { // a long one can be cut in the text: what stands first and last of it
+			pieces := [][]string{}
+			for i := range len(row) - 3 {
+				pieces = append(pieces, row[i:i+4])
+			}
+			if slices.ContainsFunc(pieces, named) {
+				slices.Reverse(pieces)
+				_ = slices.ContainsFunc(pieces, named)
 			}
 		}
 	}

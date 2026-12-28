@@ -961,15 +961,15 @@ func TestWhatNoRuleHidesIsNamed(t *testing.T) {
 func TestAWordHiddenAtOnePlaceIsNamedAtTheOther(t *testing.T) {
 	packages := "curl make wget nano tree gawk grep patch sudo zip unzip rsync"
 	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001", "E-002", "E-003")}, []util.M{
-		tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", true), tool("E-002", "apt-get install -y "+packages+" && psql -U postgres", "", true),
-		tool("E-003", "DB_PASSWORD=butterfly ./app; echo '<password>tigermoon</password>'", "no butterfly, no tigermoon", true)}, nil)
+		tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres -e MYSQL_PASSWORD=my_secret_pw db", "", true), tool("E-002", "apt-get install -y "+packages+" && psql -U postgres", "", true),
+		tool("E-003", "DB_PASSWORD=butterfly ./app; echo '<password>tigermoon</password>'", "no butterfly, no tigermoon, no my_secret_pw", true)}, nil)
 	text, summary := issueText(t, runDir, l, "ASK-001")
 	mustContain(t, text, "apt-get install -y "+packages+" && psql -U postgres", "issue text")
 	named := ""
 	for _, item := range util.List(summary["could_be_secret"]) {
 		named += util.Str(util.Map(item)["word"]) + "|"
 	}
-	if named != "postgres|"+packages+"|tigermoon|butterfly|" {
+	if named != "postgres|my_secret_pw|"+packages+"|tigermoon|butterfly|" {
 		t.Errorf("named: %s", named)
 	}
 }

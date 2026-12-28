@@ -172,14 +172,15 @@ def words_left(text, hidden=()):
                 look(*word.span(), 3)
     line = _MARKED.sub(lambda m: " " * len(m.group()), whole_text)
     for word in dict.fromkeys(" ".join(value[1:].split()) for value in hidden if value[0] == PLAIN):
-        row = word.split(" ")
-        for word in (word, " ".join(row[:8]), " ".join(row[-8:])) if len(row) > 8 else (word,):   # a long one can be cut in the text
-            word_in = re.compile("[ \t\n]+".join(map(re.escape, word.split(" "))))
+        def named(row):
+            word, word_in = " ".join(row), re.compile("[ \t\n]+".join(map(re.escape, row)))
             at = [m.start() for m in word_in.finditer(line, max(0, line.find("\n\n# "))) if not _LETTER.match(line, m.start() - 1) and not _LETTER.match(line, m.end())]   # behind the words of our own
             if at and word not in found:
                 found[word] = [9, list(dict.fromkeys(whole_text.count("\n", 0, start) + 1 for start in at)), {(-1, word, 0, False, False, False)}]
-            if at:
-                break
+            return at
+        row = word.split(" ")
+        pieces = [row[i:i + 4] for i in range(len(row) - 3)] if len(row) > 8 else []   # a long one can be cut in the text: what stands first and last of it
+        named(row) or any(map(named, pieces)) and any(map(named, reversed(pieces)))
     big = [crowd for crowd, words in crowds.items() if len(words) >= _CROWD]
     out, stems = [], {}   # web11, web12, dragon22: the one that is unlike the others of its crowd comes first
     for word, (score, at, kinds) in found.items():

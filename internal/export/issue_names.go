@@ -54,7 +54,7 @@ const (
 const plainMark = "\ue001"
 
 func smallWords(between string) *regexp.Regexp {
-	return regexp.MustCompile("(?:^|[^a-z0-9_])([a-z]{3,8}(?:" + between + "[a-z]{3,8}){11,})(?:$|[^a-z0-9_])")
+	return regexp.MustCompile("(?:^|[^a-z0-9_])([a-z]{3,8}(?:" + between + "[a-z]{3,8}){11,})")
 }
 
 func ordinary(word string) bool { return endingRe.MatchString(word) || eachDayRe.MatchString(word) }
@@ -189,7 +189,9 @@ var (
 	wordListRe   = smallWords("(?:[ \t\n,;.()\"'`|\x03\\[\\]\\\\#0-9-]|[0-9]:){1,60}")
 	smallWordRe  = regexp.MustCompile("[a-z]+")
 	commonWords  = strings.Fields("the and for from are was not with has its but were been had his her our than")
-	phraseNameRe = regexp.MustCompile("mnemonic|(?:^|[^s])phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
+	phraseNameRe = regexp.MustCompile("mnemonic|(?:^|[^s])phrase|(?:seed|recovery|secret|12|24)[ _-]?words")
+	signedByRe   = regexp.MustCompile(`[:=][^a-z]*\z`)
+	walletWords  = []int{25, 24, 21, 18, 15, 12} // so many words has such a phrase
 	listedRe     = smallWords("[ \t\n,.)\"'\x030-9-]{1,60}")
 	splitRe      = regexp.MustCompile(`[^/:]+`)
 	everydayRe   = whole(`[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}` +
@@ -779,12 +781,18 @@ func phrases(text string) (spans [][2]int, runs []string) {
 	var taken [][2]int
 	for _, re := range []*regexp.Regexp{phraseRe, wordListRe, listedRe} { // on one line; in any other form behind its name; a list of words
 		for _, m := range re.FindAllStringSubmatchIndex(low, -1) {
-			rows := [][][]int{nil}
+			rows, last := [][][]int{nil}, m[3]
 			for _, word := range smallWordRe.FindAllStringIndex(low[m[2]:m[3]], -1) {
-				if slices.Contains(commonWords, low[m[2]+word[0]:m[2]+word[1]]) {
+				word[0] += m[2]
+				word[1] += m[2]
+				if last < word[0] && strings.Contains(low[last:word[0]], "\n\n") {
+					rows = append(rows, nil)
+				}
+				last = word[1]
+				if slices.Contains(commonWords, low[word[0]:last]) || oneOf(low, last, "abcdefghijklmnopqrstuvwxyz0123456789_") { // the first letters of a longer one
 					rows = append(rows, nil)
 				} else {
-					rows[len(rows)-1] = append(rows[len(rows)-1], []int{m[2] + word[0], m[2] + word[1]})
+					rows[len(rows)-1] = append(rows[len(rows)-1], word)
 				}
 			}
 			for _, row := range rows {
@@ -797,13 +805,17 @@ func phrases(text string) (spans [][2]int, runs []string) {
 				}
 				from, hide := max(0, start-200), false
 				if names := phraseNameRe.FindAllStringIndex(low[from:row[3][1]], -1); names != nil { // the name can be a part of the row
-					if k := slices.IndexFunc(row[:len(row)-11], func(word []int) bool { return word[0] >= from+names[len(names)-1][1] }); k > 0 {
-						start = row[k][0]
+					behind := from + names[len(names)-1][1]
+					row = row[max(0, slices.IndexFunc(row[:len(row)-11], func(word []int) bool { return word[0] >= behind })):]
+					if re == wordListRe && behind <= row[0][0] && signedByRe.MatchString(low[behind:row[0][0]]) { // behind it more can follow
+						row = row[:walletWords[slices.IndexFunc(walletWords, func(n int) bool { return n <= len(row) })]]
 					}
+					start, end = row[0][0], row[len(row)-1][1]
+					hide = slices.Contains(walletWords, len(row))
+				} else if re == phraseRe && plain[start:end] == low[start:end] && slices.Contains(walletWords, len(row)) && oneOf(low, start-1, "\"'`") && oneOf(low, end, "\"'`") {
 					hide = true
-				} else if re == phraseRe && plain[start:end] == low[start:end] && slices.Contains([]int{12, 15, 18, 21, 24, 25}, len(row)) && oneOf(low, start-1, "\"'`") && oneOf(low, end, "\"'`") { // so many words has such a phrase
-					hide = true
-				} else if re == wordListRe {
+				}
+				if !hide && re == wordListRe {
 					continue
 				}
 				taken = append(taken, [2]int{start, end})
@@ -1239,8 +1251,8 @@ func wholeValues(text string, start, end int) (out []string) {
 		}
 		first = first[len(userPartRe.FindString(first)):]
 		low := lowerASCII(first)
-		if n := utf8.RuneCountInString(first); 4 <= n && n <= mostLetters && !slices.Contains(out, first) && !oneOf(first, 0, "$-/.") && smallWordRe.MatchString(low) && !plainRe.MatchString(low) && !eachDayRe.MatchString(low) &&
-			!anyMarkRe.MatchString(first) && !(strings.Contains(first, "_") && nameRe.MatchString(low)) {
+		if n := utf8.RuneCountInString(first); 4 <= n && n <= mostLetters && !slices.Contains(out, first) && !oneOf(first, 0, "$-/.") && (smallWordRe.MatchString(low) || notASCIIRe.MatchString(low)) && !plainRe.MatchString(low) && !eachDayRe.MatchString(low) &&
+			!anyMarkRe.MatchString(first) && !(strings.Contains(first, "_") && !lowerCaseRe.MatchString(first) && nameRe.MatchString(low)) { // not DB_PASSWORD
 			out = append(out, plainMark+first)
 		}
 	}
