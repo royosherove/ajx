@@ -136,8 +136,8 @@ followed. So a trial may live inside the repository it uses as its fixture,
 and each attempt still starts from the same files; a folder of the user's own
 named `ajx-reports` or `runs` anywhere else is copied, and so is a report
 folder kept as data whose trial is elsewhere. When one of these folders was the user's before (`output_dir = "reports"`, with their
-`reports/template.html`), each file there that git tracks and AJX did not write is copied, and a NOTE names their other files, which are not: `git add -f`
-one that the task or a check needs. That holds for an `output_dir` and a `workspace_root`, of this trial or another one, not for the default `ajx-reports`.
+`reports/template.html`), each file there that git tracked before the first attempt and AJX did not write is copied, and a NOTE names their other files, which are not
+(what came later is mostly about the attempts): put one that the task or a check needs into another folder. That holds for an `output_dir` and a `workspace_root`, of this trial or another one, not for the default `ajx-reports`.
 Reports of AJX stay out also when they are committed, but for whole ones that were moved to a folder where no trial writes, and committed there
 (`docs/results`): these are the project's files now. Everything else in the fixture
 reaches the worker, the trial folder included: when the trial is inside its
