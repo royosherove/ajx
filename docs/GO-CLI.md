@@ -1391,7 +1391,7 @@ or recorded. Put the values back and repeat it, or clean up by hand as above. aj
 only keyed digests of the values, never the values.
 
 What your shell sets counts too: `DATABASE_URL=.../shop_test ajx run trial.toml` works on the test database, and the cleanup typed
-later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet (exit 2, `WAITS` in `ajx status`)
+later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet, when the trial has a `[[teardown]]` or a check that can write (exit 2, `WAITS` in `ajx status`)
 when a variable of your shell is gone, has another value, or is set and was not. Every variable counts, whatever its name: frameworks join
 names (`ConnectionStrings__Default`, `SHOP_DB_NAME` for `db.name`), so no search in your project could find them all. Only what a terminal, a login, an editor, a CI job or a
 tool of the system sets anew by itself does not ([the list](../skills/ajx/assets/another-terminal.json): `TMPDIR`, `SSH_TTY`, `TMUX`, `VIRTUAL_ENV`, and in CI a new `GITHUB_RUN_ID`), unless a command of the trial names it (`rm -rf "$TMPDIR/shop"`). Repeat the command where

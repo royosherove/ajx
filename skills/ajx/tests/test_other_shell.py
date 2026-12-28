@@ -67,7 +67,7 @@ class OtherShellTest(unittest.TestCase):
 
     def test_any_other_variable_asks_whatever_its_name(self):
         for name in ("ConnectionStrings__Default", "SHOP_DB_NAME", "APP__DATABASE__NAME", "shop.db.name", "NODE_CONFIG_ENV", "DOTENV_CONFIG_PATH", "HELM_NAMESPACE", "RAILS_ENV", "PGHOST",
-                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "npm_package_config_db", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
+                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "npm_package_config_db", "_SHOP_DB", "KRB5CCNAME", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
             for first, later in (({name: "test"}, {}), ({}, {name: "own"}), ({name: "test"}, {name: "own"})):
                 with self.subTest(name, first=first):
                     self.assertEqual(self.asks({}, first, later), ([name], []))
@@ -84,13 +84,13 @@ class OtherShellTest(unittest.TestCase):
     def test_what_a_sign_in_hands_to_the_agent_alone(self):
         def asks(teardown):
             run = self.attempt({}, (), teardown)
-            run.spec["auth"] = {"k": {"codex_home": "${WORK_CODEX}", "env": {"OPENAI_API_KEY": "${MY_KEY}"}, "args": ["--db", "${SHOP_DB}"]}}
-            with mock.patch.dict(os.environ, {"WORK_CODEX": "/a", "MY_KEY": "k", "SHOP_DB": "77"}, clear=True):
+            run.spec["auth"] = {"k": {"codex_home": "${WORK_CODEX}", "env": {"OPENAI_API_KEY": "${MY_KEY}"}, "args": ["--db", "${SHOP_DB}"]}, "other": {"codex_home": "/x/${STAGE}/codex"}}
+            with mock.patch.dict(os.environ, {"WORK_CODEX": "/a", "MY_KEY": "k", "SHOP_DB": "77", "STAGE": "77"}, clear=True):
                 other_shell.record(run)
             with mock.patch.dict(os.environ, {}, clear=True):
                 return sorted(other_shell.others(run, True, ())[0])
-        self.assertEqual(asks("sh clean.sh"), ["SHOP_DB"])
-        self.assertEqual(asks("drop $MY_KEY"), ["MY_KEY", "SHOP_DB"])   # a command that names it uses it
+        self.assertEqual(asks("sh clean.sh"), ["SHOP_DB", "STAGE"])
+        self.assertEqual(asks("drop $MY_KEY"), ["MY_KEY", "SHOP_DB", "STAGE"])   # a command that names it uses it
 
     def test_an_attempt_that_kept_the_names_of_some_as_marks(self):   # so for one day
         run = self.attempt({}, (), "make reset")

@@ -228,15 +228,20 @@ func TableNames(auth Auth) (names []string) {
 	return names
 }
 
-// AgentsOwn are the variables of the shell that the sign-in tables hand to an agent alone: codex_home, its own key. Not in args: they can
-// name the database that a tool of the agent works on.
+// AgentsOwn are the variables of the shell that the sign-in tables hand to an agent alone: all of codex_home, or of its own key. Not one
+// in a longer text or in args: a stage or a database can stand there.
 func AgentsOwn(spec map[string]any) (names []string) {
 	for _, table := range util.MapOr(spec["auth"]) {
 		conf := util.MapOr(table)
-		names = append(names, EnvRefs(util.S(conf["codex_home"]))...)
+		texts := []string{util.S(conf["codex_home"])}
 		for name, value := range util.MapOr(conf["env"]) {
 			if AgentKey(name) {
-				names = append(names, EnvRefs(util.S(value))...)
+				texts = append(texts, util.S(value))
+			}
+		}
+		for _, text := range texts {
+			if refs := EnvRefs(text); len(refs) == 1 && text == "${"+refs[0]+"}" {
+				names = append(names, refs[0])
 			}
 		}
 	}

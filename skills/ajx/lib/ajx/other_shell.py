@@ -67,7 +67,7 @@ def others(run, cleans, checks):
         if was != now and (name in due or not anew) and not _kept_out(run, name):
             out[name] = "is not set, and was when this attempt began" if not now else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = {_DAY, *_EACH_DAY} if _DAY in {*saved["values"], *out} else set()
-    if "GITHUB_ACTIONS" in os.environ and "GITHUB_ACTIONS" not in out:
+    if os.environ.get("GITHUB_ACTIONS") and "GITHUB_ACTIONS" not in out:
         told |= {name for name in _EACH_JOB if out.get(name, "").startswith("has")}
     return out, told & set(out)
 

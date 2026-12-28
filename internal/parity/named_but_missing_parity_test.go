@@ -84,7 +84,7 @@ func TestParityASignInWithAMissingVariableStartsNothing(t *testing.T) {
 
 				// The worker is done, the report call failed.
 				set := "WORK_CODEX=" + at("work")
-				if code, out, calls := ajx("run", set, "_STANDIN_FAIL=codex"); code != 1 || calls != 3 {
+				if code, out, calls := ajx("run", set, "AJX_STANDIN_FAIL=codex"); code != 1 || calls != 3 {
 					t.Fatalf("exit %d, %d calls\n%s", code, calls, out)
 				}
 				if _, out, calls := ajx("run"); calls != 0 || strings.Count(out, "extract failed: "+says) != 1 {

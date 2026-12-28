@@ -175,9 +175,10 @@ def table_names(auth):
 
 
 def agents_own(spec):
-    """The variables of the shell that the sign-in tables hand to an agent alone: codex_home, its own key. Not in args: they can name the database that a tool of the agent works on."""
+    """The variables of the shell that the sign-in tables hand to an agent alone: all of codex_home, or of its own key. Not one in a longer text or in args:
+    a stage or a database can stand there."""
     return {ref for conf in (spec.get("auth") or {}).values() for own in [conf.get("env") if isinstance(conf.get("env"), dict) else {}]
-            for text in (conf.get("codex_home"), *(own[name] for name in AGENT_KEYS & {*own})) for ref in refs(text)}
+            for text in (conf.get("codex_home"), *(own[name] for name in AGENT_KEYS & {*own})) for ref in refs(text) if text == "${%s}" % ref}
 
 
 def commands_miss(auth, env):
