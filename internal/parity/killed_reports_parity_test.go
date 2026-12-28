@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"regexp"
@@ -170,12 +171,20 @@ func TestParityACleanupThatFailsIsNotForgotten(t *testing.T) {
 // TestParityALinkToAFolderThatIsGone: the output folder is, or lies in, a link to a folder that is not there. Nothing starts and
 // nothing is made anew: its disk can be away.
 func TestParityALinkToAFolderThatIsGone(t *testing.T) {
-	for _, above := range []bool{false, true} {
+	for _, how := range []string{"itself", "above", "behind another"} {
 		dir := printedTrial(t, "echo x >> HERE/starts", "true", "true", "")
-		if err := os.Symlink("away/out", dir+"own"); err != nil {
+		target := "away/out"
+		if how == "behind another" { // data leads nowhere too, and .. counts from where sub leads
+			target = "sub/../data/out"
+			put(t, dir+"far/deep/x", "")
+			if err := errors.Join(os.Symlink("far/deep", dir+"sub"), os.Symlink("../away", dir+"far/data")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(target, dir+"own"); err != nil {
 			t.Fatal(err)
 		}
-		if above {
+		if how == "above" {
 			put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"own/deep/er"`, 1))
 		}
 		says := regexp.MustCompile(regexp.QuoteMeta(dir+"own is a link to "+dir+"away/out, and that folder is not there. Nothing was started. ") + ".*`(mkdir -p [^`]+)`")

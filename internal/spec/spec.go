@@ -271,15 +271,25 @@ func DeadLink(out string) string {
 		if _, err := os.Stat(at); !os.IsNotExist(err) {
 			return ""
 		}
-		to := at
-		for range 40 { // a link can lead to another one
-			next, err := os.Readlink(to)
-			if err != nil {
-				break
+		to := "/"
+		for parts, links := strings.Split(at, "/"), 0; len(parts) > 0; { // as realpath does: each link is followed, also behind one that leads nowhere
+			part := parts[0]
+			if parts = parts[1:]; part == "" || part == "." {
+				continue
+			} else if part == ".." {
+				to = filepath.Dir(to)
+				continue
 			}
-			to = joinBase(Resolve(filepath.Dir(to)), next)
+			next := filepath.Join(to, part)
+			if target, err := os.Readlink(next); err != nil || links > 40 {
+				to = next
+			} else {
+				if links++; filepath.IsAbs(target) {
+					to = "/"
+				}
+				parts = append(strings.Split(target, "/"), parts...)
+			}
 		}
-		to = Resolve(to)
 		return fmt.Sprintf("the output folder %s cannot be used: %s is a link to %s, and that folder is not there. Nothing was started. Put it back, or make an empty one with `mkdir -p %s`, "+
 			"or name another output_dir", out, at, to, util.ShellQuote(to))
 	}
