@@ -112,7 +112,8 @@ def note(name, value, least=1):
 
 
 _sign_ins, _signed_in = {}, set()   # the sign-in files that ajx copies and its copies, each with what the disk said when it was last read; the secrets that were in them
-_IN_JSON = re.compile(r'"((?:[^"\\]|\\.)*)"\s*:\s*"((?:[^"\\]|\\.)*)"', re.S)
+# A name and its text, a text alone, or a name before something else. It fits at each quote, also when the text was cut, so no text is read twice.
+_IN_JSON = re.compile(r'"((?:[^"\\]|\\.)*)(?:"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"?|"([ \t\r\n]*:)?|)', re.S)
 # A date, a mail address and a number are no secret, whatever they stand beside.
 _NEVER_SECRET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:.,]+ ?(Z|[+-][0-9:]+)?)?|[^\s@:/]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+|[0-9.]+")
 _UUID = re.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -135,11 +136,14 @@ def signed_in():
                 text = source.read(1 << 20)
         except OSError:   # not there, or a container's own user wrote it
             continue
-        for name, value in _IN_JSON.findall(text):   # no json.loads: it can be read while it is written
+        for name, value, other in _IN_JSON.findall(text):   # no json.loads: it can be read while it is written
+            if other or max(len(name), len(value)) > 1 << 16:   # no token is so long
+                continue
+            name, value = (name, value) if value else ("", name)
             name, value = re.sub("([a-z])([A-Z])", r"\1_\2", _unquoted(name)), _unquoted(value).strip()
             up = name.upper()
             if _OTHER_NAME.search(up) or _PUBLIC_NAME.search(up) or _NEVER_SECRET.fullmatch(value) or len(value) < 12 and _WORD.fullmatch(value) \
-                    or not typed_secret(name) and (_UUID.fullmatch(value) or all(map(_names, value.split()))):
+                    or not typed_secret(name) and (_UUID.fullmatch(value) or all(len(word) < LONG or _names(word) for word in value.split())):
                 continue
             note(name, value, LONG)
             if value in _values:

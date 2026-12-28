@@ -17,7 +17,8 @@ var signIns = struct {
 }{files: map[string]os.FileInfo{}}
 
 var (
-	inJSON = regexp.MustCompile(`"((?:[^"\\]|\\(?s:.))*)"\s*:\s*"((?:[^"\\]|\\(?s:.))*)"`)
+	// A name and its text, a text alone, or a name before something else.
+	inJSON = regexp.MustCompile(`"((?:[^"\\]|\\(?s:.))*)(?:"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\(?s:.))*)"?|"([ \t\r\n]*:)?|)`)
 	humped = regexp.MustCompile(`([a-z])([A-Z])`)
 	// A date, a mail address and a number are no secret, whatever they stand beside.
 	neverSecret = regexp.MustCompile(`^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:.,]+ ?(Z|[+-][0-9:]+)?)?|[^\s@:/]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+|[0-9.]+)$`)
@@ -50,10 +51,16 @@ func noteSignIns() {
 			continue
 		}
 		for _, m := range inJSON.FindAllStringSubmatch(toValidUTF8(string(data)), -1) { // no json.Unmarshal: it can be read while it is written
+			if m[3] != "" || max(RuneLen(m[1]), RuneLen(m[2])) > 1<<16 { // no token is so long
+				continue
+			}
+			if m[2] == "" {
+				m[1], m[2] = "", m[1]
+			}
 			name, value := humped.ReplaceAllString(unquoted(m[1]), "${1}_$2"), strings.TrimSpace(unquoted(m[2]))
 			up := strings.ToUpper(name)
 			if otherName.MatchString(up) || publicName.MatchString(up) || neverSecret.MatchString(value) || RuneLen(value) < 12 && plainWord.MatchString(value) ||
-				!TypedSecret(name) && (uuid.MatchString(value) || !slices.ContainsFunc(strings.Fields(value), func(word string) bool { return !nameLike.MatchString(word) })) {
+				!TypedSecret(name) && (uuid.MatchString(value) || !slices.ContainsFunc(strings.Fields(value), func(word string) bool { return RuneLen(word) >= LongSecret && !nameLike.MatchString(word) })) {
 				continue
 			}
 			giveFrom("auth.json", name, value, LongSecret)

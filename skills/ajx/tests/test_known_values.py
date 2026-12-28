@@ -137,6 +137,10 @@ class KnownValuesTest(unittest.TestCase):
             token = "Vb6made3Up5" * 3   # Codex renews it: the old one and the new one stay hidden
             file.write_text(json.dumps({"tokens": {"refresh_token": token}}))
             self.assertEqual(known_values.hide(f'{token} k/Zq7made1Up9xK4vB2nM8&Kd8made2Up7wR5tY3hJ6"z'), "<redacted> <redacted>")
+            file.write_text('{"tokens": {"refresh_token": "' + token[:-1] + '9"}, "x": "' + '\\"' * 200000)   # cut, and each quote could begin a text
+            began = time.monotonic()
+            self.assertEqual(known_values.hide(token[:-1] + "9"), "<redacted>")
+            self.assertLess(time.monotonic() - began, 20)
             file.unlink()
             os.mkfifo(file)
             self.assertEqual(known_values.hide(token), "<redacted>")
