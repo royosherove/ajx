@@ -356,8 +356,14 @@ func cleanupOwed(trial, out, id string) string {
 	return "its cleanup is not confirmed: " + strings.ReplaceAll(text, "<trial>", util.ShellQuote(trial)) + "."
 }
 
-// owes: the cleanup of this attempt in out is not confirmed.
-func owes(out, id string) bool { why, _ := CleanupLeftIn(out, id); return why != "" }
+// owes: the cleanup of this attempt in out is not confirmed. A run asks it at its end too, also when it was refused or stopped: then
+// it is no longer to come.
+func owes(out, id string) bool {
+	why, _ := CleanupLeftIn(out, id)
+	path := StateOf(out, id)
+	dir, state := filepath.Dir(path), util.ReadMap(path)
+	return why != "" || (dir != filepath.Join(out, "runs", id) || CopiedAttempt(dir, state) == "") && notCleaned(dir, state, nil) != ""
+}
 
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {

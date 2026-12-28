@@ -624,8 +624,16 @@ def cleanup_left_in(out, folder, state):
 
 
 def owes(out, only=None):
-    """The cleanup of an attempt in out is not confirmed."""
-    return any(cleanup_owed("", out, name, folder) for name, folder in attempts_of(out) if only in (None, name))
+    """The cleanup of an attempt in out is not confirmed. A run asks it at its end too, also when it was refused or stopped: then it is no
+    longer to come."""
+    from . import leftover, runner   # they import this module
+
+    def on_record(folder):
+        with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+            state = read_json(folder / "state.json", {})
+            return not (folder.is_relative_to(out) and runner.copied_attempt(folder, state)) and leftover.not_cleaned(folder, state)
+        return ""
+    return any(cleanup_owed("", out, name, folder) or on_record(folder) for name, folder in attempts_of(out) if only in (None, name))
 
 
 def cleanup_owed(trial, out, name, folder):

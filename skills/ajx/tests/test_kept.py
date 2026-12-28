@@ -632,6 +632,7 @@ class KeptTests(unittest.TestCase):
         self.sh(f"ls -lR {self.out}/runs/a-r1/workspace | awk '{{print $1, $5, $9}}' | cmp - before && test -L {self.out}/runs/a-r1/workspace/s/l && test -e {self.out}/.gitignore "
                 f"&& test -e {self.out}/task-prompt.md && test ! -e state/ajx/kept/*/reports")
         self.assertEqual((" ".join(self.said).count("NOTE reports of a-r1, a-r2 were gone: something deleted them"), self.gone()), (1, ""))
+        self.assertIn("wrote there meanwhile can be lost", " ".join(self.said))
         self.clean_up()   # it is no copy of another attempt
         self.sh(f"chmod -R u+w {self.out}; rm -rf {self.out}/runs/a-r1")   # by the person, between two commands
         self.said.clear()
