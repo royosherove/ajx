@@ -64,7 +64,7 @@ class GivenTest(unittest.TestCase):
 
     def ajx(self, stages, run="c-r1", **env):
         base = {name: value for name, value in os.environ.items() if name != "OPENAI_API_KEY"}
-        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", run, "--stages", stages],
+        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", run, *(["--stages", stages] if stages else [])],
                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env={**base, **env})
         return done.stdout + done.stderr
 
@@ -138,9 +138,9 @@ class GivenTest(unittest.TestCase):
     def test_an_attempt_that_is_prepared_again(self):
         # The sign-in check of the first try fails, and the person sets another key.
         self.trial.write_text(self.trial.read_text() + f'[[preflight]]\nname = "in"\nrun = "echo key=$OPENAI_API_KEY >> {self.root}/app.log; cat {self.root}/app.log; test -e {self.root}/right"\n')
-        self.ajx("prepare,execute", OPENAI_API_KEY=self.key)
+        self.ajx("", OPENAI_API_KEY=self.key)
         (self.root / "right").touch()
-        said = self.ajx("prepare,execute", OPENAI_API_KEY=self.new)
+        said = self.ajx("", OPENAI_API_KEY=self.new)
         text = (self.run_dir / "preflight.json").read_text()
         self.assertNotIn(self.key, text + said)
         self.assertIn("not kept: an earlier run of this trial was given a value of OPENAI_API_KEY", text, said)
