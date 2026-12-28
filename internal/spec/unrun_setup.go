@@ -29,6 +29,7 @@ var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
+	noKey         = regexp.MustCompile(`(?i)^(?:\d+|true|false|null|none|string|str)$`)
 	someName      = regexp.MustCompile(`\w+`)
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
@@ -822,14 +823,18 @@ func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) 
 			if !code && realThings().Aside.MatchString(rel) || isSample(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
 				continue
 			}
+			words := someName.FindAllString(text, -1)
 			for _, name := range names {
-				if slices.Contains(someName.FindAllString(text, -1), name) {
-					named = append(named, name)
+				if !slices.Contains(words, name) {
+					continue
 				}
-			}
-			for _, pair := range pairsOf(root, rel) {
-				if !code && slices.Contains(names, pair[0]) && !noPlace.MatchString(pair[1]) {
-					sets = append(sets, pair[0])
+				named = append(named, name)
+				quote := map[bool]string{true: `["']`, false: `["']?`}[code] // in source code only a text in quotes
+				gives := regexp.MustCompile(`(?m)(?:^|[^\w$])` + name + `["']?[ \t]*(?::=|:-|=|:)[ \t]*` + quote + `[ \t]*(?:\$\{\w+:?-)?([^\s"'$` + "`" + `{}()<>\[\]?+,;=|&-][^\s"'},]*)`)
+				for _, found := range gives.FindAllStringSubmatch(lineOfComment.ReplaceAllString(text, ""), -1) {
+					if !realThings().Aside.MatchString(rel) && !noKey.MatchString(found[1]) {
+						sets = append(sets, name)
+					}
 				}
 			}
 		}

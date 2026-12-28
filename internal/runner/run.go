@@ -1046,6 +1046,7 @@ func (r *Run) stagePrepare() error {
 	if len(problems) > 0 && r.EnvironmentProfile != nil {
 		return runtimeErr("environment authentication configuration is not ready: %s", strings.Join(problems, "; "))
 	}
+	r.recordShell()
 	if r.EnvironmentProfile != nil {
 		mr, err := r.needManaged()
 		if err != nil {
@@ -1117,7 +1118,6 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
-	r.recordShell()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {

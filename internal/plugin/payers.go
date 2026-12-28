@@ -232,6 +232,23 @@ func TableNames(auth Auth) (names []string) {
 	return names
 }
 
+// PaysWith are the variables of the shell from which a sign-in takes the key of its own agent. TableNames leaves them out: only
+// missing, they hold nothing.
+func PaysWith(auth Auth) (names []string) {
+	if auth == nil {
+		return nil
+	}
+	own := util.Map(auth.Base().Conf["env"])
+	for _, name := range slices.Concat(util.SortedKeys(own), util.Strings(auth.Base().Conf["required_env"]), auth.Base().RequiredEnv) {
+		if value, given := own[name]; AgentKey(name) && given {
+			names = append(names, EnvRefs(util.S(value))...)
+		} else if AgentKey(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // AgentsOwn are the variables of the shell that the sign-in tables hand to an agent: all of codex_home (home), or of its own key (keys). Not
 // one in a longer text or in args: a stage or a database can stand there.
 func AgentsOwn(spec map[string]any) (home, keys []string) {

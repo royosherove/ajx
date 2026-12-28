@@ -108,7 +108,7 @@ def others(run, cleans, checks):
         sets, words = in_files()
         return name in sets or now and name in words
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
-    for name in {*saved["values"], *due, *os.environ} if reaches else due:
+    for name in {*saved["values"], *due, *os.environ} if reaches else due | payers.pays_with(run.auth):
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
         if _set_here(run, name) and (name not in address_names(checks) or not was and "addresses" not in saved):
             continue

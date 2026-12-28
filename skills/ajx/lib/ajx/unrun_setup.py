@@ -28,6 +28,7 @@ _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+
 _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
 _VALUE = re.compile(r"""^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)""", re.A | re.M)
+_NO_KEY = re.compile(r"\d+|true|false|null|none|string|str", re.A | re.I)
 _ADDRESS = re.compile(r"(?!https?:|git|ssh:)[\w.+-]+:(?:[\w.+-]+:)*//\S", re.A | re.I)
 _HERE = re.compile(r"(?:^|[=@/(;,])(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:$|[:/);,\\])", re.A | re.I)
 _PATH = re.compile(r"(?:file:)?~?/\S*\w", re.A)
@@ -400,8 +401,12 @@ def keys_in_files(spec, workspace, names):
             code, text = _has(LIST["code"], rel), _text(str(root), rel)
             if not code and _has(LIST["aside"], rel) or _sample(rel) or rel.endswith(".toml") and "[[cells]]" in text:
                 continue
-            named |= names & set(re.findall(r"\w+", text, re.A))
-            sets |= {name for name, value in _VALUE.findall(text) if not code and name in names and not _NOWHERE.match(value)}
+            named |= (here := names & set(re.findall(r"\w+", text, re.A)))
+            for name in here if not _has(LIST["aside"], rel) else ():
+                quote = """["']""" + "?" * (not code)   # in source code only a text in quotes
+                gives = r"""(?:^|[^\w$])%s["']?[ \t]*(?::=|:-|=|:)[ \t]*%s[ \t]*(?:\$\{\w+:?-)?([^\s"'$`{}()<>\[\]?+,;=|&-][^\s"'},]*)""" % (name, quote)
+                if any(not _NO_KEY.fullmatch(value) for value in re.findall(gives, _COMMENT.sub("", text), re.A | re.M)):
+                    sets.add(name)
     return sets, named
 
 

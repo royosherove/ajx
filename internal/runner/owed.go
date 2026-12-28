@@ -22,7 +22,8 @@ func (r *Run) teardownRuns(stages []string) bool {
 	cut := r.setupStarted() && !r.done("prepare")
 	return util.Contains(stages, "teardown") ||
 		(isTerminal(r.Status("execute")) || !util.Contains(stages, "execute")) && r.addsTeardown(stages) && r.Status("teardown") != "interrupted" ||
-		cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
+		cut && util.S(util.Get(r.State, "teardown", "status")) != "ok" ||
+		len(stages) == 0 && r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.skip("teardown") // it is never prepared again
 }
 
 // checksRun: these stages (none: a plain run) ask the checks of an attempt whose worker ended, named or before the cleanup (inOrder).
@@ -38,7 +39,7 @@ func (r *Run) runsNow(stages []string) (cleans bool, checks []M) {
 	if r.done("prepare") && ran && (util.Contains(stages, "prepare") || util.Contains(stages, "execute")) {
 		return false, nil // such stages are refused for an attempt that ran
 	}
-	cleans = r.teardownRuns(stages) && !r.cleanedByHand && !r.teardownSettled() && !r.nothingStarted()
+	cleans = (isTerminal(r.Status("prepare")) || r.setupStarted()) && r.teardownRuns(stages) && !r.cleanedByHand && !r.teardownSettled() && !r.nothingStarted()
 	first, refusal := r.checkAgain()
 	if ran && refusal == "" && r.checksRun(stages) && !(CleanupOnly(stages) && changedSince(r.Spec, false) != "") { // else the cleanup goes on without them
 		checks = r.stillAsked(first)
@@ -72,16 +73,21 @@ func namedNow(sp M, plan []spec.PlanItem, runs []*Run, stages []string) (M, []sp
 	return left, items
 }
 
-// canStart: the worker of this attempt can still start with these stages. After a [[setup]] that did not end well only the cleanup is owed.
+// canStart: the worker of this attempt can still start with these stages. After a [[setup]] or an environment that did not end well only the cleanup is owed.
 func (r *Run) canStart(stages []string) bool {
 	return !isTerminal(r.Status("execute")) && (len(stages) == 0 || util.Contains(stages, "prepare") || util.Contains(stages, "execute")) &&
-		(r.done("prepare") || !r.setupStarted() || !isTerminal(r.Status("prepare")))
+		(r.done("prepare") || !r.setupStarted() && r.EnvironmentProfile == nil || !isTerminal(r.Status("prepare")))
+}
+
+// madeNothing: no [[setup]], no [[preflight]] and no environment of this attempt was started yet.
+func (r *Run) madeNothing() bool {
+	return !r.done("prepare") && !r.setupStarted() && r.State["commands_started"] != true
 }
 
 // variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here, or one of the
 // shell is not as it was when the attempt began (othershell.go): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back.
 func (r *Run) variableGone(stages []string) error {
-	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() && r.State["commands_started"] != true { // a [[preflight]] can have made something
+	if r.cleanedByHand || r.madeNothing() {
 		return nil
 	}
 	auth, err := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
@@ -154,7 +160,7 @@ func (r *Run) valuesProblem(stages []string) error {
 		return err
 	}
 	if r.cleanedByHand || len(util.List(r.Spec["teardown"])) == 0 ||
-		!r.done("prepare") && !r.setupStarted() || // nothing was made yet, and it is prepared with today's values
+		r.madeNothing() || // and it is prepared with today's values
 		!r.teardownRuns(stages) || r.teardownSettled() {
 		return nil
 	}

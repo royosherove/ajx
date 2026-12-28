@@ -295,14 +295,17 @@ func TestParityNoMarkOfTheShellAsks(t *testing.T) {
 	}
 }
 
-// A [[preflight]] that failed can have made something, so its cleanup asks in another shell too.
+// A [[preflight]] or an environment that failed can have made something, so its cleanup asks in another shell too.
 func TestParityCleanupAfterAPreflightAsks(t *testing.T) {
-	for _, which := range []string{"go", "py"} {
+	const preflight = "[[preflight]]\nrun = \"false\"\n"
+	const environment = "environment = \"e\"\nauth = \"m\"\n[auth.m]\ntype = \"env\"\nrequired_env = [\"SHOP_DB\"]\n[environments.e]\nbackend = \"local\"\ntools = [{ name = \"t\", argv = [\"false\"], required = true }]\n"
+	for _, c := range [][2]string{{"go", preflight}, {"py", preflight}, {"go", environment}, {"py", environment}} {
+		which := c[0]
 		dir := realpath(t.TempDir())
 		at := func(file string) string { return filepath.Join(dir, file) }
 		os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
 		os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%[1]s/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"+
-			"[[cells]]\nid = \"s\"\nharness = \"w\"\n[[preflight]]\nrun = \"false\"\n[[teardown]]\nrun = \"echo down >> %[1]s/did\"\nlocation = \"host\"\n", dir)), 0o644)
+			"[[cells]]\nid = \"s\"\nharness = \"w\"\n%[2]s[[teardown]]\nrun = \"echo down $SHOP_DB >> %[1]s/did\"\nlocation = \"host\"\n", dir, c[1])), 0o644)
 		call := func(shell string, args ...string) (string, int) {
 			args = append([]string{"run", "trial.toml", "--keep-workspace"}, args...)
 			cmd := exec.Command(goBin, args...)
@@ -315,6 +318,9 @@ func TestParityCleanupAfterAPreflightAsks(t *testing.T) {
 		}
 		call("test")
 		os.Remove(at("did"))
+		if c[1] == environment { // it is never prepared again, so a plain run only cleans up
+			call("own")
+		}
 		said, code := call("own", "--stages", "teardown,render")
 		if _, err := os.Stat(at("did")); code != 2 || err == nil || !strings.Contains(said, "its cleanup was not run: SHOP_DB has another value") {
 			t.Errorf("%s in another shell: exit %d, ran %v\n%s", which, code, err == nil, said)

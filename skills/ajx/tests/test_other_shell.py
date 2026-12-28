@@ -114,7 +114,7 @@ class OtherShellTest(unittest.TestCase):
 
     def test_the_keys_of_agents(self):
         env = {"packages/api/.env": "OPENAI_API_KEY=made-up-3\nCLAUDE_CODE_OAUTH_TOKEN='made-up-3'\n"}
-        for files in ({}, {".env.example": env["packages/api/.env"], "a.py": 'OPENAI_API_KEY = "x"\n', "compose.yml": "  OPENAI_API_KEY: ${OPENAI_API_KEY}\n"}, env, {"settings.yml": "OPENAI_API_KEY: made-up-3\nCLAUDE_CODE_OAUTH_TOKEN: made-up-3\n"}):
+        for files in ({}, {".env.example": env["packages/api/.env"], "compose.yml": "  OPENAI_API_KEY: ${OPENAI_API_KEY}\n"}, env, {"settings.yml": "OPENAI_API_KEY: made-up-3\nCLAUDE_CODE_OAUTH_TOKEN: made-up-3\n"}):
             sets = bool({*files} & {*env, "settings.yml"})
             for name, renewed in (("OPENAI_API_KEY", False), ("CLAUDE_CODE_OAUTH_TOKEN", True)):
                 first, other = {name: "made-up-1"}, {name: "made-up-2"}
@@ -142,6 +142,23 @@ class OtherShellTest(unittest.TestCase):
                     self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
                 with mock.patch.dict(os.environ, {}, clear=True):
                     self.assertEqual(other_shell.others(run, True, ())[0], {})
+        name = "OPENAI_API_KEY"   # the ways a file gives it a value, and the ways it only speaks of it
+        for file, text, gives in (("compose.yml", "e:\n  - OPENAI_API_KEY=own\n", True), ("compose.yml", "e:\n  OPENAI_API_KEY: ${OPENAI_API_KEY:-own}\n", True), ("a.json", '{"env": {"OPENAI_API_KEY": "own"}}', True),
+                                  (".env", "\ufeffOPENAI_API_KEY=own\n", True), (".env", 'OPENAI_API_KEY="  own"\n', True), ("run.sh", "set -a; OPENAI_API_KEY=own\n", True), ("run.sh", 'x "${OPENAI_API_KEY:-own}"\n', True),
+                                  ("a.py", 'OPENAI_API_KEY = "own"\n', True), ("compose.yml", "e:\n  OPENAI_API_KEY: ${OPENAI_API_KEY}\n", False), ("run.sh", ': "${OPENAI_API_KEY:?missing}" "${OPENAI_API_KEY:-}"\n', False),
+                                  ("a.py", "OPENAI_API_KEY = os.environ['OPENAI_API_KEY']\n", False), ("a.ts", "OPENAI_API_KEY: string\nif (OPENAI_API_KEY == 'x') {}\n", False), (".env", "OPENAI_API_KEY=\n#OPENAI_API_KEY=own\nMY_OPENAI_API_KEY=own\n", False),
+                                  (".env.example", "OPENAI_API_KEY=own\n", False), ("tests/test_a.py", 'OPENAI_API_KEY = "own"\n', False), ("README.md", "OPENAI_API_KEY=own\n", False)):
+            with self.subTest(file, text=text):
+                self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * gives, []))
+        run = self.attempt({}, (), "make reset")   # with a profile only what the sign-in hands on counts, and there the key of its own agent too
+        run.environment_profile, run.auth.harness = {"backend": "local"}, "claude-code"
+        for conf, required in (({"required_env": ["ANTHROPIC_API_KEY"]}, ()), ({"env": {"ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"}}, ()), ({}, ("ANTHROPIC_API_KEY",))):
+            run.auth.conf, run.auth.required_env, run.spec["auth"] = conf, required, {"a": conf}
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "1"}, clear=True):
+                other_shell.record(run)
+            for later, found in (({}, set()), ({"ANTHROPIC_API_KEY": "2"}, {"ANTHROPIC_API_KEY"})):
+                with self.subTest(conf, required=required, later=later), mock.patch.dict(os.environ, later, clear=True):
+                    self.assertEqual({*other_shell.others(run, True, ())[0]}, found)
         run = self.attempt({}, (), "make reset")   # the table hands it to its own agent: only missing says nothing, another one does
         run.auth.conf = {"env": {"ANTHROPIC_API_KEY": "${MY_KEY}"}}
         run.spec["auth"] = {"a": run.auth.conf}

@@ -2029,7 +2029,8 @@ class Run(held_sign_in.Holder):
         """These stages (none: a plain run) start the [[teardown]] commands of this attempt, named or owed."""
         return ("teardown" in (stages or ())
                 or (self.status("execute") in TERMINAL or "execute" not in (stages or ())) and self._adds_teardown(stages or ()) and self.status("teardown") != "interrupted"
-                or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
+                or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok"
+                or not stages and bool(self.environment_profile) and self.status("prepare") == "error" and not self._skip("teardown"))   # it is never prepared again
 
     def _checks_run(self, stages):
         """These stages (none: a plain run) ask the checks of an attempt whose worker ended, named or before the cleanup (_in_order)."""
@@ -2048,20 +2049,25 @@ class Run(held_sign_in.Holder):
         ran = self.status("execute") in TERMINAL
         if self.done("prepare") and ran and {"prepare", "execute"} & set(stages or ()):
             return False, []   # such stages pass over an attempt that ran
-        cleans = self._teardown_runs(stages) and not (self.cleaned_by_hand or self._teardown_settled() or self._nothing_started())
+        cleans = (self.status("prepare") in TERMINAL or bool(self.state.get("setup_started"))) and self._teardown_runs(stages) and not (self.cleaned_by_hand or self._teardown_settled() or self._nothing_started())
         first, refusal = self._check_again()
         if not ran or refusal or not self._checks_run(stages) or cleanup_only(stages) and changed_since(self.spec):   # the cleanup goes on without them
             return cleans, []
         return cleans, first_place.still_asked(self, first)
 
     def _can_start(self, stages):
-        """Its worker can still start with these stages. After a [[setup]] that did not end well only the cleanup is owed."""
-        return self.status("execute") not in TERMINAL and (not stages or bool({"prepare", "execute"} & set(stages))) and not (self.status("prepare") in TERMINAL and self._setup_cut())
+        """Its worker can still start with these stages. After a [[setup]] or an environment that did not end well only the cleanup is owed."""
+        return self.status("execute") not in TERMINAL and (not stages or bool({"prepare", "execute"} & set(stages))) and not (
+            self.status("prepare") in TERMINAL and (self._setup_cut() or bool(self.environment_profile) and not self.done("prepare")))
+
+    def _made_nothing(self):
+        """No [[setup]], no [[preflight]] and no environment of this attempt was started yet."""
+        return not self.done("prepare") and not self.state.get("setup_started") and self.state.get("commands_started") is not True
 
     def _refuse_missing(self, stages):
         """Raise while a variable that the sign-in names for the checks and the cleanup has no value here, or one of the
         shell is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
-        if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started") and self.state.get("commands_started") is not True:   # a [[preflight]] can have made something
+        if self.cleaned_by_hand or self._made_nothing():
             return
         cleans, due = self._runs_now(stages)
         cleans = cleans and first_place.cleans_with_command(self)
@@ -2090,8 +2096,8 @@ class Run(held_sign_in.Holder):
         """Raise when the cleanup's commands would get other variables than the attempt ran with: they could remove
         something else, and leave what the attempt made. The values themselves are kept nowhere: they can be secret."""
         self._refuse_missing(stages)
-        if not self.done("prepare") and not self.state.get("setup_started"):
-            return   # nothing was made yet, and it is prepared with today's values
+        if self._made_nothing():
+            return   # it is prepared with today's values
         if self.cleaned_by_hand or not self.spec["teardown"] or not self._teardown_runs(stages) or self._teardown_settled():
             return
         why = self._other_values()
@@ -2519,6 +2525,7 @@ class Run(held_sign_in.Holder):
         problems = known_values.plugin_text(self.auth.problems())
         if problems and self.environment_profile:
             raise RuntimeError(f"environment authentication configuration is not ready: {'; '.join(problems)}")
+        other_shell.record(self)
         if self.environment_profile:
             self.state["environment"], self.state["commands_started"] = self.runner.plan(ctx), True
             self.save()  # Durable ownership intent precedes any backend side effect.
@@ -2549,7 +2556,6 @@ class Run(held_sign_in.Holder):
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         self.state["shell_led"] = True   # this ajx points variables into the starting files at the workspace: see _note_older_shell
-        other_shell.record(self)
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
         docker_guard.stands(self, ctx, "prepare")
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts

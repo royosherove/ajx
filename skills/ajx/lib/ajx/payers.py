@@ -174,6 +174,13 @@ def table_names(auth):
     return {ref for name in names if (name, agent_of(auth)) not in _PAYS_ONLY.items() for ref in (refs(own[name]) if name in own else [name])}
 
 
+def pays_with(auth):
+    """The variables of the shell from which a sign-in takes the key of its own agent. table_names leaves them out: only missing, they hold nothing."""
+    conf = getattr(auth, "conf", None) if isinstance(getattr(auth, "conf", None), dict) else {}
+    own = conf.get("env") if isinstance(conf.get("env"), dict) else {}
+    return {ref for name in AGENT_KEYS & {*own, *(conf.get("required_env") or ()), *(getattr(auth, "required_env", None) or ())} for ref in (refs(own[name]) if name in own else [name])}
+
+
 def agents_own(spec):
     """The variables of the shell that the sign-in tables hand to an agent: (all of codex_home, all of its own key). Not one in a longer text or in args:
     a stage or a database can stand there."""

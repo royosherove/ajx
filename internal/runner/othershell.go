@@ -131,7 +131,7 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		checks = slices.Concat(checks, util.Maps(r.Spec["teardown"]), util.Maps(r.Spec["setup"]))
 	}
 	due, env := r.namedVariables(auth, checks), util.Environ()
-	names, others := due, util.MapOr(saved["others"]) // others: as that ajx kept them
+	names, others := slices.Concat(due, plugin.PaysWith(auth)), util.MapOr(saved["others"]) // others: as that ajx kept them
 	if reaches {
 		names = slices.Concat(util.SortedKeys(was), due, util.SortedKeys(env))
 	}
