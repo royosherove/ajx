@@ -881,10 +881,10 @@ func foreignLock(out string) string {
 	if opens && (info.Size() == 0 || lock != nil || readMapOrNil(path) != nil && runner.LockUnusable(out) == "") {
 		return ""
 	}
-	if _, err := os.Lstat(path); err != nil {
-		return "" // its run ended while this looked
+	if now, err := os.Lstat(path); err != nil || !os.SameFile(info, now) || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
+		return "" // a run took or released it while this looked
 	}
-	return "The output folder holds a lock file that cannot be read. A start is refused while it is there." + wayOut
+	return "The output folder holds a lock file that cannot be used. A start is refused while it is there." + wayOut
 }
 
 func startReadiness(sp M, loadErr string, complete bool, ready, process, output M, lock string) (bool, []any) {

@@ -1395,7 +1395,7 @@ class SettingsAndErrorsTest(DemoCase):
         output = console.snapshot(self.trial)["output"]   # what the page's Start card reads
         self.assertEqual((output["blocker_kind"], [output["blocker"]]), ("lock", plan()["not_ready"]))
         (self.out() / ".lock").write_text("[1, 2]")   # ajx run refuses a lock it cannot read
-        self.assertEqual(plan()["not_ready"], ["The output folder holds a lock file that cannot be read. "
+        self.assertEqual(plan()["not_ready"], ["The output folder holds a lock file that cannot be used. "
                                                "A start is refused while it is there." + way_out])
         (self.out() / ".lock").write_text("")
         self.assertTrue(plan()["ready_to_start"])

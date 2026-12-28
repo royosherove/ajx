@@ -485,14 +485,14 @@ print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.tria
 		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		check("lock "+text, "lock file that cannot be read")
+		check("lock "+text, "lock file that cannot be used")
 	}
 	host, _ := os.Hostname()
 	for _, text := range []string{`{"host":"zz","x":-Infinity}`, `{"host":"` + host + `","x":NaN}`} { // no JSON: both must say so
 		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		check("lock "+text, "lock file that cannot be read")
+		check("lock "+text, "lock file that cannot be used")
 	}
 	if err := os.WriteFile(lock, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -503,11 +503,11 @@ print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.tria
 	if err := os.Chmod(lock, 0o444); err != nil {
 		t.Fatal(err)
 	}
-	check("empty lock, read only", "lock file that cannot be read")
+	check("empty lock, read only", "lock file that cannot be used")
 	if err := os.Chmod(lock, 0o200); err != nil {
 		t.Fatal(err)
 	}
-	check("empty lock, write only", "lock file that cannot be read")
+	check("empty lock, write only", "lock file that cannot be used")
 	os.Remove(lock)
 	empty := filepath.Join(d.out(), "empty")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
@@ -516,13 +516,13 @@ print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.tria
 	if err := os.Symlink("empty", lock); err != nil {
 		t.Fatal(err)
 	}
-	check("lock is a link to an empty file", "lock file that cannot be read")
+	check("lock is a link to an empty file", "lock file that cannot be used")
 	os.Remove(lock)
 	os.Remove(empty)
 	if err := os.Mkdir(lock, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	check("lock is a folder", "lock file that cannot be read")
+	check("lock is a folder", "lock file that cannot be used")
 	os.Remove(lock)
 	// The record of a run on this machine that ended: ajx run takes such a lock over, but only a
 	// file that it can write, and not by way of a link.
@@ -531,7 +531,7 @@ print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.tria
 	if err := os.Symlink("stale", lock); err != nil {
 		t.Fatal(err)
 	}
-	check("lock is a link to a stale record", "lock file that cannot be read")
+	check("lock is a link to a stale record", "lock file that cannot be used")
 	if err := os.Rename(stale, lock); err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +542,7 @@ print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.tria
 	if err := os.Chmod(lock, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	check("a stale record, read only", "lock file that cannot be read")
+	check("a stale record, read only", "lock file that cannot be used")
 	os.Remove(lock)
 	check("no lock", "")
 

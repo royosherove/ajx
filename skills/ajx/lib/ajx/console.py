@@ -850,9 +850,11 @@ def _foreign_lock(out):
     # A record that _lock leaves out came along in a copy of the folder that run is in.
     if opens and (info.st_size == 0 or lock is not None or isinstance(read_json(path, None), dict) and not runner.lock_unusable(out)):
         return None
-    if not os.path.lexists(path):
-        return None   # its run ended while this looked
-    return "The output folder holds a lock file that cannot be read. A start is refused while it is there." + way_out
+    with contextlib.suppress(OSError):
+        now = path.lstat()
+        if (now.st_ino, now.st_size, now.st_mtime_ns) == (info.st_ino, info.st_size, info.st_mtime_ns):
+            return "The output folder holds a lock file that cannot be used. A start is refused while it is there." + way_out
+    return None   # a run took or released it while this looked
 
 
 def active_job(trial, entries, out):
