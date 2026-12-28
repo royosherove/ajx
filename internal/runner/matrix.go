@@ -573,6 +573,38 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
 }
 
+// endCut ends what a killed ajx left at work in these attempts, and returns them. Until then nobody can ask about their checks and
+// their cleanup, and a worker that does not end refuses the call: both come before anything of the call starts.
+func endCut(ctx context.Context, sp M, plan []spec.PlanItem, o MatrixOpts, log func(string)) (cut []*Run, err error) {
+	for _, it := range plan {
+		run, problem := loadRun(sp, it.Cell, it.Rep, log, true)
+		if problem != nil {
+			return cut, problem
+		} else if !run.workerLeft() {
+			continue
+		}
+		if run, problem = loadRun(sp, it.Cell, it.Rep, log, false); problem != nil {
+			return cut, problem
+		}
+		run.endsOnly, run.cleanedByHand = true, o.CleanedByHand
+		if _, problem = run.Go(ctx, o.Stages, o.KeepWorkspace); problem != nil && (err == nil || util.Interrupted(problem)) {
+			err = problem
+		}
+		cut = append(cut, run)
+	}
+	return cut, err
+}
+
+// workerLeft: detectInterrupted has a worker of this attempt to end, or its container.
+func (r *Run) workerLeft() bool {
+	execute, cleanup := r.Status("execute"), r.State["worker_cleanup"]
+	if r.copied || execute == "done" && !isTerminal(r.Status("teardown")) && cleanup == nil { // what it left stays up for the checks
+		return false
+	}
+	return execute == "running" || (isTerminal(execute) || util.Get(r.State, "worker_cleanup", "confirmed") == false) &&
+		(!util.WorkerSettled(r.State) || exists(filepath.Join(r.RunDir, "runner.container.json")))
+}
+
 // changedSince is why the checks of a recorded attempt cannot judge it any more; "" when they can.
 func changedSince(sp M, note bool) string {
 	since := InputsSinceFor(sp, false)
@@ -718,6 +750,22 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	if !checked.recovery && !o.DryRun && sp["_version_asked"] == nil {
 		if err := RefuseToday(ctx, sp, log); err != nil {
+			return nil, err
+		}
+	}
+	if !o.DryRun {
+		cut, err := endCut(ctx, sp, checked.plan, o, log)
+		if err == nil && len(cut) > 0 { // each can be asked now: before a new attempt begins
+			if problem, stopped := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err }); stopped != nil {
+				err = &interruptError{}
+			} else {
+				err = problem
+			}
+		}
+		if err != nil {
+			for _, run := range cut {
+				run.leaveNoSignIn()
+			}
 			return nil, err
 		}
 	}

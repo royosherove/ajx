@@ -391,7 +391,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
 		var refused *StageRefusalError
-		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !archives && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+		if !(r.endsOnly && err == nil) && !((ended || errors.As(err, &refused)) && len(stages) > 0 && !archives && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
@@ -450,6 +450,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	if r.State["run_dir_mode"] != nil { // left by an ajx that was killed
 		r.closeArchived(r.checksOwed())
+	}
+	if r.endsOnly {
+		return r.State, nil
 	}
 	r.checksRan = r.Status("verify") != "" // a killed ajx could not end what its checks started
 	if len(stages) > 0 {
