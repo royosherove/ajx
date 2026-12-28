@@ -1702,6 +1702,8 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	entries, _ = readEntries(trial, 0)
 	lastTries(runs, entries)
 	each, own := ownFiles(sp, out)
+	gone := slices.DeleteFunc(slices.Clone(own), func(part any) bool { return util.Get(part, "reports") != true })
+	own = slices.DeleteFunc(slices.Clone(own), func(part any) bool { return util.Get(part, "reports") == true })
 	for _, r := range runs {
 		r["own_files"] = nil
 		if part := each[util.S(r["id"])]; part != nil {
@@ -1797,6 +1799,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 		"start_waits":   startWaits(trial, entries),
 		"left_cleanups": foldersLeft(trial, out, entries),
 		"own_files":     own,
+		"gone_reports":  gone,
 		"locks":         M{"prompt": lockReason, "settings": settingsLock, "kind": lockKind},
 		"plan_model":    planModel,
 		"plan_options":  planOptions,

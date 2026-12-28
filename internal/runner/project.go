@@ -334,6 +334,7 @@ func keptReports(out string, all bool) map[string]string {
 func GoneReports(out string) (parts []M) {
 	tell := func(id, text string) {
 		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{"its reports are gone from `" + out + "`" + text}}, nil, false, false))
+		parts[len(parts)-1]["reports"] = true
 	}
 	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
 	for _, id := range util.SortedKeys(gone) {

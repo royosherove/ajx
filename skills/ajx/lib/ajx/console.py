@@ -2105,6 +2105,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     entries, _ = read_entries(trial)
     _last_tries(runs, entries)
     each, own = _own_files(spec, out)
+    gone, own = [part for part in own if part.get("reports")], [part for part in own if not part.get("reports")]
     for run in runs:
         run["own_files"] = each.get(run["id"])
         run["cleanup_left"] = None
@@ -2152,7 +2153,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
         "start_dropped": _start_dropped(entries),
         "start_waits": _start_waits(trial, entries),
         "left_cleanups": left_cleanups.folders(trial, out, entries, _run_state),
-        "own_files": own,
+        "own_files": own, "gone_reports": gone,
         "locks": {"prompt": lock_reason, "settings": settings_lock, "kind": "job" if job else "attempts" if started else None},
         "plan_model": plan_model,
         "plan_options": plan_options,
@@ -2248,7 +2249,7 @@ def since(trial, cursor=0, touch=True):
     if snap["readiness"].get("needs_ack") and snap["readiness"].get("warnings"):
         do_not.append("pass --accept-warnings unless the user accepted those readiness warnings in their own words")
     info = server_info(trial)
-    out, own = Path(snap["output"]["dir"]), [project_files.line(part) for part in snap["own_files"]]
+    out, own = Path(snap["output"]["dir"]), [project_files.line(part) for part in snap["own_files"] + snap["gone_reports"]]
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {line}" for line in own) + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])

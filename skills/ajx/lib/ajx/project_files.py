@@ -394,7 +394,7 @@ def gone_reports(out):
     def tell(who, text):
         now = kept.Now()
         now.lines = [f"its reports are gone from `{out}`{text}"]
-        said.append(_part(who, "", now, [], False, False))
+        said.append(_part(who, "", now, [], False, False) | {"reports": True})
     for name, owed in _reports_gone(out).items():
         if isinstance(owed, bool):
             tell(name, ": something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
