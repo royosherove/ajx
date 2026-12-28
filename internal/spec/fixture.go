@@ -255,7 +255,7 @@ func broughtFrom(sp M, root string) map[string]bool {
 	return files
 }
 
-var repeatName = regexp.MustCompile(`-r[0-9]+$`)
+var repeatName = regexp.MustCompile(`-r[0-9]+(?:-[0-9a-f]{8})?$`) // the second: in replaced/, where one file of an attempt can lie alone
 
 // notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among). An attempt that was put
 // aside there (runs-first/a-r1), or committed in part, is known by the files in it.

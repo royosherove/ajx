@@ -1850,7 +1850,8 @@ def _not_by_ajx(spec, root):
     @functools.cache
     def of_attempt(folder):
         own = sum(os.path.isfile(f"{root}/{folder}/{file}") for file in kept_reports.OWN_FILES)
-        return bool(folder) and (own > 2 or own > 0 and re.search(r"-r[0-9]+\Z", folder) is not None or of_attempt(os.path.dirname(folder)))
+        # -<hex>: in replaced/, where one file of an attempt can lie alone
+        return bool(folder) and (own > 2 or own > 0 and re.search(r"-r[0-9]+(?:-[0-9a-f]{8})?\Z", folder) is not None or of_attempt(os.path.dirname(folder)))
     return {name for name in project_files.not_by_ajx(spec, root)
             if not of_attempt(os.path.dirname(name)) and not any(_inside(f"{root}/{name}", own) for own in exported)}
 
