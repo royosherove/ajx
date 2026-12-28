@@ -760,7 +760,7 @@ func StaysAsItIs(workspace string) bool {
 func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
 
 // Mentions are those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as
-// `db_name` or by its first part alone, as `env_prefix = "DB_"`. All of them when a place is closed or there is too much: absent is never guessed.
+// `db_name` or by its first part alone, as `env_prefix = "DB_"`. Not in a trial file: it says itself which ones the commands get. All of them when a place is closed or there is too much: absent is never guessed.
 func Mentions(trial string, folders, names []string) (out []string) {
 	forms := map[string][]string{} // as it can stand there -> the names
 	for _, name := range names {
@@ -790,7 +790,7 @@ func Mentions(trial string, folders, names []string) (out []string) {
 			} else if seen[path] = d.IsDir() && i > 0; st.IsDir() && !d.IsDir() && !skip {
 				todo = append(todo, path)
 			}
-			if !st.Mode().IsRegular() || i > 0 && (pastFiles.MatchString(at) || notOurs.MatchString(at)) {
+			if !st.Mode().IsRegular() || i == 0 && strings.HasSuffix(name, ".toml") || i > 0 && (pastFiles.MatchString(at) || notOurs.MatchString(at)) {
 				return nil
 			}
 			file, err := os.Open(path)

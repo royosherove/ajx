@@ -366,7 +366,7 @@ _ROOM = 50_000   # how much is looked at: files, folders, and each 16 KB of text
 
 def _places_of(trial, folders):
     """The files right beside the trial and all in these folders, None for what is not read; each real folder once, also a linked one. OSError: one is closed."""
-    yield from (entry.path if entry.is_file() else None for entry in [*os.scandir(trial)])
+    yield from (entry.path if entry.is_file() and not entry.name.endswith(".toml") else None for entry in [*os.scandir(trial)])
     todo, seen = [(folder, "") for folder in folders], set()
     while todo:
         folder, rel = todo.pop()
@@ -383,7 +383,7 @@ def _places_of(trial, folders):
 
 def mentions(trial, folders, names):
     """Those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as `db_name`
-    or by its first part alone, as `env_prefix = "DB_"`. All of them when a place is closed or there is too much to look at: absent is never guessed."""
+    or by its first part alone, as `env_prefix = "DB_"`. Not in a trial file: it says itself which ones the commands get. All of them when a place is closed or there is too much to look at: absent is never guessed."""
     forms = {name: {part.encode("utf-8", "surrogateescape") for part in (name, *([name.lower(), name[:name.index("_") + 1]] if name.find("_") > 1 else ()))} for name in names}
     left = set().union(*forms.values())
     want, room = set(left), _ROOM

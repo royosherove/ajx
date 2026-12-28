@@ -15,12 +15,12 @@ from .util import env_name_matches
 _KEPT_OUT = ("HOME", "USER", "LOGNAME", "HOSTNAME", "SHELL", "TERM*", "PATH", "PWD", "OLDPWD", "SHLVL", "_", "TMPDIR", "TMP", "TEMP", "EDITOR", "VISUAL", "PAGER", "LANG", "LC_*", "COLUMNS", "LINES",
              "DISPLAY", "SSH_AGENT_PID", "SSH_ASKPASS", "SSH_AUTH_SOCK", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "XDG_*", "CI", "DEBUG", "NO_COLOR", "FORCE_COLOR", "COLORTERM", "ALL_PROXY", "FTP_PROXY",
              "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "RSYNC_PROXY", "all_proxy", "ftp_proxy", "http_proxy", "https_proxy", "no_proxy", "VIRTUAL_ENV*", "CONDA_*", "BASH_ENV", "TMUX*", "NVIM*", "INIT_CWD",
-             "JAVA_HOME", "CLAUDE_PROJECT_DIR", "RUNNER_*", "GITHUB_ACTION*", "GITHUB_ENV", "GITHUB_JOB", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_RUN_*", "GITHUB_SHA", "GITHUB_STEP_SUMMARY", "AJX_*",
+             "JAVA_HOME", "CLAUDE_PROJECT_DIR", "RUNNER_*", "GITHUB_ACTION*", "GITHUB_ENV", "GITHUB_JOB", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_RUN_*", "GITHUB_SHA", "GITHUB_STEP_SUMMARY", "COMPOSE_PROJECT_NAME", "AJX_*",   # ajx gives the last two
              *payers.AGENT_KEYS)
 _EACH_DAY = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}   # told, not asked, beside _DAY: a new token each day
 _DAY = "AWS_SESSION_TOKEN"
 # Read by a tool or a framework itself: the project does not have to name them.
-_TOOLS = ("APP_ENV", "ASPNETCORE_ENVIRONMENT", "AWS_DEFAULT_REGION", "AWS_ENDPOINT_URL*", "AWS_PROFILE", "AWS_REGION", "CLOUDSDK_*", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DJANGO_SETTINGS_MODULE",
+_TOOLS = ("APP_ENV", "ASPNETCORE_ENVIRONMENT", "AWS_DEFAULT_REGION", "AWS_ENDPOINT_URL*", "AWS_PROFILE", "AWS_REGION", "CLOUDSDK_*", "COMPOSE_FILE", "DJANGO_SETTINGS_MODULE",
           "DOCKER_CONTEXT", "DOCKER_HOST", "DOTNET_ENVIRONMENT", "GOOGLE_CLOUD_PROJECT", "KUBECONFIG", "MIX_ENV", "MYSQL_*", "NODE_ENV", "PG*", "PULUMI_STACK", "RACK_ENV", "RAILS_ENV", "REDISCLI_*",
           "SPRING_PROFILES_ACTIVE", "TF_*")
 _RIGHT = 1015218360   # 2002-03-04: the touch that says that today's values are right is a minute from here on. unrun_setup.STAYS is in 2001: one yes is not two
