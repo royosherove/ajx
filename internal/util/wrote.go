@@ -29,6 +29,15 @@ func Wrote(path string, grows bool) {
 	}
 }
 
+// printedAll: the command ended, so these do not grow any more. Else a file that gets the number of one that is gone counts as ajx's.
+func printedAll(files ...*os.File) {
+	for _, f := range files {
+		if info, err := f.Stat(); err == nil {
+			written.Store(fileNumber(info), [2]int64{info.Size(), info.ModTime().UnixNano()})
+		}
+	}
+}
+
 // WroteIt: this process wrote that file.
 func WroteIt(info os.FileInfo) bool {
 	is, ok := written.Load(fileNumber(info))

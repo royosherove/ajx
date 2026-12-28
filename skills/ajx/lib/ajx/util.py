@@ -207,6 +207,13 @@ def wrote(path, grows=False):
         _WRITTEN[info.st_dev, info.st_ino] = None if grows else (info.st_size, info.st_mtime_ns)
 
 
+def _printed_all(file):
+    """The command ended, so this does not grow any more. Else a file that gets the number of one that is gone counts as ajx's."""
+    with suppress(OSError, ValueError):
+        info = os.fstat(file.fileno())
+        _WRITTEN[info.st_dev, info.st_ino] = (info.st_size, info.st_mtime_ns)
+
+
 def wrote_it(info):
     """This process wrote that file."""
     return _WRITTEN.get((info.st_dev, info.st_ino), ()) in (None, (info.st_size, info.st_mtime_ns))
@@ -681,6 +688,7 @@ class _Recording:
         if not self.lines:
             self.error = None
         try:
+            _printed_all(self.file)
             self.file.close()
         except OSError as exc:
             self.error = self.error or exc
@@ -850,6 +858,7 @@ class _capture:
         if self.feed_fd is not None:  # the launch failed
             os.close(self.feed_fd)
         if self.err_file:
+            _printed_all(self.err_file)
             self.err_file.close()
         outputs_at(self.out_path.parent)
 

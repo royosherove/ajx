@@ -136,6 +136,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	defer errf.Close()
 	Wrote(outPath, true)
 	Wrote(errPath, true)
+	defer printedAll(out, errf)
 	outputsAt(filepath.Dir(outPath))
 
 	pr, pw, err := os.Pipe()
@@ -1611,6 +1612,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	defer errFile.Close()
 	Wrote(outPath, true)
 	Wrote(errPath, true)
+	defer printedAll(out, errFile)
 	outputsAt(filepath.Dir(outPath))
 	pr, pw, err := os.Pipe()
 	if err != nil {
