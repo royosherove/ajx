@@ -179,7 +179,7 @@ func TestParityARefusalForgetsNothing(t *testing.T) {
 		for _, how := range []string{"asks", "stopped"} {
 			for _, then := range []string{"deleted", "fresh folder"} {
 				t.Run(first+" "+how+" "+then, func(t *testing.T) {
-					dir := printedTrial(t, `echo x >> HERE/starts; trap "echo x > HERE/ending" TERM; echo $$ > HERE/worker.pid; while [ ! -e HERE/quick ]; do sleep 1; done`,
+					dir := printedTrial(t, `exec 2>/dev/null; echo x >> HERE/starts; trap "echo x > HERE/ending" TERM; echo $$ > HERE/worker.pid; while [ ! -e HERE/quick ]; do sleep 1; done`,
 						"true", "echo x >> HERE/cleaned", "")
 					run, db := []string{"run", "trial.toml", "--no-synthesis"}, "SHOP_DB=test"
 					worker := killedCommand(t, dir, slices.Concat([]string{"/usr/bin/env", db}, ajxArgv(first), run)...)
@@ -199,7 +199,7 @@ func TestParityARefusalForgetsNothing(t *testing.T) {
 						if err := cmd.Start(); err != nil {
 							t.Fatal(err)
 						}
-						for i := 0; i < 600 && readFile(dir+"ending") == ""; i++ {
+						for i := 0; i < 600 && readFile(dir+"ending") == ""; i++ { // dash tells on stderr that its sleep was ended, and dies of that when ajx is gone: so it has none
 							time.Sleep(50 * time.Millisecond)
 						}
 						_ = cmd.Process.Signal(syscall.SIGINT)
