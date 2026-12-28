@@ -21,7 +21,7 @@ func TestParityAnotherServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		asks           = "docker leads to another server than when this attempt began: now d2 (unix:///d2, server BBBB2222), then d (unix:///d, server AAAA1111)"
+		asks           = "docker led to another server than when this attempt began: d2 (unix:///d2, server BBBB2222), and not d (unix:///d, server AAAA1111)"
 		up, down       = "docker compose -p shop up -d", "docker compose -p shop down -v"
 		first, late    = "test -e HERE/ready && ", "touch HERE/ready; "
 		again, go2     = "ajx run trial.toml --stages teardown", "docker context use 2; "
@@ -40,9 +40,13 @@ func TestParityAnotherServer(t *testing.T) {
 		{"no id any more", up, "rm HERE/d/id", down, "", "server unknown", "", both},
 		{"the command names another one itself", up, "", "docker --context x compose -p shop down -v", "", "succeeded", "another server", no},
 		{"the trial switches itself", go2 + up, "", go2 + "docker rm -f shop-db-1 x; docker context use ''", "", "succeeded", "another server", " | t1 "},
+		{"it names its docker itself, owed", "DOCKER_HOST=2 docker compose -p mine up -d", "", first + "DOCKER_HOST=2 docker compose -p mine down -v", late + "docker context use 3; " + again, "teardown=", "another server", no},
+		{"another id each time", up, "echo random", down, "", "succeeded", "another server", " | shop-db-1 t1 "},
+		{"it is slow to say", up, "touch HERE/d/late", down, "", "docker gave ajx no whole answer", "another server", both},
+		{"a yes, then another server", up, "", first + down, "export DOCKER_CONTEXT=x; " + again + "; YES; " + again + "; YES; " + late + go2 + again, asks, "You said", both},
 		{"off now", up, "touch HERE/d/off", down, "", "CLEANUP NOT CONFIRMED", "another server", both},
 		{"no docker in the trial", "true", "echo 2 >HERE/now", "true", "", "succeeded", "another server", " | shop-db-1 t1 "},
-		{"a check on the other one", up, go2, "true", "CHECK", "docker leads to another server than when this attempt began", "", both},
+		{"a check on the other one", up, go2, "true", "CHECK", "docker led to another server than when this attempt began", "", both},
 	} {
 		var said [2]string
 		for i, which := range []string{"py", "go"} {
@@ -55,8 +59,11 @@ func TestParityAnotherServer(t *testing.T) {
 			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
 				t.Fatal(err)
 			}
-			for name, text := range map[string]string{"d/c": "", "d/v": "", "d/id": "AAAA:1111:x\n", "d2/c": table.Theirs["c"], "d2/v": table.Theirs["v"], "d2/id": "BBBB-2222-x\n"} {
+			for name, text := range map[string]string{"d/c": "", "d/v": "", "d/id": "AAAA:1111:x\n", "d2/c": table.Theirs["c"], "d2/v": table.Theirs["v"], "d2/id": "BBBB-2222-x\n", "d3/c": "", "d3/v": "", "d3/id": "CCCC"} {
 				put(t, dir+name, text)
+			}
+			if c.worker == "echo random" { // from the start
+				put(t, dir+"d/random", "")
 			}
 			path := "export PATH=" + dir + "bin:$PATH; "
 			out := typed(t, which, dir, path+"ajx run trial.toml --no-synthesis")
@@ -73,9 +80,7 @@ func TestParityAnotherServer(t *testing.T) {
 					yes = found[1]
 					typed(t, which, dir, yes)
 				}
-				if strings.HasPrefix(step, late[:5]) && strings.Contains(step, "export") {
-					path += "export DOCKER_HOST=2; "
-				}
+				path += regexp.MustCompile(`export \S+; |$`).FindString(step)
 			}
 			state := readJSON(dir + "own/runs/a-r1/state.json")
 			teardown, _ := state["teardown"].(map[string]any)

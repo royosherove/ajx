@@ -3770,8 +3770,8 @@ class Run(held_sign_in.Holder):
 
     def _held_docker(self, names):
         """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
-        if names.startswith(docker_guard.ELSEWHERE):
-            return docker_guard.held_elsewhere(self, names.removeprefix(docker_guard.ELSEWHERE))
+        if names == docker_guard.ELSEWHERE:
+            return docker_guard.held_elsewhere(self)
         if names == "silent":
             return {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
         own = self.state.get("compose_project")

@@ -280,15 +280,7 @@ func fixedNames(sp M, read func(file, text string)) (found, volumes []string, te
 // SpeaksOfDocker: a command of the trial or its worker, or a file of the project that can lead a command, works with docker.
 func SpeaksOfDocker(sp M) (says bool) {
 	read := func(file, text string) { says = says || worksWithDocker.MatchString(file+"\n"+text) }
-	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
-		for _, cmd := range util.Maps(sp[key]) {
-			read("", util.S(cmd["run"]))
-		}
-	}
-	for _, adapter := range util.MapOr(sp["adapters"]) {
-		read("", strings.Join(util.Strings(util.MapOr(adapter)["execute"]), " "))
-	}
-	if !says {
+	if read("", fmt.Sprint(sp["setup"], sp["preflight"], sp["verify"], sp["teardown"], sp["adapters"])); !says {
 		fixedNames(sp, read)
 	}
 	return says

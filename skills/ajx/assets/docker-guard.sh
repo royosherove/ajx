@@ -20,14 +20,14 @@ export AJX_DOCKER_BEEN="$ajx_been$ajx_real:"
 [ ! "$AJX_DOCKER_ASKS" ] || exec "$ajx_real" "$@"
 
 # The command is word $ajx_n; docker's own options are the words before $ajx_g.
-ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to=
-[ "$DOCKER_HOST $DOCKER_CONTEXT ${DOCKER_CONFIG:-$HOME/.docker}" = "$ajx_usual" ] || ajx_server= # the command itself says which docker
+ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to= ajx_way=
+[ "$DOCKER_HOST $DOCKER_CONTEXT ${DOCKER_CONFIG:-$HOME/.docker}" = "$ajx_usual" ] || ajx_way=1 # the command itself says which docker
 [ "$ajx_me" != docker-compose ] || ajx_group=compose
 for ajx_a; do
   ajx_i=$((ajx_i + 1))
   [ "$ajx_skip" != h ] || ajx_to=$ajx_a
   if [ "$ajx_skip" ]; then ajx_skip=; continue; fi
-  case $ajx_a in -H* | --host* | -c* | --context* | --config*) ajx_server= ;; esac
+  case $ajx_a in -H* | --host* | -c* | --context* | --config*) ajx_way=1 ;; esac
   case $ajx_a in
   -H | --host) ajx_skip=h ;;
   --host=*) ajx_to=${ajx_a#*=} ;;
@@ -40,19 +40,24 @@ for ajx_a; do
   if [ "$ajx_verb" ]; then ajx_n=$ajx_i; break; fi
 done
 [ $ajx_g -gt 0 ] || ajx_g=$ajx_n
-case "$ajx_group.$ajx_verb $* " in ".context "*" use "*) : >"$ajx_dir/switched" ;; esac # the trial does it itself
-[ ! -e "$ajx_dir/switched" ] || ajx_server=
+case "$ajx_group.$ajx_verb $* " in ".context "*" use "*) ajx_way=1; echo 2>/dev/null >"$ajx_dir/switched" ;; esac # the trial does it itself
+[ ! "$ajx_way" ] || echo 2>/dev/null >"$ajx_dir/named"
+[ ! "$ajx_way" ] && [ ! -e "$ajx_dir/switched" ] || ajx_server=
 case $ajx_at:$ajx_group.$ajx_verb in
 *. | *:.context | *:.help | *:.login | *:.logout | *:.version | *:compose.version | *:compose.config) ajx_server= ;; # these reach no container
 teardown:* | *:compose.down | *:compose.rm | *:compose.kill | *:compose.stop) ;;
 *) ajx_server= ;;
 esac
-if [ "$ajx_server" ]; then # `docker context use` can lead to another docker at any time: docker says which one it is
+if [ "$ajx_server" = slow ]; then
+  echo "ajx did not run this $ajx_me command: docker does not say which server it is. Run this again" >&2
+  echo silent >>"$ajx_dir/held"
+  exit 1
+elif [ "$ajx_server" ]; then # `docker context use` can lead to another docker at any time: docker says which one it is
   [ "$ajx_me" = docker ] || ajx_file=docker # else $ajx_file is the real one
   ajx_now=$(AJX_DOCKER_ASKS=1 "$ajx_file" info --format '{{.ID}}' 2>/dev/null </dev/null | tr -dc A-Za-z0-9)
   if [ "$ajx_now" != "$ajx_server" ] && { [ "$ajx_now" ] || AJX_DOCKER_ASKS=1 "$ajx_file" ps -q >/dev/null 2>&1 </dev/null; }; then
     echo "ajx did not run this $ajx_me command: docker leads to another server than before, so it can reach what is yours there" >&2
-    echo "elsewhere ${ajx_now:-unknown}" >>"$ajx_dir/held"
+    echo elsewhere >>"$ajx_dir/held"
     exit 1
   fi
 fi
