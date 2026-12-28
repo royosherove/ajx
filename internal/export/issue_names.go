@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/base64"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1003,7 +1004,30 @@ var (
 	onlyJoinsRe   = whole(`[A-Za-z0-9_./:,@-]+`)
 	lowerCaseRe   = regexp.MustCompile(`[a-z]`)
 	upperCaseRe   = regexp.MustCompile(`[A-Z]`)
-	anyMarkRe     = regexp.MustCompile("[\ue000-\ue003]|removed>|://")
+	anyMarkRe     = regexp.MustCompile("[\ue000-\ue004]|removed>|://")
+
+	// The first three match every word, so that a long one is read once.
+	rowRe        = regexp.MustCompile(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+)*`)
+	aSmallWordRe = whole(`[a-z]+`)
+	keyGroupRe   = regexp.MustCompile(`[A-Za-z0-9]+`)
+	keyRowRe     = regexp.MustCompile("[A-Za-z0-9]+(?:\ue004+[A-Za-z0-9]+)*")
+	countedRe    = whole(`[A-Za-z]*[0-9]+|[0-9]+[A-Za-z]+`)
+	notHexRe     = regexp.MustCompile(`[G-Zg-z]`)
+	valueHereRe  = regexp.MustCompile("[:=][ \t*]*[\"'`]?\\z")
+	// What stands behind a hidden value up to the end of its line: "Secret key: <secret removed> EFGH".
+	leftBehindRe   = regexp.MustCompile(`(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\z)`)
+	groupsBehindRe = regexp.MustCompile(`<secret removed>(?:[ \t]*\n)?` + betweenGroups + `([A-Za-z0-9]{2,12}(?:` + betweenGroups + `[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\z)`) // or in front of another word
+	// A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
+	inValueRe     = regexp.MustCompile(`(?:^|[=/:][ \t]*["'-]?|["'&%,;|]|\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)`)
+	wordsRe       = whole(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}`)
+	runsOnRe      = regexp.MustCompile("\\A(?:[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9])")
+	firstWordRe   = regexp.MustCompile("\\A[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?")
+	userFirstRe   = regexp.MustCompile(`\A["']?[^ \t\n"':/]+ ?[:/]`)
+	nameBeforeRe  = regexp.MustCompile(`(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}\\{0,8}["']?\z`)
+	noValueNextRe = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=\]])`) // it is a name or a call
+	wordishRe     = whole(`[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*`)
+	onlyDigitsRe  = whole(`[0-9]+`)
+	base64WordRe  = regexp.MustCompile(`[A-Za-z0-9+/]{6,}={0,2}`)
 )
 
 const (
@@ -1104,7 +1128,7 @@ const edgeSigns = ".,:;!?*~()[]{}<>\"'`"
 // standsAlone: a secret by its own look, so that hiding it wherever it stands
 // takes no everyday word with it.
 func standsAlone(word string, isQuoted bool) bool {
-	if n := utf8.RuneCountInString(word); n < fewestLetters || n > mostLetters || strings.Contains(word, "://") || (strings.HasPrefix(word, "//") && strings.Contains(word, "@")) || strings.ContainsAny(word, "\n\ue000\ue001\ue002\ue003") || markerRe.MatchString(word) {
+	if n := utf8.RuneCountInString(word); n < fewestLetters || n > mostLetters || strings.Contains(word, "://") || (strings.HasPrefix(word, "//") && strings.Contains(word, "@")) || strings.ContainsAny(word, "\n\ue000\ue001\ue002\ue003\ue004") || markerRe.MatchString(word) {
 		return false
 	}
 	if strings.ContainsAny(word, " \t") {
@@ -1256,10 +1280,152 @@ func wholeValues(text string, start, end int) (out []string) {
 			first = strings.Trim(first, edgeSigns)
 		}
 		first = first[len(userPartRe.FindString(first)):]
-		low := lowerASCII(first)
-		if n := utf8.RuneCountInString(first); 4 <= n && n <= mostLetters && !slices.Contains(out, first) && !oneOf(first, 0, "$-/.") && (smallWordRe.MatchString(low) || notASCIIRe.MatchString(low)) && !plainRe.MatchString(low) && !eachDayRe.MatchString(low) &&
-			!anyMarkRe.MatchString(first) && !(strings.Contains(first, "_") && !lowerCaseRe.MatchString(first) && nameRe.MatchString(low)) { // not DB_PASSWORD
+		if !slices.Contains(out, first) && plainValue(first) {
 			out = append(out, plainMark+first)
+		}
+	}
+	return out
+}
+
+func plainValue(word string) bool {
+	n, low := utf8.RuneCountInString(word), lowerASCII(word)
+	return 4 <= n && n <= mostLetters && !oneOf(word, 0, "$-/.") && (smallWordRe.MatchString(low) || notASCIIRe.MatchString(low) || onlyDigitsRe.MatchString(low)) && !plainRe.MatchString(low) && !eachDayRe.MatchString(low) &&
+		!anyMarkRe.MatchString(word) && !(strings.Contains(word, "_") && !lowerCaseRe.MatchString(word) && nameRe.MatchString(low)) // not DB_PASSWORD
+}
+
+// plainWords are the plain words that a hidden value holds, also in base64, to
+// name them where they stand again; behind: only what stands behind a user.
+func plainWords(value string, behind bool) (out []string) {
+	value = percentRe.ReplaceAllStringFunc(value[:forward(value, 0, 600)], func(m string) string { return fromHex(m[1:]) })
+	first := firstWordRe.FindStringIndex(value)[1] // what stands behind it is mostly no value: ' localhost/orders, "type": "shell"
+	for _, m := range inValueRe.FindAllStringSubmatchIndex(value, -1) {
+		word := strings.TrimRight(value[m[2]:m[3]], "_.-")
+		here := m[2] < first
+		if behind {
+			here = oneOf(value, m[0], ":/") && userFirstRe.MatchString(value)
+		}
+		if (here || oneOf(value, m[0], "=:") && nameBeforeRe.MatchString(lowerASCII(value[:m[0]]))) && !noValueNextRe.MatchString(value[m[1]:]) && plainValue(word) {
+			out = append(out, plainMark+word)
+		}
+	}
+	if words := strings.Trim(value, " \t\n\"'"); strings.Contains(words, " ") && wordsRe.MatchString(words) && slices.ContainsFunc(strings.Fields(words), func(word string) bool { return !ordinary(lowerASCII(word)) }) { // correct horse battery staple
+		out = append(out, plainMark+words)
+	}
+	for _, word := range base64WordRe.FindAllString(value, -1) {
+		if plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(word, "=")); err == nil && utf8.Valid(plain) {
+			out = append(out, plainWords(string(plain), false)...)
+		}
+	}
+	return out
+}
+
+// betweenGroups is what can stand between two groups of a key.
+const betweenGroups = "(?:[ \t]*[,|+\u00b7\u2022][ \t]*[\"'`]?|[\"'`]?[ \t]*[,|+\u00b7\u2022]?[ \t]*[\"'`]|[ \t]{1,2})"
+
+// grouped is a blank inside a key that is written in groups: while the rules
+// run, the key is one word.
+const grouped = "\ue004"
+
+// keyRows are the keys in groups there: as a whole, and each group to name it.
+func keyRows(text string) []string {
+	rows := slices.DeleteFunc(keyRowRe.FindAllString(text, -1), func(row string) bool { return !strings.Contains(row, grouped) })
+	for _, row := range rows {
+		for _, group := range strings.Split(row, grouped) {
+			if plainValue(group) {
+				rows = append(rows, plainMark+group)
+			}
+		}
+	}
+	return rows
+}
+
+// keyPlaces is where each row of groups of one length stands that looks like a
+// key: ABCD EF2H IJKL.
+func keyPlaces(text string) (places [][2]int) {
+	for _, row := range rowRe.FindAllStringIndex(text, -1) {
+		groups := keyGroupRe.FindAllStringIndex(text[row[0]:row[1]], -1)
+		long := func(i int) int { return groups[i][1] - groups[i][0] }
+		for i := 0; i < len(groups); {
+			first, size := i, long(i)
+			another := func(i int) bool { // a word of small letters behind capitals: SETUP_KEY=ABCD EF2H IJKL acme
+				return aSmallWordRe.MatchString(text[row[0]+groups[i][0]:row[0]+groups[i][1]]) && upperCaseRe.MatchString(text[row[0]+max(groups[first][0], groups[i][0]-30):row[0]+groups[i][0]])
+			}
+			for i < len(groups) && long(i) == size && !another(i) {
+				i++
+			}
+			n := i - first
+			if i == len(groups)-1 && long(i) < size && !another(i) { // the last one can be shorter
+				i++
+			}
+			start, end := row[0]+groups[first][0], row[0]+groups[i-1][1]
+			key, least := text[start:end], 4
+			if valueHereRe.MatchString(text[backward(text, start, 9):start]) {
+				least = 3
+			}
+			if 3 <= size && size <= 8 && notHexRe.MatchString(key) && (!(lowerCaseRe.MatchString(key) && upperCaseRe.MatchString(key)) || shuffled(strings.ReplaceAll(key, " ", ""))) &&
+				madeGroups(strings.Fields(key)[:n], least) {
+				places = append(places, [2]int{start, end})
+			}
+		}
+	}
+	return places
+}
+
+// joinGroups is the text with each key that is written in groups as one word, so
+// that no rule hides a part of it. Not a row that holds a group like a word
+// (username netops01) or a name (HOST DB01 PASS X7K2), or hangs on a sign
+// (blue-fox-QA1 SRV DB1): a rule reads these word by word.
+func joinGroups(text string) string {
+	var b strings.Builder
+	last := 0
+	for _, at := range keyPlaces(text) {
+		if key := text[at[0]:at[1]]; upperCaseRe.MatchString(key) && !slices.ContainsFunc(strings.Fields(key), wordishRe.MatchString) && !nameRe.MatchString(lowerASCII(key)) && !runsOnRe.MatchString(text[at[1]:]) && !oneOf(text, at[0]-1, "-._,/@#$%&!?+~\\") {
+			b.WriteString(text[last:at[0]] + strings.ReplaceAll(key, " ", grouped))
+			last = at[1]
+		}
+	}
+	return b.String() + text[last:]
+}
+
+// madeGroups: no row of ordinary words, also behind one value (TOKEN=k7x2p
+// serve start), of web1 web2 web3 or of 1px 2px 3px.
+func madeGroups(groups []string, least int) bool {
+	made, counted, mixed, upper := 0, true, false, true
+	for _, group := range groups {
+		is, _, _ := letterRuns(group)
+		if mixed = mixed || is; !wordishRe.MatchString(group) {
+			made++
+		}
+		counted = counted && countedRe.MatchString(group)
+		upper = upper && !lowerCaseRe.MatchString(group)
+	}
+	return len(groups) >= least && made > 1 && (mixed || least == 3 && upper) && !counted
+}
+
+// leftBehind is what stands in the finished text and can be a part of a hidden
+// value, or a key in groups that no rule hid.
+func leftBehind(text string) (out []string) {
+	for _, m := range groupsBehindRe.FindAllStringSubmatch(text, -1) {
+		groups := keyGroupRe.FindAllString(m[1], -1)
+		even, made := true, 0
+		for i, group := range groups {
+			even = even && (len(group) == len(groups[0]) || i == len(groups)-1 && len(group) < len(groups[0]))
+			if !wordishRe.MatchString(group) && (len(groups) > 1 || !onlyDigitsRe.MatchString(group)) {
+				made++
+			}
+		}
+		if even && (made*2 >= len(groups) || len(groups) > 2) {
+			out = append(out, plainMark+m[1])
+		}
+	}
+	for _, m := range leftBehindRe.FindAllStringSubmatch(text, -1) {
+		if slices.ContainsFunc(strings.Fields(m[1]), func(word string) bool { return !ordinary(lowerASCII(word)) }) {
+			out = append(out, plainMark+m[1])
+		}
+	}
+	for _, at := range keyPlaces(text) {
+		if at[1]-at[0] > 13 {
+			out = append(out, plainMark+text[at[0]:at[1]])
 		}
 	}
 	return out
