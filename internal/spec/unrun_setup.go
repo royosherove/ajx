@@ -42,22 +42,26 @@ var (
 	plainText     = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
 	sampleWords   = []string{"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
 
-	commandEnds = regexp.MustCompile(`&&|;|\n`)
-	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
-	namedVolume = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
-	isUp        = regexp.MustCompile(`^https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
-	tellsSecret = regexp.MustCompile(`(?i)pass|pwd|secret|token|key|auth|cred|identified|bearer|phrase|jwt|sig=|@|\s-p|\b(?:gh[a-z]_|sk-|eyJ|AKIA|xox)`)
-	notSecret   = strings.NewReplacer(runToken, "", "mkdir -p", "")
-	secretURL   = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
-	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
-	quotedPart  = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
-	commandIn   = regexp.MustCompile("[$<>]\\(([^()`]*)\\)|`([^`]*)`")
-	longComment = regexp.MustCompile(`#[^\n]*\\\n`) // to a shell the next line is none
-	plainWord   = regexp.MustCompile(`^[\w.@=:,%+/~$-]+$`)
-	quietOutput = regexp.MustCompile(`\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+`)
-	commandCut  = regexp.MustCompile(`&&|\|\||[;|&\n(){}]`)
-	beforeWord  = regexp.MustCompile(`^(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+`)
-	quietEnd    = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
+	commandEnds  = regexp.MustCompile(`&&|;|\n`)
+	withVolumes  = regexp.MustCompile(` (?:-v|--volumes)\b`)
+	namedVolume  = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
+	isUp         = regexp.MustCompile(`^https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
+	heredocWord  = regexp.MustCompile(`^<<-?[ \t]*["']?(\w+)`)
+	inBraces     = regexp.MustCompile(`\$\{[^}]*\}`)
+	shownProgram = regexp.MustCompile(`^(?:[\w./][\w./+-]{0,29})?[A-Za-z][\w./+-]{0,9}$`)
+	inAddress    = regexp.MustCompile(`([?&;][^=&;\s]*=)[^&;#\s]+`)
+	userInURL    = regexp.MustCompile(`(://)[^\s/@]+@`)
+	longInPath   = regexp.MustCompile(`/[^\s/?#]{20,}`)
+	secretURL    = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
+	secretIn     = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
+	quotedPart   = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
+	commandIn    = regexp.MustCompile("[$<>]\\(([^()`]*)\\)|`([^`]*)`")
+	longComment  = regexp.MustCompile(`#[^\n]*\\\n`) // to a shell the next line is none
+	plainWord    = regexp.MustCompile(`^[\w.@=:,%+/~$-]+$`)
+	quietOutput  = regexp.MustCompile(`\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+`)
+	commandCut   = regexp.MustCompile(`&&|\|\||[;|&\n(){}]`)
+	beforeWord   = regexp.MustCompile(`^(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+`)
+	quietEnd     = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
 )
 
 const bigFile = 1 << 20
@@ -483,8 +487,13 @@ func awayFromHere(check M) string {
 	switch kind := util.OrStr(util.S(check["type"]), "shell"); {
 	case kind == "shell" || kind == "file_exists" || kind == "http" && isUp.MatchString(util.S(check["url"])):
 		return ""
-	case kind == "http":
-		return "GET " + util.S(check["url"])
+	case kind == "http": // the values of a query can be anything, and a long part with a digit can be a webhook's secret
+		return "GET " + longInPath.ReplaceAllStringFunc(inAddress.ReplaceAllString(userInURL.ReplaceAllString(util.S(check["url"]), "$1***@"), "$1***"), func(part string) string {
+			if strings.ContainsAny(part, "0123456789") {
+				return "/***"
+			}
+			return part
+		})
 	default:
 		return kind
 	}
@@ -541,21 +550,65 @@ const (
 	cutSays = " The trial file has what [...] leaves out."
 )
 
-// inShort shows the start of a long command and, after a mark, its end: a reset often stands last. No end where a word tells of a
-// password, for it can stand there in a place that secretIn does not know.
-// shortcut: of more than 2000 letters only the start; split those setups to see each.
+// inShort shows the start of a long command and, after a mark, the last one in it that can do more than read: a reset often stands there.
 func inShort(run string, room int) string {
 	long := []rune(run)
-	open := len(long) <= 2000 && !tellsSecret.MatchString(notSecret.Replace(run))
 	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(string(long[:min(2000, len(long))])), " "), "$1$2***@"), "$1***"))
-	switch end := room / 2; {
-	case len(long) <= 2000 && len(short) <= room || open && len(short) <= room+len(cutMark)+end:
+	if len(long) <= 2000 && len(short) <= room {
 		return string(short)
-	case open:
-		return string(short[:room]) + cutMark + string(short[len(short)-end:])
-	default:
-		return string(short[:min(room, len(short))]) + strings.TrimRight(cutMark, " ")
 	}
+	return strings.TrimSpace(string(short[:min(room, len(short))]) + cutMark + lastCommand(run, room/2))
+}
+
+// lastCommand shows the last command that can do more than read: its program, its script and the words of a short list (plain_word). All
+// else is ***: a password can stand in any place. "" when it cannot tell which one is the last.
+func lastCommand(run string, room int) string {
+	if i := strings.LastIndex(run, "<<"); i >= 0 { // a text for a command: go on behind it
+		word := heredocWord.FindStringSubmatch(run[i:])
+		if word == nil {
+			return ""
+		}
+		_, after, _ := strings.Cut(run[i:], "\n")
+		_, run, _ = strings.Cut("\n"+after+"\n", "\n"+word[1]+"\n")
+	}
+	if len(run) > 20_000 || strings.HasPrefix(run, "GET ") {
+		return ""
+	}
+	run = quotedPart.ReplaceAllStringFunc(commandIn.ReplaceAllString(strings.ReplaceAll(run, "\\\n", " "), "$$"), func(text string) string {
+		if m := quotedPart.FindStringSubmatch(text); m[1] != "" {
+			return " "
+		} else if text[0] == '\\' {
+			return "?"
+		} else {
+			return commandCut.ReplaceAllString(m[2]+m[3], " ? ")
+		}
+	})
+	if strings.ContainsAny(run, "\"'`") {
+		return ""
+	}
+	parts := commandCut.Split(quietOutput.ReplaceAllString(inBraces.ReplaceAllString(run, "$$"), " "), -1)
+	for _, part := range slices.Backward(parts) {
+		words := strings.Fields(beforeWord.ReplaceAllString(strings.Join(strings.Fields(part), " ")+" ", ""))
+		if len(words) == 0 || harmless(strings.Join(words, " ")) {
+			continue
+		}
+		if !shownProgram.MatchString(words[0]) {
+			return ""
+		}
+		said := words[0]
+		for _, word := range words[1:] {
+			if !realThings().PlainWord.MatchString(word) {
+				word = "***"
+			}
+			if len(said)+len(word) >= room {
+				return said + " ***"
+			} else if word != "***" || !strings.HasSuffix(said, "***") {
+				said += " " + word
+			}
+		}
+		return said
+	}
+	return ""
 }
 
 func isCut(run, short string) bool {

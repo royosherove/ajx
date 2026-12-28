@@ -22,8 +22,8 @@ _SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[
 _QUOTED_PART = re.compile(r"""((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'""", re.A)
 _COMMAND_IN = re.compile(r"[$<>]\(([^()`]*)\)|`([^`]*)`", re.A)
 _PLAIN_WORD = re.compile(r"[\w.@=:,%+/~$-]+\Z", re.A)
-_TELLS_SECRET = re.compile(r"(?i)pass|pwd|secret|token|key|auth|cred|identified|bearer|phrase|jwt|sig=|@|\s-p|\b(?:gh[a-z]_|sk-|eyJ|AKIA|xox)", re.A)
 _IS_UP = re.compile(r"https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?", re.A)
+_COMMAND_CUT = re.compile(r"&&|\|\||[;|&\n(){}]")
 _QUIET_OUTPUT = re.compile(r"\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+", re.A)
 _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+", re.A)
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
@@ -213,8 +213,9 @@ def own_notes(spec, plan):
     if not named:
         return []
     room = 40 if sum(map(len, named.values())) > 8 else 80   # each is named still
-    said = "; ".join(f"[[{kind}]] {', '.join(f'`{_in_short(run, room)}`' for run in runs)}" for kind, runs in named.items())
-    cut = _cut_says(*(run for runs in named.values() for run in runs), room=room)
+    shown = {kind: [(run, _in_short(run, room)) for run in runs] for kind, runs in named.items()}
+    said = "; ".join(f"[[{kind}]] {', '.join(f'`{short}`' for _, short in runs)}" for kind, runs in shown.items())
+    cut = " The trial file has what [...] leaves out." if any("[...]" in short and "[...]" not in run for runs in shown.values() for run, short in runs) else ""
     way = ("The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own." if token
            else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network." if program
            else "Look that each leads to a server of the trial's own.")   # no token and no container leads an address elsewhere
@@ -227,7 +228,10 @@ def _away_from_here(check):
     kind = check.get("type") or "shell"
     if kind in ("shell", "file_exists") or kind == "http" and _IS_UP.fullmatch(check.get("url") or ""):
         return ""
-    return f"GET {check.get('url')}" if kind == "http" else kind
+    if kind != "http":
+        return kind
+    url = re.sub(r"([?&;][^=&;\s]*=)[^&;#\s]+", r"\1***", re.sub(r"(://)[^\s/@]+@", r"\1***@", check.get("url") or "", flags=re.A), flags=re.A)
+    return "GET " + re.sub(r"/[^\s/?#]{20,}", lambda m: "/***" if re.search("[0-9]", m[0]) else m[0], url, flags=re.A)   # the values of a query can be anything, and a long part with a digit can be a webhook's secret
 
 
 def _harmless(run):
@@ -244,7 +248,7 @@ def _harmless(run):
         return False
     run = _QUOTED_PART.sub(lambda m: " " if m[1] else text if _PLAIN_WORD.match(text := (m[2] or "") + (m[3] or "")) else "\x02", run.replace("\\\n", " "))
     away = False
-    for part in re.split(r"&&|\|\||[;|&\n(){}]", _QUIET_OUTPUT.sub(" ", run)):
+    for part in _COMMAND_CUT.split(_QUIET_OUTPUT.sub(" ", run)):
         part = " ".join(part.split()) + " "
         to = re.sub(LIST["into_file"], " ", part, flags=re.A)
         makes = makes or to != part
@@ -267,18 +271,40 @@ _CUT = " [...] "
 
 
 def _in_short(run, room=80):
-    """The start of a long command and, after a mark, its end: a reset often stands last. No end where a word tells of a password, for it
-    can stand there in a place that _SECRET does not know. shortcut: of more than 2000 letters only the start; split those setups to see each."""
-    whole, end = len(run) <= 2000, room // 2
-    shows = whole and not _TELLS_SECRET.search(run.replace("AJX_RUN_TOKEN", "").replace("mkdir -p", ""))
+    """The start of a long command and, after a mark, the last one in it that can do more than read: a reset often stands there."""
     short = _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))
-    if whole and len(short) <= room or shows and len(short) <= room + len(_CUT) + end:
-        return short
-    return short[:room] + _CUT + short[-end:] if shows else short[:room] + _CUT.rstrip()
+    return short if len(run) <= 2000 and len(short) <= room else (short[:room] + _CUT + _last_command(run, room // 2)).strip()
 
 
-def _cut_says(*runs, room=80):
-    return " The trial file has what [...] leaves out." if any("[...]" in _in_short(run, room) and "[...]" not in run for run in runs) else ""
+def _last_command(run, room):
+    """The last command that can do more than read: its program, its script and the words of a short list (plain_word). All else is ***: a
+    password can stand in any place. "" when it cannot tell which one is the last."""
+    if "<<" in run:   # a text for a command: go on behind it
+        run = run[run.rindex("<<"):]
+        if not (word := re.match(r"""<<-?[ \t]*["']?(\w+)""", run, re.A)):
+            return ""
+        run = f"\n{run.partition(chr(10))[2]}\n".partition(f"\n{word[1]}\n")[2]
+    if len(run.encode()) > 20_000 or run.startswith("GET "):
+        return ""
+    run = _COMMAND_IN.sub("$", run.replace("\\\n", " "))
+    run = _QUOTED_PART.sub(lambda m: " " if m[1] else "?" if m[0][0] == "\\" else _COMMAND_CUT.sub(" ? ", (m[2] or "") + (m[3] or "")), run)
+    if re.search("[\"'`]", run):
+        return ""
+    for part in reversed(_COMMAND_CUT.split(_QUIET_OUTPUT.sub(" ", re.sub(r"\$\{[^}]*\}", "$", run)))):
+        words = _BEFORE_WORD.sub("", " ".join(part.split()) + " ", count=1).split() if _BEFORE_WORD.match(" ".join(part.split()) + " ") else part.split()
+        if not words or _harmless(" ".join(words)):
+            continue
+        if not re.fullmatch(r"(?:[\w./][\w./+-]{0,29})?[A-Za-z][\w./+-]{0,9}", words[0], re.A):
+            return ""
+        said = words[0]
+        for word in words[1:]:
+            word = word if re.search(LIST["plain_word"], word, re.A) and not word.endswith("\n") else "***"
+            if len(said) + len(word) >= room:
+                return said + " ***"
+            if word != "***" or not said.endswith("***"):
+                said += " " + word
+        return said
+    return ""
 
 
 def _fixed(setups):
