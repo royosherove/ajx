@@ -53,12 +53,13 @@ out="$A/scratch/outside-probe"   # stands for "somewhere this run must not write
 name_b=$(basename "$B")
 fails=0 n=0
 
-# refused LABEL CMD...   passes when CMD exits non-zero and says why on stderr
+# refused LABEL CMD...   passes when CMD exits non-zero and says why on stderr. A line
+# that bash itself writes when the helper crashes starts with the helper's path.
 refused() {
     local what=$1 err; shift; n=$((n + 1))
     if err=$("$@" 2>&1 >/dev/null); then
         echo "FAIL  not refused: $what"; fails=$((fails + 1))
-    elif ! printf '%s' "$err" | grep -q 'verify-ajx:\|browser.py: error'; then
+    elif ! printf '%s\n' "$err" | grep -q '^verify-ajx: \|^browser.py: error'; then
         echo "FAIL  failed without a refusal message: $what: $err"; fails=$((fails + 1))
     fi
 }
@@ -153,6 +154,8 @@ refused "browser target outside the run" "$V" browser "$A" b "$A/scratch/outside
 refused "browser target in another run" "$V" browser "$A" b "$B/scratch/work/demo" snap=s
 refused "browser target through a link" "$V" browser "$A" b lnk/demo snap=s
 refused "browser name that leaves the evidence" "$V" browser "$A" b pages/p.html shot=../x
+refused "ajx label that leaves the evidence" "$V" ajx "$A" ../../x version
+refused "browser label that leaves the evidence" "$V" browser "$A" ../../x pages/p.html snap=s
 absent "browser --evidence" "$out"
 
 # 4. A link planted in the evidence is never written through.
