@@ -163,6 +163,17 @@ _PAYS_ONLY = {"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_AUTH_TOKEN": "claud
               "CURSOR_API_KEY": "cursor-agent", "GEMINI_API_KEY": "gemini-cli", "KIRO_API_KEY": "kiro-cli"}
 
 
+AGENT_KEYS = frozenset(_PAYS_ONLY)
+
+
+def table_names(auth):
+    """The variables of the shell that a sign-in table names for the checks and the cleanup."""
+    conf = getattr(auth, "conf", None)
+    own = conf.get("env") if isinstance(conf, dict) and isinstance(conf.get("env"), dict) else {}
+    names = [*own, *((conf or {}).get("required_env") or ())] if isinstance(conf, dict) else []
+    return {ref for name in names if (name, agent_of(auth)) not in _PAYS_ONLY.items() for ref in (refs(own[name]) if name in own else [name])}
+
+
 def commands_miss(auth, env):
     """The variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home reach the agent
     alone, and _PAYS_ONLY pays it alone."""

@@ -357,6 +357,58 @@ def stays(workspace):
         return False
 
 
+# Another project's text: it says nothing of this one.
+_NOT_OURS = re.compile(r"(?:^|/)(?:go\.sum|npm-shrinkwrap\.json|[\w.-]*[.-]lock(?:b|\.\w+)?)\Z", re.A)
+
+
+_ROOM = 50_000   # how much is looked at: files, folders, and each 16 KB of text
+
+
+def _places_of(trial, folders):
+    """The files right beside the trial and all in these folders, None for what is not read; each real folder once, also a linked one. OSError: one is closed."""
+    yield from (entry.path if entry.is_file() and not entry.name.endswith(".toml") else None for entry in [*os.scandir(trial)])
+    todo, seen = [(folder, "") for folder in folders], set()
+    while todo:
+        folder, rel = todo.pop()
+        if (real := os.path.realpath(folder)) in seen or not os.path.lexists(real):
+            continue
+        seen.add(real)
+        for entry in [*os.scandir(folder)]:
+            at = f"{rel}/{entry.name}"
+            if entry.is_dir():
+                if entry.name not in (".git", "node_modules", "vendor") and not is_venv(entry.path) and not waysback.PAST_FILES.search(at + "/") and not waysback.KNOWN_CACHE.search(entry.path):
+                    todo.append((entry.path, at))
+            yield entry.path if entry.is_file() and not waysback.PAST_FILES.search(at) and not _NOT_OURS.search(at) else None
+
+
+def mentions(trial, folders, names):
+    """Those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as `db_name`
+    or by its first part alone, as `env_prefix = "DB_"`. Not in a trial file: it says itself which ones the commands get. All of them when a place is closed or there is too much to look at: absent is never guessed."""
+    forms = {name: {part.encode("utf-8", "surrogateescape") for part in (name, *([name.lower(), name[:name.index("_") + 1]] if name.find("_") > 1 else ()))} for name in names}
+    left = set().union(*forms.values())
+    want, room = set(left), _ROOM
+    try:
+        for path in _places_of(trial, folders) if left else ():
+            room -= 1
+            end = b""
+            with open(path or os.devnull, "rb") as file:
+                while left and room >= 0 and (text := file.read(_BIG)) and b"\0" not in text:
+                    left -= left.intersection(re.findall(rb"\w+", end + text))
+                    end, room = text[-200:], room - (len(text) >> 14)
+            if room < 0:
+                return set(names)
+            if not left:
+                break
+    except OSError:
+        return set(names)
+    return {name for name, all_of in forms.items() if all_of & (want - left)}
+
+
+def own_keys(root):
+    """The names that the .env of the project gives a value as long as a key. That of .env.test is made up."""
+    return {name for rel in _dates(root) if os.path.basename(rel) in (".env", ".env.local") for name, value in _GIVEN.findall(_text(root, rel)) if len(value) >= 16 and re.search("[0-9]", value)}
+
+
 def asks_again(workspace):
     """What runs in it from now on is not what the person looked at."""
     if stays(workspace):

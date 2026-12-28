@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,8 +24,8 @@ func (r *Run) teardownRuns(stages []string) bool {
 		cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
 }
 
-// variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here:
-// they could act in another account. Nothing of the attempt changes, so the same command goes on when it is back.
+// variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here, or one that
+// leads to a database or an account is not as it was when the attempt began (othershell.go): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back.
 func (r *Run) variableGone(stages []string) error {
 	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() {
 		return nil
@@ -39,20 +38,32 @@ func (r *Run) variableGone(stages []string) error {
 	first, refusal := r.checkAgain() // refused: no variable brings these checks back
 	checks := refusal == "" && isTerminal(r.Status("execute")) && (util.Contains(stages, "verify") || (len(stages) == 0 || cleans) && !r.skip("verify")) && r.asksCommand(first)
 	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
-	if missing == "" || !cleans && !checks {
+	goesOn := !cleans && !checks // to the worker, and then to all of them
+	if goesOn && (!r.done("prepare") || isTerminal(r.Status("execute")) || len(stages) > 0 && !util.Contains(stages, "execute")) {
 		return nil
+	}
+	why := "auth " + auth.Base().Profile + " has no value for " + missing + ", so the commands could act in another account. The attempt stays as it is. Set " + missing + " and repeat this command"
+	if missing == "" || goesOn {
+		var due []M
+		for i, check := range util.Maps(r.Spec["verify"]) {
+			if check["type"] == "shell" && (goesOn || checks && (len(first) == 0 || noVerdict(first[i]))) {
+				due = append(due, check)
+			}
+		}
+		if why = r.askShell(cleans || goesOn && len(util.List(r.Spec["teardown"])) > 0, due); why == "" {
+			return nil
+		}
 	}
 	what, hand, lost := "its cleanup was not run", "", ""
 	if checks && cleans {
 		what, lost = "its checks and its cleanup were not run", " (its checks are not asked then)"
 	}
 	if cleans && (isTerminal(r.Status("execute")) || !r.done("prepare")) { // one whose worker can still start has nothing to confirm
-		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`" + lost
+		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + strings.TrimPrefix(cleanupStages(r.State), "verify,") + " --cleaned-by-hand`" + lost
 	} else if !cleans {
-		what = "its checks were not run"
+		what = map[bool]string{true: "its worker was not run", false: "its checks were not run"}[goesOn]
 	}
-	return &waits{spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": "+what+": auth "+auth.Base().Profile+" has no value for "+missing+
-		", so the commands could act in another account. The attempt stays as it is. Set "+missing+" and repeat this command"+hand))}
+	return &waits{spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": "+what+": "+why+hand))}
 }
 
 // waits: nothing changed since the attempt, it goes on when the variable is there (TrialRefused).
@@ -103,7 +114,7 @@ func (r *Run) valuesProblem(stages []string) error {
 	}
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
 		", so its commands could remove something else and leave what this attempt made. "+first+put+" what it made yourself, and say so: `ajx run <trial> --runs "+
-		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
+		r.RunID+" --stages "+strings.TrimPrefix(cleanupStages(r.State), "verify,")+" --cleaned-by-hand`"))
 }
 
 var (
@@ -112,14 +123,14 @@ var (
 	shellsOwn = []string{"PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES"} // the last two by ajx, too
 )
 
-// shellNames are the variables that the text of the [[teardown]] commands names
+// shellNames are the variables that the text of these commands names
 // and does not set. An environment profile says itself which ones they get.
 // shortcut: a name that only a script behind the command reads is not seen.
-func (r *Run) shellNames() (names []string) {
+func (r *Run) shellNames(commands []M) (names []string) {
 	if r.EnvironmentProfile != nil {
 		return nil
 	}
-	for _, cmd := range util.Maps(r.Spec["teardown"]) {
+	for _, cmd := range commands {
 		text := util.S(cmd["run"])
 		skip := slices.Clone(shellsOwn)
 		for _, found := range setsName.FindAllStringSubmatch(text, -1) {
@@ -141,61 +152,12 @@ func (r *Run) shellNames() (names []string) {
 	return slices.Compact(names)
 }
 
-// shellValues are keyed digests of their values; nil for one that is not set. The
-// trial's own values are compared by valuesProblem: these can also come from the
-// person's shell. Without the workspace's own path, which a variable into the
-// starting files gets: it is another one in the saved folder.
-func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
-	names := r.shellNames()
-	if len(names) == 0 {
-		return nil
-	}
-	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create)
-	if key == "" {
-		return nil
-	}
-	env, values := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), M{}
-	for _, name := range names {
-		values[name] = nil
-		if value, set := env[name]; set {
-			values[name] = spec.KeyedDigest(key, name+"\x00"+strings.ReplaceAll(value, ctx.Workspace, "\x00"))
-		}
-	}
-	return M{"key": spec.KeyedDigest(key, "key"), "values": values}
-}
-
-// tellOtherShell names the variables that the cleanup gets otherwise than the
-// attempt did. It is told, not refused: a session token is another one each day.
-func (r *Run) tellOtherShell(ctx *plugin.Ctx) {
-	before := util.Map(r.State["shell_values"])
-	if before == nil {
-		return
-	}
-	now, was := r.shellValues(ctx, false), util.MapOr(before["values"])
-	unknown := now == nil || now["key"] != before["key"]
-	var names []string
-	for _, name := range r.shellNames() {
-		if old, known := was[name]; known && (unknown || old != util.Get(now, "values", name)) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return
-	}
-	what := "the cleanup uses variables that had another value when this attempt was made"
-	if unknown {
-		what = "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (its key is gone from .ajx-console)"
-	}
-	r.Log(fmt.Sprintf("[%s] WARNING %s: %s. If one names what is removed, what this attempt made can stay, also when the cleanup ends well: "+
-		"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", ")))
-}
-
 // noteOlderShell marks an attempt that an older ajx began and whose cleanup is owed, when
 // this shell holds a variable with a path into the starting files: the older one gave it to
 // the attempt's commands as it is, this one points it at the workspace. What they made can
 // then be where the cleanup does not look. The mark stays until --cleaned-by-hand.
 func (r *Run) noteOlderShell() error {
-	if r.State["shell_led"] == true || r.State["shell_values"] != nil || r.copied || r.EnvironmentProfile != nil || !util.Truthy(r.State["paths"]) ||
+	if r.State["shell_led"] == true || r.copied || r.EnvironmentProfile != nil || !util.Truthy(r.State["paths"]) ||
 		len(util.List(r.Spec["teardown"])) == 0 || util.S(util.Get(r.State, "teardown", "status")) == "ok" ||
 		r.Status("execute") == "" && len(util.List(r.Spec["setup"]))+len(util.List(r.Spec["preflight"])) == 0 { // nothing of the trial's ran
 		return nil
