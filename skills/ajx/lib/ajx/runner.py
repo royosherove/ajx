@@ -3776,14 +3776,15 @@ class Run(held_sign_in.Holder):
             self._tell_other_shell(ctx)
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
-                self._no_check_waits()   # the cleanup begins: no check is asked after it, also when a later one is held
-                if self.spec["teardown"]:
-                    self.state["cleanup_ran"] = True
-                self.save()
                 docker_guard.stands(self, ctx, "teardown")
                 if self.guard_missing and not self.state.get("teardown_may_run"):
                     self.held_back = self.guard_missing
                     stays = f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
+            if not stays:
+                self._no_check_waits()   # the cleanup begins: no check is asked after it, also when a later one is held
+                if self.spec["teardown"]:
+                    self.state["cleanup_ran"] = True
+                self.save()
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:

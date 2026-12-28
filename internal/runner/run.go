@@ -2443,17 +2443,19 @@ func (r *Run) stageTeardown() error {
 			return cut(err)
 		}
 		if stays == "" {
+			defer r.guardDocker(ctx, "teardown")()
+			if r.guardMissing != nil && r.State["teardown_may_run"] != true {
+				r.heldBack = r.guardMissing
+				stays = "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
+			}
+		}
+		if stays == "" {
 			r.noCheckWaits() // the cleanup begins: no check is asked after it, also when a later one is held
 			if len(teardown) > 0 {
 				r.State["cleanup_ran"] = true
 			}
 			if err := r.save(); err != nil {
 				return r.teardownNotRun(err)
-			}
-			defer r.guardDocker(ctx, "teardown")()
-			if r.guardMissing != nil && r.State["teardown_may_run"] != true {
-				r.heldBack = r.guardMissing
-				stays = "ajx did not run this command: " + util.S(r.heldBack["why"]) + ". " + util.S(r.heldBack["step"])
 			}
 		}
 		for _, cmd := range teardown {
