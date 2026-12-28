@@ -58,7 +58,7 @@ def _worker(run_dir, state, stage):
     if worker not in (worker_owner.RUNS, worker_owner.CHILD_RUNS):
         left = []  # whose they are is not proven
     was = (state.get("execute") or {}).get("process_record")
-    if was and not boxed and not os.path.lexists(record) and not left_worker.look(Path(was).parents[2]):
+    if was and not boxed and not os.path.lexists(record) and not left_worker.look(Path(str(was)).parent.parent.parent):
         return worker_owner.HAS_ENDED, []   # the record went with the reports, and its other copy names no worker any more
     if state["stages"]["execute"].get("status") != "running" and not record.is_file():
         worker = worker_owner.HAS_ENDED  # it came back, and no launch is on record

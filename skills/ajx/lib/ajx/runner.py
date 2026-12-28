@@ -5771,7 +5771,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
 
 def _how_back(spec, out):
     """Points at the way back when ajx kept files of the person that are not as before."""
-    states = [state for path in sorted((out / "runs").glob("*/state.json")) if isinstance(state := read_json(path, {}), dict)]
+    states = [older.read(path) for path in sorted((out / "runs").glob("*/state.json"))]   # {} for a damaged one
     if not any(part["kept"] for part in project_files.not_back(spec, [("", state, False) for state in states])):
         return ""
     return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"
