@@ -119,7 +119,7 @@ from pathlib import Path, PurePosixPath
 
 from . import auth_lines, known_values
 from .base import Runner
-from .util import (PIPE_BYTES, _killpg, _Tail, check_stop, docker_client_words, end_of, end_session, env_name_matches, noted_stops, now,
+from .util import (PIPE_BYTES, _killpg, _Tail, check_stop, docker_client_words, end_of, end_session, env_name_matches, guarded, noted_stops, now,
                    one_line, say, stop_pressed)
 from .worker_owner import collect
 
@@ -2058,6 +2058,8 @@ class EnvironmentRunner(Runner):
         full_env = self._worker_env(ctx, env)
         if self.backend == "container" and self._hurried == _SILENT_DOCKER:
             raise EnvironmentError("Docker gave no answer since the stop, so the command was not started")
+        if self.backend == "local":
+            full_env = guarded(ctx, full_env)
         began = time.monotonic()
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),

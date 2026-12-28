@@ -649,6 +649,9 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 
 func toValidUTF8(s string) string { return string(bytes.ToValidUTF8([]byte(s), []byte("�"))) }
 
+// ShellPath is where a shell looks that gets no PATH at all.
+const ShellPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 // AskDocker gives the lines of docker's answer; false when it gives none in this time.
 func AskDocker(most time.Duration, docker string, env []string, args ...string) ([]string, bool) {
 	limit, stop := context.WithTimeout(context.Background(), most)
