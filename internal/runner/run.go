@@ -100,6 +100,7 @@ type Run struct {
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
+	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
 	retold          bool               // this call wrote a journey
 	remade          bool               // this call did narrate or extract again
@@ -619,6 +620,7 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 		location = defaultLocation
 	}
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
+	r.addGiven()
 	r.beforeCommand()
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
@@ -953,7 +955,8 @@ func (r *Run) stagePrepare() error {
 		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
 	}
 	r.State["run_token"] = randHex()
-	r.State["prepare_token"] = r.State["run_token"]                                         // see util.OlderKeyKnown
+	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
+	r.State["given"] = M{}
 	r.State["compose_project"] = strings.ToLower(filepath.Base(util.S(paths["workspace"]))) // its absence marks an older ajx (olderCompose)
 	r.notePorts()
 	if err := r.save(); err != nil {
@@ -1548,6 +1551,7 @@ func (r *Run) stageExecute() error {
 		return err
 	}
 	ctx = r.Ctx()
+	r.addGiven()
 	ctx.Go = util.WithProcessRecord(ctx.Context(), r.processRecordPath())
 	var proc M
 	var executeErr error
@@ -1796,7 +1800,7 @@ func (r *Run) stageVerify() (err error) {
 			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
 			r.beforeCommand()
-			res, err = runCheck(plug, check, ctx)
+			res, err = r.runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}
@@ -1812,6 +1816,9 @@ func (r *Run) stageVerify() (err error) {
 		}
 		if err != nil {
 			res = M{"passed": false, "detail": "check crashed: " + pyErrString(err)}
+		}
+		if asked && res != nil {
+			res = r.foundGiven(check, res)
 		}
 		if res == nil {
 			res = M{}
@@ -1871,6 +1878,9 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: it was asked after the files went into the reports, and a container can miss them there, so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 			res["passed"], res["not_made"] = false, true
 		}
+		if asked {
+			errs = r.keepBack(res, errs)
+		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
 			rec[k] = util.HideAll(v)
@@ -1927,13 +1937,14 @@ func (r *Run) stageVerify() (err error) {
 
 // runCheck runs a check plugin, turning a panic into a crash record (Python
 // catches every exception a check raises).
-func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
+func (r *Run) runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = runtimeErr("%v", p)
 		}
 	}()
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
+	r.addGiven()
 	return plug.Run(check, ctx)
 }
 
@@ -2464,8 +2475,12 @@ func (r *Run) stageTeardown() error {
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
 				unrun = util.S(res["error"])
 			}
+			said := util.AuthErrorsOf(res, "stdout", "stderr")
+			if why == "" {
+				said = r.keepBack(res, said)
+			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
-			errs := anyList(util.AuthErrorsOf(res, "stdout", "stderr"))
+			errs := anyList(said)
 			if util.Truthy(cmd["allow_auth_errors"]) {
 				if len(errs) > 0 {
 					rec["allowed_auth_errors"] = errs // without the permission this cleanup is not settled
@@ -2571,6 +2586,9 @@ func (r *Run) stageTeardown() error {
 			pv, err := r.productVersion(ctx)
 			if err != nil {
 				return err
+			}
+			if names := r.goneValues(); pv != env["product_version_before"] && len(names) > 0 { // that one is on record already
+				pv = "unavailable (" + whyNotKept(names) + ")"
 			}
 			env["product_version_after"] = pv
 		}
@@ -2719,6 +2737,7 @@ func (r *Run) stageNarrate() error {
 	}
 	if r.Harness.Base().CanResume && util.Truthy(util.Get(r.State, "execute", "session_id")) {
 		failure = M{"category": "resume_no_result", "message": "the resumed harness returned no narration result"}
+		r.addGiven()
 		p, err := r.Harness.Narrate(ctx, prompt)
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted

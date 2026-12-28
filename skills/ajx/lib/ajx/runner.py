@@ -48,7 +48,7 @@ from . import kept, project_files
 from . import agent_configuration, closed_folder, compose_left, compose_name, cut_docker, docker_guard, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, own_server, owncopy, ownvars, plugins, root_inside, unrun_setup, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
+from . import check_truth, given, held_sign_in, known_values, leftout, leftover, payers, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -2329,6 +2329,7 @@ class Run(held_sign_in.Holder):
 
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
+        given.add(self)
         docker_guard.before(self)
         return context_shell(command["run"], ctx, timeout=command["timeout"],
                              location=command.get("location", default_location))
@@ -2408,6 +2409,7 @@ class Run(held_sign_in.Holder):
         self.state["archive_tried"] = False
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
         self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
+        self.state["given"] = {}
         self.state["compose_project"] = os.path.basename(str(paths["workspace"])).lower()   # its absence marks an older ajx (compose_left.older)
         self._note_ports()
         self.save()
@@ -2689,6 +2691,7 @@ class Run(held_sign_in.Holder):
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())
         self.save()
+        given.add(self)
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
             if problems:   # refuse_start let the attempt in, to clean up what it began
@@ -2900,12 +2903,14 @@ class Run(held_sign_in.Holder):
                 git_log.read()
                 try:
                     specmod.note_workspace(self.spec, ctx["workspace"])
+                    given.add(self)
                     docker_guard.before(self)
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
                         res["error"] = known_values.message(exc)  # the environment did not start the command
+                res = given.found(self, check, res)
                 unstarted = res.get("exit_code") is None and not res.get("timed_out")
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
@@ -2945,6 +2950,8 @@ class Run(held_sign_in.Holder):
                     or _answers_for_nothing(check, res, False) and compose_left.keeps_gone_folder(self, check, ctx)):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        f"could not check: it was asked after the files went into the reports, and a container can miss them there, so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
+            if asked:
+                res, errors = given.keep_back(self, res, errors)
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -3634,7 +3641,7 @@ class Run(held_sign_in.Holder):
 
     def _salt(self, create):
         """What the marks of setup-left.json are made with, and a sign of the key: the folder is shared, and a weak password could be guessed from a mark."""
-        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state["run_token"] or ""
+        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
         return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
 
     def _note_left(self, left):
@@ -3789,6 +3796,8 @@ class Run(held_sign_in.Holder):
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
                            "stdout": "", "stderr": known_values.error(exc), "location": "environment"}
                 errors = auth_errors_of(res, "stdout", "stderr")
+                if not why:
+                    res, errors = given.keep_back(self, res, errors)
                 allowed = cmd.get("allow_auth_errors") and errors  # without the permission this cleanup is not settled
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
@@ -4095,7 +4104,7 @@ class Run(held_sign_in.Holder):
         else:
             env["harness_version_after"] = self.harness.version()
         if self.worker_ran:   # a cleanup that comes later says nothing about the product the worker had
-            env["product_version_after"] = self._product_version(ctx) if Path(ctx["workspace"]).exists() else None
+            env["product_version_after"] = given.version(self, self._product_version(ctx), env.get("product_version_before")) if Path(ctx["workspace"]).exists() else None
         try:
             write_record(self.run_dir / "environment.json", env)
         except OSError as exc:
@@ -4173,6 +4182,7 @@ class Run(held_sign_in.Holder):
         if self.harness.can_resume and (self.state.get("execute") or {}).get("session_id"):
             failure = {"category": "resume_no_result", "message": "the resumed harness returned no narration result"}
             try:
+                given.add(self)
                 proc = self.harness.narrate(ctx, prompt)
             except Exception as exc:  # noqa: BLE001
                 self.log(f"[{self.run_id}] self-narration failed: {known_values.message(exc)}")

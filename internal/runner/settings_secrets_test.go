@@ -17,9 +17,13 @@ func (echoCheck) Run(check M, ctx *plugin.Ctx) (M, error) {
 
 // Also when a later ajx goes on with it; skills/ajx/tests/test_known_values.py has the same.
 func TestAProjectThatSetupBroughtIsReadBeforeEachLaterCommand(t *testing.T) {
+	out := t.TempDir()
+	attempt := func() *Run {
+		return &Run{Spec: M{"path": filepath.Join(out, "trial.toml")}, State: M{"given": M{}}, OutDir: out, RunDir: out, StatePath: filepath.Join(out, "state.json")}
+	}
 	for i, run := range []func(M, *plugin.Ctx) (M, error){
-		func(cmd M, ctx *plugin.Ctx) (M, error) { return (&Run{}).command(cmd, ctx, "host") },
-		func(cmd M, ctx *plugin.Ctx) (M, error) { return runCheck(echoCheck{}, cmd, ctx) },
+		func(cmd M, ctx *plugin.Ctx) (M, error) { return attempt().command(cmd, ctx, "host") },
+		func(cmd M, ctx *plugin.Ctx) (M, error) { return attempt().runCheck(echoCheck{}, cmd, ctx) },
 	} {
 		value, named, project := []string{"Made7UpLater", "Made7UpAtCheck"}[i], []string{"Made7UpNamed", "Made7UpNamedToo"}[i], t.TempDir()
 		for file, text := range map[string]string{".claude/settings.json": `{"env": {"W_TOKEN": "` + value + `"}}`, ".codex/config.toml": "env_key = \"BY_LATER\"\n"} {
