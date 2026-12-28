@@ -1382,10 +1382,11 @@ or recorded. Put the values back and repeat it, or clean up by hand as above. aj
 only keyed digests of the values, never the values.
 
 What your shell sets counts too: `DATABASE_URL=.../shop_test ajx run trial.toml` works on the test database, and the cleanup typed
-later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait (exit 2, `WAITS` in `ajx status`)
+later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet (exit 2, `WAITS` in `ajx status`)
 when a variable that can lead to a database or an account is gone, has another value, or is set and was not. ajx looks at the
-variables that the commands and the sign-in table name, those that a settings file of your project sets, and those whose value is an
-address (`postgres://...`, not `https://`). Repeat the command where the variable is as it was. If it is right as it is today, type the
+variables that the commands and the sign-in table name, those that a settings file of your project sets (`.env`, `.env.example`,
+`.envrc`), those whose value is an address (`postgres://...`, not `https://`), and a few that tools read by themselves (`PGHOST`,
+`DOCKER_HOST`, `KUBECONFIG`). Repeat the command where the variable is as it was. If it is right as it is today, type the
 `touch -t 0203040506 <workspace>` that the line prints: that yes holds for today's values alone. Temporary AWS keys (a table that names
 `AWS_SESSION_TOKEN`) are other ones each day, so for those ajx warns and goes on, as it does when an older ajx began the attempt or
 `.ajx-console/settings.key` is gone. A script that sets its own address, or a file outside your project, is not seen.

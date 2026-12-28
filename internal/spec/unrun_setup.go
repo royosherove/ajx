@@ -33,6 +33,7 @@ var (
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
+	settingName   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=`)
 	anyValue      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue  = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue     = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
@@ -759,21 +760,21 @@ func Touched(workspace string, date time.Time) bool {
 // IsAddress: the value is an address, and no web page's.
 func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
 
-// SettingsValues is what the settings files of a project set, the values by name: each .env, and the files that settingsOf has.
-func SettingsValues(root string) map[string][]string {
-	root, out := Resolve(root), map[string][]string{}
+// SettingsNames are those that a project's settings files set: each .env, a sample too (a [[setup]] can copy it), .envrc, and what settingsOf has.
+func SettingsNames(root string) (names []string) {
+	root = Resolve(root)
 	files := settingsOf(root, root, "")
 	for rel := range smallFiles(root) {
-		if realThings().Dotenv.MatchString(rel) && !quietFile(rel) && !realThings().Skip.MatchString(rel) && !isSample(rel) {
+		if realThings().Dotenv.MatchString(rel) || filepath.Base(rel) == ".envrc" {
 			files = append(files, rel)
 		}
 	}
 	for _, rel := range files {
-		for _, found := range givenValue.FindAllStringSubmatch(textOf(root, rel), -1) {
-			out[found[1]] = util.Uniq(append(out[found[1]], found[2]))
+		for _, found := range settingName.FindAllStringSubmatch(textOf(root, rel), -1) {
+			names = append(names, found[1])
 		}
 	}
-	return out
+	return util.Uniq(names)
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.

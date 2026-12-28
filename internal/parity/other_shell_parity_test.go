@@ -12,20 +12,21 @@ import (
 // The cleanup of an attempt is typed again in another shell, also in the other
 // CLI. The own database stands in .env; the shell that began had the test one.
 // It waits when the variable is gone, is another one, or was not set and is now,
-// and not when nothing changed or the shell only says what .env says.
+// and not when nothing changed.
 func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 	const own, test = "SHOP_DB=postgres://me@h/shop", "SHOP_DB=postgres://me@h/test"
 	account := "[auth.k]\ntype = \"inherit\"\nrequired_env = [\"SHOP_ACCOUNT\"]\n"
 	for name, c := range map[string]struct{ file, table, begins, later, says string }{
-		"nothing changed":            {own, "", test, test, ""},
-		"the prefix is gone":         {own, "", test, "", "SHOP_DB is not set, and was when this attempt began"},
-		"another value":              {own, "", test, "SHOP_DB=x", "SHOP_DB has another value than when this attempt began"},
-		"set later":                  {own, "", "", test, "SHOP_DB is set, and was not when this attempt began"},
-		"direnv: what the file says": {own, "", own, "", ""},
-		"direnv came later":          {own, "", "", own, ""},
-		"an address and no file":     {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
-		"no address and no file":     {"", "", "COLOUR=red", "COLOUR=blue", ""},
-		"an account in the table":    {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
+		"nothing changed":           {own, "", test, test, ""},
+		"the prefix is gone":        {own, "", test, "", "SHOP_DB is not set, and was when this attempt began"},
+		"another value":             {own, "", test, "SHOP_DB=x", "SHOP_DB has another value than when this attempt began"},
+		"set later":                 {own, "", "", test, "SHOP_DB is set, and was not when this attempt began"},
+		"the shell had loaded .env": {own, "", own, "", "SHOP_DB is not set, and was when this attempt began"},
+		"a server that tools read":  {"", "", "PGHOST=box1", "", "PGHOST is not set, and was when this attempt began"},
+		"an empty line in .env":     {"SHOP_DB=", "", "SHOP_DB=test", "", "SHOP_DB is not set, and was when this attempt began"},
+		"an address and no file":    {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
+		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", ""},
+		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
 	} {
 		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
 			t.Run(order[0]+" then "+order[1]+" "+name, func(t *testing.T) {
@@ -69,6 +70,13 @@ location = "host"
 					}
 					out, _ := cmd.CombinedOutput()
 					return string(out), cmd.ProcessState.ExitCode()
+				}
+				if name == "nothing changed" || name == "the prefix is gone" { // also when the worker did not start yet
+					call(order[0], "prepare", c.begins)
+					if said, code := call(order[1], "execute", c.later); (code == 2) != (c.says != "") || code == 2 && !strings.Contains(said, "its worker was not run: "+c.says) {
+						t.Errorf("after prepare: exit %d\n%s", code, said)
+					}
+					os.RemoveAll(at("ajx-reports"))
 				}
 				call(order[0], "prepare,execute,teardown", c.begins)
 				os.WriteFile(at("ready"), nil, 0o644)

@@ -14,16 +14,16 @@ import (
 )
 
 // Owed checks and cleanups in another shell: a variable that leads to a database or an account can be gone there, have another value, or be
-// set where it was not. Then the same command works on something else. The attempt keeps a keyed mark of each such variable of the shell that
-// began it. Which ones: those that the text of the commands and the sign-in table name; those that a settings file of the project sets, for
-// the shell's value stands before the file's; those whose value is an address. The Python CLI's other_shell.py is the same code.
+// set where it was not. The attempt keeps a keyed mark of each such variable of the shell that began it: those that the commands and the
+// sign-in table name, that a settings file of the project sets, whose value is an address, and a few that tools read. other_shell.py is the twin.
 
 const rightTouch = "touch -t 0203040506" // typed when today's values are right: another date than spec.Stays, one yes is not two
 
 var (
-	rightAt = time.Unix(1015218360, 0)
-	eachDay = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} // told, not asked: a new token each day
-	keptOut = []string{"HOME", "USER", "TERM", "PATH", "PWD", "OLDPWD", "SHLVL", "_"}
+	rightAt  = time.Unix(1015218360, 0)
+	eachDay  = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} // told, not asked: a new token each day
+	keptOut  = []string{"HOME", "USER", "TERM", "PATH", "PWD", "OLDPWD", "SHLVL", "_"}
+	toolsOwn = []string{"AWS_PROFILE", "DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG", "MYSQL_HOST", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE"}
 )
 
 // setHere: the trial sets the variable itself; valuesProblem compares that.
@@ -35,13 +35,25 @@ func (r *Run) setHere(auth plugin.Auth, name string) bool {
 // namedVariables are those of the shell that these commands and the sign-in table name.
 func (r *Run) namedVariables(auth plugin.Auth, commands []M) []string {
 	names := slices.DeleteFunc(r.shellNames(commands), func(name string) bool { return r.setHere(auth, name) })
-	names = append(names, plugin.TableNames(auth)...)
-	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(keptOut, name) })
+	names = slices.DeleteFunc(append(names, plugin.TableNames(auth)...), func(name string) bool { return slices.Contains(keptOut, name) || plugin.AgentKey(name) })
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
-// leads: the variable of the shell counts though nothing of the trial names it.
-func (r *Run) leads(auth plugin.Auth, name string) bool {
-	return r.EnvironmentProfile == nil && !strings.HasPrefix(name, "AJX_") && !slices.Contains(keptOut, name) && !plugin.AgentKey(name) && !r.setHere(auth, name)
+// leading: these, and the others of the shell that lead somewhere though nothing of the trial names them.
+func (r *Run) leading(auth plugin.Auth, names []string) []string {
+	if r.EnvironmentProfile != nil {
+		return nil
+	}
+	names = append(names, toolsOwn...)
+	for name, value := range util.Environ() {
+		if spec.IsAddress(value) && !strings.HasPrefix(value, "unix:") {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		return strings.HasPrefix(name, "AJX_") || slices.Contains(keptOut, name) || plugin.AgentKey(name) || r.setHere(auth, name)
+	})
 }
 
 func shellMark(key, name string, value ...string) string {
@@ -57,28 +69,17 @@ func (r *Run) recordShell() {
 		return
 	}
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
-	env, files := util.Environ(), map[string][]string{}
-	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" && r.EnvironmentProfile == nil {
-		files = spec.SettingsValues(fixture)
+	var files []string
+	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" {
+		files = spec.SettingsNames(fixture)
 	}
-	others := util.SortedKeys(files)
-	for name, value := range env {
-		if spec.IsAddress(value) {
-			others = append(others, name)
-		}
-	}
-	names := append(r.namedVariables(auth, commands), slices.DeleteFunc(others, func(name string) bool { return !r.leads(auth, name) })...)
-	// "unset": as if not set, so also the value that the file has too (direnv). Its names are marks: a .env can have many, and the reports are shared.
-	values, unset := M{}, []string{}
-	for _, name := range names {
-		value, set := env[name]
-		if set {
+	// The names of those that were not set are marks too: a .env can have many, and the reports are shared.
+	values, unset, env := M{}, []string{}, util.Environ()
+	for _, name := range append(r.namedVariables(auth, commands), r.leading(auth, files)...) {
+		if value, set := env[name]; set {
 			values[name] = shellMark(key, name, value)
-		}
-		if one := len(files[name]) == 1; !set || one && files[name][0] == value {
-			if unset = append(unset, shellMark(key, name)); one {
-				unset = append(unset, shellMark(key, name, files[name][0]))
-			}
+		} else {
+			unset = append(unset, shellMark(key, name))
 		}
 	}
 	slices.Sort(unset)
@@ -93,27 +94,24 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, told
 		return nil, nil, false
 	}
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
-	env, commands := util.Environ(), slices.Clone(checks)
+	reaches := r.EnvironmentProfile == nil && (cleans || slices.ContainsFunc(checks, func(check M) bool { return spec.CheckReaches(r.Spec, r.Cell, r.workspaceNow(), check) }))
 	if cleans {
-		commands = append(commands, util.Maps(r.Spec["teardown"])...)
+		checks = append(slices.Clone(checks), util.Maps(r.Spec["teardown"])...)
 	}
-	named, at := r.namedVariables(auth, commands), r.workspaceNow()
-	reaches := r.EnvironmentProfile == nil && (cleans && !spec.OnlyItsOwn(r.Spec, r.Cell, at) ||
-		slices.ContainsFunc(checks, func(check M) bool { return spec.CheckReaches(r.Spec, r.Cell, at, check) }))
-	found = map[string]string{}
+	due, leading, env := r.namedVariables(auth, checks), r.leading(auth, nil), util.Environ()
 	was, unset := util.MapOr(saved["values"]), util.Strings(saved["unset"])
+	found = map[string]string{}
 	for name, mark := range was {
-		if !reaches && !slices.Contains(named, name) {
+		if value, set := env[name]; !reaches && !slices.Contains(due, name) {
 			continue
-		}
-		if value, set := env[name]; !set && !slices.Contains(unset, shellMark(key, name)) {
+		} else if !set {
 			found[name] = "is not set, and was when this attempt began"
-		} else if set && mark != shellMark(key, name, value) {
+		} else if mark != shellMark(key, name, value) {
 			found[name] = "has another value than when this attempt began"
 		}
 	}
-	for name, value := range env {
-		if _, there := was[name]; !there && (reaches && spec.IsAddress(value) && r.leads(auth, name) || (reaches || slices.Contains(named, name)) && slices.Contains(unset, shellMark(key, name))) && !slices.Contains(unset, shellMark(key, name, value)) {
+	for name := range env {
+		if _, there := was[name]; !there && (reaches && slices.Contains(leading, name) || (reaches || slices.Contains(due, name)) && slices.Contains(unset, shellMark(key, name))) {
 			found[name] = "is set, and was not when this attempt began"
 		}
 	}
@@ -129,22 +127,23 @@ func (r *Run) workspaceNow() string {
 
 // acceptShell: what the person said with the touch holds for today's values alone.
 func (r *Run) acceptShell() error {
-	if at := r.workspaceNow(); spec.Touched(at, rightAt) {
-		_ = os.Chtimes(at, time.Now(), time.Now())
-		r.recordShell()
-		return r.save()
+	at := r.workspaceNow()
+	if !spec.Touched(at, rightAt) {
+		return nil
 	}
-	return nil
+	_ = os.Chtimes(at, time.Now(), time.Now())
+	r.recordShell()
+	return r.save()
 }
 
-// askShell is why the checks and the cleanup that are due wait for the person, "" when they do not.
+// askShell is why what is due waits for the person, "" when it does not. Without its folder no command runs.
 func (r *Run) askShell(cleans bool, checks []M) string {
 	found, told, _ := r.otherShell(cleans, checks)
 	said := slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return slices.Contains(told, name) })
 	for i, name := range said {
 		said[i] = name + " " + found[name]
 	}
-	if len(said) == 0 || spec.Touched(r.workspaceNow(), rightAt) {
+	if len(said) == 0 || !exists(r.workspaceNow()) || spec.Touched(r.workspaceNow(), rightAt) {
 		return ""
 	}
 	return fmt.Sprintf("%s. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "+
@@ -156,7 +155,8 @@ func (r *Run) tellOtherShell() {
 	found, _, known := r.otherShell(true, nil)
 	names, what := util.SortedKeys(found), "the cleanup uses variables that had another value when this attempt was made"
 	if !known {
-		names = slices.DeleteFunc(r.shellNames(util.Maps(r.Spec["teardown"])), func(name string) bool { return slices.Contains(keptOut, name) })
+		auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
+		names = r.namedVariables(auth, util.Maps(r.Spec["teardown"]))
 		what = "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it, or its key is gone from .ajx-console)"
 	}
 	if len(names) > 0 {
@@ -165,8 +165,7 @@ func (r *Run) tellOtherShell() {
 	}
 }
 
-// keysMissing are the agent's own keys that the attempt began with and this shell lacks, for a check that failed: the product can need the same one.
-// They hold no cleanup. Not for a check that only reads or never gets the key, nor when the workspace has its own.
+// keysMissing: the agent's own keys that the attempt began with and this shell lacks, for a failed check that can use one. They hold no cleanup.
 func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	names := slices.DeleteFunc(r.goneValues(), func(name string) bool {
 		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.UnsetEnv)
@@ -174,6 +173,6 @@ func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	if len(names) == 0 || !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
 		return nil
 	}
-	own := spec.SettingsValues(ctx.Workspace)
-	return slices.DeleteFunc(names, func(name string) bool { return own[name] != nil })
+	own := spec.SettingsNames(ctx.Workspace)
+	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(own, name) })
 }

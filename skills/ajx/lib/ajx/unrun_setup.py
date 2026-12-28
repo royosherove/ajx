@@ -361,15 +361,11 @@ def touched(workspace, date):
         return False
 
 
-def settings_values(root):
-    """What the settings files of a project set, {name: its values}: each .env, and the files that _settings_of has."""
+def settings_names(root):
+    """The names that the settings files of a project set: those of each .env, a sample too (a [[setup]] can copy it), .envrc, and what _settings_of has."""
     root = os.path.realpath(root)
-    files = {rel for rel in _dates(root) if _has(LIST["dotenv"], rel) and not _quiet(rel) and not _has(LIST["skip"], rel) and not _sample(rel)}
-    out = {}
-    for rel in files | set(_settings_of(root, root)):
-        for name, value in _GIVEN.findall(_text(root, rel)):
-            out.setdefault(name, set()).add(value)
-    return out
+    files = {rel for rel in _dates(root) if _has(LIST["dotenv"], rel) or os.path.basename(rel) == ".envrc"}
+    return {name for rel in files | set(_settings_of(root, root)) for name in re.findall(r"^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=", _text(root, rel), re.A | re.M)}
 
 
 def asks_again(workspace):

@@ -38,18 +38,19 @@ func (r *Run) variableGone(stages []string) error {
 	first, refusal := r.checkAgain() // refused: no variable brings these checks back
 	checks := refusal == "" && isTerminal(r.Status("execute")) && (util.Contains(stages, "verify") || (len(stages) == 0 || cleans) && !r.skip("verify")) && r.asksCommand(first)
 	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
-	if !cleans && !checks {
+	goesOn := !cleans && !checks // to the worker, and then to all of them
+	if goesOn && (!r.done("prepare") || isTerminal(r.Status("execute")) || len(stages) > 0 && !util.Contains(stages, "execute")) {
 		return nil
 	}
 	why := "auth " + auth.Base().Profile + " has no value for " + missing + ", so the commands could act in another account. The attempt stays as it is. Set " + missing + " and repeat this command"
-	if missing == "" {
+	if missing == "" || goesOn {
 		var due []M
 		for i, check := range util.Maps(r.Spec["verify"]) {
-			if checks && check["type"] == "shell" && (len(first) == 0 || noVerdict(first[i])) {
+			if check["type"] == "shell" && (goesOn || checks && (len(first) == 0 || noVerdict(first[i]))) {
 				due = append(due, check)
 			}
 		}
-		if why = r.askShell(cleans, due); why == "" {
+		if why = r.askShell(cleans || goesOn && len(util.List(r.Spec["teardown"])) > 0, due); why == "" {
 			return nil
 		}
 	}
@@ -60,7 +61,7 @@ func (r *Run) variableGone(stages []string) error {
 	if cleans && (isTerminal(r.Status("execute")) || !r.done("prepare")) { // one whose worker can still start has nothing to confirm
 		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`" + lost
 	} else if !cleans {
-		what = "its checks were not run"
+		what = map[bool]string{true: "its worker was not run", false: "its checks were not run"}[goesOn]
 	}
 	return &waits{spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": "+what+": "+why+hand))}
 }

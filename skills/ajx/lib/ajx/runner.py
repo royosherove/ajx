@@ -2031,18 +2031,17 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()   # refused: no variable brings these checks back
         checks = (not refusal and self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
                   and first_place.asks_command(self, first))
-        if not cleans and not checks:
+        if not cleans and not checks and (not self.done("prepare") or self.status("execute") in TERMINAL or stages and "execute" not in stages):
             return
-        if missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth))):
+        if (cleans or checks) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
             why = f"auth {self.auth.profile} has no value for {missing}, so the commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command"
         else:
-            found, told = other_shell.others(self, cleans, [check for i, check in enumerate(self.spec["verify"]) if checks and check["type"] == "shell" and (not first or _no_verdict(first[i]))])
-            asked = {name: how for name, how in (found or {}).items() if name not in told}
-            if not asked or other_shell.right(self):
+            goes_on = not cleans and not checks   # to the worker, and then to all of them
+            why = other_shell.asks(self, cleans or goes_on and bool(self.spec["teardown"]), [check for i, check in enumerate(self.spec["verify"]) if check["type"] == "shell" and (
+                goes_on or checks and (not first or _no_verdict(first[i])))])
+            if not why:
                 return
-            why = (f"{'; '.join(f'{name} {how}' for name, how in sorted(asked.items()))}. So the commands could reach another database, server or account. The attempt stays as it is. "
-                   f"Repeat this command where it is as it was then. If it is right as it is today, first type `{other_shell.RIGHT} {shlex.quote(other_shell.where(self))}`")
-        what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were"
+        what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were" if checks else "worker was"
         again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
         hand = f". Or remove what it made yourself, and say so: `ajx run <trial> --runs {self.run_id} --stages {again} --cleaned-by-hand`{' (its checks are not asked then)' * checks}"
         if not cleans or self.status("execute") not in TERMINAL and self.done("prepare"):   # one whose worker can still start has nothing to confirm
@@ -3624,7 +3623,7 @@ class Run(held_sign_in.Holder):
         """Name the variables that the cleanup gets otherwise than the attempt did, where _refuse_missing did not ask: a session token is another
         one each day; or nobody can tell."""
         found, _ = other_shell.others(self, True, ())
-        names = found or () if found is not None else [name for name in self._shell_names(self.spec["teardown"]) if name not in other_shell.KEPT_OUT]
+        names = found or () if found is not None else sorted(other_shell.named(self, self.spec["teardown"]))
         if names:
             what = "the cleanup uses variables that had another value when this attempt was made" if found is not None else (
                 "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it, or its key is gone from .ajx-console)")
