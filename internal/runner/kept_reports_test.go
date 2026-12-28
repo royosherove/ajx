@@ -41,6 +41,19 @@ func TestReportsThatALaterAttemptDeletesComeBack(t *testing.T) {
 	k.sh("test ! -e " + out + "/runs/a-r1/verify.json")
 }
 
+// `git checkout .` of reports that were committed, and made anew since.
+func TestOtherReportsInThePlaceOfTheLastAreMovedAside(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && { cp -r "+out+"/runs/a-r1 old; sed -i.b s/succeeded/failed/ old/verify.json; sed -i.b s/20[2-9][0-9]-/2009-/g old/state.json; rm -rf "+out+"/runs/a-r1; mv old "+out+"/runs/a-r1; }; touch n", 2)
+	k.run(path, false, withArchive...)
+	k.run(path, false, "render")
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE older reports stood in the place of those of a-r1: ") != 1 {
+		t.Fatal(said)
+	}
+	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && ! grep -q succeeded " + out + "/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
+}
+
 func TestReportsWithoutACopyAreToldAsLost(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"

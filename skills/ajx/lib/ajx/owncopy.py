@@ -800,9 +800,12 @@ def git_dir_of(top):
 
 def ask_git(top, until, given, *args):
     """What a git command prints in the repository at top, given up at `until` (None: in 20 seconds), and what kept it from its end: "" for nothing, "none" for no
-    repository, "owner", "time" or "unread". In the person's repository it only reads. It fetches nothing for a partial clone."""
+    repository, "owner", "time" or "unread". In the person's repository it only reads. It fetches nothing for a partial clone. Before the
+    command can stand GIT_INDEX_FILE=<another index>."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top), "LC_ALL": "C"}
+    if args[0].startswith("GIT_INDEX_FILE="):
+        env["GIT_INDEX_FILE"], args = args[0].partition("=")[2], args[1:]
     try:
         done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given if isinstance(given, bytes) else given.encode(), capture_output=True,
                               timeout=20 if until is None else max(0, until - time.monotonic()))

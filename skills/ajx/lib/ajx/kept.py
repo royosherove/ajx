@@ -356,6 +356,7 @@ class _Copy:
 
     def __init__(self, store, look):
         self.store, self.look, self.dir, self.marks, self.left, self.copied, self.began = store, look, "", [], [], 0, time.time()
+        self.links = False   # nobody writes to these files again, so a second name does where there is no clone
 
     def run(self):
         look, have = self.look, self.store.have
@@ -380,6 +381,15 @@ class _Copy:
             self._databases(skip)
             for repo, files in look.repos.items():
                 self._repo(repo, files)
+            self.links = True
+            for name, state in sorted(look.reports.items(), key=lambda item: os.fsencode(item[0])):
+                if state != NO_COPY and (name, state) not in have:
+                    now, fits = self._put(name, False)
+                    self.left += [] if fits else [(_size(state), name)]
+                    if now or os.path.lexists(f"{look.folder}/{name}"):
+                        look.reports[name] = now or NO_COPY
+                    else:
+                        del look.reports[name]
             if self.marks:
                 write_records(f"{self.dir}/marks", [1, _b64(look.folder), len(self.marks)], self.marks)   # last: only now it counts
         except BaseException:
@@ -485,11 +495,13 @@ class _Copy:
                     info = os.fstat(fd)
                     if not stat.S_ISREG(info.st_mode):
                         return "", True
-                    if not self._clone(fd, info, source, target):
+                    if not self._clone(fd, info, source, target) and not (self.links and _linked(source, target)):
                         if self.copied + info.st_size > self.room:
                             return "", False
                         self._bytes(fd, target, info.st_size)
                         self.copied += info.st_size
+                    if self.links and os.path.samestat(os.fstat(fd), os.lstat(target)):
+                        info = os.fstat(fd)
                     if state_of(os.fstat(fd)) == state_of(info) and os.lstat(target).st_size == info.st_size:
                         _attributes(target, info)
                         self.marks.append((name, state_of(info)))
@@ -526,6 +538,13 @@ class _Copy:
                     raise KeyboardInterrupt
                 into.write(data)
                 size -= len(data)
+
+
+def _linked(source, target):
+    with suppress(OSError):
+        os.link(source, target)
+        return True
+    return False
 
 
 def _attributes(path, info):
@@ -695,6 +714,10 @@ class _Lost:
             was = _refs((name[len(repo):], self.store.have.get((name, state), "")) for name, state in self.repos.items()
                         if name.startswith(repo + "/") and (packed or not name.endswith("/packed-refs")))
             was = {ref: (*one, os.path.dirname(place)) for ref, one in was.items()} | self.before.refs.get(repo, {})
+            for ref, (ident, text, _) in self.staged(repo, place, was):
+                self.refs.append((repo, ref, ident, text))
+                self.found.beside[f"{text.partition(chr(10))[2]}, as it was staged"] = "gone"
+            was = {ref: one for ref, one in was.items() if not ref.startswith(STAGED)}
             now_is, loose = _refs_at(place), _loose(place, [(ref, one[0], one[1] and one[2]) for ref, one in was.items()])
             for ref, (ident, text, _) in sorted(was.items()):
                 state = loose.get((ref, ident))
@@ -704,14 +727,60 @@ class _Lost:
                     self.refs.append((repo, ref, ident, text))
                     if repo[0] != "/":
                         self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
+        unread = {*self.before.missing, *self.found.missing}
+        for name, state in self.before.reports.items():
+            if self.there(name) or "." in unread or any(name.startswith(f"{folder}/") for folder in unread):
+                continue
+            if state == NO_COPY:
+                self.missing.append(name)
+            else:
+                self.file(name, state)
+            while (up := os.path.dirname(name)) and not self.there(up):
+                name = up
+            self.found.beside[name] = "gone"
         missing = set(self.missing)   # what is in a folder that is missing itself says nothing
         self.missing = sorted((name for name in missing if not any(name[:i] in missing for i, c in enumerate(name) if c == "/")), key=os.fsencode)
         return self.write() if self.items or self.refs else "", self.missing
 
+    def staged(self, repo, place, was):
+        """The contents that were only in the index at the first look, and are gone: refs. A newer version that was staged or
+        committed in their place, of a file that is there, is everyday work and says nothing, while nothing else is gone."""
+        from .owncopy import ask_git, small_text   # it imports this module
+        more_gone = any(name[0] != "/" and not repo_of(name) and not self.there(name) for name, _, _ in self.items.values())
+        if repo[0] != "/":
+            def copy(name):
+                return self.store.have.get((f"{repo}/{name}", self.repos.get(f"{repo}/{name}")), "")
+            if not copy("index") or _untouched(f"{place}/index", self.repos[f"{repo}/index"]):
+                return []
+            top, head = os.path.dirname(place), small_text(copy("HEAD")).strip()
+            if os.path.lexists(f"{place}/gitdir"):
+                top = os.path.dirname(worktree_of(f"{place}/gitdir", place))
+            elif os.path.basename(place) != ".git":
+                top = ask_git(place, None, "", "--git-dir=.", "rev-parse", "--show-toplevel")[0].strip()
+            if not os.path.isdir(top):
+                return []
+            head = was.get(head[5:], (UNBORN,))[0] if head.startswith("ref: ") and not head.endswith("/.invalid") else head.partition("ref: ")[0]   # .invalid: in tables
+            was = _staged_in(top, copy("index"), head, _size(self.repos.get(f"{repo}/logs/HEAD", "f 0 0")))
+        gone = []
+        for ref, one in sorted(was.items()):
+            top, _, path = one[1].partition("\n")
+            name = f"{top}/{path}".removeprefix(self.before.folder + "/")
+            if not ref.startswith(STAGED) or name[0] == "/" or _staged_stands(one[0], one[1], self.store.have.get((name, _content(self.before.marks.get(name, "-"))), "")):   # a copy: the file had it too, and tells
+                continue
+            _, _, before, size, _ = ref.split("/")
+            log = small_text(f"{place}/logs/HEAD")
+            done = {what for one in re.findall(r"(?m)> \d+ [+-]\d+\t(?:(commit)|(reset): moving to HEAD$)", log.encode()[int(size):].decode(errors="replace")) for what in one}
+            now_is, commits = _staged_now(top, path)
+            if more_gone or "reset" in done or now_is in ("", before) or now_is == commits and "commit" not in done and log or not os.path.lexists(f"{top}/{path}"):
+                gone.append((ref, one))
+        return gone
+
     def keep_commits(self, repo, own):
         """Makes a repository with the same objects, for git can clean these commits up before the person looks. Links cost nothing;
         on another disk they are copied when they are few."""
+        from .owncopy import _git_common   # it imports this module
         place, inside = "/".join(self.place(repo)), repo in self.git_repos
+        place = place if inside else _git_common(place)
         if inside:   # what was kept of it
             files = {name[len(repo) + 1:]: self.store.have.get((name, state), "") for name, state in self.repos.items() if name.startswith(repo + "/")}
         else:
@@ -766,7 +835,7 @@ class _Lost:
                 os.makedirs(f"{top}/{parent}", 0o700, exist_ok=True)
                 while parent:
                     whole = name[:len(name) - len(rel)] + parent
-                    made[f"{top}/{parent}"] = self.repos.get(whole) or self.before.marks.get(whole, "")
+                    made[f"{top}/{parent}"] = self.repos.get(whole) or self.before.marks.get(whole) or ("d 700" if name in self.before.reports else "")   # a workspace can be closed to others
                     parent = os.path.dirname(parent)
                 if root == self.before.folder:
                     made[top] = self.before.marks["."]
@@ -780,6 +849,8 @@ class _Lost:
                 mark = copy_mark(target)
                 if kind == "f" and name in self.base_of and not holds_nothing(name):
                     mark = f"b{mark[1:]}"   # its database is not whole without it
+                if kind == "f" and name in self.before.reports:
+                    mark = f"k{mark[1:]}"   # ajx itself can write it anew
                 copied.append((target[len(tmp) + 1:], mark))
             for repo, ref, ident, text in self.refs:
                 root, rel = self.place(repo)
@@ -967,16 +1038,21 @@ class _Unit:
     def __init__(self, kept, kind, root, top):
         self.kept, self.kind, self.root, self.top = kept, kind, root, top
         self.repo = ""   # the one that it is a part of
+        self.report = False   # of another trial: what stands there now is as good
         self.ref = self.text = self.own = ""   # of a commit; own: a repository of ajx's with it
         self.parts = {}   # of a database: each file in its place, and its copy; "": there was none
 
     def is_back(self, place, strict=False):
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
+        if self.kind == "c" and self.ref.startswith(STAGED):
+            return not is_repo(self.repo) or _staged_stands(self.kept, self.text)
         if self.kind == "c":
             return not is_repo(self.repo) or not _loose(self.repo, [(self.ref, self.kept, self.text and os.path.dirname(self.repo))])
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
             return False
+        if self.report:
+            return os.path.lexists(place)
         if self.kind == "r":
             return _repo_back(self.kept, place, strict)
         if self.kind == "b":
@@ -1110,6 +1186,9 @@ def refs_of_folder(folder, gitdirs):
     for gitdir, top in sorted(gitdirs.items(), key=lambda one: os.fsencode(one[0])):
         repo = os.path.realpath(_git_common(gitdir))
         said, _ = ask_git(gitdir, None, "", f"--git-dir={gitdir}", "--work-tree=.", "reflog", "show", "--format=%H %gs", "HEAD", "--")
+        size = os.path.getsize(f"{gitdir}/logs/HEAD") if os.path.exists(f"{gitdir}/logs/HEAD") else 0
+        if staged := _staged_in(top, "", "", size):   # a worktree has an index of its own
+            found.setdefault(gitdir, {}).update(staged)
         lines = said.split("\n")
         ids = {line.partition(" ")[0] for line in lines}
         names = {name for one in re.findall(r"(?m)^\w+ checkout: moving from (\S+) to (\S+)$", said) for name in one}
@@ -1120,6 +1199,59 @@ def refs_of_folder(folder, gitdirs):
             if (on in names or on == "(no branch)" and commit in ids) if text else commit in ids or ref.removeprefix("refs/heads/") in names:
                 found.setdefault(repo, {}).setdefault(ref, (ident, text, top))
     return found
+
+
+# A version of a file that is only staged stands in the index of git and nowhere else: `git reset` drops it without a word. Each is a
+# ref staged/<mode>/<what the commit has>/<size of the log of HEAD>/<number>, with the content for its commit and, for its text, the
+# folder of the repository's files and the path in it. The Go CLI does the same (internal/spec/kept_staged.go).
+STAGED = "staged/"
+UNBORN = "unborn"   # before the first commit
+
+
+def _staged_in(top, index, head, log):
+    """The contents in the index that the commit head does not have. index: a copy of it, "" for the one that is there."""
+    from .owncopy import ask_git   # it imports this module
+    args = [*([f"GIT_INDEX_FILE={index}"] if index else []), "diff-index", "--cached", "-z", "--no-renames", "--ignore-submodules"]
+    said, why = ("", "unread") if head == UNBORN else ask_git(top, None, "", *args, head or "HEAD", "--")
+    if why == "unread":
+        said, _ = ask_git(top, None, "", *args, ask_git(top, None, "", "hash-object", "-t", "tree", "--stdin")[0].strip(), "--")
+    parts, found = said.split("\0"), {}
+    for i, (head, path) in enumerate(zip(parts[::2], parts[1::2])):
+        _, mode, before, ident, what = head.split(" ")
+        if ident.strip("0") and what != "U" and ident != _blob_id(b"", ident):
+            found[f"{STAGED}{mode}/{before}/{log}/{i:05}"] = ident, f"{top}\n{path}", top
+    return found
+
+
+def _blob_id(data, like):
+    """What git calls this content, as long as like."""
+    return hashlib.new("sha1" if len(like) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _file_has(path, ident, content):
+    """The file has the content, as git wrote it there: with other line ends, or a large one that git keeps beside its own."""
+    try:
+        data = os.fsencode(os.readlink(path)) if os.path.islink(path) else Path(path).read_bytes()
+    except OSError:
+        return False
+    return ident in (_blob_id(data, ident), _blob_id(data.replace(b"\r\n", b"\n"), ident)) or f"oid sha256:{hashlib.sha256(data).hexdigest()}\n" in content()
+
+
+def _staged_stands(ident, text, copied=""):
+    """The content that was only staged is in an index, in the file, or in a commit that something leads to."""
+    from .owncopy import ask_git   # it imports this module
+    top, _, path = text.partition("\n")
+
+    def content():
+        return ask_git(top, None, "", "cat-file", "blob", ident)[0]
+    return f" {ident} " in ask_git(top, None, "", "ls-files", "-s", "-z")[0] or _file_has(f"{top}/{path}", ident, content) or bool(copied) and _file_has(copied, ident, content) \
+        or f"\n{ident}" in "\n" + ask_git(top, None, "", "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")[0]
+
+
+def _staged_now(top, path):
+    """The content that is staged at its place, and the one that the commit has there."""
+    from .owncopy import ask_git   # it imports this module
+    return (ask_git(top, None, "", "--literal-pathspecs", "ls-files", "-s", "-z", "--", path)[0].split() + ["", ""])[1], ask_git(top, None, "", "rev-parse", "--verify", "-q", f"HEAD:{path}")[0].strip()
 
 
 def _loose(repo, refs):
@@ -1183,7 +1315,7 @@ def _stands(repo, top, ident, until):
                 if data is not None and not ask("log", "-1", "--format=%H", "--all", "--not", f"{ident}^1", "--full-history", "--no-renames", "--diff-filter=D", "--", f":(top,literal){name}"):
                     return False
                 continue
-            if data is not None and hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == blob:
+            if data is not None and _blob_id(data, blob) == blob:
                 continue
             held = held or "\n" + ask("rev-list", "--objects", "--all", "--not", f"{ident}^1")
             if f"\n{blob}" in held:
@@ -1241,7 +1373,7 @@ def _brings_nothing(base, stash, now):
 def _missing_of(away):
     """The names of those that the person did not move to their places."""
     from .project_files import _plain
-    return [_plain(place) for place in sorted(away or (), key=os.fsencode) if away[place][0] != NO_COPY and copy_mark(place) not in (away[place], re.sub("^b", "f", away[place]))]
+    return [_plain(place) for place in sorted(away or (), key=os.fsencode) if away[place][0] != NO_COPY and copy_mark(place) not in (away[place], re.sub("^b", "f", away[place])) and not (away[place][0] == "k" and os.path.lexists(place))]
 
 
 def _never_of(away, project):
@@ -1270,7 +1402,7 @@ def _head_of(folder):
 def _read(folder):
     """(What an attempt lost: {the place where it lay: _Unit}, what was copied but is not in the store any more: {its place:
     what it was}; None when an older ajx wrote no list of it, or that is damaged)."""
-    head, units, away, repos, commits = _head_of(folder), {}, None, set(), {}
+    head, units, away, repos, commits, reports = _head_of(folder), {}, None, set(), {}, set()
     with suppress(OSError, ValueError):
         copied = read_records(f"{folder}/names")[1]
         away = {}
@@ -1285,6 +1417,8 @@ def _read(folder):
                 repos.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
             elif not os.path.lexists(f"{folder}/{name}"):
                 away[f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}"] = mark
+            if mark[0] == "k":
+                reports.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
     for i, root in enumerate(os.fsdecode(base64.b64decode(root)) for root in head[2]):
         top = f"{folder}/{i}"
         if away and not os.path.lexists(top):
@@ -1304,6 +1438,7 @@ def _read(folder):
                 part = repo not in ("", rel) and (os.path.basename(repo) != ".git" or SETTINGS.search(rel))
                 units[root + kept[len(top):]] = _Unit(kept, "p" if part else kind, root, top)
     for place, unit in units.items():
+        unit.report = place in reports
         repo, up = repo_of(place[len(unit.root) + 1:]), os.path.dirname(place)
         if repo and place != f"{unit.root}/{repo}":
             while up not in repos and up != f"{unit.root}/{repo}":
@@ -1519,12 +1654,18 @@ def not_back(folders, told=(), asked=None):
 
     if loose:
         refs_at = {unit.repo: _refs_at(unit.repo) for unit, _ in loose.values()}
-        brings = {place: _brings_ref(unit, refs_at[unit.repo]) for place, (unit, _) in loose.items()}
-        shown = [f"the {'stash' if unit.text else 'tag' if unit.ref.startswith('refs/tags/') else 'branch'} "
-                 f"{_plain(unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
+        brings = {}
+        for place, (unit, _) in loose.items():
+            brings[place] = _brings_ref(unit, refs_at[unit.repo])
+            refs_at[unit.repo][unit.text] = ()   # of two that were staged at one place, a tag has the second
+        shown = [f"the {'staged version of' if unit.ref.startswith(STAGED) else 'stash' if unit.text else 'tag' if unit.ref.startswith('refs/tags/') else 'branch'} "
+                 f"{_plain(unit.text.partition(chr(10))[2] if unit.ref.startswith(STAGED) else unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
         steps, at = " && ".join(filter(None, brings.values())), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
-        said.append(f"Deleted while the attempt ran, and no branch or tag leads to its commits now: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
-                    + "Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it. " * any(brings[place] and unit.text and _has_staged(unit) for place, (unit, _) in loose.items())
+        gone = "Deleted while the attempt ran, and no branch or tag leads to its commits now"
+        if all(unit.ref.startswith(STAGED) for unit, _ in loose.values()):
+            gone = "Dropped while the attempt ran, and no file and no commit has it now"
+        said.append(f"{gone}: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
+                    + "Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it. " * any(brings[place] and unit.text and not unit.ref.startswith(STAGED) and _has_staged(unit) for place, (unit, _) in loose.items())
                     + f"If that was you, and you need nothing else from there, delete `{at}`, and ajx says no more of it.")
 
     def names(all):
@@ -1575,11 +1716,19 @@ def _brings_ref(unit, there):
     from .owncopy import ask_git   # it imports this module
     from .project_files import _plain
     git = f"git -C {shlex.quote(os.path.dirname(unit.repo))}" if os.path.basename(unit.repo) == ".git" else f"git --git-dir={shlex.quote(unit.repo)}"
+    if unit.ref.startswith(STAGED):
+        git = f"git -C {shlex.quote(unit.text.partition(chr(10))[0])}"
     short = unit.kept[:7]
     if ask_git(unit.repo, None, "", "--git-dir=.", "--work-tree=.", "cat-file", "-e", unit.kept)[1]:   # git cleaned it up since
         if ask_git(unit.own, None, "", "--git-dir=.", "cat-file", "-e", unit.kept)[1]:
             return ""
         git = f"{git} fetch --no-tags {shlex.quote(unit.own)} refs/kept/{unit.kept} && {git}"
+    if unit.ref.startswith(STAGED):   # what is staged there now can stand nowhere else: then a tag has it
+        top, _, path = unit.text.partition("\n")
+        now_is, commit = _staged_now(top, path)
+        if unit.text not in there and _plain(path) == path and (now_is in ("", commit) or _file_has(f"{top}/{path}", now_is, str)):
+            return f"{git} update-index --add --cacheinfo {shlex.quote(','.join((unit.ref.split('/')[1], unit.kept, path)))}"
+        return f"{git} tag staged-{short} {unit.kept}"
     if unit.text:
         git += "" if os.path.basename(unit.repo) == ".git" else " --work-tree=."   # it asks for one
         return f"{git} stash store -m {shlex.quote(_plain(unit.text))} {unit.kept}"
@@ -1617,8 +1766,8 @@ class Asked:
 
     def is_back(self, unit, place):
         key = unit.kind, unit.kept, place
-        if key not in self.backs and unit.kind == "c" and is_repo(unit.repo):   # all of one folder at once: a large repository takes a second
-            mine = {at: one for units, _ in self.units.values() if isinstance(units, tuple) for at, one in units[0].items() if one.kind == "c" and one.repo == unit.repo}
+        if key not in self.backs and unit.kind == "c" and not unit.ref.startswith(STAGED) and is_repo(unit.repo):   # all of one folder at once: a large repository takes a second
+            mine = {at: one for units, _ in self.units.values() if isinstance(units, tuple) for at, one in units[0].items() if one.kind == "c" and one.repo == unit.repo and not one.ref.startswith(STAGED)}
             loose = _loose(unit.repo, [(one.ref, one.kept, one.text and os.path.dirname(unit.repo)) for one in mine.values()])
             self.backs.update({("c", one.kept, at): (one.ref, one.kept) not in loose for at, one in mine.items()})
         if key not in self.backs:
