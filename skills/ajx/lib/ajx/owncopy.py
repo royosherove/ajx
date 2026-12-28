@@ -358,9 +358,10 @@ class _OwnCopy:
     def linked_hooks(self, src, top):
         """For a worktree or submodule src whose repository, elsewhere, has its hooks folder or a hook as a link to a folder that
         the repository has its files in (.git/hooks -> ../.githooks). In top, its copy, the link leads to the workspace's own: a hook
-        finds its scripts from there. A hooks folder with a hook that the workspace's own has not stays a copy, as what is elsewhere does."""
+        finds its scripts from there. It stays a copy where a hook would no longer run, for the workspace's own is not there or not
+        executable, and as what is elsewhere does. walk has done this for a repository inside the starting files."""
         gitdir, copied = git_dir_of(src), git_dir_of(top)
-        if not gitdir or not copied or not _inside(_git_common(copied), self.workspace):
+        if not gitdir or not copied or _inside(_git_common(gitdir), self.fixture) or not _inside(_git_common(copied), self.workspace):
             return
         hooks = [os.path.basename(path) for path in paths_in(f"{_git_common(gitdir)}/hooks")]
         for name in ("hooks", *(f"hooks/{hook}" for hook in hooks)):
@@ -370,10 +371,8 @@ class _OwnCopy:
             what, rel = hooks_in(os.path.realpath(source), gitdir, self.fixture)
             folder = {"fixture": self.workspace, "checkout": top}.get(what)
             own, whole = f"{folder}{rel}", os.path.isdir(path) and not os.path.islink(path)
-            if whole and what == "checkout" and _inside(os.path.realpath(own), self.workspace) and not os.path.lexists(own):   # see own_hooks
-                _hooks_folder(os.path.realpath(source), own, rel, os.path.join(_git_common(copied), "info", "exclude"))
             if not folder or not os.path.exists(own) or os.path.isdir(own) != whole or not _inside(os.path.realpath(own), self.workspace) \
-                    or whole and not all(os.path.exists(f"{own}/{hook}") for hook in hooks):
+                    or not all(_runs(source + part, own + part) for part in ([f"/{hook}" for hook in hooks] if whole else [""])):
                 continue
             self.replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
             if whole:
@@ -813,6 +812,11 @@ def same_venv(folder, env):
         if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or name == os.path.basename(env) and venv_made_at(path, name) == os.path.dirname(env)):
             return name
     return ""
+
+
+def _runs(persons, own):
+    """Whether git runs the hook own wherever it runs the person's: it skips one that is not executable."""
+    return os.path.exists(own) and (not os.path.exists(persons) or not os.stat(persons).st_mode & 0o111 or bool(os.stat(own).st_mode & 0o111))
 
 
 def _set_time(path, info):

@@ -661,11 +661,18 @@
    "work": "test ! -L .git/hooks\nif git commit -q --no-gpg-sign --allow-empty -m two; then exit 1; fi"
   },
   {
-   "name": "the hooks folder of the main checkout is a link to a folder that the worktree has not",
-   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../wt -b w && cd ../wt && git rm -rq .githooks && git commit -qm none --no-verify",
+   "name": "a worktree in the clone, whose hooks folder and hook are links",
+   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && mv .githooks/pre-commit scripts/hook && ln -s ../scripts/hook .githooks/pre-commit && echo /w > .gitignore && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q w -b w",
+   "fixture": "repo",
+   "persons": ["repo"],
+   "work": "readlink .githooks/pre-commit | grep -x ../scripts/hook\nreadlink .git/hooks | grep -x ../.githooks\necho two > app.txt\ngit commit -qam two\necho bad > app.txt\nif git commit -qam three; then exit 1; fi"
+  },
+  {
+   "name": "linked hooks of the main checkout that are not executable in the worktree",
+   "make": "mkdir -p repo/.githooks repo/scripts && cd repo && git init -q && echo one > app.txt && echo 'grep -q bad app.txt && exit 1; exit 0' > scripts/lint && printf '#!/bin/sh\\nexec sh \"$(dirname \"$(@PYTHON@ -c \"import os,sys;print(os.path.realpath(sys.argv[1]))\" \"$0\")\")/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../wt -b w && chmod -x ../wt/.githooks/pre-commit",
    "fixture": "wt",
    "persons": ["repo", "wt"],
-   "work": "readlink .git/hooks | grep -x ../.githooks\ntest -z \"$(git status --porcelain)\"\necho two > app.txt\ngit commit -qam two\necho bad > app.txt\nif git commit -qam three; then exit 1; fi"
+   "work": "echo bad > app.txt\nif git commit -qam two; then exit 1; fi"
   }
  ]
 }
