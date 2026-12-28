@@ -45,7 +45,9 @@ var (
 	commandEnds = regexp.MustCompile(`&&|;|\n`)
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
 	namedVolume = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
-	isUp        = regexp.MustCompile(`^https?://[^/?#\s]+(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
+	isUp        = regexp.MustCompile(`^https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
+	tellsSecret = regexp.MustCompile(`(?i)pass|pwd|secret|token|key|auth|cred|identified|bearer|phrase|jwt|sig=|@|\s-p|\b(?:gh[a-z]_|sk-|eyJ|AKIA|xox)`)
+	notSecret   = strings.NewReplacer(runToken, "", "mkdir -p", "")
 	secretURL   = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
 	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
 	quotedPart  = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
@@ -539,18 +541,21 @@ const (
 	cutSays = " The trial file has what [...] leaves out."
 )
 
-// inShort shows the start and the end of a long command: a reset often stands last.
-// shortcut: of more than 2000 letters only the start, for a password behind them could not be told; split those setups to see each.
+// inShort shows the start of a long command and, after a mark, its end: a reset often stands last. No end where a word tells of a
+// password, for it can stand there in a place that secretIn does not know.
+// shortcut: of more than 2000 letters only the start; split those setups to see each.
 func inShort(run string, room int) string {
-	end := (room - len(cutMark)) / 2
-	if long := []rune(run); len(long) > 2000 {
-		run, end = string(long[:2000]), 0
-	}
-	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(run), " "), "$1$2***@"), "$1***"))
-	if end > 0 && len(short) <= room {
+	long := []rune(run)
+	open := len(long) <= 2000 && !tellsSecret.MatchString(notSecret.Replace(run))
+	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(string(long[:min(2000, len(long))])), " "), "$1$2***@"), "$1***"))
+	switch end := room / 2; {
+	case len(long) <= 2000 && len(short) <= room || open && len(short) <= room+len(cutMark)+end:
 		return string(short)
+	case open:
+		return string(short[:room]) + cutMark + string(short[len(short)-end:])
+	default:
+		return string(short[:min(room, len(short))]) + strings.TrimRight(cutMark, " ")
 	}
-	return strings.TrimSpace(string(short[:min(room-len(cutMark)-end, len(short))]) + cutMark + string(short[len(short)-end:]))
 }
 
 func isCut(run, short string) bool {

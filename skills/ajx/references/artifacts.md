@@ -640,7 +640,7 @@ NOTE These commands run as you: [[teardown]] `npm run db:drop`; [[verify]] `npm 
   the token says nothing of the others, and a worker that copies a settings sample can lead all of them back to yours.
 - An `http` check is named with its address, as the trial file has it (``[[verify]] `GET http://localhost:3000/test/reset` ``): some servers reset their data on such a request. Not named is
   one that only asks whether a server is up: the bare address, or `/health`, `/healthz`, `/healthcheck`, `/ready`, `/readyz`, `/live`, `/livez`, `/ping`, `/status` or `/up`, also under `/api/`, with no `?`. A plugin's check is named by its type; `file_exists` never.
-- Of a long command the line shows the start and the end, with `[...]` for what is left out (of more than 2000 letters only the start): the trial file has the whole. A password that ajx knows by its place (`--password x`, `://me:x@host`) is shown as `***`. Better: no password in a trial file.
+- Of a long command the line shows the start and the end, with `[...]` for what is left out (only the start when it has more than 2000 letters, or a word such as `password` or `key`: what stands behind it is not shown): the trial file has the whole. A password that ajx knows by its place (`--password x`, `://me:x@host`) is shown as `***`. Better: no password in a trial file.
 
 A pattern that keeps yours apart, for a project whose `.env` has `DATABASE_URL=postgres://localhost/shop_dev`:
 

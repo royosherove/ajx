@@ -139,7 +139,8 @@ def asks(run, cleans, checks):
     if lost:
         return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too, or cannot be compared: {rest}'}. {KEY_LOST}differs in this shell and in the files of {where(run)}. So the commands could reach another database, server or "
                 f"account. The attempt stays as it is. Put that file back, or look where both lead. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
-    return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
+    too = "These differ too, or cannot be compared" if found[asked[-1]].startswith("cannot") else "These differ too"   # those stand last
+    return (f"{asked[0]} {found[asked[0]]}{rest and f'. {too}: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
             f"was then. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
 
 

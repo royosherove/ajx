@@ -93,6 +93,8 @@ class OtherShellTest(unittest.TestCase):
         del run.state["shell_values"]["ajx_names"]   # an older ajx kept no mark of these: it is not said that the name is new
         with mock.patch.dict(os.environ, {"SHOP_DB": "1", "AJX_SHOP_DB": "own"}, clear=True):
             self.assertEqual(other_shell.others(run, True, ())[0], {"AJX_SHOP_DB": "cannot be compared with how it was when this attempt began"})
+        with mock.patch.dict(os.environ, {"SHOP_DB": "2", "AJX_NOTE": "1"}, clear=True):
+            self.assertIn("SHOP_DB has another value than when this attempt began. These differ too, or cannot be compared: AJX_NOTE. So", other_shell.asks(run, True, ()))
 
     def test_the_list_has_each_name_of_ajx_itself_and_no_other(self):
         """A name of ajx's own that is missing would make everyday runs ask; one too many can cost a person's database."""

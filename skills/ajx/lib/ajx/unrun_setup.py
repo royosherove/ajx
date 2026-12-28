@@ -22,7 +22,8 @@ _SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[
 _QUOTED_PART = re.compile(r"""((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'""", re.A)
 _COMMAND_IN = re.compile(r"[$<>]\(([^()`]*)\)|`([^`]*)`", re.A)
 _PLAIN_WORD = re.compile(r"[\w.@=:,%+/~$-]+\Z", re.A)
-_IS_UP = re.compile(r"https?://[^/?#\s]+(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?", re.A)
+_TELLS_SECRET = re.compile(r"(?i)pass|pwd|secret|token|key|auth|cred|identified|bearer|phrase|jwt|sig=|@|\s-p|\b(?:gh[a-z]_|sk-|eyJ|AKIA|xox)", re.A)
+_IS_UP = re.compile(r"https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?", re.A)
 _QUIET_OUTPUT = re.compile(r"\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+", re.A)
 _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+", re.A)
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
@@ -266,11 +267,14 @@ _CUT = " [...] "
 
 
 def _in_short(run, room=80):
-    """The start and the end of a long command: a reset often stands last.
-    shortcut: of more than 2000 letters only the start, for a password behind them could not be told; split those setups to see each."""
-    end = 0 if len(run) > 2000 else (room - len(_CUT)) // 2
+    """The start of a long command and, after a mark, its end: a reset often stands last. No end where a word tells of a password, for it
+    can stand there in a place that _SECRET does not know. shortcut: of more than 2000 letters only the start; split those setups to see each."""
+    whole, end = len(run) <= 2000, room // 2
+    shows = whole and not _TELLS_SECRET.search(run.replace("AJX_RUN_TOKEN", "").replace("mkdir -p", ""))
     short = _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))
-    return short if end and len(short) <= room else f"{short[:room - len(_CUT) - end]}{_CUT}{short[len(short) - end:]}".strip()
+    if whole and len(short) <= room or shows and len(short) <= room + len(_CUT) + end:
+        return short
+    return short[:room] + _CUT + short[-end:] if shows else short[:room] + _CUT.rstrip()
 
 
 def _cut_says(*runs, room=80):

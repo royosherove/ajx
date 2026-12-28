@@ -202,7 +202,7 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 		rest += fmt.Sprintf(" and %d more", len(asked)-namedInQuestion)
 	}
 	if rest != "" {
-		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost] + rest
+		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost || strings.HasPrefix(found[asked[len(asked)-1]], "cannot")] + rest // those stand last
 	}
 	if lost {
 		return fmt.Sprintf("%s%s. %sdiffers in this shell and in the files of %s. So the commands could reach another database, server or account. The attempt stays as it is. "+
