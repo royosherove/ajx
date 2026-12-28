@@ -105,7 +105,7 @@ func (a *Asked) isBack(unit keptUnit, place string) bool {
 				for place, one := range read.units {
 					if one.kind == "c" && one.repo == unit.repo {
 						ref := [2]string{one.ref, one.kept}
-						at[ref], refs = append(at[ref], [2]string{one.kind + one.kept, place}), append(refs, lostRef{ref: one.ref, id: one.kept})
+						at[ref], refs = append(at[ref], [2]string{one.kind + one.kept, place}), append(refs, lostRef{ref: one.ref, id: one.kept, text: one.text})
 					}
 				}
 			}
