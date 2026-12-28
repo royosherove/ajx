@@ -28,16 +28,23 @@ def address_names(checks):
     return [name for check in checks if check.get("type") == "http" for name in env_refs(check["url"])]
 
 
+def can_reach(check):
+    """It can reach another place in another shell: a command, a plugin's check, an address with a variable in it."""
+    return check.get("type") not in ("file_exists", "http") or bool(address_names([check]))
+
+
 def named(run, commands):
     """The variables of the shell that these commands and the sign-in table name. What the trial sets itself is compared by refuse_values."""
     return {name for name in {*run._shell_names(commands), *payers.table_names(run.auth)} if not _kept_out(run, name)}
 
 
 def _kept_out(run, name):
+    return _set_here(run, name) and name not in address_names(run.spec["verify"])   # no table reaches an address
+
+
+def _set_here(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
-    if name in address_names(run.spec["verify"]):
-        return False   # no table reaches it
     return not name.isprintable() or env_name_matches(name, _NEVER) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
         any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
 
@@ -52,7 +59,7 @@ def _mark(key, name, value=None):
 
 def record(run):
     """Before the first command of an attempt."""
-    if not any(check.get("run") or address_names([check]) for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
+    if not any(can_reach(check) for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
         run.state.pop("shell_values", None)
         return
     run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()),
@@ -65,11 +72,11 @@ def others(run, cleans, checks):
     saved, key = run.state.get("shell_values"), _key(run, False)
     if not isinstance(saved, dict) or not isinstance(saved.get("values"), dict) or not key or saved.get("key") != inputfiles.keyed_digest(key, "key"):
         return None, set()
-    reaches = not run.environment_profile and (cleans or any(unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
+    reaches = not run.environment_profile and (cleans or any(check["type"] not in ("shell", "http") or unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
-        if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):
+        if not was and (_set_here(run, name) or "others" in saved and env_name_matches(name, _LIST["before"].split())):   # an older ajx kept no mark of these
             continue
         anew = env_name_matches(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
         if was != now and (name in due or not anew) and not _kept_out(run, name):
@@ -82,7 +89,8 @@ def others(run, cleans, checks):
 
 def address_changed(run):
     """A check would ask another server than when the attempt began."""
-    return bool(others(run, False, [check for check in run.spec["verify"] if check["type"] == "http"])[0])
+    web = [check for check in run.spec["verify"] if check["type"] == "http"]
+    return not set(address_names(web)).isdisjoint(others(run, False, web)[0] or ())
 
 
 def where(run):

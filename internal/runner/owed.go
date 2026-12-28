@@ -44,11 +44,14 @@ func (r *Run) variableGone(stages []string) error {
 	first, refusal := r.checkAgain() // refused: no variable brings these checks back
 	var due []M                      // the checks still to ask that can reach another place in another shell
 	for i, check := range util.Maps(r.Spec["verify"]) {
-		if (len(first) == 0 || noVerdict(first[i]) || util.Truthy(first[i]["left_running"])) && (check["type"] == "shell" || len(r.addressNames([]M{check})) > 0) {
+		if (len(first) == 0 || noVerdict(first[i]) || util.Truthy(first[i]["left_running"])) && canReach(check) {
 			due = append(due, check)
 		}
 	}
-	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (r.asksCommand(first) || len(r.addressNames(due)) > 0)
+	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (r.asksCommand(first) || len(addressNames(due)) > 0)
+	if checks && !cleans && CleanupOnly(stages) && changedSince(r.Spec) != "" {
+		checks = false // the cleanup goes on without them
+	}
 	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
 	goesOn := !cleans && !checks // to the worker, and then to all of them
 	if goesOn && (!r.done("prepare") || isTerminal(r.Status("execute")) || len(stages) > 0 && !util.Contains(stages, "execute")) {
@@ -136,7 +139,7 @@ var (
 // and does not set. An environment profile says itself which ones they get.
 // shortcut: a name that only a script behind the command reads is not seen.
 func (r *Run) shellNames(commands []M) (names []string) {
-	names = r.addressNames(commands)
+	names = addressNames(commands)
 	for _, cmd := range commands {
 		if r.EnvironmentProfile != nil {
 			break
@@ -163,7 +166,7 @@ func (r *Run) shellNames(commands []M) (names []string) {
 }
 
 // addressNames are the variables in the addresses of these checks. ajx itself fills them in, always from the shell.
-func (r *Run) addressNames(checks []M) (names []string) {
+func addressNames(checks []M) (names []string) {
 	for _, check := range checks {
 		if check["type"] == "http" {
 			names = append(names, plugin.EnvRefs(util.S(check["url"]))...)
@@ -172,10 +175,16 @@ func (r *Run) addressNames(checks []M) (names []string) {
 	return names
 }
 
+// canReach: it can reach another place in another shell: a command, a plugin's check, an address with a variable in it.
+func canReach(check M) bool {
+	return check["type"] != "file_exists" && (check["type"] != "http" || len(addressNames([]M{check})) > 0)
+}
+
 // addressChanged: a check would ask another server than when the attempt began.
 func (r *Run) addressChanged() bool {
-	found, _, _, _ := r.otherShell(false, slices.DeleteFunc(util.Maps(r.Spec["verify"]), func(check M) bool { return check["type"] != "http" }))
-	return len(found) > 0
+	web := slices.DeleteFunc(util.Maps(r.Spec["verify"]), func(check M) bool { return check["type"] != "http" })
+	found, _, _, _ := r.otherShell(false, web)
+	return slices.ContainsFunc(addressNames(web), func(name string) bool { return found[name] != "" })
 }
 
 // noteOlderShell marks an attempt that an older ajx began and whose cleanup is owed, when

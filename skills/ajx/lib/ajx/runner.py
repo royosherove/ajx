@@ -2046,10 +2046,11 @@ class Run(held_sign_in.Holder):
             return
         cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
         first, refusal = self._check_again()   # refused: no variable brings these checks back
-        due = [check for i, check in enumerate(self.spec["verify"]) if (not first or _no_verdict(first[i]) or first[i].get("left_running"))
-               and (check["type"] == "shell" or other_shell.address_names([check]))]   # those still to ask that can reach another place in another shell
+        due = [check for i, check in enumerate(self.spec["verify"]) if (not first or _no_verdict(first[i]) or first[i].get("left_running")) and other_shell.can_reach(check)]   # those still to ask that can reach another place in another shell
         checks = (not refusal and self.status("execute") in TERMINAL and self._checks_run(stages)
                   and (first_place.asks_command(self, first) or bool(other_shell.address_names(due))))
+        if checks and not cleans and cleanup_only(stages) and changed_since(self.spec):
+            checks = False   # the cleanup goes on without them
         if not cleans and not checks and (not self.done("prepare") or self.status("execute") in TERMINAL or stages and "execute" not in stages):
             return
         if (cleans or checks) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
@@ -3627,7 +3628,7 @@ class Run(held_sign_in.Holder):
         """The variables that the text of these commands names and does not set. An environment profile says
         itself which ones they get. shortcut: a name that only a script behind the command reads is not seen."""
         names = set(other_shell.address_names(commands))
-        for cmd in () if self.environment_profile else [cmd for cmd in commands if cmd.get("type") != "http"]:
+        for cmd in () if self.environment_profile else [cmd for cmd in commands if cmd.get("run")]:
             used = re.compile(r"\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)")
             sets = set()
             for name, value, *others in re.findall(
@@ -5836,6 +5837,16 @@ def refuse_output(spec, plan=None, stages=None):
     return inputs
 
 
+def changed_since(spec):
+    """Why the checks of a recorded attempt cannot judge it any more; "" when they can."""
+    since = inputs_since(spec, skills=False)
+    since.note_start(spec)
+    changed = inputfiles.listing(since.refused())
+    if not changed or since.only_starting() and not since.starting_read_by(spec, "verify"):   # the checks look at the copy
+        return ""
+    return f"these changed since the attempt was made: {changed}"
+
+
 def refuse_in_reports(runs, stages):
     """No command of a trial runs in the reports. All at once, so that one look and one paste do. (A plain run does the rest
     and says it.)"""
@@ -5989,14 +6000,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        since = inputs_since(spec, skills=False) if recovery else None
-        changed = inputfiles.listing(since.refused()) if recovery else ""
-        if since:
-            since.note_start(spec)
-        if changed and since.only_starting() and not since.starting_read_by(spec, "verify"):
-            changed = ""   # the checks look at the copy
-        if changed:
-            changed = f"these changed since the attempt was made: {changed}"
+        changed = changed_since(spec) if recovery else ""
         for run in runs:
             run._pages, run._changed = pages, changed
             if recovery and not changed and run.cell_gone:   # no change above, but the values of its env are on no record

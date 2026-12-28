@@ -49,10 +49,11 @@ const namedInQuestion = 6
 
 // notAsked: ajx gives the variable or takes it away, or the trial sets it itself; valuesProblem compares that.
 func (r *Run) notAsked(auth plugin.Auth, name string) bool {
+	return r.keptOut(auth, name) && !slices.Contains(addressNames(util.Maps(r.Spec["verify"])), name) // no table reaches an address
+}
+
+func (r *Run) keptOut(auth plugin.Auth, name string) bool {
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
-	if slices.Contains(r.addressNames(util.Maps(r.Spec["verify"])), name) {
-		return false // no table reaches it
-	}
 	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) || plugin.AgentKey(name) ||
 		!slices.Contains(plugin.TableNames(auth), name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
@@ -71,7 +72,7 @@ func shellMark(key, name string, value ...string) string {
 // recordShell comes before the first command of an attempt.
 func (r *Run) recordShell() {
 	delete(r.State, "shell_values")
-	commands := slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool { return util.S(cmd["run"]) != "" || len(r.addressNames([]M{cmd})) > 0 })
+	commands := slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), canReach)
 	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), commands)
 	if key == "" || !commands {
 		return
@@ -110,7 +111,7 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
-		if set && then == shellMark(key, name, value) || !set && then == "" || r.notAsked(auth, name) {
+		if set && then == shellMark(key, name, value) || !set && then == "" || r.notAsked(auth, name) || then == "" && r.keptOut(auth, name) { // an older ajx kept no mark of the last ones
 			continue
 		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {

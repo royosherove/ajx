@@ -126,6 +126,22 @@ class OtherShellTest(unittest.TestCase):
                 with self.subTest(then=then, now=now):   # gone, or lasting ones: another account
                     self.assertEqual(self.asks({}, then, now), (names, []))
 
+    def test_which_checks_reach_another_place(self):
+        run = self.attempt({}, ("SHOP_ID",), "make reset")
+        run.spec["teardown"] = []
+        for check, found, changed in (({"type": "a plugin's"}, {"COLOUR", "SHOP_ID"}, False), ({"type": "http", "url": "http://h:80/"}, {"SHOP_ID"}, False),
+                                      ({"type": "http", "url": "http://h:${COLOUR}/"}, {"COLOUR", "SHOP_ID"}, True)):
+            run.spec["verify"] = [check]
+            with self.subTest(check), mock.patch.dict(os.environ, {"COLOUR": "red", "SHOP_ID": "1"}, clear=True):
+                other_shell.record(run)
+                self.assertEqual("shell_values" in run.state, other_shell.can_reach(check))
+                run.spec["teardown"] = [{"run": "make reset"}]
+                other_shell.record(run)
+                run.spec["teardown"] = []
+                with mock.patch.dict(os.environ, {"COLOUR": "blue", "SHOP_ID": "2"}, clear=True):
+                    self.assertEqual(set(other_shell.others(run, False, [check])[0]), found)
+                    self.assertEqual(other_shell.address_changed(run), changed)   # the sign-in says nothing of an address
+
     def test_the_address_of_an_http_check(self):
         for profile in (None, {"backend": "container"}):   # ajx fills it in on this machine, past [env] and a profile
             run = self.attempt({}, (), "make reset")
