@@ -48,9 +48,14 @@ def cleanup_left(run_dir, state):
     out, left = run_dir.parent.parent, abandoned.look(run_dir, state)
     if runner.copied_attempt(run_dir, state) or not left and not _left_alone(out, run_dir, state):
         return ""
+    return not_cleaned(run_dir, state, left)
+
+
+def not_cleaned(run_dir, state, left=None):
+    """That by what is on record alone, whoever works on the attempt."""
     if reason := older.worker(state, run_dir):
         return reason
-    if older.setup_began(state, inputfiles._dict(older.read(out / "matrix-plan.json").get("task_inputs")), run_dir):
+    if older.setup_began(state, inputfiles._dict(older.read(run_dir.parent.parent / "matrix-plan.json").get("task_inputs")), run_dir):
         state["setup_started"] = True
     return "; ".join(filter(None, (cleanup_owed(run_dir, state), abandoned.short(left) if abandoned.may_run(left) else "")))
 

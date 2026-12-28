@@ -1037,7 +1037,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {
-		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put the files back. What was written into one of them before is still in it.", spec.InputList(back)))
+		log(fmt.Sprintf("NOTE reports of %s were gone: something deleted them while ajx was at work, maybe a command of a later attempt. ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.", spec.InputList(back)))
 	}
 	for _, run := range runs {
 		run.outputThere()

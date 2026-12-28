@@ -6191,7 +6191,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             back, lost = reports.end()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
-                    "ajx put the files back. What was written into one of them before is still in it.")
+                    "ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.")
             for run in runs:
                 run.output_there()
             project_files.note_gone(meta, spec, out, runs, lost)

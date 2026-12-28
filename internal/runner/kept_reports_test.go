@@ -29,7 +29,7 @@ func TestReportsThatALaterAttemptDeletesComeBack(t *testing.T) {
 		"[ -e n ] && { ls -lR "+out+"/runs/a-r1/workspace | awk '{print $1, $5, $9}' > before; chmod -R u+w "+out+"; rm -rf "+out+"; }; touch n", 2)
 	k.run(path, false, withArchive...)
 	k.sh("ls -lR " + out + "/runs/a-r1/workspace | awk '{print $1, $5, $9}' | cmp - before && test -L " + out + "/runs/a-r1/workspace/s/l && test -e " + out + "/.gitignore && test -e " + out + "/task-prompt.md && test ! -e state/ajx/kept/*/reports")
-	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1, a-r2 were gone: something deleted them") != 1 || k.gone(out) != "" {
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1, a-r2 were gone: something deleted them") != 1 || !strings.Contains(said, "wrote there meanwhile can be lost") || k.gone(out) != "" {
 		t.Fatal(said, k.gone(out))
 	}
 	k.run(path, true, "teardown", "render")                        // it is no copy of another attempt
