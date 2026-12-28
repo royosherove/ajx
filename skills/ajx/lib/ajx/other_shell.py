@@ -73,7 +73,9 @@ def marks_lost(run):
 def no_marks(spec):
     """What a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can."""
     path = Path(spec["path"]).resolve()
-    if not any(can_reach(check) for check in (*spec["teardown"], *spec["verify"])) or inputfiles.settings_key(path, True):
+    def asks_of(check):   # as others() does for a check that is due
+        return can_reach(check) and (check.get("type") != "shell" or any(unrun_setup.check_reaches(spec, cell, spec["task"].get("fixture_dir") or "/nowhere", check) for cell in spec["cells"]))
+    if not spec["teardown"] and not any(map(asks_of, spec["verify"])) or inputfiles.settings_key(path, True):
         return ""
     folder = path.parent / ".ajx-console"
     return (f"ajx cannot write and read {folder}, so it cannot tell later whether a shell is this one. What this call leaves owed (checks, a cleanup) then waits and asks first. "

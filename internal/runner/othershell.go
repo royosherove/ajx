@@ -97,7 +97,12 @@ func (r *Run) recordShell() {
 // noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
 func noMarks(sp M) string {
 	path := spec.Resolve(util.S(sp["path"]))
-	if !slices.ContainsFunc(append(util.Maps(sp["verify"]), util.Maps(sp["teardown"])...), canReach) || spec.SettingsKey(path, true) != "" {
+	asks := func(check M) bool { // as otherShell does for a check that is due
+		return canReach(check) && (check["type"] != "shell" || slices.ContainsFunc(util.Maps(sp["cells"]), func(cell M) bool {
+			return spec.CheckReaches(sp, cell, util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), check)
+		}))
+	}
+	if len(util.List(sp["teardown"])) == 0 && !slices.ContainsFunc(util.Maps(sp["verify"]), asks) || spec.SettingsKey(path, true) != "" {
 		return ""
 	}
 	folder := filepath.Join(filepath.Dir(path), ".ajx-console")

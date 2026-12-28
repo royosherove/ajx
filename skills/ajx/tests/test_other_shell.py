@@ -143,11 +143,7 @@ class OtherShellTest(unittest.TestCase):
                 with mock.patch.dict(os.environ, {}, clear=True):
                     self.assertEqual(other_shell.others(run, True, ())[0], {})
         name = "OPENAI_API_KEY"   # the ways a file gives it a value, and the ways it only speaks of it
-        for file, text, gives in (("compose.yml", "e:\n  - OPENAI_API_KEY=own\n", True), ("compose.yml", "e:\n  OPENAI_API_KEY: ${OPENAI_API_KEY:-own}\n", True), ("a.json", '{"env": {"OPENAI_API_KEY": "own"}}', True),
-                                  (".env", "\ufeffOPENAI_API_KEY=own\n", True), (".env", 'OPENAI_API_KEY="  own"\n', True), ("run.sh", "set -a; OPENAI_API_KEY=own\n", True), ("run.sh", 'x "${OPENAI_API_KEY:-own}"\n', True),
-                                  ("a.py", 'OPENAI_API_KEY = "own"\n', True), ("compose.yml", "e:\n  OPENAI_API_KEY: ${OPENAI_API_KEY}\n", False), ("run.sh", ': "${OPENAI_API_KEY:?missing}" "${OPENAI_API_KEY:-}"\n', False),
-                                  ("a.py", "OPENAI_API_KEY = os.environ['OPENAI_API_KEY']\n", False), ("a.ts", "OPENAI_API_KEY: string\nif (OPENAI_API_KEY == 'x') {}\n", False), (".env", "OPENAI_API_KEY=\n#OPENAI_API_KEY=own\nMY_OPENAI_API_KEY=own\n", False),
-                                  (".env.example", "OPENAI_API_KEY=own\n", False), ("tests/test_a.py", 'OPENAI_API_KEY = "own"\n', False), ("README.md", "OPENAI_API_KEY=own\n", False)):
+        for file, text, gives in (case.values() for case in json.loads((HERE / "fixtures" / "agent_keys.json").read_text(encoding="utf-8"))):   # the Go test reads them too
             with self.subTest(file, text=text):
                 self.assertEqual(self.asks({file: text}, {name: "1"}, {}), ([name] * gives, []))
         run = self.attempt({}, (), "make reset")   # with a profile only what the sign-in hands on counts, and there the key of its own agent too
@@ -178,6 +174,8 @@ class OtherShellTest(unittest.TestCase):
         folder.write_text("a file has the name")
         run.run_dir, run.log, run.save = Path(run.spec["path"]).parent / "p", self.fail, lambda: None
         self.assertIn(f"ajx cannot write and read {folder}, so", other_shell.no_marks(run.spec))
+        for check, says in (("test -f out.txt", False), ("npm test", True)):   # one that only reads asks nothing
+            self.assertEqual(bool(other_shell.no_marks({**run.spec, "cells": [run.cell], "teardown": [], "verify": [{"type": "shell", "run": check}]})), says)
         with mock.patch.dict(os.environ, {"SHOP_DB": "v-secret", "GONE": "v-secret"}, clear=True):
             other_shell.record(run)
             for _ in range(2):   # the same shell asks too, for nobody can tell; a yes holds for one call
