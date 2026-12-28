@@ -123,7 +123,7 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 					cmd := exec.Command(argv[0], append(argv[1:], args...)...)
 					cmd.Env = append(env(), "HOME="+filepath.Join(dir, "home"), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+filepath.Join(dir, "rec"))
 					if fail {
-						cmd.Env = append(cmd.Env, "STANDIN_FAIL=claude")
+						cmd.Env = append(cmd.Env, "AJX_STANDIN_FAIL=claude")
 					}
 					out, _ := cmd.CombinedOutput()
 					return string(out), cmd.ProcessState.ExitCode()
@@ -209,7 +209,7 @@ func TestCIFinishesAndDoesNotPassOlderFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i, fail := range []string{"STANDIN_FAIL=claude", ""} {
+	for i, fail := range []string{"AJX_STANDIN_FAIL=claude", ""} {
 		cmd := exec.Command(goBin, "ci", at("proj/trials/t/trial.toml"), "--output", at("out"), "--allow-reuse", "--skip-doctor")
 		cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+at("rec"), fail)
 		out, _ := cmd.CombinedOutput()

@@ -13,68 +13,104 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-import _guard  # noqa: F401, E402  (no test starts a real agent program)
-from ajx import other_shell, runner, unrun_setup  # noqa: E402
+import _guard  # noqa: E402  (no test starts a real agent program)
+from ajx import other_shell, runner  # noqa: E402
 
-TERMINAL = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "WINDOW_NAME": "w0", "LINK_FROM": "10.0.0.2 5022 10.0.0.9 22", "SCREEN": "localhost:10.0", "http_proxy": "http://proxy:3128"}
-ANOTHER = {"HOME": "/h", "PWD": "/h", "OLDPWD": "/h/p", "SHLVL": "3", "WINDOW_NAME": "w5", "LINK_FROM": "10.0.0.7 6011 10.0.0.9 22", "SCREEN": "localhost:12.0", "http_proxy": "http://other:3128"}
-
-FORMS = {"Makefile": "SHOP_NAME ?= own\n", "compose.yml": "environment:\n  - SHOP_NAME\n", "m.py": 'os.environ.setdefault("SHOP_NAME", "own")', "s.py": "class S(BaseSettings):\n    shop_name: str",
-         "p.py": 'env_prefix="SHOP_"', "d.js": "const { SHOP_NAME = 'own' } = process.env", ".env.example": "\ufeffSHOP_NAME=own\r\n", "justfile": 'env_var("SHOP_NAME")'}
+DESK = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "PATH": _guard.system_path(), "USER": "me", "LANG": "C", "TERM": "xterm", "EDITOR": "vi", "DISPLAY": ":0", "http_proxy": "http://proxy:3128"}
+# Everyday changes of a terminal where nothing is wrong.
+EVERYDAY = {
+    "ssh from another place": {"PWD": "/h", "OLDPWD": "/h/p", "SHLVL": "3", "SSH_CONNECTION": "192.0.2.7 6011 192.0.2.9 22", "SSH_TTY": "/dev/pts/5", "DISPLAY": "localhost:12.0", "http_proxy": "http://other:3128"},
+    "tmux": {"TMUX": "/t/1,2,0", "TMUX_PANE": "%1", "TERM": "screen"},
+    "VS Code": {"TERM_PROGRAM": "vscode", "TERM_PROGRAM_VERSION": "1", "VSCODE_IPC_HOOK_CLI": "/r/c", "GIT_ASKPASS": "/x", "BROWSER": "/b", "COLORTERM": "truecolor"},
+    "JetBrains": {"TERMINAL_EMULATOR": "JetBrains-JediTerm", "TERM_SESSION_ID": "a", "IDEA_INITIAL_DIRECTORY": "/x"},
+    "macOS": {"__CFBundleIdentifier": "com.apple.Terminal", "XPC_SERVICE_NAME": "0", "XPC_FLAGS": "0x0", "TERM_PROGRAM": "Apple_Terminal"},
+    "direnv, nvm, mise": {"DIRENV_DIR": "-/x", "DIRENV_DIFF": "z", "NVM_BIN": "/n", "NVM_DIR": "/d", "MISE_SHELL": "bash", "__MISE_DIFF": "x"},
+    "conda, venv, pyenv": {"CONDA_PREFIX": "/c", "CONDA_SHLVL": "1", "_CE_M": "", "_P9K_TTY": "/x", "ATUIN_SESSION": "s", "STARSHIP_SESSION_KEY": "k", "MOTD_SHOWN": "pam", "VIRTUAL_ENV": "/v", "VIRTUAL_ENV_PROMPT": "v", "PS1": "$", "PYENV_VERSION": "3"},
+    "an agent": {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "GIT_EDITOR": "true", "CODEX_THREAD_ID": "t", "NO_COLOR": "1", "GH_PAGER": "cat"},
+    "npm run, make": {"npm_lifecycle_event": "x", "npm_package_name": "shop", "NODE": "/n", "INIT_CWD": "/x", "COLOR": "1", "MAKEFLAGS": "", "MAKELEVEL": "1"},
+    "a desktop": {"DESKTOP_SESSION": "gnome", "XDG_SESSION_ID": "3", "SESSION_MANAGER": "l", "INVOCATION_ID": "e", "WAYLAND_DISPLAY": "w"},
+}
 
 
 class OtherShellTest(unittest.TestCase):
-    def asks(self, files, first, later, table=(), teardown="make reset"):
+    def attempt(self, files, table, teardown):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         for name, text in files.items():
             if isinstance(text, str) and text != "@GONE@":
                 (root / "p" / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / "p" / name).write_text(text)
+        (root / "p").mkdir(exist_ok=True)
         run = SimpleNamespace(environment_profile=None, auth=SimpleNamespace(conf={"required_env": list(table)}, unset=lambda: ["TAKEN_*"], harness="", plugin_name="inherit"),
                               cell={"id": "a", "harness": "sh1"}, state={"paths": {"workspace": str(root / "p")}},
                               spec={"path": str(root / "trial.toml"), "task": {"fixture_dir": str(root / "p")}, "env": {"SET_HERE": "x"}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
                                     "verify": [], "setup": [], "teardown": [{"run": teardown, "location": "host"}]})
         run._shell_names = lambda commands: runner.Run._shell_names(run, commands)
+        return run
+
+    def asks(self, files, first, later, table=(), teardown="make reset"):
+        run = self.attempt(files, table, teardown)
         with mock.patch.dict(os.environ, first, clear=True):
             other_shell.record(run)
         with mock.patch.dict(os.environ, later, clear=True):
             found, told = other_shell.others(run, True, ())
         return sorted(set(found) - told), sorted(told)
 
-    def test_no_healthy_project_asks_after_a_change_of_terminal(self):
-        shared = json.loads((HERE / "fixtures" / "unrun_setup.json").read_text())
-        for case in (*shared["cases"], *shared["told"]):
-            with self.subTest(case["name"]):
-                self.assertEqual(self.asks(case.get("files") or {}, TERMINAL, ANOTHER), ([], []))
+    def test_an_everyday_terminal_does_not_ask(self):
+        for name, more in EVERYDAY.items():
+            with self.subTest(name):
+                self.assertEqual(self.asks({}, DESK, {**DESK, **more}), ([], []))
+                self.assertEqual(self.asks({}, {**DESK, **more}, DESK), ([], []))
+        job = {"CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "me/shop"}
+        first, later = ({**job, "GITHUB_RUN_ID": day, "GITHUB_SHA": day, "RUNNER_TEMP": day, "ACTIONS_RUNTIME_TOKEN": day, "GITHUB_TOKEN": day} for day in ("1", "2"))
+        self.assertEqual(self.asks({}, first, later), ([], ["GITHUB_TOKEN"]))
+        self.assertEqual(self.asks({}, {"GITHUB_TOKEN": "1"}, {"GITHUB_TOKEN": "2"}), (["GITHUB_TOKEN"], []))   # a person's own
 
-    def test_a_name_counts_wherever_a_file_of_the_project_has_it(self):   # internal/spec/mentions_test.go has the same ones
-        for file, text in FORMS.items():
-            with self.subTest(text):
-                self.assertEqual(self.asks({file: text}, {"SHOP_NAME": "test"}, {}), (["SHOP_NAME"], []))
-                self.assertEqual(self.asks({file: text}, {}, {"SHOP_NAME": "own"}), (["SHOP_NAME"], []))
-        for file, text in {"a.py": "SHOP_NAMES = MY_SHOP_NAME", "vendor/x/a.go": "SHOP_NAME", "yarn.lock": "SHOP_NAME"}.items():
-            self.assertEqual(self.asks({file: text}, {"SHOP_NAME": "test"}, {}), ([], []))
+    def test_any_other_variable_asks_whatever_its_name(self):
+        for name in ("ConnectionStrings__Default", "SHOP_DB_NAME", "APP__DATABASE__NAME", "shop.db.name", "NODE_CONFIG_ENV", "DOTENV_CONFIG_PATH", "HELM_NAMESPACE", "RAILS_ENV", "PGHOST",
+                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "npm_package_config_db", "_SHOP_DB", "KRB5CCNAME", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
+            for first, later in (({name: "test"}, {}), ({}, {name: "own"}), ({name: "test"}, {name: "own"})):
+                with self.subTest(name, first=first):
+                    self.assertEqual(self.asks({}, first, later), ([name], []))
 
-    def test_a_linked_folder_is_looked_into_and_a_closed_one_is_never_taken_for_empty(self):   # so in internal/spec/mentions_test.go
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name in ("p", "t", "shared", "shut"):
-            (root / name).mkdir()
-        looked = lambda: unrun_setup.mentions(str(root / "t"), [str(root / "p")], {"SHOP_NAME", "OTHER"})  # noqa: E731
-        (root / "p/round").symlink_to(root / "p")
-        (root / "p/conf").symlink_to("../shared")
-        (root / "p/nowhere").symlink_to("../none")
-        self.assertEqual(looked(), set())
-        (root / "shared/big.py").write_text("#" * (1 << 20) + "\nSHOP_NAME")
-        self.assertEqual(looked(), {"SHOP_NAME"})
-        (root / "shared/big.py").write_bytes(b"\0SHOP_NAME")
-        self.assertEqual(looked(), set())
-        with mock.patch.object(unrun_setup, "_ROOM", 3):
-            self.assertEqual(looked(), {"SHOP_NAME", "OTHER"})
-        if os.getuid():
-            (root / "p/shut").symlink_to(root / "shut")
-            (root / "shut").chmod(0)
-            self.addCleanup((root / "shut").chmod, 0o700)
-            self.assertEqual(looked(), {"SHOP_NAME", "OTHER"})
+    def test_one_of_a_terminal_asks_when_a_command_names_it(self):
+        for name in ("CI_JOB_ID", "BUILD_NUMBER", "TMPDIR", "USER"):
+            self.assertEqual(self.asks({}, {"CI": "1", name: "77"}, {"CI": "1", name: "78"}), ([], []))
+            for later in ({}, {name: "78"}):   # no job of a CI: a script of the cleanup can read it
+                self.assertEqual(self.asks({}, {name: "77"}, later), ([name] if "_" in name else [], []))
+            self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
+        for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_X", "GIT_DIR"):   # as in the commands of the console
+            self.assertEqual(self.asks({}, {}, {name: "1"}, teardown=f"echo ${name}"), ([], []))
+
+    def test_what_a_sign_in_hands_to_the_agent_alone(self):
+        def asks(teardown):
+            run = self.attempt({}, (), teardown)
+            run.spec["auth"] = {"k": {"codex_home": "${WORK_CODEX}", "env": {"OPENAI_API_KEY": "${MY_KEY}"}, "args": ["--db", "${SHOP_DB}"]}, "other": {"codex_home": "/x/${STAGE}/codex"}}
+            with mock.patch.dict(os.environ, {"WORK_CODEX": "/a", "MY_KEY": "k", "SHOP_DB": "77", "STAGE": "77"}, clear=True):
+                other_shell.record(run)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                return sorted(other_shell.others(run, True, ())[0])
+        self.assertEqual(asks("sh clean.sh"), ["SHOP_DB", "STAGE"])
+        self.assertEqual(asks("drop $MY_KEY"), ["MY_KEY", "SHOP_DB", "STAGE"])   # a command that names it uses it
+
+    def test_an_attempt_that_kept_the_names_of_some_as_marks(self):   # so for one day
+        run = self.attempt({}, (), "make reset")
+        with mock.patch.dict(os.environ, {"SHOP_DB": "1", "COLOUR": "red", "GONE": "x"}, clear=True):
+            other_shell.record(run)
+            key, saved = other_shell._key(run, False), run.state["shell_values"]
+            saved["others"] = {other_shell._mark(key, name): saved["values"].pop(name) for name in ("COLOUR", "GONE")}
+        with mock.patch.dict(os.environ, {"SHOP_DB": "1", "COLOUR": "red", "HOME": "/h", "CI": "1"}, clear=True):
+            self.assertEqual(other_shell.others(run, True, ()), ({}, set()))
+        with mock.patch.dict(os.environ, {"COLOUR": "blue"}, clear=True):
+            self.assertEqual(set(other_shell.others(run, True, ())[0]), {"SHOP_DB", "COLOUR"})
+
+    def test_many_are_one_question_with_what_leads_somewhere_first(self):
+        run = self.attempt({}, (), "drop $ZZ")
+        with mock.patch.dict(os.environ, {f"A{n}": "v-secret" for n in range(9)} | {"SHOP_DATABASE": "v-secret", "ZZ": "v-secret"}, clear=True):
+            other_shell.record(run)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            said = other_shell.asks(run, True, ())
+        self.assertRegex(said, r"^ZZ is not set, and was when this attempt began\. These differ too: SHOP_DATABASE, A0, A1, A2, A3 and 5 more\. So ")
+        self.assertNotIn("v-secret", said + json.dumps(run.state))
 
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):
         first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_X")}

@@ -2035,8 +2035,8 @@ class Run(held_sign_in.Holder):
         return why
 
     def _refuse_missing(self, stages):
-        """Raise while a variable that the sign-in names for the checks and the cleanup has no value here, or one that leads to a database or an
-        account is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
+        """Raise while a variable that the sign-in names for the checks and the cleanup has no value here, or one of the
+        shell is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
         if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
             return
         cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
@@ -2573,8 +2573,6 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if self.spec["setup"]:   # it can have brought the project
-            other_shell.record(self, ctx["workspace"])
         if left:
             self._note_left(left)
             if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):

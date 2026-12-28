@@ -285,7 +285,7 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 			if gov.code != 2 || !strings.Contains(gov.stdout, told) || strings.Contains(gov.stdout, "hunter-") || strings.Contains(string(ran), "hunter-two") {
 				t.Errorf("another shell: %+v", gov)
 			}
-			way := regexp.MustCompile("`(touch -t \\d+ [^`]+)`").FindStringSubmatch(gov.stdout)
+			way := regexp.MustCompile("`(touch [^`]+)`").FindStringSubmatch(gov.stdout)
 			if way == nil || exec.Command("/bin/sh", "-c", way[1]).Run() != nil {
 				t.Fatalf("no way on: %s", gov.stdout)
 			}
