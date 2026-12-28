@@ -496,6 +496,7 @@ type keptCopy struct {
 	left         []sized
 	room, copied int64
 	began        time.Time
+	links        bool // nobody writes to these files again, so a second name does where there is no clone
 }
 
 func (c *keptCopy) run() (err error) {
@@ -548,6 +549,20 @@ func (c *keptCopy) run() (err error) {
 	for _, repo := range util.SortedKeys(c.look.repos) {
 		if err := c.repo(repo, c.look.repos[repo]); err != nil {
 			return err
+		}
+	}
+	c.links = true
+	for _, name := range util.SortedKeys(c.look.reports) {
+		if state := c.look.reports[name]; state != noCopy && c.k.have[[2]string{name, state}] == "" {
+			now, fits, err := c.put(name, false)
+			if err != nil {
+				return err
+			} else if !fits {
+				c.left = append(c.left, sized{stateSize(state), name, state})
+			}
+			if c.look.reports[name] = util.OrStr(now, noCopy); now == "" && !lexistsThere(c.look.Folder+"/"+name) {
+				delete(c.look.reports, name)
+			}
 		}
 	}
 	if len(c.marks) == 0 {
@@ -764,6 +779,12 @@ func (c *keptCopy) once(source, target string) (string, bool, error) {
 	if !c.k.noClone[device] {
 		err := cloneFile(in, source, target)
 		cloned, c.k.noClone[device] = err == nil, errors.Is(err, errNoClone)
+	}
+	if !cloned && c.links && os.Link(source, target) == nil {
+		cloned = true
+		if st, err = in.Stat(); err != nil {
+			return "", true, err
+		}
 	}
 	if !cloned {
 		if c.copied+st.Size() > c.room {
@@ -1085,6 +1106,19 @@ func (l *lostFiles) find() {
 		}
 	}
 	l.findRefs(torn)
+	for name, state := range l.before.reports {
+		if l.there(name) || slices.ContainsFunc(append(slices.Clone(l.before.missing), l.now.missing...), func(dir string) bool { return dir == "." || inside(name, dir) }) {
+			continue
+		} else if state == noCopy {
+			l.missing = append(l.missing, name)
+		} else {
+			l.file(name, state, l.place(name))
+		}
+		for up := filepath.Dir(name); up != "." && !l.there(up); up = filepath.Dir(up) {
+			name = up
+		}
+		l.now.Beside = append(l.now.Beside, ProjectName(name)+" (gone)")
+	}
 	all := map[string]bool{}
 	for _, name := range l.missing {
 		all[name] = true
@@ -1226,6 +1260,9 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 		mark := copyMark(top + "/" + rel)
 		if item.kind == "f" && l.bases[item.name] != "" && !holdsNothing(item.name) {
 			mark = "b" + mark[1:] // its database is not whole without it
+		}
+		if item.kind == "f" && l.before.reports[item.name] != "" {
+			mark = "k" + mark[1:] // ajx itself can write it anew
 		}
 		copied = append(copied, [2]string{(top + "/" + rel)[len(tmp)+1:], mark})
 	}
@@ -1393,6 +1430,7 @@ func repoBack(kept, place string, strict bool) bool {
 type keptUnit struct {
 	kept, kind, root, top string
 	repo                  string            // the one that it is a part of
+	report                bool              // of another trial: what stands there now is as good
 	ref, text, own        string            // of a commit, c, which kept names: its branch, tag or stash, the text of a stash, a repository of ajx's with it
 	parts                 map[string]string // of a database: each file in its place, and its copy; "": there was none
 }
@@ -1414,7 +1452,7 @@ func copyMark(path string) string {
 // missingOf names those that the person did not move to their places.
 func missingOf(away map[string]string) (names []string) {
 	for _, place := range util.SortedKeys(away) {
-		if mark := copyMark(place); away[place][:1] != noCopy && mark != away[place] && "b"+strings.TrimPrefix(mark, "f") != away[place] {
+		if mark := copyMark(place); away[place][:1] != noCopy && mark != away[place] && "b"+strings.TrimPrefix(mark, "f") != away[place] && (away[place][:1] != "k" || mark == "") {
 			names = append(names, ProjectName(place))
 		}
 	}
@@ -1455,7 +1493,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 		return nil, nil, Errorf("damaged")
 	}
 	list, _ := head[2].([]any)
-	repos, commits := map[string]bool{}, map[string]keptUnit{}
+	repos, commits, reports := map[string]bool{}, map[string]keptUnit{}, map[string]bool{}
 	if _, copied, err := readRecords(folder + "/names"); err == nil {
 		away = map[string]string{}
 		for _, one := range copied {
@@ -1475,6 +1513,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			} else if !lexistsThere(folder + "/" + one[0]) {
 				away[root+"/"+rel] = one[1]
 			}
+			reports[root+"/"+rel] = one[1][0] == 'k'
 		}
 	}
 	units = map[string]keptUnit{}
@@ -1514,6 +1553,7 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 			if repo != "" && rel != repo && (filepath.Base(repo) != ".git" || repoSettings.MatchString(rel)) { // a worktree has a file of that name
 				unit.kind = "p"
 			}
+			unit.report = reports[root+"/"+rel]
 			units[root+"/"+rel] = unit
 			return nil
 		})
@@ -1583,11 +1623,16 @@ func headOf(path string) string {
 // isBack: at the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
-	if u.kind == "c" {
+	if u.kind == "c" && isStaged(u.ref) {
+		return !isRepo(u.repo) || lostRef{id: u.kept, text: u.text}.stands("")
+	} else if u.kind == "c" {
 		return !isRepo(u.repo) || len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
 	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
+	}
+	if u.report {
+		return lexistsThere(place)
 	}
 	switch u.kind {
 	case "r":
@@ -1962,11 +2007,14 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 	}
 	if len(loose) > 0 {
 		var shown, steps []string
-		refs, staged := map[string]map[string]lostRef{}, false
+		refs, staged, all := map[string]map[string]lostRef{}, false, true // all: of these is an index
 		for _, place := range looseAt {
 			unit := loose[place]
 			what, name := "branch", unit.ref[strings.Index(unit.ref[5:], "/")+6:]
-			if unit.text != "" {
+			if all = all && isStaged(unit.ref); isStaged(unit.ref) {
+				_, path, _ := strings.Cut(unit.text, "\n")
+				what, name = "staged version of", path
+			} else if unit.text != "" {
 				what, name = "stash", unit.text
 			} else if strings.HasPrefix(unit.ref, "refs/tags/") {
 				what = "tag"
@@ -1975,8 +2023,10 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 			if refs[unit.repo] == nil {
 				refs[unit.repo] = refsAt(unit.repo)
 			}
-			if step := unit.bringsRef(refs[unit.repo]); step != "" {
-				steps, staged = append(steps, step), staged || unit.text != "" && unit.hasStaged()
+			step := unit.bringsRef(refs[unit.repo])
+			refs[unit.repo][unit.text] = lostRef{} // of two that were staged at one place, a tag has the second
+			if step != "" {
+				steps, staged = append(steps, step), staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
 			} else {
 				cleaned = ", which git has cleaned up since, and ajx has no copy"
 			}
@@ -1989,8 +2039,12 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				how += " Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it."
 			}
 		}
-		said = append(said, fmt.Sprintf("Deleted while the attempt ran, and no branch or tag leads to its commits now: %s.%s If that was you, and you need nothing else from there, delete `%s`, "+
-			"and ajx says no more of it.", firstFive(shown, 0), how, strings.Join(util.Uniq(looseIn), "` and `")))
+		gone := "Deleted while the attempt ran, and no branch or tag leads to its commits now"
+		if all {
+			gone = "Dropped while the attempt ran, and no file and no commit has it now"
+		}
+		said = append(said, fmt.Sprintf("%s: %s.%s If that was you, and you need nothing else from there, delete `%s`, "+
+			"and ajx says no more of it.", gone, firstFive(shown, 0), how, strings.Join(util.Uniq(looseIn), "` and `")))
 	}
 	named := func(all []copied) (names, places []string) {
 		for _, one := range all {

@@ -53,7 +53,7 @@ func (o OwnFolder) Make(folder string) (string, error) {
 		}
 	}
 	file := filepath.Join(folder, ".gitignore")
-	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && ignoreMarked(o.Top) {
+	if _, err := os.Lstat(file); !made && !o.Ours || err == nil || o.Top != "" && IgnoreMarked(o.Top) {
 		return "", nil
 	}
 	tracked, asked := trackedByGit(OrStr(o.Top, folder), o.Siblings)
@@ -98,7 +98,7 @@ func AgentFolders(root string, folders []string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	if (!made || !InRepository(root)) && !ignoreMarked(root) {
+	if (!made || !InRepository(root)) && !IgnoreMarked(root) {
 		return nil
 	}
 	f, err := os.OpenFile(filepath.Join(root, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
@@ -122,7 +122,8 @@ func AgentFolders(root string, folders []string) error {
 // hookVariable is what a git hook sets for its own repository.
 var hookVariable = regexp.MustCompile(`^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)=`)
 
-func ignoreMarked(folder string) bool {
+// IgnoreMarked: ajx wrote the .gitignore of the folder.
+func IgnoreMarked(folder string) bool {
 	f, err := os.Open(filepath.Join(folder, ".gitignore"))
 	if err != nil {
 		return false

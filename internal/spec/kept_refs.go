@@ -2,7 +2,6 @@ package spec
 
 import (
 	"cmp"
-	"crypto/sha1"
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
@@ -52,6 +51,12 @@ func (l *lostFiles) findRefs(torn map[string]bool) {
 			was[ref] = one
 		}
 		maps.Copy(was, l.before.refs[repo])
+		for _, one := range l.staged(repo, place, files, was) {
+			_, path, _ := strings.Cut(one.text, "\n")
+			one.repo = repo
+			l.refs, l.now.Beside = append(l.refs, one), append(l.now.Beside, ProjectName(path)+", as it was staged (gone)")
+		}
+		maps.DeleteFunc(was, func(ref string, _ lostRef) bool { return isStaged(ref) })
 		loose := looseRefs(place, slices.Collect(maps.Values(was)))
 		for _, ref := range util.SortedKeys(was) {
 			one := was[ref]
@@ -152,6 +157,15 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 		if found[repo] == nil {
 			found[repo] = map[string]lostRef{}
 		}
+		if found[gitdir] == nil { // a worktree has an index of its own
+			found[gitdir] = map[string]lostRef{}
+		}
+		log, _ := os.Stat(gitdir + "/logs/HEAD")
+		size := int64(0)
+		if log != nil {
+			size = log.Size()
+		}
+		maps.Copy(found[gitdir], stagedIn(gitdirs[gitdir], "", "", size))
 		refs, commits := askedRefs(repo)
 		for ref, one := range refs {
 			on, _, _ := strings.Cut(one.text, ": ")
@@ -265,7 +279,7 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 			}
 		}
 	} else {
-		place := at[0] + "/" + at[1]
+		place := gitCommon(at[0] + "/" + at[1])
 		files["shallow"] = place + "/shallow"
 		_ = filepath.WalkDir(place+"/objects", func(path string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
@@ -331,12 +345,7 @@ func stands(repo, top, id string, until time.Time) bool {
 				}
 				continue
 			}
-			whole := append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...)
-			sum := fmt.Sprintf("%x", sha1.Sum(whole))
-			if len(head[3]) == 64 {
-				sum = fmt.Sprintf("%x", sha256.Sum256(whole))
-			}
-			if err == nil && sum == head[3] {
+			if err == nil && blobID(data, head[3]) == head[3] {
 				continue
 			}
 			if held == "" {
@@ -452,11 +461,18 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 	if filepath.Base(u.repo) == ".git" {
 		git = "git -C " + util.ShellQuote(filepath.Dir(u.repo))
 	}
+	if top, _, _ := strings.Cut(u.text, "\n"); isStaged(u.ref) {
+		git = "git -C " + util.ShellQuote(top)
+	}
 	if _, problem := askGit(u.repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "cat-file", "-e", u.kept); problem != "" { // git cleaned it up since
 		if _, problem = askGit(u.own, time.Now().Add(20*time.Second), "", "--git-dir=.", "cat-file", "-e", u.kept); problem != "" {
 			return ""
 		}
 		git += " fetch --no-tags " + util.ShellQuote(u.own) + " refs/kept/" + u.kept + " && " + git
+	}
+	if isStaged(u.ref) {
+		_, again := there[u.text]
+		return git + lostRef{ref: u.ref, id: u.kept, text: u.text}.stagesAgain(again)
 	}
 	if u.text != "" && filepath.Base(u.repo) != ".git" {
 		git += " --work-tree=." // it asks for one

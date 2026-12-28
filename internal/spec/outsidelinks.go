@@ -415,13 +415,21 @@ func fullLinksInGit(top string) (out []gitLink, why string) {
 }
 
 // askGit is what a git command prints in the repository at top, and what kept it from its end: "" for nothing, "none" for no repository,
-// "owner", "time" or "unread". In the person's repository it only reads. It fetches nothing for a partial clone.
+// "owner", "time" or "unread". In the person's repository it only reads. It fetches nothing for a partial clone. Before the
+// command can stand GIT_INDEX_FILE=<another index>.
 func askGit(top string, until time.Time, input string, args ...string) (said, problem string) {
 	ctx, cancel := context.WithDeadline(context.Background(), until)
 	defer cancel()
+	index := ""
+	if strings.HasPrefix(args[0], "GIT_INDEX_FILE=") {
+		index, args = args[0], args[1:]
+	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir, cmd.WaitDelay, cmd.Stdin = top, time.Second, strings.NewReader(input)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), gitHook.MatchString), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=none", "GIT_CEILING_DIRECTORIES="+filepath.Dir(top), "LC_ALL=C")
+	if index != "" {
+		cmd.Env = append(cmd.Env, index)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

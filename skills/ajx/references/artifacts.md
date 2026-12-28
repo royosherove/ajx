@@ -354,6 +354,7 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is changed, or something else stands there now | where its earlier version lies. You decide which one to keep |
 | it is a database (SQLite, DuckDB, LevelDB), or a new file that it keeps beside itself, such as `app.db-wal`, came | which files to move away and which to copy back, before anything opens it. They belong together |
 | a branch, a tag or a stash was deleted, and no branch or tag leads to its commits now | its name, its commit, and the one `git` command that names it again; also when there is a new branch of that name. A stash is not told when what it changed stands in your files, as after `git stash pop`, in the index or in a commit; the same of its staged part, which only `git stash pop --index` brings back. When you deleted it yourself: delete the folder that ajx names, and it says no more of it. When the repository lies elsewhere (your project is a worktree, or a part of a repository), only what was made or checked out in your project's folder counts, for others can work there too |
+| a version of a file that was only staged was dropped, as by `git reset`, and stands in no file and no commit | the file, and the one `git` command that stages it again; a tag brings it back when something else is staged there now. When a newer version was staged or committed in its place, ajx says nothing, unless something else is gone too |
 | two attempts wrote to the same file or database | one set of steps for both: all copies, the newest first. The last one is from before the first loss. Take a file from one place only |
 | the copy is not in the store any more | the name, and `ajx put-back` ends with exit code 1. ajx keeps a list beside the copies; for a folder without one, from an older ajx, it says that it cannot tell |
 | it is gone and ajx never had a copy: an installed `node_modules`, a tool's cache, a file that is written all the time, what is too large | the name, and how many files. `ajx put-back` does not say "All that ajx named is back" until something stands there again |
@@ -369,6 +370,14 @@ folder gets your project as it is then, so `run`, `status`, `results` and the co
 until all is back or you delete the folder with the copies that they name.
 `ajx put-back` leaves the copies there and says so: delete them before you go on with your work, else it counts as a change.
 When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first.
+
+### Your own files among the reports
+
+An `output_dir` or `workspace_root` can be a folder that you had before, and you can put notes into `ajx-reports/`. ajx looks at each file
+there that it did not write itself, and keeps it like any other file of your project. New files there are not named.
+What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
+second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.
+A change that you made in a report of another trial is not named when it is lost.
 
 ### Reports that a later attempt deletes
 
