@@ -89,10 +89,20 @@ that a command itself changes otherwise (drops a sign of it, as `make` does with
 project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
 never given, such as one that a command reads from a file.
 
+One file is an exception, because AJX itself copies it for the agent: the `auth.json` of Codex's own sign-in (auth `codex-chatgpt`). AJX reads
+your file and each copy, again whenever one changed, so the tokens and a saved API key in them are hidden like a given value wherever a command prints
+them (`cat`, `jq`, `curl -v`, `set -x`), the old ones and those of a renewal. Hidden is each text of 8 or more characters in it (up to 65,536). What stays readable:
+a date, a mail address, a number, what its name says is an id, a user, a type, an address, a path or the like (`account_id`, `chatgpt_user_id`, `token_type`, `token_url`), a word of letters alone under 12 characters, and, unless its name
+says that it is a key or a token, a UUID and what looks like a name or a few words (`openid profile email`, `Jo's Team`). The limits: tokens that were renewed twice between two outputs, a copy that
+only a container's own user can read, and what the agent prints into its raw output. The sign-in files of other agents are not copied, so AJX does not know what is in them.
+
+When a fault of AJX's own stops the search for secrets in a text, the text is replaced by `<redacted: ajx failed as it looked for secrets in this text>`, and the run goes on.
+
 An attempt can go on in another terminal, where a value that it began with is missing or is another one (a new key, a session token of
 the next day). ajx cannot hide there what it does not have, so what the checks and `[[teardown]]` print is then not written down: the
 record reads `not kept: ...` and names the variable, and the terminal says it once. The commands run as always, and their verdicts count.
-Go on where the value is (under any name) to have the text. To know this, `state.json` holds a mark of each value made with
+Go on where the value is (under any name) to have the text. It is so too when Codex's sign-in was renewed or made anew since the attempt
+was stopped, or in another attempt of the same run, and that copy is gone: the record then names `auth.json`. To know this, `state.json` holds a mark of each value made with
 `.ajx-console/settings.key`, which stays beside the trial file: without that key nobody can test a guess with a mark, not even of a short password. When the key is gone too, the
 output is not kept either. An attempt that an older ajx began has no marks: ajx says that once and writes the output as it is.
 

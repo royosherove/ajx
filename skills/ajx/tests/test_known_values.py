@@ -70,7 +70,7 @@ class Own(Auth):
 
 class KnownValuesTest(unittest.TestCase):
     def setUp(self):
-        for name, empty in (("_values", set()), ("_sure", {}), ("_ready", None)):
+        for name, empty in (("_values", set()), ("_sure", {}), ("_ready", None), ("_sign_ins", {}), ("_signed_in", set())):
             patch = mock.patch.object(known_values, name, empty)
             patch.start()
             self.addCleanup(patch.stop)
@@ -103,6 +103,52 @@ class KnownValuesTest(unittest.TestCase):
             known_values._values, known_values._ready = set(), None
             known_values.note(case.get("variable", "A_VALUE"), case["value"])
             self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
+
+    def test_a_long_coded_text_behind_a_secret_ends_no_run(self):
+        for tail in ("%7B%22conn_timeout%22%3A%2030%2C%20%22sslmode%22%3A%20%22require%22%2C%20%22region%22%3A%20%22eu%22%7D", "%D0%B1" * 40, "\\u0431" * 40, "&#1073;" * 40):
+            for size in range(4, 40):
+                secret = ("Zq7made1Up9" * 4)[:size]
+                known_values._values, known_values._ready = set(), None
+                known_values.note("AIRFLOW_CONN", f"postgres://app:{secret}@db/shop?__extra__={tail}")
+                self.assertEqual(known_values.hide(f"login {secret} no") if size > 7 else "login <redacted> no", "login <redacted> no")
+
+    def test_a_fault_in_the_search_costs_the_text_and_not_the_run(self):
+        known_values.note("A_KEY", VALUE)
+        with mock.patch.object(known_values, "_compiled", side_effect=IndexError(VALUE)):
+            for look in (known_values.hide, known_values.hide_line, lambda text: known_values.hide_tail(text, 8000), lambda text: known_values.message(RuntimeError(text))):
+                self.assertEqual(look(f"key {VALUE}"), known_values.UNREAD)
+
+    def test_the_secrets_of_a_sign_in_file_are_hidden(self):
+        cases = (Path(__file__).parent / "fixtures" / "sign-in-files.json").read_text()   # sign_in_secrets_test.go reads it too
+        for old, new in (("{A}", "Zq7made1Up9xK4vB2nM8"), ("{B}", "Kd8made2Up7wR5tY3hJ6"), ("{J}", "eyJhbGciOiJSUzI1NiJ9")):
+            cases = cases.replace(old, new)
+        with tempfile.TemporaryDirectory() as folder:
+            for i, case in enumerate(json.loads(cases)):
+                with self.subTest(case["name"]):
+                    known_values._values, known_values._ready, known_values._sign_ins = set(), None, {}
+                    file = Path(folder) / f"{i}.json"
+                    known_values.sign_in(file)
+                    self.assertEqual(known_values.hide("nothing there"), "nothing there")
+                    file.write_text(case["file"])
+                    for text in case["hidden"]:
+                        self.assertEqual(known_values.hide(f"a {text} b"), "a <redacted> b")
+                    for text in case["shown"]:
+                        self.assertEqual(known_values.hide(f"a {text} b"), f"a {text} b")
+            token = "Vb6made3Up5" * 3   # Codex renews it: the old one and the new one stay hidden
+            file.write_text(json.dumps({"tokens": {"refresh_token": token}}))
+            self.assertEqual(known_values.hide(f'{token} k/Zq7made1Up9xK4vB2nM8&Kd8made2Up7wR5tY3hJ6"z'), "<redacted> <redacted>")
+            last = "Tc4made8Up2" * 3   # renewed once more, and the copy goes before a command prints
+            file.write_text(json.dumps({"tokens": {"refresh_token": last}}))
+            util.note_renewal(mock.Mock(sign_in_source=lambda: file), folder)
+            file.unlink()
+            self.assertEqual(known_values.hide(last), "<redacted>")
+            file.write_text('{"tokens": {"refresh_token": "' + token[:-1] + '9"}, "x": "' + '\\"' * 200000)   # cut, and each quote could begin a text
+            began = time.monotonic()
+            self.assertEqual(known_values.hide(token[:-1] + "9"), "<redacted>")
+            self.assertLess(time.monotonic() - began, 20)
+            file.unlink()
+            os.mkfifo(file)
+            self.assertEqual(known_values.hide(token), "<redacted>")
 
     def test_a_secret_typed_under_env_is_hidden_whatever_its_name(self):
         table = (Path(__file__).parent / "fixtures" / "typed-values.json").read_text()   # internal/spec/typed_values_test.go reads it too

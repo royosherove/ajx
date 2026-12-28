@@ -30,6 +30,8 @@ import (
 // Redacted stands in a record for a value ajx resolved.
 const Redacted = "<redacted>"
 
+const unread = "<redacted: ajx failed as it looked for secrets in this text>"
+
 // Values are printed only for names that are routinely non-secret; anything else shows as hidden.
 var (
 	shownSuffixes = []string{"_PROFILE", "_REGION", "_LOCATION", "_PROJECT", "_PROJECT_ID", "_SUBSCRIPTION_ID", "_ACCOUNT_ID"}
@@ -2015,7 +2017,20 @@ func saidIn(text string, start bool) []span {
 
 // WithoutSaid is text, which the worker printed, without the lines of env files
 // that docker or compose repeats in it.
-func WithoutSaid(text string) string { return without(text, saidIn(text, false)) }
+func WithoutSaid(text string) string {
+	return neverPanics(func() string { return without(text, saidIn(text, false)) })
+}
+
+// neverPanics: a fault while ajx looks for secrets costs the text, never the
+// attempt. And the text is not shown as it came.
+func neverPanics(look func() string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = unread
+		}
+	}()
+	return look()
+}
 
 // Hide is text without the noted values and without what said finds.
 func Hide(text string) string { return hide(text, false, false, false, false) }
@@ -2027,6 +2042,11 @@ func hide(text string, start, end, line, broken bool) string {
 	if text == "" {
 		return text
 	}
+	return neverPanics(func() string { return hideKnown(text, start, end, line, broken) })
+}
+
+func hideKnown(text string, start, end, line, broken bool) string {
+	noteSignIns()
 	text = WithoutSaid(text)
 	lists := knownSecrets()
 	if len(lists.long) == 0 && len(lists.short) == 0 {
@@ -2215,6 +2235,10 @@ var (
 // the next program printed can stand behind it: brokenPieces. The start can be cut by
 // the command itself (`tail -c 2000`).
 func HideTail(text string, keep int) string {
+	return neverPanics(func() string { return hideTail(text, keep) })
+}
+
+func hideTail(text string, keep int) string {
 	kept := Tail(text, keep)
 	cut := len(text) - len(kept)
 	var spans []span

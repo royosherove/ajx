@@ -103,6 +103,7 @@ func (r renewal) cured(theirs time.Time) bool { return !r.at.IsZero() && theirs.
 // NoteRenewal looks at ajx's copy before it is removed. It returns what to tell
 // the person the first time that a copy of file turns out to be renewed.
 func NoteRenewal(file, copied string) string {
+	noteSignIns() // the last look: the new tokens stay hidden
 	theirs, theirWritten, theirDated, err := lastRenewal(file, 0)
 	if err != nil {
 		return ""
