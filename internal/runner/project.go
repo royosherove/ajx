@@ -305,12 +305,13 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	}
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
-			reports := ""
+			reports, done := "", spec.Now{Left: []string{one.Store}}
 			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
+				done.Left = nil // nobody may delete these, and that run names what is gone
 				reports = " The reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
 			}
 			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
-				spec.Now{Left: []string{one.Store}}, nil, true, true))
+				done, nil, true, true))
 		}
 	}
 	return parts
@@ -591,6 +592,7 @@ func looksAgain(sp M, out string, log func(string)) {
 			run.reports = spec.ReportsHeld(of, run.RunID) // else the state from before this look could come back
 		}
 		run.projectCloses()
+		spec.KeptFor(of).Finish() // the copy of all has done its work, unless another one still has to look
 	}
 	for _, path := range util.GlobIn(out, "runs/*/state.json") {
 		state := util.ReadMap(path)

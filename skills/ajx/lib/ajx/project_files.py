@@ -384,8 +384,8 @@ def not_back(spec, attempts, asked=None):
     for store, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            now.left = [store]
             left = kept_reports.left(out)
+            now.left = [] if left else [store]   # nobody may delete these reports, and that run names what is gone
             reports = f" The reports of {inputfiles.listing(left)} lie in `{kept_reports.place(out)}`, and the next `ajx run` of that trial puts them back." if left else ""
             said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.{reports}", now, [], True, True))
     return said
@@ -600,6 +600,7 @@ def looks_again(spec, out, log):
             watch = Watch(run)
             watch.open = True
             watch.closes(False)
+            kept.store(of).finish()   # the copy of all has done its work, unless another one still has to look
         except (OSError, ValueError, KeyError, TypeError, AttributeError, runner.LockedError):
             continue   # an ajx is at work there, or its record is damaged
         finally:

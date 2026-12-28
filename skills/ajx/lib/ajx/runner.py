@@ -3517,7 +3517,8 @@ class Run(held_sign_in.Holder):
         if not self.copied and not util.worker_settled(self.state):  # a copy's records lead to another folder's worker
             ex = self.state.get("execute") or {}
             if ex.get("process_record") and not worker_owner.launched(self.process_record):
-                self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
+                self._worker_stopped(False, "its launch record went with the reports, and its other copy names no worker that still runs; no signal sent"
+                                            if self.state.get("came_back") is True else "there is no launch record, and ajx writes it before it starts a worker; "
                                             "no signal sent")
             elif ex.get("process_record"):
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
