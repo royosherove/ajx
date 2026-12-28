@@ -239,9 +239,10 @@ func (r *Run) dropWorkspaceLink() {
 	}
 }
 
-// notStarted: this [[teardown]] command waits for the person, and none was started in an earlier cleanup.
+// notStarted: this [[teardown]] command waits for the person, and none was started in an earlier cleanup. Without the mark (an older ajx
+// began the cleanup) nobody knows.
 func (r *Run) notStarted(cmd M) bool {
-	return r.State["cleanup_ran"] != true && cmd["exit_code"] == nil && strings.HasPrefix(util.S(cmd["stderr"]), "ajx did not run this command")
+	return r.State["cleanup_ran"] == false && cmd["exit_code"] == nil && strings.HasPrefix(util.S(cmd["stderr"]), "ajx did not run this command")
 }
 
 // worldChanged reports whether ajx may have ended or removed something since
@@ -251,7 +252,7 @@ func (r *Run) worldChanged() (changed, cleaned bool) {
 	left, known := r.State["worker_left_running"]
 	if r.cleanupBegan() {
 		ran, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-		cleaned = slices.ContainsFunc(util.Maps(ran), func(cmd M) bool { return !r.notStarted(cmd) })
+		cleaned = r.State["cleanup_ran"] == true || slices.ContainsFunc(util.Maps(ran), func(cmd M) bool { return !r.notStarted(cmd) })
 	}
 	return cleaned || left == true || r.cleanupBegan() && (util.Truthy(r.State["environment_cleanup"]) && util.S(r.EnvironmentProfile["backend"]) != "local" ||
 		!known && r.done("execute") && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started"), cleaned
@@ -294,6 +295,9 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 	ran := util.Maps(saved)
 	if err != nil || util.S(util.Get(r.State, "teardown", "status")) == "unfinished" || len(ran) != len(util.List(saved)) {
 		return refuse("its [[teardown]] began")
+	}
+	if len(ran) == 0 && r.State["cleanup_ran"] == true { // its record is lost
+		return refuse("its [[teardown]] ran")
 	}
 	for _, cmd := range ran {
 		if r.notStarted(cmd) {

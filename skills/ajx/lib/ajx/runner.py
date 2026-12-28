@@ -3326,15 +3326,16 @@ class Run(held_sign_in.Holder):
             self._drop_workspace_parent()
 
     def _not_started(self, cmd):
-        """This [[teardown]] command waits for the person, and none was started in an earlier cleanup."""
-        return not self.state.get("cleanup_ran") and cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command")
+        """This [[teardown]] command waits for the person, and none was started in an earlier cleanup.
+        Without the mark (an older ajx began the cleanup) nobody knows."""
+        return self.state.get("cleanup_ran") is False and cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command")
 
     def _world_changed(self):
         """(changed, cleaned): whether ajx may have ended or removed something since the worker stopped, that a check
         asked now would look for, and whether a [[teardown]] command was started."""
         left, began = self.state.get("worker_left_running"), self._cleanup_began()
         try:
-            cleaned = began and not all(map(self._not_started, read_json(self.run_dir / "teardown.json", []) or []))
+            cleaned = began and (self.state.get("cleanup_ran") is True or not all(map(self._not_started, read_json(self.run_dir / "teardown.json", []) or [])))
         except (OSError, ValueError, AttributeError):
             cleaned = False
         return bool(cleaned or left or began and (self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
@@ -3371,6 +3372,8 @@ class Run(held_sign_in.Holder):
         if not isinstance(ran, list) or not all(isinstance(cmd, dict) for cmd in ran) \
                 or (teardown or {}).get("status") == "unfinished":
             return refuse("its [[teardown]] began")
+        if not ran and self.state.get("cleanup_ran"):   # its record is lost
+            return refuse("its [[teardown]] ran")
         for cmd in ran:
             if self._not_started(cmd):
                 continue   # the cleanup waits for the person
@@ -3675,6 +3678,11 @@ class Run(held_sign_in.Holder):
             self.held_back = {"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
 
+    def _no_check_waits(self):
+        """No waiting check can be made any more, so nothing may name the way to it."""
+        if self.state.pop("checks_wait", None) and self.state.get("workspace_waits"):
+            self.state["workspace_waits"] = [stage for stage in self.state["workspace_waits"] if stage != "verify"]
+
     def _check_waits(self):
         """A check of this attempt waits for the person. Who then asks for the cleanup alone gave its verdict up."""
         return bool(self.state.get("checks_wait")) and "verify" in (self._wanted or ())
@@ -3752,7 +3760,7 @@ class Run(held_sign_in.Holder):
             self._tell_other_shell(ctx)
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
-                self.state.pop("checks_wait", None)   # the cleanup begins: no check is asked after it, also when a later one is held
+                self._no_check_waits()   # the cleanup begins: no check is asked after it, also when a later one is held
                 self.state["cleanup_ran"] = True
                 self.save()
                 docker_guard.stands(self, ctx, "teardown")
@@ -3939,6 +3947,7 @@ class Run(held_sign_in.Holder):
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now(),
                                       "by_hand_for": [cmd["run"] for cmd in self.spec["teardown"]]}
             self.state.pop("older_shell", None)
+            self._no_check_waits()
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             if still_open:
                 self.state["teardown"]["not_run"] = still_open
@@ -3955,6 +3964,8 @@ class Run(held_sign_in.Holder):
         beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             well = self._ended_well_once()
+            if earlier is None or self.state.get("cleanup_ran") is None and not (self.run_dir / "teardown.json").exists():
+                self.state["cleanup_ran"] = False   # the first cleanup of this prepare
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -4585,6 +4596,7 @@ class Run(held_sign_in.Holder):
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run "
                     f"`ajx run <trial> --runs {self.run_id} --stages {','.join(waits)},render`. These files are deleted then, but "
                     f"those that you change or add first go to {leftout.changed_folder(workspace)}")
+            self._no_check_waits()   # the workspace goes
             if alike or unread:   # also what git ignores: it would be deleted
                 why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"

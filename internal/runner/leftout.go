@@ -960,6 +960,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			"those that you change or add first go to %s",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","), ChangedFolder(workspace))
 	}
+	r.noCheckWaits() // the workspace goes
 	not, then := "take out what your git ignores", ""
 	unsure := func(paths []string, why error) {
 		not = "rule out that a Codex sign-in is in it"

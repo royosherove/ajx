@@ -100,6 +100,39 @@ func TestParityACheckThatWaits(t *testing.T) {
 	}
 }
 
+// TestParityACheckThatWaitsLater: the cleanup of a failed [[preflight]] is not the one after the worker, so the check is asked all the same.
+// After a cleanup by hand no way to the check is named any more.
+func TestParityACheckThatWaitsLater(t *testing.T) {
+	dir := printedTrial(t, "cp .env.example .env", "true", "dropdb shop_$AJX_RUN_TOKEN || true", "[[setup]]\nrun = 'echo URL=db/$AJX_RUN_TOKEN > .env'\n"+
+		"[[preflight]]\nname = \"p\"\nrun = 'echo $AJX_RUN_TOKEN; test -e HERE/ready'\n[[verify]]\nname = \"suite\"\nrun = 'cat .env >> HERE/asked'\n")
+	put(t, dir+"fixture/.env.example", "URL=postgres://localhost:5432/shop\n")
+	for _, which := range []string{"py", "go"} {
+		for _, byHand := range []bool{false, true} {
+			for _, name := range []string{"own", "asked", "ready"} {
+				_ = os.RemoveAll(dir + name)
+			}
+			_ = runCLI(t, which, dir, "run", dir+"trial.toml")
+			put(t, dir+"ready", "")
+			r := runCLI(t, which, dir, "run", dir+"trial.toml")
+			touch := regexp.MustCompile("`(touch -t [^`]*)`").FindStringSubmatch(r.stdout + r.stderr)
+			if touch == nil || !strings.Contains(readFile(dir+"own/runs/a-r1/state.json"), "checks_wait") {
+				t.Fatalf("%s: no check waits:\n%s%s", which, r.stdout, r.stderr)
+			}
+			if byHand {
+				typed(t, which, dir, "ajx run trial.toml --runs a-r1 --stages teardown,render --cleaned-by-hand")
+				if said := runCLI(t, which, dir, "status", dir+"trial.toml").stdout; strings.Contains(said, "verify,") || strings.Contains(said, "CHECK WAITS") {
+					t.Errorf("%s: a way that is refused is still named:\n%s", which, said)
+				}
+				continue
+			}
+			after := typed(t, which, dir, touch[1]+" && ajx run trial.toml --runs a-r1 --stages verify,teardown,render")
+			if !strings.Contains(readFile(dir+"own/runs/a-r1/verify.json"), `"outcome": "succeeded"`) {
+				t.Errorf("%s: the check was not asked: %s", which, after)
+			}
+		}
+	}
+}
+
 // TestParityACommandThatNamesThePersonsStack: with the printed [[setup]] too, some commands reach the person's own Supabase stack.
 func TestParityACommandThatNamesThePersonsStack(t *testing.T) {
 	for _, c := range []struct{ before, teardown, told string }{

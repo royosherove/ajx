@@ -2174,6 +2174,14 @@ func (r *Run) checkWaits() bool {
 	return util.Truthy(r.State["checks_wait"]) && util.Contains(r.wanted, "verify")
 }
 
+// noCheckWaits: no waiting check can be made any more, so nothing may name the way to it.
+func (r *Run) noCheckWaits() {
+	if util.Truthy(r.State["checks_wait"]) && r.State["workspace_waits"] != nil {
+		r.State["workspace_waits"] = anyList(slices.DeleteFunc(util.Strings(r.State["workspace_waits"]), func(stage string) bool { return stage == "verify" }))
+	}
+	delete(r.State, "checks_wait")
+}
+
 func (r *Run) notesLeft() M {
 	if r.left != nil { // this process wrote it
 		return r.left
@@ -2314,6 +2322,7 @@ func (r *Run) stageTeardown() error {
 			return r.save()
 		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now(), "by_hand_for": runsOf(teardown)}
+		r.noCheckWaits()
 		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		if len(open) > 0 {
@@ -2338,6 +2347,9 @@ func (r *Run) stageTeardown() error {
 	}
 	if len(teardown) > 0 {
 		well := r.endedWellOnce()
+		if r.State["teardown"] == nil || r.State["cleanup_ran"] == nil && !exists(filepath.Join(r.RunDir, "teardown.json")) {
+			r.State["cleanup_ran"] = false // the first cleanup of this prepare
+		}
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
 		// (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -2419,7 +2431,7 @@ func (r *Run) stageTeardown() error {
 			return cut(err)
 		}
 		if stays == "" {
-			delete(r.State, "checks_wait") // the cleanup begins: no check is asked after it, also when a later one is held
+			r.noCheckWaits() // the cleanup begins: no check is asked after it, also when a later one is held
 			r.State["cleanup_ran"] = true
 			if err := r.save(); err != nil {
 				return r.teardownNotRun(err)
