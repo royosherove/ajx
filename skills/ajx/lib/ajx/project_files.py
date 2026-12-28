@@ -387,7 +387,7 @@ def not_back(spec, attempts, asked=None):
             now = kept.Now()
             now.left = [store]
             left = kept_reports.left(out)
-            reports = f" The finished reports of {inputfiles.listing(left)} lie in `{kept_reports.place(out)}`, and the next `ajx run` of that trial puts them back." if left else ""
+            reports = f" The reports of {inputfiles.listing(left)} lie in `{kept_reports.place(out)}`, and the next `ajx run` of that trial puts them back." if left else ""
             said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.{reports}", now, [], True, True))
     return said
 
@@ -427,7 +427,12 @@ def gone_reports(out):
                  + " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand." * owed)
     for path in sorted(Path(out).glob("runs/*/state.json")):
         with suppress(OSError, ValueError, AttributeError, RecursionError):
-            if read_json(path).get("output_gone") is True:
+            state, folder = read_json(path), path.parent
+            if state.get("came_back") is True:
+                cleaned = state["stages"].get("archive", {}).get("status") == "done" and (state.get("teardown") or {}).get("status") == "ok"   # else a cleanup needs the folder
+                tell(folder.name, "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. "
+                     f"For a fresh attempt, which is paid again, use a new output_dir{f', or delete `{folder}` and run again' * cleaned}.")
+            if state.get("output_gone") is True:
                 tell(path.parent.name, f"what its worker printed is gone from `{path.parent}`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "
                      "To make this attempt again, which is paid again, delete that folder and run.")
     found = kept_reports_of(out, not runner.at_work(out))

@@ -682,8 +682,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
 	}
 	var reports *spec.Reports
+	var back []string
 	if !o.DryRun {
-		var back []string
 		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
 			log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
 		}
@@ -902,6 +902,12 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	together := newCrowd(min(parallel, len(runs)))
 	for _, run := range runs {
 		run.crowd, run.reports, run.hadOutput = together, reports, lexists(filepath.Join(run.RunDir, "execute.raw.jsonl"))
+	}
+	for _, run := range runs {
+		if st := run.Status("execute"); util.Contains(back, run.RunID) && (st == "running" || st == "interrupted") {
+			run.State["came_back"] = true // GoneReports tells why no worker starts
+			_ = run.save()
+		}
 	}
 	reports.Begin()
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)

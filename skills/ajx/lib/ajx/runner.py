@@ -6090,6 +6090,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 with suppress(OSError):
                     write_json(out / "matrix-plan.json", meta)
 
+        for run in runs:
+            if run.run_id in reports.back and run.status("execute") in ("running", "interrupted"):
+                run.state["came_back"] = True   # gone_reports tells why no worker starts
+                with suppress(OSError):
+                    run.save()
         reports.begin()
         try:
             if parallel == 1:

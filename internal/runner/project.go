@@ -304,7 +304,7 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		if LockError(one.Out) == nil {
 			reports := ""
 			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
-				reports = " The finished reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
+				reports = " The reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
 			}
 			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
 				spec.Now{Left: []string{one.Store}}, nil, true, true))
@@ -356,8 +356,15 @@ func GoneReports(out string) (parts []M) {
 		}
 	}
 	for _, path := range util.GlobIn(out, "runs/*/state.json") {
-		if util.ReadMap(path)["output_gone"] == true {
-			dir := filepath.Dir(path)
+		state, dir := util.ReadMap(path), filepath.Dir(path)
+		if state["came_back"] == true {
+			way := "use a new output_dir"
+			if util.Get(state, "stages", "archive", "status") == "done" && util.Get(state, "teardown", "status") == "ok" { // else a cleanup needs the folder
+				way += ", or delete `" + dir + "` and run again"
+			}
+			tell(filepath.Base(dir), "no new agent was started: its worker had started before and was stopped. Its reports were gone, and ajx put back what it had of them. For a fresh attempt, which is paid again, "+way+".")
+		}
+		if state["output_gone"] == true {
 			tell(filepath.Base(dir), "what its worker printed is gone from `"+dir+"`: something removed it while `ajx run` was at work, and ajx has no copy. Its checks were made; its report has a hole. "+
 				"To make this attempt again, which is paid again, delete that folder and run.")
 		}
