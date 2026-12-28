@@ -355,7 +355,7 @@ func GoneReports(out string) (parts []M) {
 
 // SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
 func SeesReports(out string) {
-	if !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil {
+	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil { // the lock would make a folder in the place of one that was moved
 		return
 	}
 	if lock, err := AcquireMatrixLock(out); err == nil {

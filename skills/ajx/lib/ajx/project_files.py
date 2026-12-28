@@ -408,7 +408,7 @@ def gone_reports(out):
 def sees_reports(out):
     """For a command that looked at out: nothing is missing there, so no second name of a report stays behind."""
     from . import runner
-    if os.path.isdir(kept_reports.place(out)) and not runner.at_work(out):
+    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out):
         with suppress(OSError, runner.LockedError):
             lock = runner.acquire_lock(Path(out))
             try:
