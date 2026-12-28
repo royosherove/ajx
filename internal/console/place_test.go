@@ -157,7 +157,9 @@ func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
 		t.Fatal(line, err)
 	}
 	d.set("trial", "output_dir", "elsewhere", 0)
-	_ = state() // a page looks at it
+	if state() != "stopping" { // its reports are not there, and the file names another folder
+		t.Fatal(state())
+	}
 	if err := os.RemoveAll(filepath.Dir(d.trial)); err != nil {
 		t.Fatal(err)
 	}

@@ -583,19 +583,20 @@ func lockName(trial string) string { return spec.OutputName(trial, outputName(tr
 // seenNames holds, by trial, each lockName that its file gave this process.
 var seenNames sync.Map
 
-// lockNames are the names under which a run of the trial can hold its second lock. With the trial's file, or its whole
-// folder, renamed or deleted, that is each name seen before: the file may have been changed since that run began.
+// lockNames are the names under which a run of the trial can hold its second lock: the one that its file gives now, and
+// each one seen before. The file can have been changed since the run began, or be gone with its folder.
 func lockNames(trial string) []string {
 	name := lockName(trial)
 	last, _ := seenNames.Load(trial)
 	seen, _ := last.([]string)
-	if len(rawTOML(trial)) == 0 { // asked last: the file can go between two looks
-		return append(slices.Clone(seen), name)
+	if slices.Contains(seen, name) {
+		return seen
 	}
-	if !slices.Contains(seen, name) {
-		seenNames.Store(trial, append(slices.Clone(seen), name))
+	seen = append(slices.Clone(seen), name)
+	if len(rawTOML(trial)) > 0 { // asked last: the file can go between two looks
+		seenNames.Store(trial, seen)
 	}
-	return []string{name}
+	return seen
 }
 
 // outputName is the path that the trial file names, before its links are followed.
