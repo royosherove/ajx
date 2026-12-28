@@ -199,6 +199,7 @@ func TestARestartIsRefusedBesideAnotherRunOfTheTrial(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
 	until(t, 5*time.Second, func() bool { return isAjx(other.Process.Pid, "ci") == 1 })
+	secondLock(t, "\x00"+d.trial, "-"+util.Sha256Bytes([]byte(resolvePath(d.out())))[:16], d.out(), own.Process.Pid)
 	secondLock(t, "\x00"+d.trial, "-ci", d.out()+"-ci", other.Process.Pid)
 	status, _, raw := d.request("/api/restart", M{"mode": "fresh-folder", "plan": d.plan()}, true, nil)
 	if status != 409 || !strings.Contains(string(raw), "Not restarted, and the run goes on: another ajx (pid "+fmt.Sprint(other.Process.Pid)+")") {

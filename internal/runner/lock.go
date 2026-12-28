@@ -109,7 +109,7 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 			return nil, err
 		}
 		if path, _ := trialPath(named); path != "" { // one file for each folder: two runs of a trial can be at work at once
-			if own, _ := lockBesideAs(output, path+util.Sha256Bytes([]byte(output))[:16]); own != nil {
+			if own, _ := lockBesideAs(output, trialFolder(path, output)); own != nil {
 				l.beside = append(l.beside, *own)
 			}
 		}
@@ -309,6 +309,16 @@ func trialPath(named []string) (path, trial string) {
 		return "", ""
 	}
 	return besidePath("\x00"+trial) + "-", trial
+}
+
+func trialFolder(path, output string) string {
+	return path + util.Sha256Bytes([]byte(resolvePath(output)))[:16]
+}
+
+// TrialHolds: the run at work in output is one of this trial file, not of another one that names the same folder.
+func TrialHolds(output string, named ...string) bool {
+	path, _ := trialPath(named)
+	return path != "" && heldRecord(trialFolder(path, output)) != nil
 }
 
 // TrialRuns are the records of the other runs of the same trial file that are at work now in another folder than output:

@@ -913,7 +913,7 @@ def acquire_lock(out_dir, named=None):
                 raise
             if start := _trial_path(named)[0]:   # one file for each folder: two runs of a trial can be at work at once
                 with suppress(LockedError):
-                    _lock_beside_as(path, Path(start + sha256_bytes(os.fsencode(os.path.realpath(path.parent)))[:16]))
+                    _lock_beside_as(path, _trial_folder(start, path.parent))
             return path
         finally:
             if fd is not None:
@@ -991,6 +991,16 @@ def _trial_path(named):
     in; ("", ""): named (spec.output_name) names no trial."""
     trial = str(named or "").partition("\0")[2]
     return (f"{_beside_path(chr(0) + trial)}-", trial) if trial else ("", "")
+
+
+def _trial_folder(start, out):
+    return Path(start + sha256_bytes(os.fsencode(os.path.realpath(out)))[:16])
+
+
+def trial_holds(out, named=None):
+    """The run at work in out is one of this trial file, not of another one that names the same folder."""
+    start = _trial_path(named)[0]
+    return bool(start and _beside_record(_trial_folder(start, out)))
 
 
 def trial_runs(out, named=None):

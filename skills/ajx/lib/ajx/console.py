@@ -826,9 +826,10 @@ def reconcile(trial, entries, skip=()):
 
 def _lock(out, named=None):
     """The lock of the run that holds out, or else, with named, that of a run of the same trial file at work in another
-    folder, so that no start is made beside it and no page says that nothing runs."""
+    folder, so that no start is made beside it and no page says that nothing runs. That one goes first when out is held by
+    another trial file, as after `cp trial.toml trial-2.toml`: a Stop on this page is meant for this trial's run."""
     lock = _live_info(runner.lock_record(out, read_json, named))
-    if lock and lock["alive"]:
+    if lock and lock["alive"] and (not named or runner.trial_holds(out, named)):
         return lock
     others = (_live_info(info) for info in runner.trial_runs(out, named))
     return next((info for info in others if info and info["alive"]), lock)

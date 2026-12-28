@@ -392,14 +392,15 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 }
 
 // lockInfo is the lock of the run that holds out, or else, with named, that of a run of the same trial file at work in
-// another folder, so that no start is made beside it and no page says that nothing runs.
+// another folder, so that no start is made beside it and no page says that nothing runs. That one goes first when out is held
+// by another trial file, as after `cp trial.toml trial-2.toml`: a Stop on this page is meant for this trial's run.
 func lockInfo(out string, named ...string) M {
 	info, err := runner.LockRecord(out, named...)
 	if err != nil {
 		info = nil
 	}
 	res := liveInfo(info)
-	if util.Truthy(res["alive"]) {
+	if util.Truthy(res["alive"]) && (len(named) == 0 || runner.TrialHolds(out, named...)) {
 		return res
 	}
 	for _, other := range runner.TrialRuns(out, named...) {
