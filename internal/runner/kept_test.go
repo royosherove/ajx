@@ -423,6 +423,76 @@ func TestAPartOfARepositoryThatWentMeanwhileStaysInTheStore(t *testing.T) {
 	k.sh("test ! -e p/.git/modules/sub && test ! -e p/.git/packed-refs")
 }
 
+func TestADeletedBranchComesBackWithThePrintedCommand(t *testing.T) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; for b in 'f;x' g; do git checkout -qb $b; " + git + " commit -qm $b --allow-empty; git checkout -q -; done; echo b > a; " +
+		git + " stash -qm \"it's\"; git rev-parse 'f;x' g stash@{0} > ../ids")
+	k.run(k.trial("cd p; git branch -qD 'f;x' g; git branch g; git stash drop -q; git reflog expire --expire=now --all; echo n > n", 1), false, allStages...)
+	line := func() string {
+		return strings.Join(ProjectLines(nil, []string{"a-r1"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json")}, false), "\n")
+	}
+	said := line()
+	typed := regexp.MustCompile("over nothing, type `(.*?)`\\.").FindStringSubmatch(said)
+	if typed == nil {
+		t.Fatal(said)
+	}
+	k.sh(typed[1])
+	k.sh("cd p; { git rev-parse 'f;x'; git for-each-ref --format='%(objectname)' 'refs/heads/g-before-*' refs/stash; } | cmp - ../ids")
+	if said := line(); strings.Contains(said, "Deleted") {
+		t.Error(said)
+	}
+	k.sh("cd p; git stash drop -q; git branch -qD 'f;x'; git reflog expire --expire=now --all; git gc -q --prune=now") // git cleans the commits up
+	again := regexp.MustCompile("the stash .*over nothing, type `(.*?)`\\.").FindStringSubmatch(line())
+	if again == nil {
+		t.Fatal(line())
+	}
+	k.sh(again[1])
+	k.sh("cd p; git rev-parse 'f;x' | cmp - ../ids 2>&1 | grep -q EOF && git branch -qD 'f;x'")
+	k.sh("rm -r " + regexp.MustCompile("from there, delete `([^`]*)`").FindStringSubmatch(said)[1]) // how it ends for who wants it so
+	if said := line(); strings.Contains(said, "Deleted") {
+		t.Error(said)
+	}
+}
+
+func TestANameIsNoOptionAndAPopIsNoLoss(t *testing.T) {
+	k := newKeptTrial(t)
+	const git = "git -c user.name=a -c user.email=a@example.com"
+	k.sh("cd p; git init -q .; echo a > a; git add -A; " + git + " commit -qm x; " + git + " commit -qm own --allow-empty; git update-ref refs/heads/-M HEAD; git reset -q --hard HEAD~1; echo b > a; echo n > n; " + git + " stash -qu; git symbolic-ref HEAD > ../was")
+	k.run(k.trial("cd p; git update-ref -d refs/heads/-M; git stash pop -q; echo more >> a; git reflog expire --expire=now --all", 1), false, allStages...)
+	said := strings.Join(ProjectLines(nil, []string{"a-r1"}, []M{util.ReadMap(k.root + "/trial/ajx-reports/p/t/runs/a-r1/state.json")}, false), "\n")
+	typed := regexp.MustCompile("over nothing, type `(.*?)`\\.").FindStringSubmatch(said)
+	if typed == nil || strings.Contains(said, "the stash") {
+		t.Fatal(said)
+	}
+	k.sh(typed[1])
+	k.sh("cd p; git symbolic-ref HEAD | cmp - ../was; git rev-parse refs/heads/-M")
+}
+
+func TestOnlyFilesAndFoldersAreCopied(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("cd p; echo a > a; mkdir odd sub; mkfifo pipe; ln -s /dev/null odd/null; ln -s ../pipe odd/way; echo 'gitdir: /' > sub/.git") // no repository: its folder would be the whole disk
+	sp, err := spec.Load(k.trial("true", 1), spec.LoadOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "the workspace gets a copy of files and folders only, so these of your starting files are not in it: odd/null (a device), odd/way (a named pipe), pipe (a named pipe)"
+	if got := spec.LeftOutNotes(sp); len(got) != 1 || got[0] != want {
+		t.Errorf("%q", got)
+	}
+	leaveOut, err := spec.FixtureFilter(sp, k.root+"/copy")
+	if err == nil {
+		err = copyTree(context.Background(), k.root+"/p", k.root+"/copy", leaveOut)
+	}
+	if err == nil {
+		_, err = spec.OwnCopy(sp, k.root+"/copy", true)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.sh("cd copy; test \"$(find . -type f -o -type l | sort | tr '\\n' ' ')\" = './a ./sub/.git '; test \"$(cat sub/.git)\" = 'gitdir: /'")
+}
+
 func TestAMovedProjectIsNotAllBack(t *testing.T) {
 	k := newKeptTrial(t)
 	k.sh("echo a > p/a; echo b > p/b; git init -q --bare p/x.git; echo 1 > p/x.git/refs/heads/z")

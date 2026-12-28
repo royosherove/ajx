@@ -374,88 +374,80 @@ func settingsDiffer(was, new M, had []M, old M, whole bool, text, rel string, sa
 	return ""
 }
 
-// ownSettings is the one warning before the start: a [[teardown]] that can reach more than the attempt's own runs with a settings file
-// of the project. When there are [[setup]] commands only they can tell whether they change it (see OwnSettingsLeft), but for a file that
-// gives a name of [env] another value and that none of them names.
+// ownSettings is the one warning before the first command: a [[teardown]] that can reach more than the attempt's own runs with a settings
+// file of the project. Whether a [[setup]] changes that, only the run can tell, so the line leaves it open. Where they use the run token
+// it is said only when no file has it afterwards (OwnSettingsLeft).
 func ownSettings(sp M, plan []PlanItem) []string {
-	fixture, run, env := util.S(util.Get(sp, "task", "fixture_dir")), "", map[string]string{}
+	fixture, setups, run, envs := util.S(util.Get(sp, "task", "fixture_dir")), setupTexts(sp), "", []map[string]string{}
+	if fixture == "" || strings.Contains(setups, runToken) {
+		return nil
+	}
 	for _, item := range plan {
-		if fixture == "" || !StartsHere(sp, item.Cell) {
+		if !StartsHere(sp, item.Cell) {
 			continue
 		}
 		if found := reaches(sp, item.Cell, fixture); found != "" {
-			run = util.OrStr(run, found)
-			maps.Copy(env, trialEnv(sp, item.Cell))
+			run, envs = util.OrStr(run, found), append(envs, trialEnv(sp, item.Cell))
 		}
 	}
 	if run == "" {
 		return nil
 	}
-	files, differs, setups := []string{}, map[string][]string{}, setupTexts(sp)
-	if len(env) > 0 {
-		for rel := range smallFiles(Resolve(fixture)) {
-			if names := differing(fixture, rel, env); len(names) > 0 && !strings.Contains(setups, filepath.Base(rel)) {
-				files, differs[rel] = append(files, rel), names
-			}
-		}
-	}
-	if len(util.Maps(sp["setup"])) == 0 {
-		files = append(files, settingsOf(fixture, fixture)...)
-	}
-	slices.Sort(files)
-	if line := ownSettingsLine(run, slices.Compact(files), differs); line != "" {
+	if line := ownSettingsLine(run, fixture, fixture, envs, setups); line != "" {
 		return []string{line}
 	}
 	return nil
 }
 
-// OwnNotes is the calm line for a [[teardown]] that can reach more than the attempt's own, where ownSettings has no file to name:
-// validate, doctor and the Plan page say it. No [[setup]] ran yet, so it leaves open what they change.
-func OwnNotes(sp M, plan []PlanItem) []string {
-	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
-	for _, item := range plan {
-		if fixture == "" {
-			break
-		}
-		if said := ownNote(sp, item.Cell, fixture, len(util.Maps(sp["setup"])) > 0); said != "" {
-			if len(ownSettings(sp, plan)) > 0 {
-				break
-			}
-			return []string{said}
-		}
-	}
-	return nil
-}
+const runToken = "AJX_RUN_TOKEN"
 
-// ownNote is "" when the trial itself tells the attempt's things apart: a [[setup]], [env] or the command has the run token, or [env]
-// has an address that is no web page's.
-func ownNote(sp, cell M, folder string, changed bool) string {
-	const token = "AJX_RUN_TOKEN"
-	for name, value := range trialEnv(sp, cell) {
-		if strings.Contains(value, token) || slices.ContainsFunc(places(name+"="+value), noPage) {
-			return ""
-		}
-	}
-	if strings.Contains(setupTexts(sp), token) || !StartsHere(sp, cell) {
-		return ""
+// OwnNotes is the calm line for a [[teardown]] that can reach more than the attempt's own, where ownSettings has no file to name. Not
+// said when the trial itself tells the attempt's things apart: a [[setup]] or the command has the run token, or [env] has an address
+// that is no web page's.
+func OwnNotes(sp M, plan []PlanItem) []string {
+	fixture, setups, run := util.S(util.Get(sp, "task", "fixture_dir")), setupTexts(sp), ""
+	if fixture == "" || strings.Contains(setups, runToken) {
+		return nil
 	}
 	loose, teardown := maps.Clone(sp), []any{}
 	for _, cmd := range util.Maps(sp["teardown"]) {
-		if !strings.Contains(util.S(cmd["run"]), token) {
+		if !strings.Contains(util.S(cmd["run"]), runToken) {
 			teardown = append(teardown, cmd)
 		}
 	}
 	loose["teardown"] = teardown
-	run := reaches(loose, cell, folder)
-	if run == "" {
-		return ""
+	stores := []string{} // a script can copy a sample
+	for rel := range smallFiles(Resolve(fixture)) {
+		if isSample(rel) {
+			stores = append(stores, leading(textOf(fixture, rel))...)
+		}
 	}
-	unless, short := "", []rune(strings.Join(strings.Fields(run), " "))
-	if changed {
-		unless = ", unless a [[setup]] changes them"
+	for _, item := range plan {
+		apart, env := false, trialEnv(sp, item.Cell)
+		for name, value := range env {
+			apart = apart || slices.ContainsFunc(places(name+"="+value), noPage)
+		}
+		apart = apart && !slices.ContainsFunc(stores, func(name string) bool { _, set := env[name]; return !set })
+		if run == "" && !apart && StartsHere(sp, item.Cell) {
+			run = reaches(loose, item.Cell, fixture)
+		}
 	}
-	return fmt.Sprintf("The cleanup `%s` works with your project's own settings%s. What they lead to (a database, a server) is not a copy.",
-		string(short[:min(80, len(short))]), unless)
+	if run == "" || len(ownSettings(sp, plan)) > 0 {
+		return nil
+	}
+	unless, fixed := "", ""
+	if setups != "" {
+		unless, fixed = ", unless a [[setup]] changes them", fixedNamesSay+" Write it into the names there."
+	}
+	return []string{fmt.Sprintf("The cleanup `%s` works with your project's own settings%s. What they lead to (a database, a server) is not a copy.%s",
+		inShort(run), unless, fixed)}
+}
+
+const fixedNamesSay = " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data."
+
+func inShort(run string) string {
+	short := []rune(strings.Join(strings.Fields(run), " "))
+	return string(short[:min(80, len(short))])
 }
 
 var toldHere sync.Map // where no mark can be written
@@ -484,82 +476,127 @@ func FirstTold(sp M) bool {
 	return !errors.Is(err, os.ErrExist)
 }
 
-// OwnSettingsLeft is the same after the last [[setup]], for the files that were not told before: the warning, else the calm line.
-// Neither when one of them put settings of the attempt somewhere, the run token or a place that no file of the project had. A .env that
-// is a copy of .env.example is the project's own still.
-func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) (said, note string) {
-	run := reaches(sp, cell, workspace)
-	if run == "" || !StartsHere(sp, cell) {
-		return "", ""
+// OwnSettingsLeft is the same after the last [[setup]], where nothing was said before the start: the setups use the run token, but no
+// file has it, or they bring the project.
+func OwnSettingsLeft(sp, cell M, left *Left, workspace, fixture string) string {
+	run, setups := reaches(sp, cell, workspace), setupTexts(sp)
+	if run == "" || setups == "" || fixture != "" && !strings.Contains(setups, runToken) || !StartsHere(sp, cell) {
+		return ""
 	}
-	root, from := Resolve(workspace), util.OrStr(fixture, workspace)
-	files, known := settingsOf(root, from), map[string]bool{}
 	for rel := range left.was {
-		if left.token != "" && strings.Contains(textOf(root, rel), left.token) {
-			return "", ""
+		if left.token != "" && strings.Contains(textOf(left.root, rel), left.token) {
+			return ""
 		}
 	}
-	if moved := slices.DeleteFunc(slices.Clone(files), func(rel string) bool { return left.was[rel] == nil }); len(moved) > 0 {
-		if fixture != "" {
-			for rel := range smallFiles(Resolve(fixture)) {
-				if !quietFile(rel) {
-					for _, m := range anyValue.FindAllStringSubmatch(textOf(fixture, rel), -1) {
-						known[m[1]+"="+m[2]], known[m[1]] = true, true
-					}
-				}
-			}
-		}
-		for _, rel := range moved {
-			text := textOf(root, rel)
-			at := places(text)
-			whole := slices.ContainsFunc(at, func(place string) bool { return strings.Contains(place, "://") && noPage(place) })
-			for _, m := range anyValue.FindAllStringSubmatch(text, -1) { // beside a host alone any other value can be the name of the database
-				if !known[m[1]+"="+m[2]] && (slices.Contains(at, m[2]) || !whole && known[m[1]]) {
-					return "", ""
-				}
-			}
-		}
+	if fixture != "" && !StillOwn(left.was, workspace, fixture) {
+		return ""
 	}
-	env, setups := trialEnv(sp, cell), setupTexts(sp)
-	files = slices.DeleteFunc(files, func(rel string) bool {
-		return !strings.Contains(setups, filepath.Base(rel)) && len(differing(root, rel, env)) > 0
-	})
-	if len(util.Maps(sp["setup"])) > 0 { // without one it was told before the start
-		said = ownSettingsLine(run, files, nil)
-	}
-	if said == "" && fixture != "" {
-		note = ownNote(sp, cell, workspace, len(left.was) > 0)
-	}
-	if note != "" {
-		plan := []PlanItem{{Cell: cell, Rep: 1}}
-		for _, one := range util.Maps(sp["cells"]) {
-			plan = append(plan, PlanItem{Cell: one, Rep: 1})
-		}
-		if len(ownSettings(sp, plan)) > 0 {
-			note = ""
-		}
-	}
-	return said, note
+	return ownSettingsLine(run, left.root, util.OrStr(fixture, left.root), []map[string]string{trialEnv(sp, cell)}, "")
 }
 
-func ownSettingsLine(run string, files []string, differs map[string][]string) string {
+// StillOwn: ajx sees no [[setup]] that led the workspace away from what the project works with: none put the run token in a file, changed a
+// text in source code, gave a name another value (a number alone is no place), or wrote a file that is no copy of the own settings or a
+// sample.
+func StillOwn(files M, workspace, fixture string) bool {
+	root, base, list := Resolve(workspace), Resolve(fixture), realThings()
+	own, names := map[[2]string]bool{}, map[string]bool{}
+	for rel := range smallFiles(base) {
+		if name := filepath.Base(rel); quietFile(rel) || list.Dotenv.MatchString(rel) && !isSample(rel) && name != ".env" && name != ".env.local" {
+			continue
+		}
+		for _, pair := range pairsOf(base, rel) {
+			if leads(pair[1]) {
+				own[pair], names[pair[0]] = true, true
+			}
+		}
+	}
+	for rel, of := range files {
+		states := util.List(of)
+		first, last := util.MapOr(states[0]), util.MapOr(states[len(states)-1])
+		code, dotenv := list.Code.MatchString(rel), list.Dotenv.MatchString(rel)
+		if util.Int(last["token"], 0) > 0 || code && len(last) > 0 && len(without(last["quoted"], first["quoted"]))+len(without(first["quoted"], last["quoted"])) > 0 {
+			return false
+		}
+		if code || quietFile(rel) && !dotenv {
+			continue
+		}
+		var was, now [][2]string
+		if len(last) > 0 {
+			now = pairsOf(root, rel)
+		}
+		if len(first) == 0 {
+			copied := slices.ContainsFunc(now, func(pair [2]string) bool { return own[pair] })
+			if dotenv && len(now) > 0 && !copied || slices.ContainsFunc(now, func(pair [2]string) bool { return names[pair[0]] && !own[pair] && !noPlace.MatchString(pair[1]) }) {
+				return false
+			}
+			continue
+		}
+		was = pairsOf(base, rel)
+		count, lastNow, lastWas := map[[2]string]int{}, map[string]string{}, map[string]string{}
+		for _, pair := range now {
+			count[pair]++
+			lastNow[pair[0]] = pair[1]
+		}
+		for _, pair := range was {
+			count[pair]--
+			lastWas[pair[0]] = pair[1]
+		}
+		if len(was) == 0 || slices.ContainsFunc(was, func(pair [2]string) bool {
+			return !noPlace.MatchString(pair[1]) && (count[pair] < 0 || lastNow[pair[0]] != lastWas[pair[0]])
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// pairsOf are the names of a file with their values.
+func pairsOf(root, rel string) (out [][2]string) {
+	for _, m := range anyValue.FindAllStringSubmatch(textOf(root, rel), -1) {
+		out = append(out, [2]string{m[1], m[2]})
+	}
+	return out
+}
+
+func ownSettingsLine(run, root, fixture string, envs []map[string]string, setups string) string {
+	own := settingsOf(root, fixture, setups)
+	look := own
+	if slices.ContainsFunc(envs, func(env map[string]string) bool { return len(env) > 0 }) {
+		look = slices.Sorted(maps.Keys(smallFiles(Resolve(root))))
+	}
+	files, sets, each := []string{}, []string{}, []string{}
+	for _, rel := range look {
+		names := []string{}
+		for _, env := range envs {
+			names = append(names, differing(root, rel, env)...)
+		}
+		sets = append(sets, names...)
+		if slices.Contains(own, rel) {
+			names = append(names, leading(textOf(root, rel))...)
+		}
+		slices.Sort(names)
+		if names = slices.Compact(names); len(names) > 3 {
+			names = append(names[:3], "more")
+		}
+		if len(names) > 0 {
+			files, each = append(files, rel), append(each, strings.Join(names, ", ")+" in "+rel)
+		}
+	}
 	if len(files) == 0 {
 		return ""
 	}
-	also, cure, names := "", "", []string{}
-	for _, rel := range files {
-		if of := differs[rel]; len(of) > 0 {
-			if names = append(names, of...); cure == "" {
-				cure = fmt.Sprintf(`: run = '''printf '\n%%s\n' "%s=$%s" >> %s'''`, of[0], of[0], util.ShellQuote(rel))
-			}
+	also, unless, fixed := "", "", ""
+	if slices.Sort(sets); len(sets) > 0 {
+		also = fmt.Sprintf(" It does so though [env] sets %s, when it reads the file itself (`source`, `include`, override=True).", strings.Join(slices.Compact(sets), ", "))
+	}
+	if setups != "" {
+		unless, fixed = ", unless a [[setup]] changes it", fixedNamesSay
+		if len(files) > 1 {
+			unless = ", unless a [[setup]] changes them"
 		}
 	}
-	if slices.Sort(names); len(names) > 0 {
-		also = fmt.Sprintf(" It does so though [env] sets %s, when it reads the file itself (`source`, `include`, override=True).", strings.Join(slices.Compact(names), ", "))
-	}
-	short := []rune(strings.Join(strings.Fields(run), " "))
-	return util.AsksFirst(fmt.Sprintf("[[teardown]] `%s` runs with your project's own %s: if that leads to a database or server of yours, it works on that one.%s "+
-		"To keep it apart, add a [[setup]] that puts the trial's own settings there%s", string(short[:min(80, len(short))]), FewOf(files), also, cure))
+	return util.AsksFirst(fmt.Sprintf("[[teardown]] `%s` runs with your project's own %s%s: if that leads to a database or server of yours, it works on that one.%s%s "+
+		"To keep it apart, a [[setup]] must lead each of these to a database or server of the trial, with $AJX_RUN_TOKEN in its name: %s", inShort(run), FewOf(files), unless, also, fixed, FewOf(each)))
 }
 
 func setupTexts(sp M) (all string) {
@@ -607,12 +644,12 @@ func differing(root, rel string, env map[string]string) (names []string) {
 }
 
 // settingsOf are the files with settings of the person's machine that lead somewhere: a .env, a file that git leaves out by its name,
-// one with an address that is no web page's.
-func settingsOf(root, fixture string) (sure []string) {
+// one with an address that is no web page's. A sample only when a [[setup]] names it, as `cp .env.example .env` does.
+func settingsOf(root, fixture, setups string) (sure []string) {
 	root = Resolve(root)
 	var ask []string
 	for rel := range smallFiles(root) {
-		if quietFile(rel) || realThings().Skip.MatchString(rel) || slices.ContainsFunc(nameWords(rel), func(word string) bool { return slices.Contains(sampleWords, word) }) {
+		if quietFile(rel) || (realThings().Skip.MatchString(rel) || isSample(rel)) && !strings.Contains(setups, filepath.Base(rel)) {
 			continue
 		}
 		if at := places(textOf(root, rel)); len(at) == 0 {
@@ -643,14 +680,44 @@ func settingsOf(root, fixture string) (sure []string) {
 	return sure
 }
 
+// isSample: .env.example, database.default.yml; config/default.json is what node-config reads.
+func isSample(rel string) bool {
+	words := nameWords(rel)
+	return slices.ContainsFunc(words, func(word string) bool { return slices.Contains(sampleWords, word) }) && !strings.HasPrefix(words[0], "default")
+}
+
 // places are the values that lead to a place out of the workspace: an address, this machine by its name, or a full path.
 func places(text string) (out []string) {
 	for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
-		if (strings.Contains(m[2], "://") || hereValue.MatchString(m[2]) || pathValue.MatchString(m[2])) && !insideValue.MatchString(m[2]) {
+		if leads(m[2]) {
 			out = append(out, m[2])
 		}
 	}
 	return out
+}
+
+// leading are the names with such a value; web pages only when there is nothing else.
+func leading(text string) []string {
+	found, sure := map[string]string{}, []string{}
+	for _, m := range anyValue.FindAllStringSubmatch(text, -1) {
+		if leads(m[2]) {
+			found[m[1]] = m[2]
+		}
+	}
+	for name, value := range found {
+		if noPage(value) {
+			sure = append(sure, name)
+		}
+	}
+	if len(sure) == 0 {
+		return slices.Sorted(maps.Keys(found))
+	}
+	slices.Sort(sure)
+	return sure
+}
+
+func leads(value string) bool {
+	return (strings.Contains(value, "://") || hereValue.MatchString(value) || pathValue.MatchString(value)) && !insideValue.MatchString(value)
 }
 
 func noPage(value string) bool {

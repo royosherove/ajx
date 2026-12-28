@@ -1730,7 +1730,7 @@ def _fixture_rule(spec, fixture, dst=None):
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if git_lock(path) or bazel_link(path) or linked_cache(path):
+            if git_lock(path) or bazel_link(path) or linked_cache(path) or _special(path):
                 out.append(name)
                 continue
             link = os.path.islink(path)
@@ -1796,10 +1796,33 @@ def fixture_leaves_out(spec):
     return _fixture_rule(spec, str(Path(spec["task"]["fixture_dir"]).resolve()))[1]
 
 
-def fixture_filter(spec, dst=None):
+def _special(path):
+    """What it is, or leads to, when that is no file and no folder: such a thing holds nothing to copy, or never ends."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return ""
+    return "" if stat.S_ISREG(mode) or stat.S_ISDIR(mode) else "a named pipe" if stat.S_ISFIFO(mode) else "a socket" if stat.S_ISSOCK(mode) else "a device"
+
+
+def left_out_notes(spec):
+    """One line for the starting files that no copy can hold."""
+    found = []
+    try:
+        fixture_filter(spec, special=found)
+    except SpecError:
+        return []   # said elsewhere, and nothing is copied
+    if not found:
+        return []
+    from .inputfiles import listing   # it imports this module
+    return [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {listing(found)}"]
+
+
+def fixture_filter(spec, dst=None, special=None):
     """Checks that task.fixture_dir can be copied and returns the `ignore` function of shutil.copytree for
     that copy (_fixture_rule). A link that leads back to a folder that holds it is a SpecError: the copy
-    follows links and would never end. The check reads folder names and plan files and writes nothing."""
+    follows links and would never end. The check reads folder names and plan files and writes nothing. special: gets
+    the names of what is no file and no folder."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return lambda folder, names: ()
@@ -1808,6 +1831,10 @@ def fixture_filter(spec, dst=None):
     fixture = str(Path(fixture).resolve())
     left_out, ignore = _fixture_rule(spec, fixture, dst)
     open_folders = set()
+
+    def note(entry, rel):
+        if special is not None and not entry.is_file() and (what := _special(entry.path)):
+            special.append(f"{rel}/{entry.name} ({what})" if rel else f"{entry.name} ({what})")
 
     def walk(folder, real, rel):
         try:
@@ -1821,11 +1848,13 @@ def fixture_filter(spec, dst=None):
                 try:
                     if entry.is_symlink():
                         if not entry.is_dir():
+                            note(entry, rel)
                             continue
                         target = os.path.realpath(entry.path, strict=True)
                         if _own_above(target, fixture) or bazel_link(entry.path) or linked_cache(entry.path):
                             continue
                     elif not entry.is_dir():
+                        note(entry, rel)
                         continue
                 except OSError:
                     continue

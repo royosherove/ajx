@@ -177,7 +177,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 			name == "d" && isFile(filepath.Join(real, "server-process.json")) || millOutput(real) || gradleCache(real) && !tracked(real) || outputOfTrialIn(real, fixture)
 	}
 	return leftOut, func(path string) bool {
-		if bazelLink(path) || linkedCache(path) {
+		if bazelLink(path) || linkedCache(path) || special(path) != "" {
 			return true
 		}
 		real, err := filepath.EvalSymlinks(path)
@@ -246,6 +246,34 @@ func FixtureLeavesOut(sp M) func(path string) bool {
 // and would never end. The check reads folder names and plan files and writes
 // nothing.
 func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
+	return fixtureFilter(sp, dst, func(string) {})
+}
+
+// special is what path is, or leads to, when that is no file and no folder: such a thing holds nothing to copy, or never ends.
+func special(path string) string {
+	st, err := os.Stat(path)
+	switch {
+	case err != nil || st.IsDir() || st.Mode().IsRegular():
+		return ""
+	case st.Mode()&os.ModeNamedPipe != 0:
+		return "a named pipe"
+	case st.Mode()&os.ModeSocket != 0:
+		return "a socket"
+	}
+	return "a device"
+}
+
+// LeftOutNotes is one line for the starting files that no copy can hold.
+func LeftOutNotes(sp M) []string {
+	var found []string
+	if _, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) }); err != nil || len(found) == 0 {
+		return nil // said elsewhere, and nothing is copied
+	}
+	return []string{"the workspace gets a copy of files and folders only, so these of your starting files are not in it: " + InputList(found)}
+}
+
+// fixtureFilter gives note the names of what is no file and no folder.
+func fixtureFilter(sp M, dst string, note func(name string)) (func(path string) bool, error) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return func(string) bool { return false }, nil
@@ -266,6 +294,12 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 		defer delete(open, real)
 		for _, e := range entries {
 			path, target := filepath.Join(dir, e.Name()), filepath.Join(real, e.Name())
+			if !e.IsDir() && !e.Type().IsRegular() {
+				if what := special(path); what != "" {
+					note(filepath.ToSlash(filepath.Join(rel, e.Name())) + " (" + what + ")")
+					continue
+				}
+			}
 			if e.Type()&os.ModeSymlink != 0 {
 				st, err := os.Stat(path)
 				if err != nil || !st.IsDir() {

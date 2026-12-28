@@ -2422,7 +2422,7 @@ class Run(held_sign_in.Holder):
                 os.mkdir(into, 0o700)
             self._copied_here = True
             before = inputfiles.check(self.spec).started_from(self.spec)
-            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            util.say_when_slow()(shutil.copytree)(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out, copy_function=util.copy_file)
             self.state.pop("starting_files", None)
             if before is not None and inputfiles.check(self.spec).started_from(self.spec) == before:   # else one changed while it was copied: not known
                 self.state["starting_files"] = before
@@ -2438,6 +2438,9 @@ class Run(held_sign_in.Holder):
                 self._links_changed(paths["workspace"])
         fixture = self.spec["task"].get("fixture_dir") or ""
         self.state["setups"] = {"ended": 0, "of": len(self.spec["setup"])}   # see _protect
+        self.state.pop("trial_files", None)
+        if self.spec["setup"]:
+            self._note_trial_files("before_setup", inputfiles.check(self.spec).trial_files())
         self._asks_again(paths["workspace"])
         if why := util.say_when_slow()(waysback.leads_back)(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
@@ -2527,11 +2530,8 @@ class Run(held_sign_in.Holder):
         write_record(self.run_dir / "setup.json", setup_results)
         if left:
             self._note_left(left)
-            said, note = unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture)
-            if said:
+            if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):
                 self.log(f"[{self.run_id}] WARNING {said}")
-            if note and unrun_setup.first_told(self.spec):
-                self.log(f"NOTE {note}")
         if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
@@ -2813,6 +2813,11 @@ class Run(held_sign_in.Holder):
             del self.state["still_running"]
         return [stray["name"] for stray in kept]
 
+    def _note_trial_files(self, when, files):
+        """How the files of the trial folder were at one moment, for `ajx compare`; None: not known."""
+        notes = {key: value for key, value in (self.state.get("trial_files") or {}).items() if key != when}
+        self.state["trial_files"] = notes if files is None else {**notes, when: files}
+
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
         try:
@@ -2858,8 +2863,10 @@ class Run(held_sign_in.Holder):
             began = util.parse_ts(self.state["execute"]["started_at"]).timestamp() if (self.state.get("execute") or {}).get("started_at") else 0
             self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"], began))
             self.save()
+        read, settled_one = inputfiles.check(self.spec).trial_files(), False
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
+            settled_one = settled_one or bool(settled)
             if settled and not first[i].get("left_running"):
                 results.append(first[i])  # it judged the world the worker left; that is gone
                 continue
@@ -2933,6 +2940,9 @@ class Run(held_sign_in.Holder):
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
+        if not settled_one:   # else the note of those that judged first stays
+            self._note_trial_files("before_checks", read)
+        self._note_trial_files("after_checks", inputfiles.check(self.spec).trial_files())
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
         not_made = [r["name"] for r in results if r.get("not_made")]
@@ -3640,9 +3650,10 @@ class Run(held_sign_in.Holder):
         if setups and setups["ended"] < setups["of"]:
             self.held_back = {"why": f"[[setup]] {setups['ended'] + 1} of {setups['of']} did not end well, so the workspace can still lead to your own databases or servers", "step": look}
         elif told is not None:
-            if not told:
+            fixture = self.spec["task"].get("fixture_dir")
+            if not told and (not self.state.get("interruption_cleanup") or (self.state.get("execute") or {}).get("started_at") or not fixture or not unrun_setup.still_own(left["files"], workspace, fixture)):
                 return ""
-            self.held_back = {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
+            self.held_back = {"why": "the worker never started, and ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to", "step": look} if not told else {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
                               "step": ("Put back what the [[setup]] commands had there" if setups and setups["of"] else "Take out what was put there again") + f", in {workspace}", "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
@@ -5859,8 +5870,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 warnings += prepared_inside(spec, plan) if not dry_run else []
             for warning in warnings:
                 log(f"WARNING {warning}")
-            for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
+            for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
+            for note in unrun_setup.own_notes(spec, starts) if not dry_run else ():
+                if unrun_setup.first_told(spec):
+                    log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")

@@ -1528,6 +1528,9 @@ def _run_view(spec, out, rid, planned, feed_limit):
         recovery[0]["why"] = f"{recovery[0]['why']} I{box[1:]}.".strip()
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
+    asked = _asks_view(asks_data, marks)
+    if asked["status"] == "generating" and not current:   # stopped in the middle of it
+        asked = {"status": "pending"}
     view = {
         "id": rid, "waits_for": leftover.waits_for_variable(spec, rid) if planned and (left or not current) else "", "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
         "complete": complete, "never_ran": never_ran, "to_start": to_start, "after_stop": after_stop, "current": current,
@@ -1561,7 +1564,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "reason": _clip(env_cleanup.get("reason"), 300) or None, "error": _clip(env_cleanup.get("error"), 300) or None},
         "cell": (cell or {}).get("id"), "group": (cell or {}).get("group"),
         "attempt": int(rid.rsplit("-r", 1)[1]) if re.fullmatch(r".+-r\d+", rid) else None,
-        "asks": _asks_view(asks_data, marks),
+        "asks": asked,
         "result": _execution(spec, d, st) if exec_mark.get("status") in runner.TERMINAL else None,
         "model": (((st.get("execute") or {}).get("requested") or {}).get("model") if (st.get("execute") or {}).get("requested")
                   else (run_json.get("agent") or {}).get("model_requested") if run_json else (cell or {}).get("model")),
@@ -1674,6 +1677,7 @@ def _own_files(spec, out):
 
 # What a person does when the inputs changed; with files of theirs that ajx kept, the other.
 FRESH_OR_UNDO = "Use a fresh output folder, or undo the change: put a changed or missing file back, move a new one away."
+LOOK_FIRST = "AJX does not know yet whether your own files changed: the next `ajx run` of this trial looks. A fresh output folder gets your folder as it is now."
 BRING_BACK_OR_FRESH = "Bring your own files back first: this page and ajx status say how. A fresh output folder gets your folder as it is now."
 
 
@@ -2106,11 +2110,17 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     each, own = _own_files(spec, out)
     for run in runs:
         run["own_files"] = each.get(run["id"])
+        run["cleanup_left"] = None
     output = _output(spec, out, runs)
     if output["blocker_kind"] == "changed" and own:
-        output["blocker"] = output["blocker"].replace(FRESH_OR_UNDO, BRING_BACK_OR_FRESH, 1)
+        output["blocker"] = output["blocker"].replace(FRESH_OR_UNDO, BRING_BACK_OR_FRESH if any(part["kept"] for part in own) else LOOK_FIRST, 1)
     output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
     process = _process(trial, entries, job, out, ready, restarting)
+    # As `ajx status` says it, of a cleanup that has no recorded end. A run that is at work can still do it.
+    for left in left_cleanups.in_folder(trial, out, _run_state) if process["state"] == "idle" else ():
+        for run in runs:
+            if run["id"] == left["id"] and run["teardown"] is None and not run["abandoned"] and not run["worker_may_run"]:
+                run["cleanup_left"] = left
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
                    "This output folder already holds attempts of this task. Use a fresh output folder to change "
@@ -2245,7 +2255,8 @@ def since(trial, cursor=0, touch=True):
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {line}" for line in own) + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
-        + "".join(f" {r['id']}: {r['container_left']}." for r in snap["runs"] if r["container_left"])
+        + "".join(f" The cleanup of {r['id']} is not confirmed: {r['cleanup_left']['why']}." for r in snap["runs"] if r["cleanup_left"])
+        + "".join(f" {r['id']}: {r['container_left']}." for r in snap["runs"] if r["container_left"] and not r["cleanup_left"])
         + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
         + "".join(f" Cleanup not confirmed in the earlier output folder {f['dir']}: {attempt_list([a['id'] for a in f['attempts']])}."
                   for f in snap["left_cleanups"])
@@ -2274,7 +2285,7 @@ def since(trial, cursor=0, touch=True):
                   "could_not_start": (r.get("result") or {}).get("could_not_start"),
                   "asks": r["asks"].get("count") if r["asks"]["status"] == "ready" else r["asks"]["status"],
                   "review_status": r["review_status"],
-                  "files": {k: str(out / v) for k, v in r["links"].items()}, "abandoned": r["abandoned"]} for r in snap["runs"] if r["started"]],
+                  "files": {k: str(out / v) for k, v in r["links"].items()}, "abandoned": r["abandoned"], "cleanup_left": r["cleanup_left"]} for r in snap["runs"] if r["started"]],
         "console": {"running": info is not None, "url": info["url"] if info else None,
                     "results_url": info["url"] + "&tab=results" if info else None},
         "do_not": do_not,
