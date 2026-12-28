@@ -1223,12 +1223,8 @@ func (r *Run) stagePrepare() error {
 		if err := r.noteLeft(left); err != nil {
 			return err
 		}
-		said, note := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture)
-		if said != "" {
+		if said := spec.OwnSettingsLeft(r.Spec, r.Cell, left, ctx.Workspace, fixture); said != "" {
 			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, said))
-		}
-		if note != "" && spec.FirstTold(r.Spec) {
-			r.Log("NOTE " + note)
 		}
 	}
 	setupEnded = true
@@ -2140,6 +2136,11 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 		told, err := util.While(r.goctx, func() []string {
 			return spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken, salt)
 		})
+		fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
+		if err == nil && len(told) == 0 && util.Truthy(r.State["interruption_cleanup"]) && !util.Truthy(r.execState()["started_at"]) && fixture != "" && spec.StillOwn(util.MapOr(left["files"]), ctx.Workspace, fixture) {
+			r.heldBack = M{"why": "the worker never started, and ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to", "step": look}
+			break
+		}
 		if err != nil || len(told) == 0 { // a stop: the caller sees it, and starts nothing
 			return ""
 		}
