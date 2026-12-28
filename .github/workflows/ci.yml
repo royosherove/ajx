@@ -65,8 +65,17 @@ jobs:
           python-version: '3.13'
       - name: Build
         run: go build -o "$RUNNER_TEMP/ajx" ./cmd/ajx
+      - name: Format
+        run: |
+          files=$(gofmt -l ./*.go cmd internal)
+          if [ -n "$files" ]; then
+            printf 'Not formatted, run gofmt -w on:\n%s\n' "$files"
+            exit 1
+          fi
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOARCH=386 go vet ./...  # an int has 32 bits there
       - name: Offline tests
         run: go test ./...
       - name: Offline tests with the temporary folder behind a link
@@ -98,6 +107,8 @@ jobs:
           python3 -I .github/scripts/test_release.py
       - name: Console component tests
         run: node --test .github/scripts/test_console_ui.cjs
+      - name: Refusals of the verify-ajx helper
+        run: .agents/skills/verify-ajx/scripts/test-guards
 
   containers:
     name: Container environment integration
