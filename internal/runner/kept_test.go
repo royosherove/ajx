@@ -186,6 +186,50 @@ func TestEachLossComesBackWithThePrintedCommand(t *testing.T) {
 	}
 }
 
+// The person goes on with their work before they type what is printed, and a repository that is away has nothing back.
+func TestWhatIsPrintedHoldsAtAnyTime(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("cd p; git init -q -b main .; git config user.name a; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; echo S > a; git stash -q; echo GOOD > a; git add a; echo two > a")
+	record := k.run(k.trial("cd p; git stash drop -q; git reset -q", 1), false, "prepare", "execute", "verify", "teardown", "render")
+	said := spec.KeptWords(record)
+	k.sh("mv p/.git g")
+	if away := spec.KeptWords(record); !strings.Contains(away, "the stash WIP on main") || !strings.Contains(away, "its repository `"+k.root+"/p/.git` is not there now") || strings.Contains(away, "type `") {
+		t.Error("nobody looked, and ajx says", away)
+	}
+	k.sh("mv g p/.git; cd p; echo NEWER > a; git add a; echo later > a")
+	typed := regexp.MustCompile("which writes over nothing, type `(.*?)`\\. Then `(.*?)` shows").FindStringSubmatch(said)
+	if typed == nil {
+		t.Fatal(said)
+	}
+	k.sh(typed[1])
+	if got := k.sh("cd p; git show :a; cat a; " + typed[2]); got != "NEWER\nlater\nGOOD\n" {
+		t.Error(got)
+	}
+	if left := spec.KeptWords(record); left != "" {
+		t.Error("all is back", left)
+	}
+}
+
+// Of an attempt that is not archived ajx keeps only what it wrote itself.
+func TestANoteInAKeptAttemptIsNamed(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/p/out"
+	path := k.trial("[ -e n ] && rm -rf "+out+"/runs; touch n", 2)
+	k.sh("sed -i.old 's|^repetitions|output_dir = \"../p/out\"\\n&|' trial/trial.toml")
+	one := func(id string) {
+		if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{OnlyRuns: []string{id}, Stages: []string{"prepare", "execute", "verify", "teardown", "render"}, Log: func(string) {}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one("a-r1")
+	k.sh("mkdir " + out + "/runs/a-r1/own; echo 1 > " + out + "/runs/a-r1/own/note")
+	one("a-r2")
+	record := util.Map(util.ReadMap(out + "/runs/a-r2/state.json")["project_folder"])
+	if said := spec.KeptWords(record); said != "ajx has no earlier copy of out/runs/a-r1/own/note." || fmt.Sprint(record["files"]) != "[out/runs/a-r1/own (gone)]" {
+		t.Error(said, record)
+	}
+}
+
 // One CLI is killed while an attempt runs, the other one finishes it.
 func TestEitherCLIPutsAsideWhatTheOtherKept(t *testing.T) {
 	python := pythonCLI(t)

@@ -354,10 +354,11 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is changed, or something else stands there now | where its earlier version lies. You decide which one to keep |
 | it is a database (SQLite, DuckDB, LevelDB), or a new file that it keeps beside itself, such as `app.db-wal`, came | which files to move away and which to copy back, before anything opens it. They belong together |
 | a branch, a tag or a stash was deleted, and no branch or tag leads to its commits now | its name, its commit, and the one `git` command that names it again; also when there is a new branch of that name. A stash is not told when what it changed stands in your files, as after `git stash pop`, in the index or in a commit; the same of its staged part, which only `git stash pop --index` brings back. When you deleted it yourself: delete the folder that ajx names, and it says no more of it. When the repository lies elsewhere (your project is a worktree, or a part of a repository), only what was made or checked out in your project's folder counts, for others can work there too |
-| a version of a file that was only staged was dropped, as by `git reset`, and stands in no file and no commit | the file, and the one `git` command that stages it again; a tag brings it back when something else is staged there now. When a newer version was staged or committed in its place, ajx says nothing, unless something else is gone too |
+| a version of a file that was only staged was dropped, as by `git reset`, and stands in no file and no commit | the file, and the `git tag` command that keeps this version under a name such as `staged-1a2b3c4`. It never touches what is staged now, whenever you type it. `git show staged-1a2b3c4` prints the version; `git tag -d staged-1a2b3c4` removes the name. When a newer version was staged or committed in its place, ajx says nothing, unless something else is gone too |
 | two attempts wrote to the same file or database | one set of steps for both: all copies, the newest first. The last one is from before the first loss. Take a file from one place only |
 | the copy is not in the store any more | the name, and `ajx put-back` ends with exit code 1. ajx keeps a list beside the copies; for a folder without one, from an older ajx, it says that it cannot tell |
 | it is gone and ajx never had a copy: an installed `node_modules`, a tool's cache, a file that is written all the time, what is too large | the name, and how many files. `ajx put-back` does not say "All that ajx named is back" until something stands there again |
+| the repository of a lost branch, stash or staged version is not there now | that ajx cannot look. The record stays, and `ajx status` prints the command once the repository is back |
 
 A repository (`.git`, `.hg`, `.svn`, `.jj`) is one thing: it comes back whole when it is gone, else you decide.
 So is a repository inside `.git`: the clone of a submodule, or what git knows of a worktree. Any other file that is gone from `.git` is
@@ -376,6 +377,7 @@ the trial has a new output folder. In a new one ajx also names each cleanup that
 
 An `output_dir` or `workspace_root` can be a folder that you had before, and you can put notes into `ajx-reports/`. ajx looks at each file
 there that it did not write itself, and keeps it like any other file of your project. New files there are not named.
+A folder in `runs/` counts as an attempt when ajx's `state.json` is in it, whatever its name is: your own `runs/exp-r1` is yours.
 What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
 second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.
 A change that you made in a report of another trial is not named when it is lost.
@@ -403,7 +405,8 @@ of the finished attempts has a second name in the store.
   you whether to delete that folder too.
 - Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only the files that ajx itself writes have second names: `state.json`,
   the raw output of its paid calls, the checks, the cleanup, the setup, the report and the list of what stood in your project (`project-files`). Its folder can still hold a
-  sign-in, so nothing else in it is kept. The worker's output has its second name from the first line on, so it comes back also when the worker or a check of
+  sign-in, so nothing else in it is kept. When a file of yours there is gone after a later attempt, ajx names it and says that it has no copy. It cannot tell this
+  of an attempt that was killed in the middle of a stage, or that an ajx worked on meanwhile. So put notes beside the attempts, not in such a folder. The worker's output has its second name from the first line on, so it comes back also when the worker or a check of
   the same attempt deletes it. Without a copy `run`, `ci`, `status` and the console name the attempt (`output_gone` in `state.json`), and the exit code is not 0.
 - When ajx was killed while a worker ran, and the attempt's folder was deleted, nobody knows who did it. The next `ajx run` puts back what it has, starts no
   second worker, says how to get a fresh attempt and ends with 1 (`ajx ci`: 4).

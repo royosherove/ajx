@@ -465,8 +465,7 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 		git += " fetch --no-tags " + util.ShellQuote(u.own) + " refs/kept/" + u.kept + " && " + git
 	}
 	if isStaged(u.ref) {
-		_, again := there[u.text]
-		return git + lostRef{ref: u.ref, id: u.kept, text: u.text}.stagesAgain(again)
+		return git + " tag " + stagedTag(u.kept) + " " + u.kept
 	}
 	if u.text != "" && filepath.Base(u.repo) != ".git" {
 		git += " --work-tree=." // it asks for one

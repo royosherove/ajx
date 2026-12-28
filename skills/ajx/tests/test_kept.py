@@ -586,6 +586,35 @@ class KeptTests(unittest.TestCase):
     def run_reports(self):
         self.run_all(["prepare", "execute", "verify", "teardown", "render", "archive"])
 
+    def test_what_is_printed_holds_at_any_time(self):
+        # the person goes on with their work before they type it, and a repository that is away has nothing back
+        self.sh("cd p; git init -q -b main .; git config user.name a; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; echo S > a; git stash -q; echo GOOD > a; git add a; echo two > a")
+        self.trial("cd p; git stash drop -q; git reset -q")
+        self.run_all()
+        record = self.states()["a-r1"]["project_folder"]
+        said = kept.words([record])
+        self.sh("mv p/.git g")
+        away = kept.words([record])
+        self.assertIn("the stash WIP on main", away)
+        self.assertIn(f"its repository `{self.root}/p/.git` is not there now", away)
+        self.assertNotIn("type `", away)
+        self.sh("mv g p/.git; cd p; echo NEWER > a; git add a; echo later > a")
+        typed = re.search(r"which writes over nothing, type `(.*?)`\. Then `(.*?)` shows", said)
+        self.sh(typed[1])
+        self.assertEqual(self.sh(f"cd p; git show :a; cat a; {typed[2]}").stdout, "NEWER\nlater\nGOOD\n")
+        self.assertEqual(kept.words([record]), "")
+
+    def test_a_note_in_a_kept_attempt_is_named(self):
+        # of an attempt that is not archived ajx keeps only what it wrote itself
+        out = self.root / "p/out"
+        self.trial(f"[ -e n ] && rm -rf {out}/runs; touch n", 2, 'output_dir = "../p/out"')
+        stages = ["prepare", "execute", "verify", "teardown", "render"]
+        runner.run_matrix(self.spec, stages=stages, only_runs=["a-r1"], log=self.said.append)
+        self.sh(f"mkdir {out}/runs/a-r1/own; echo 1 > {out}/runs/a-r1/own/note")
+        runner.run_matrix(self.spec, stages=stages, only_runs=["a-r2"], log=self.said.append)
+        record = self.states()["a-r2"]["project_folder"]
+        self.assertEqual((kept.words([record]), record["files"]), ("ajx has no earlier copy of out/runs/a-r1/own/note.", ["out/runs/a-r1/own (gone)"]))
+
     def test_reports_that_a_later_attempt_deletes_come_back(self):
         self.reports_trial('[ -e n ] || { mkdir -p "$OLDPWD/s"; echo a > "$OLDPWD/s/a"; ln -s a "$OLDPWD/s/l"; chmod 555 "$OLDPWD/s"; }; '
                                   '[ -e n ] && { ls -lR @/runs/a-r1/workspace | awk \'{print $1, $5, $9}\' > before; chmod -R u+w @; rm -rf @; }; touch n', 2)

@@ -41,6 +41,9 @@ MATRIX_FILE = re.compile(r"index\.html|matrix\.(?:md|json)|matrix-plan\.json|inp
 MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
 PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
 WORKSPACE = re.compile(r"[0-9a-f]{10}")
+BEGINS = re.compile(r"state\.json\..*tmp", re.S)   # all that the folder of an attempt holds before its state
+# ajx makes these there too, and nobody misses them; one that is not in this list is only named when it is gone
+NO_NOTE = re.compile(r"(?:\.ajx-room|\.gitignore|docker-guard|no-shell-startup|prompt-input\.txt|SIGN-IN-MOVED\.txt|(?:auth|older-worker|agent-configuration|runner\..*|environment-[0-9a-f]+|[a-z]+\.schema)\.json|[a-z]+\.response\.txt)(?:/|\Z)")
 MANY_MORE = 5000   # files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
 
 
@@ -60,6 +63,7 @@ class Look:
         self.outs = []   # and those that hold the person's files too: what comes there says nothing
         self.reports = {}   # what ajx wrote for other trials and runs, to be kept; only that it is gone is said
         self.more = 0   # of these, how many are no reports: a workspace
+        self.notes = 0   # and how many ajx only names
 
     def quiet(self, name):
         return bool(QUIET.search(name))
@@ -150,18 +154,26 @@ def look(spec, repos=False):
                 continue
             if out and base == "runs" and folder_too:
                 for run in listed(path, name):
-                    at, state = f"{path}/{run}", f"{path}/{run}/state.json"
-                    if not os.path.isdir(at) or os.path.islink(at) or not os.path.isfile(state) and not re.search(r"-r[0-9]+\Z", run):
+                    at = f"{path}/{run}"
+                    state = kept_reports.attempt_in(at) if not os.path.islink(at) else None
+                    if state is None and os.path.isdir(at) and not os.path.islink(at) and all(BEGINS.fullmatch(one) for one in listed(at, f"{name}/{run}")):
+                        continue
+                    if state is None:
                         other(at, f"{name}/{run}")
                         continue
-                    paths = {}
-                    with suppress(OSError, ValueError, AttributeError, RecursionError):
-                        paths = json.loads(Path(state).read_text(encoding="utf-8")).get("paths") or {}
+                    paths = state.get("paths")
                     for one in paths.values() if isinstance(paths, dict) else ():
                         if isinstance(one, str) and one != folder and _inside(one, folder):   # ajx writes a .gitignore beside them
                             found.own += [os.path.relpath(one, folder), os.path.relpath(f"{os.path.dirname(one)}/.gitignore", folder)]
+                    done = kept_reports._archived(at)
                     if repos and real != output:   # of this trial kept_reports.py keeps them
-                        report(at, f"{name}/{run}", kept_reports._archived(at))
+                        report(at, f"{name}/{run}", done)
+                    if repos and not done and not kept_reports._cut_off(at):   # the rest has no copy, for a sign-in can lie there; while a stage runs, ajx takes files away itself
+                        found.more, found.notes = found.notes, found.more
+                        for file, one in below_attempt(at, f"{name}/{run}"):
+                            if not NO_NOTE.match(file[len(at) + 1:]):
+                                found.reports[one] = kept.NO_COPY
+                        found.more, found.notes = found.notes, found.more
             elif out and MATRIX_FILE.fullmatch(base):
                 if repos and (real != output or not base.startswith(MADE_ANEW)):
                     report(path, name, True)
@@ -179,7 +191,12 @@ def look(spec, repos=False):
         for file in kept_reports.OWN_FILES:
             if file != "project-files":   # ajx takes that away
                 take(f"{path}/{file}")
-        for top in listed(path, name) if whole and os.path.isdir(path) else ():   # the workspace, for one
+        for at, _ in below_attempt(path, name) if whole and os.path.isdir(path) else ():
+            take(at)
+
+    def below_attempt(path, name):
+        """The files in the folder of an attempt that are not of OWN_FILES."""
+        for top in listed(path, name):   # the workspace, for one
             if top in kept_reports.OWN_FILES or kept_reports.HOLDS_SIGN_INS.fullmatch(top) or top.endswith(".process.json"):   # the last says what runs now
                 continue
             below = ((at, names) for at, _, names in os.walk(f"{path}/{top}")) if os.path.isdir(f"{path}/{top}") and not os.path.islink(f"{path}/{top}") else [(path, [top])]
@@ -189,7 +206,7 @@ def look(spec, repos=False):
                     found.reports[f"{name}/{top}"] = kept.NO_COPY
                     break
                 found.more += 1
-                take(at)
+                yield at, name + at[len(path):]
 
     def visit(path, name, whole):
         try:

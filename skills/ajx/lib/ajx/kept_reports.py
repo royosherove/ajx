@@ -63,14 +63,25 @@ def _archived(folder):
     return False
 
 
+def attempt_in(folder):
+    """The state of the attempt in this folder, None when it holds none: what ajx writes there tells, never a name."""
+    with suppress(OSError, ValueError, AttributeError, RecursionError):
+        state = read_json(f"{folder}/state.json", {}) if os.path.isfile(f"{folder}/state.json") else {}
+        if isinstance(state.get("stages"), dict):
+            return state
+    return None
+
+
+def last_time(folder):
+    """The newest one in the state of an attempt, as it is written there."""
+    from .owncopy import small_text   # it imports this module
+    return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(f"{folder}/state.json")), default="")
+
+
 def _older(there, copy):
     """The copy is of a finished attempt, and the state that is there was written before the one of the copy: `git checkout` can bring back
     reports that were committed. What an ajx did since for the attempt has newer times."""
-    from .owncopy import small_text   # it imports this module
-
-    def last(folder):
-        return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(f"{folder}/state.json")), default="")
-    return os.path.lexists(f"{there}/state.json") and _archived(copy) and last(there) < last(copy)
+    return os.path.lexists(f"{there}/state.json") and _archived(copy) and last_time(there) < last_time(copy)
 
 
 def _cut_off(folder):

@@ -91,10 +91,12 @@ var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
 // olderReports: the copy is of a finished attempt, and the state that is there was written before the one of the copy: `git checkout` can
 // bring back reports that were committed. What an ajx did since for the attempt has newer times.
 func olderReports(there, copied string) bool {
-	last := func(folder string) string {
-		return slices.Max(append(stateTime.FindAllString(smallText(folder+"/state.json"), -1), ""))
-	}
-	return lexistsThere(there+"/state.json") && archived(copied) && last(there) < last(copied)
+	return lexistsThere(there+"/state.json") && archived(copied) && lastTime(there) < lastTime(copied)
+}
+
+// lastTime is the newest one in the state of an attempt, as it is written there.
+func lastTime(folder string) string {
+	return slices.Max(append(stateTime.FindAllString(smallText(folder+"/state.json"), -1), ""))
 }
 
 // archived: the attempt is finished.

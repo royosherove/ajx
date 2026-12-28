@@ -146,11 +146,5 @@ func (one lostRef) now() (is, head string) {
 	return is, strings.TrimSpace(said)
 }
 
-// stagesAgain is the end of the command that brings it back: a tag has it when what is staged there now can stand nowhere else.
-func (one lostRef) stagesAgain(taken bool) string {
-	top, path, _ := strings.Cut(one.text, "\n")
-	if is, head := one.now(); !taken && ProjectName(path) == path && (is == "" || is == head || fileHas(top+"/"+path, is, func() string { return "" })) {
-		return " update-index --add --cacheinfo " + util.ShellQuote(strings.Split(one.ref, "/")[1]+","+one.id+","+path)
-	}
-	return " tag staged-" + one.id[:7] + " " + one.id
-}
+// stagedTag is the tag that brings it back. Not the index: what is staged there when the person types the command can stand nowhere else.
+func stagedTag(id string) string { return "staged-" + id[:7] }

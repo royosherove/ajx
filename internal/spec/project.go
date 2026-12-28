@@ -41,6 +41,7 @@ type ProjectFiles struct {
 	outs      []string                      // and those that hold the person's files too: what comes there says nothing
 	reports   map[string]string             // what ajx wrote for other trials and runs, to be kept; only that it is gone is said
 	more      int                           // of these, how many are no reports: a workspace
+	notes     int                           // and how many ajx only names
 }
 
 // quietFiles are written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.

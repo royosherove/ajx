@@ -592,6 +592,19 @@ class _Lost:
     def there(self, name):
         return os.path.lexists("/".join(self.place(name)))
 
+    def went_on(self, name):
+        """An ajx worked on the attempt that this file lay in since the first look, and takes files away itself."""
+        from .kept_reports import attempt_in, last_time   # it imports this module
+        root, rel = self.place(name)
+        while rel := os.path.dirname(rel):
+            if attempt_in(f"{root}/{rel}") is not None:
+                return last_time(f"{root}/{rel}") > f'"{self.before.at}'
+        return False
+
+    def comes_again(self, name):
+        """The folder of an attempt of this trial. kept_reports.py puts it back, without what ajx did not write there."""
+        return os.path.dirname("/".join(self.place(name))) == f"{self.store.out}/runs"
+
     def beside(self):
         """What is gone from a repository of git that is there, and that git does not remove by itself: {a name that says it: its
         files}. Also of one inside another, as a submodule's, or the entry of a worktree. What one is, its content tells."""
@@ -732,10 +745,12 @@ class _Lost:
             if self.there(name) or "." in unread or any(name.startswith(f"{folder}/") for folder in unread):
                 continue
             if state == NO_COPY:
+                if self.went_on(name):
+                    continue
                 self.missing.append(name)
             else:
                 self.file(name, state)
-            while (up := os.path.dirname(name)) and not self.there(up):
+            while (up := os.path.dirname(name)) and not self.there(up) and not self.comes_again(up):
                 name = up
             self.found.beside[name] = "gone"
         missing = set(self.missing)   # what is in a folder that is missing itself says nothing
@@ -814,7 +829,7 @@ class _Lost:
         lost |= {name: sum(mark[:2] == "f " and other.startswith(name + "/") for other, mark in self.before.marks.items()) for name in self.found.quiet_gone}
         for name, files in lost.items():
             up = name
-            while name[0] != "/" and name not in self.no_repo and (up := os.path.dirname(up)) and up not in holds and not there(up):
+            while name[0] != "/" and name not in self.no_repo and (up := os.path.dirname(up)) and up not in holds and not there(up) and not self.comes_again(up):
                 name = up
             count[name] = count.get(name, 0) + files
         count |= {name: 0 for name in count if name in self.no_repo}   # 0: a repository
@@ -1046,9 +1061,9 @@ class _Unit:
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
         if self.kind == "c" and self.ref.startswith(STAGED):
-            return not is_repo(self.repo) or _staged_stands(self.kept, self.text)
+            return is_repo(self.repo) and _staged_stands(self.kept, self.text)
         if self.kind == "c":
-            return not is_repo(self.repo) or not _loose(self.repo, [(self.ref, self.kept, self.text and os.path.dirname(self.repo))])
+            return is_repo(self.repo) and not _loose(self.repo, [(self.ref, self.kept, self.text and os.path.dirname(self.repo))])
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
             return False
         if self.report:
@@ -1654,17 +1669,16 @@ def not_back(folders, told=(), asked=None):
 
     if loose:
         refs_at = {unit.repo: _refs_at(unit.repo) for unit, _ in loose.values()}
-        brings = {}
-        for place, (unit, _) in loose.items():
-            brings[place] = _brings_ref(unit, refs_at[unit.repo])
-            refs_at[unit.repo][unit.text] = ()   # of two that were staged at one place, a tag has the second
+        brings = {place: _brings_ref(unit, refs_at[unit.repo]) if is_repo(unit.repo) else "" for place, (unit, _) in loose.items()}
+        away = {place: f"; its repository `{unit.repo}` is not there now, and once it is back `ajx status` says how" for place, (unit, _) in loose.items() if not is_repo(unit.repo)}
+        show = [f"Then `git -C {shlex.quote(unit.text.partition(chr(10))[0])} show {_staged_tag(unit.kept)}` shows what was staged. " for place, (unit, _) in loose.items() if brings[place] and unit.ref.startswith(STAGED)][:1]
         shown = [f"the {'staged version of' if unit.ref.startswith(STAGED) else 'stash' if unit.text else 'tag' if unit.ref.startswith('refs/tags/') else 'branch'} "
-                 f"{_plain(unit.text.partition(chr(10))[2] if unit.ref.startswith(STAGED) else unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
-        steps, at = " && ".join(filter(None, brings.values())), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
+                 f"{_plain(unit.text.partition(chr(10))[2] if unit.ref.startswith(STAGED) else unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else away.get(place) or ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
+        steps, at = " && ".join(dict.fromkeys(filter(None, brings.values()))), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
         gone = "Deleted while the attempt ran, and no branch or tag leads to its commits now"
         if all(unit.ref.startswith(STAGED) for unit, _ in loose.values()):
             gone = "Dropped while the attempt ran, and no file and no commit has it now"
-        said.append(f"{gone}: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
+        said.append(f"{gone}: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps) + "".join(show)
                     + "Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it. " * any(brings[place] and unit.text and not unit.ref.startswith(STAGED) and _has_staged(unit) for place, (unit, _) in loose.items())
                     + f"If that was you, and you need nothing else from there, delete `{at}`, and ajx says no more of it.")
 
@@ -1711,6 +1725,11 @@ def not_back(folders, told=(), asked=None):
     return now
 
 
+def _staged_tag(ident):
+    """The tag that brings it back. Not the index: what is staged there when the person types the command can stand nowhere else."""
+    return f"staged-{ident[:7]}"
+
+
 def _brings_ref(unit, there):
     """The command that names the commit again. A name that is taken now, or that a screen cannot show, gets another form."""
     from .owncopy import ask_git   # it imports this module
@@ -1723,12 +1742,8 @@ def _brings_ref(unit, there):
         if ask_git(unit.own, None, "", "--git-dir=.", "cat-file", "-e", unit.kept)[1]:
             return ""
         git = f"{git} fetch --no-tags {shlex.quote(unit.own)} refs/kept/{unit.kept} && {git}"
-    if unit.ref.startswith(STAGED):   # what is staged there now can stand nowhere else: then a tag has it
-        top, _, path = unit.text.partition("\n")
-        now_is, commit = _staged_now(top, path)
-        if unit.text not in there and _plain(path) == path and (now_is in ("", commit) or _file_has(f"{top}/{path}", now_is, str)):
-            return f"{git} update-index --add --cacheinfo {shlex.quote(','.join((unit.ref.split('/')[1], unit.kept, path)))}"
-        return f"{git} tag staged-{short} {unit.kept}"
+    if unit.ref.startswith(STAGED):
+        return f"{git} tag {_staged_tag(unit.kept)} {unit.kept}"
     if unit.text:
         git += "" if os.path.basename(unit.repo) == ".git" else " --work-tree=."   # it asks for one
         return f"{git} stash store -m {shlex.quote(_plain(unit.text))} {unit.kept}"
