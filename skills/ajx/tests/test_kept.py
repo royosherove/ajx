@@ -129,6 +129,11 @@ class KeptTests(unittest.TestCase):
                 self.assertFalse([path for store in self.stores() for path in [store, *store.glob("runs")] if path.stat().st_mode & 0o77])
 
 
+    def test_what_a_stash_changed_stands_in_a_file(self):
+        for *texts, stands in SHARED["stash_lines"]:
+            with self.subTest(texts):
+                self.assertIs(kept._brings_nothing(*(text.encode() for text in texts)), stands)
+
     def test_the_store_is_in_no_workspace_and_in_no_copy_of_itself(self):
         for project in ("p", "."):   # the state folder in the project; the project is what holds everything
             with self.subTest(project):

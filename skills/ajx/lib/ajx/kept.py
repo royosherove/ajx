@@ -1127,8 +1127,8 @@ def _loose(repo, refs):
     of = [one for one in asked if commit.get(one)]
     if of:
         out, why = ask_git(repo, None, "".join(f"{commit[one]}\n" for one in of), *git, "rev-list", "--stdin", "--not", "--all")
-        loose = set(out.split("\n"))
-        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and _in_own_log(repo, *one) or tops[one] and _stands(repo, tops[one], one[1]))}
+        loose, until = set(out.split("\n")), time.monotonic() + 20   # for all of the stashes
+        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and _in_own_log(repo, *one) or tops[one] and _stands(repo, tops[one], one[1], until))}
     return said | {one: "gone" for one in asked if not commit.get(one)}
 
 
@@ -1141,11 +1141,10 @@ def _in_own_log(repo, ref, ident):
     return ident in small_text(log) or ref.startswith("refs/heads/") and not os.path.lexists(log)
 
 
-def _stands(repo, top, ident):
+def _stands(repo, top, ident, until):
     """What the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to. That a
     file was written since says nothing. The third parent has the files that git did not know."""
     from .owncopy import ask_git   # it imports this module
-    until = time.monotonic() + 20
 
     def ask(*args):
         return ask_git(repo, until, "", "--git-dir=.", "--work-tree=.", *args)[0]
@@ -1172,22 +1171,23 @@ def _stands(repo, top, ident):
             held = held or "\n" + ask("rev-list", "--objects", "--all", "--not", f"{ident}^1")
             if f"\n{blob}" not in held:   # the file as it was in the newest commits
                 versions = [line[:len(blob)] for line in held.split("\n") if line[len(blob):] == f" {name}"]
-                if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:100]):
+                if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:20]):
                     return False
     return count > 0 and time.monotonic() < until   # else an answer can be missing
 
 
 def _brings_nothing(base, stash, now):
-    """Each line that the stash brought to a file is in it now, and each that it took away is away; a bracket or an empty line can have come
-    anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash has only the
+    """Each line that the stash brought to a file is in it now, and each that it took away is away; beside a line with a word, a bracket
+    or an empty line can have come anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash has only the
     name of a large file that git keeps beside its own."""
     was, has, there = (collections.Counter(line.rstrip(b"\r") for line in text.removesuffix(b"\n").split(b"\n") if text) for text in (base, stash, now))
     more, less = has - was, was - has
     if any(there[line] < has[line] for line in more):
         return b"oid sha256:%s\n" % hashlib.sha256(now).hexdigest().encode() in stash
-    if any(there[line] > has[line] and re.search(rb"\w", line) for line in less):
+    words = [line for line in less if re.search(rb"[\w\x80-\xff]", line)]
+    if any(there[line] > has[line] for line in words or less):
         return False
-    return not has or bool(more) or bool(less) and any(there[line] and re.search(rb"\w", line) for line in has)
+    return not has or bool(more) or bool(less) and any(there[line] and re.search(rb"[\w\x80-\xff]", line) for line in has)
 
 
 def _missing_of(away):

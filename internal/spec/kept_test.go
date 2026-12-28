@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -257,5 +258,20 @@ func TestADiskWhoseClockIsAheadHoldsNoRunUp(t *testing.T) {
 	}
 	if left := stepLeft(time.Now().Add(-time.Hour)); left > 0 {
 		t.Error(left)
+	}
+}
+
+func TestWhatAStashChangedStandsInAFile(t *testing.T) {
+	data, _ := os.ReadFile("../../skills/ajx/tests/fixtures/kept.json")
+	var shared struct {
+		StashLines [][4]any `json:"stash_lines"`
+	}
+	if err := json.Unmarshal(data, &shared); err != nil || len(shared.StashLines) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.StashLines {
+		if stands := bringsNothing(c[0].(string), c[1].(string), c[2].(string)); stands != c[3] {
+			t.Errorf("%q: %v", c, stands)
+		}
 	}
 }

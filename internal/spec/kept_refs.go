@@ -211,11 +211,12 @@ func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	for _, id := range strings.Split(out, "\n") {
 		loose[id] = true
 	}
+	until := time.Now().Add(20 * time.Second) // for all of the stashes
 	for _, one := range refs {
 		key := [2]string{one.ref, one.id}
 		if id := commit[key]; id == "" || problem == "" && !loose[id] || is[one.ref].id != "" && inOwnLog(repo, one.ref, one.id) {
 			continue
-		} else if one.text == "" || !stands(repo, cmp.Or(one.top, filepath.Dir(repo)), one.id) {
+		} else if one.text == "" || !stands(repo, cmp.Or(one.top, filepath.Dir(repo)), one.id, until) {
 			said[key] = "loose"
 		}
 	}
@@ -291,8 +292,7 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 
 // stands: what the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to.
 // That a file was written since says nothing. The third parent has the files that git did not know.
-func stands(repo, top, id string) bool {
-	until := time.Now().Add(20 * time.Second)
+func stands(repo, top, id string, until time.Time) bool {
 	ask := func(args ...string) string {
 		said, _ := askGit(repo, until, "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
 		return said
@@ -334,7 +334,7 @@ func stands(repo, top, id string) bool {
 				held = "\n" + ask("rev-list", "--objects", "--all", "--not", id+"^1")
 			}
 			there := strings.Contains(held, "\n"+head[3])
-			for tries, rest := 0, held; !there && tries < 100; tries++ { // the file as it was in the newest commits
+			for tries, rest := 0, held; !there && tries < 20; tries++ { // the file as it was in the newest commits
 				at := strings.Index(rest, " "+name+"\n")
 				if at < 0 {
 					break
@@ -350,10 +350,10 @@ func stands(repo, top, id string) bool {
 	return count > 0 && time.Now().Before(until) // else an answer can be missing
 }
 
-var hasWord = regexp.MustCompile(`\w`)
+var hasWord = regexp.MustCompile(`\w|[^\x00-\x7f]`)
 
-// bringsNothing: each line that the stash brought to a file is in it now, and each that it took away is away; a bracket or an empty line
-// can have come anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash
+// bringsNothing: each line that the stash brought to a file is in it now, and each that it took away is away; beside a line
+// with a word, a bracket or an empty line can have come anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash
 // has only the name of a large file that git keeps beside its own.
 func bringsNothing(base, stash, now string) bool {
 	lines := func(text string) map[string]int {
@@ -364,7 +364,10 @@ func bringsNothing(base, stash, now string) bool {
 		return count
 	}
 	was, has, is := lines(base), lines(stash), lines(now)
-	changed, left := len(has) == 0, len(has) == 0
+	changed, left, words := len(has) == 0, len(has) == 0, false
+	for line, count := range was {
+		words = words || count > has[line] && hasWord.MatchString(line)
+	}
 	for line, count := range has {
 		if left = left || is[line] > 0 && hasWord.MatchString(line); count > was[line] {
 			if changed, left = true, true; is[line] < count {
@@ -374,7 +377,7 @@ func bringsNothing(base, stash, now string) bool {
 	}
 	for line, count := range was {
 		if count > has[line] {
-			if changed = true; is[line] > has[line] && hasWord.MatchString(line) {
+			if changed = true; is[line] > has[line] && (!words || hasWord.MatchString(line)) {
 				return false
 			}
 		}
