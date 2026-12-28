@@ -28,7 +28,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 		return `{"trial_file": "` + repo + "/" + trial + `", "output_dir": "` + repo + "/" + out + `"}`
 	}
 	laidOut(t, repo, map[string]string{"a.txt": "a", "reports/template.html": "t", "reports/css/a.css": "c", "reports/note.md": "n", "reports/run.log": "l",
-		"reports/matrix-plan.json": plan("t/trial.toml", "reports"), "reports/matrix.md": "ajx", "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx",
+		"reports/matrix-plan.json": plan("t/trial.toml", "reports"), "reports/matrix.md": "ajx", "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "ajx",
 		"t/trial.toml": "", "t/ajx-reports/p/old/matrix-plan.json": plan("t/trial.toml", "t/ajx-reports/p/old"), "t/ajx-reports/mine.txt": "m",
 		"shared/data.csv": "d", "shared/matrix-plan.json": plan("t2/trial.toml", "shared"), "shared/runs/a-r1/state.json": "{}",
 		"docs/moved/matrix-plan.json": plan("gone/trial.toml", "gone/ajx-reports/p/x"), "docs/moved/runs/a-r1/state.json": "{}",
@@ -51,7 +51,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 		want bool
 	}{
 		{"a.txt", false}, {"page.html", false}, {"last.html", true}, {"reports", false}, {"reports/template.html", false}, {"reports/css", false}, {"reports/css/a.css", false},
-		{"reports/note.md", true}, {"reports/matrix-plan.json", true}, {"reports/matrix.md", true}, {"reports/runs", true}, {"reports/runs/a-r1/state.json", true}, // also when they are committed
+		{"reports/note.md", true}, {"reports/matrix-plan.json", true}, {"reports/matrix.md", true}, {"reports/runs", true}, {"reports/runs/a-r1/state.json", true}, {"reports/runs/b-r1", true}, // also when they are committed
 		{"t/ajx-reports", true}, {"t/ajx-reports/mine.txt", true}, // the default folder: as before
 		{"shared", false}, {"shared/data.csv", false}, {"shared/matrix-plan.json", true}, {"shared/runs", true},
 		{"docs/moved", false}, {"docs/moved/runs/a-r1/state.json", false}, {"docs/loose", true}, {"t3/ajx-reports/p/x", true},

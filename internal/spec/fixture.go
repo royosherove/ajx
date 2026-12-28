@@ -249,11 +249,18 @@ func broughtFrom(sp M, root string) map[string]bool {
 	return files
 }
 
+var ofAttempt = regexp.MustCompile(`^(?:.*/)?runs/[^/]+-r[0-9]+/`)
+
 // notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among).
 func notByAjx(sp M, root string) map[string]bool {
 	files := map[string]bool{}
 	p := &ProjectFiles{Folder: root, marks: map[string]string{}}
-	p.among(sp, root, "", false, func(_, name string, _ bool) { files[name[1:]] = true })
+	p.among(sp, root, "", false, func(_, name string, _ bool) {
+		at := ofAttempt.FindString(name[1:]) // reports of which only some were committed: a clone has no state.json
+		if at == "" || !slices.ContainsFunc(ownFiles, func(file string) bool { return isFile(root + "/" + at + file) }) {
+			files[name[1:]] = true
+		}
+	})
 	return files
 }
 

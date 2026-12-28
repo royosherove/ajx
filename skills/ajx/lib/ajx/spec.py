@@ -1826,8 +1826,12 @@ def _brought_from(spec, root):
 
 def _not_by_ajx(spec, root):
     """The files in root, a folder that ajx writes to, that ajx did not write."""
-    from . import project_files   # it imports this module
-    return project_files.not_by_ajx(spec, root)
+    from . import kept_reports, project_files   # they import this module
+
+    def attempt(name):   # reports of which only some were committed: a clone has no state.json
+        at = re.match(r"(?:.*/)?runs/[^/]+-r[0-9]+/", name, re.S)
+        return at and any(os.path.isfile(f"{root}/{at[0]}{file}") for file in kept_reports.OWN_FILES)
+    return {name for name in project_files.not_by_ajx(spec, root) if not attempt(name)}
 
 
 def _plan_in(root):
