@@ -196,7 +196,7 @@
   "is missing there, or is not as it was saved": "a refused cleanup",
   "other users of this machine can read \u0000 until": "during a run",
   "what this attempt made can stay, also when the cleanup ends well": "during a cleanup",
-  "If one leads to an account, the checks look there now": "before owed checks",
+  "If one leads to another server or account now, the checks look there": "before owed checks",
   "This cleanup uses its own, so what was made can be left": "during a cleanup",
   "the private home of your checks": "after a run",
   "or use your GEMINI_API_KEY": "a sign-in",

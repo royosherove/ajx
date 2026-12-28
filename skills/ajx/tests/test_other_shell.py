@@ -129,8 +129,8 @@ class OtherShellTest(unittest.TestCase):
     def test_which_checks_reach_another_place(self):
         run = self.attempt({}, ("SHOP_ID",), "make reset")
         run.spec["teardown"] = []
-        for check, found, changed in (({"type": "a plugin's"}, {"COLOUR", "SHOP_ID"}, False), ({"type": "http", "url": "http://h:80/"}, {"SHOP_ID"}, False),
-                                      ({"type": "http", "url": "http://h:${COLOUR}/"}, {"COLOUR", "SHOP_ID"}, True)):
+        for check, found, changed in (({"type": "a plugin's"}, {"COLOUR", "SHOP_ID"}, False), ({"type": "http", "url": "http://h:80/"}, set(), False),
+                                      ({"type": "http", "url": "http://h:${COLOUR}/"}, {"COLOUR"}, True)):
             run.spec["verify"] = [check]
             with self.subTest(check), mock.patch.dict(os.environ, {"COLOUR": "red", "SHOP_ID": "1"}, clear=True):
                 other_shell.record(run)
@@ -152,6 +152,11 @@ class OtherShellTest(unittest.TestCase):
                 self.assertEqual(other_shell.asks(run, False, run.spec["verify"]), "")
             with mock.patch.dict(os.environ, {"SET_HERE": "2", "PAGE": "a"}, clear=True):
                 self.assertEqual(other_shell.others(run, False, run.spec["verify"]), ({"SET_HERE": "has another value than when this attempt began"}, set()))
+                self.assertNotIn("SET_HERE", other_shell.others(run, True, ())[0])   # the cleanup gets that of [env]
+                del run.state["shell_values"]["values"]["SET_HERE"]
+                self.assertEqual(other_shell.others(run, False, run.spec["verify"])[0], {"SET_HERE": "is set, and was not when this attempt began"})
+                del run.state["shell_values"]["addresses"]   # an older ajx kept no mark of it
+                self.assertEqual(other_shell.others(run, False, run.spec["verify"])[0], {})
 
 
 if __name__ == "__main__":

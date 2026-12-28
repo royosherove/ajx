@@ -2048,12 +2048,12 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()   # refused: no variable brings these checks back
         due = [check for i, check in enumerate(self.spec["verify"]) if (not first or _no_verdict(first[i]) or first[i].get("left_running")) and other_shell.can_reach(check)]   # those still to ask that can reach another place in another shell
         checks = (not refusal and self.status("execute") in TERMINAL and self._checks_run(stages)
-                  and (first_place.asks_command(self, first) or bool(other_shell.address_names(due))))
-        if checks and not cleans and cleanup_only(stages) and changed_since(self.spec):
+                  and ((commands := first_place.asks_command(self, first)) or bool(other_shell.address_names(due))))
+        if checks and cleanup_only(stages) and changed_since(self.spec):
             checks = False   # the cleanup goes on without them
         if not cleans and not checks and (not self.done("prepare") or self.status("execute") in TERMINAL or stages and "execute" not in stages):
             return
-        if (cleans or checks) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
+        if (cleans or checks and commands) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
             why = f"auth {self.auth.profile} has no value for {missing}, so the commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command"
         else:
             goes_on = not cleans and not checks   # to the worker, and then to all of them

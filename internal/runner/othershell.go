@@ -60,7 +60,10 @@ func (r *Run) keptOut(auth plugin.Auth, name string) bool {
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
 func (r *Run) namedVariables(auth plugin.Auth, commands []M) []string {
-	names := append(r.shellNames(commands), plugin.TableNames(auth)...)
+	names := r.shellNames(commands)
+	if slices.ContainsFunc(commands, func(cmd M) bool { return cmd["type"] != "http" }) { // no sign-in reaches an address
+		names = append(names, plugin.TableNames(auth)...)
+	}
 	slices.Sort(names)
 	return slices.Compact(slices.DeleteFunc(names, func(name string) bool { return r.notAsked(auth, name) }))
 }
@@ -84,7 +87,7 @@ func (r *Run) recordShell() {
 			values[name] = shellMark(key, name, value)
 		}
 	}
-	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "at": time.Now().Unix(), "values": values}
+	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "at": time.Now().Unix(), "addresses": true, "values": values}
 }
 
 // otherShell: how each variable differs for what is due now, those that the due commands name, and which are told and not asked. known: false for
@@ -112,7 +115,7 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
-		if set && then == shellMark(key, name, value) || !set && then == "" || r.notAsked(auth, name) || then == "" && r.keptOut(auth, name) { // an older ajx kept no mark of the last ones
+		if set && then == shellMark(key, name, value) || !set && then == "" || r.keptOut(auth, name) && (!slices.Contains(addressNames(checks), name) || then == "" && saved["addresses"] == nil) { // an older ajx kept no mark of the last ones
 			continue
 		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {
@@ -164,7 +167,7 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 		return ""
 	}
 	asked := slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return slices.Contains(told, name) })
-	r.shellTold = r.tellShell(cleans, slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return !slices.Contains(told, name) }), known)
+	r.shellTold = r.tellShell(cleans, checks, slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return !slices.Contains(told, name) }), known)
 	if len(asked) == 0 {
 		return ""
 	}
@@ -216,21 +219,21 @@ func (r *Run) acceptShell() error {
 }
 
 // tellShell names what differs where askShell does not ask: temporary keys are other ones each day; or nobody can tell.
-func (r *Run) tellShell(cleans bool, names []string, known bool) string {
+func (r *Run) tellShell(cleans bool, checks []M, names []string, known bool) string {
 	what := "variables that had another value when this attempt was made"
 	if !known {
-		if !cleans {
-			return ""
+		if cleans {
+			checks = util.Maps(r.Spec["teardown"])
 		}
 		auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
-		names = r.namedVariables(auth, util.Maps(r.Spec["teardown"]))
+		names = r.namedVariables(auth, checks)
 		what = "variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it)"
 	}
 	if len(names) == 0 {
 		return ""
 	}
 	if !cleans {
-		return fmt.Sprintf("[%s] WARNING the checks use %s: %s. If one leads to an account, the checks look there now", r.RunID, what, strings.Join(names, ", "))
+		return fmt.Sprintf("[%s] WARNING the checks use %s: %s. If one leads to another server or account now, the checks look there", r.RunID, what, strings.Join(names, ", "))
 	}
 	return fmt.Sprintf("[%s] WARNING the cleanup uses %s: %s. If one names what is removed, what this attempt made can stay, also when the cleanup ends well: "+
 		"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", "))

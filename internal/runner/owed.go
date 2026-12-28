@@ -48,17 +48,21 @@ func (r *Run) variableGone(stages []string) error {
 			due = append(due, check)
 		}
 	}
-	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (r.asksCommand(first) || len(addressNames(due)) > 0)
-	if checks && !cleans && CleanupOnly(stages) && changedSince(r.Spec) != "" {
+	commands := r.asksCommand(first)
+	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (commands || len(addressNames(due)) > 0)
+	if checks && CleanupOnly(stages) && changedSince(r.Spec) != "" {
 		checks = false // the cleanup goes on without them
 	}
-	missing := strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
+	missing := ""
+	if cleans || checks && commands { // no sign-in reaches an address
+		missing = strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
+	}
 	goesOn := !cleans && !checks // to the worker, and then to all of them
 	if goesOn && (!r.done("prepare") || isTerminal(r.Status("execute")) || len(stages) > 0 && !util.Contains(stages, "execute")) {
 		return nil
 	}
 	why := "auth " + auth.Base().Profile + " has no value for " + missing + ", so the commands could act in another account. The attempt stays as it is. Set " + missing + " and repeat this command"
-	if missing == "" || goesOn {
+	if missing == "" {
 		if !checks && !goesOn {
 			due = nil
 		}
@@ -184,7 +188,7 @@ func canReach(check M) bool {
 func (r *Run) addressChanged() bool {
 	web := slices.DeleteFunc(util.Maps(r.Spec["verify"]), func(check M) bool { return check["type"] != "http" })
 	found, _, _, _ := r.otherShell(false, web)
-	return slices.ContainsFunc(addressNames(web), func(name string) bool { return found[name] != "" })
+	return len(found) > 0
 }
 
 // noteOlderShell marks an attempt that an older ajx began and whose cleanup is owed, when

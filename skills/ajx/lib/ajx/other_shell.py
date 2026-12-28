@@ -35,7 +35,8 @@ def can_reach(check):
 
 def named(run, commands):
     """The variables of the shell that these commands and the sign-in table name. What the trial sets itself is compared by refuse_values."""
-    return {name for name in {*run._shell_names(commands), *payers.table_names(run.auth)} if not _kept_out(run, name)}
+    table = payers.table_names(run.auth) if any(cmd.get("type") != "http" for cmd in commands) else ()   # no sign-in reaches an address
+    return {name for name in {*run._shell_names(commands), *table} if not _kept_out(run, name)}
 
 
 def _kept_out(run, name):
@@ -71,7 +72,7 @@ def record(run):
     if not any(can_reach(check) for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
         run.state.pop("shell_values", None)
         return
-    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()),
+    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True,
                                  "values": {name: _mark(key, name, os.environ[name]) for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
@@ -86,10 +87,12 @@ def others(run, cleans, checks):
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
-        if not was and (_set_here(run, name) or "others" in saved and env_name_matches(name, _LIST["before"].split())):   # an older ajx kept no mark of these
+        if _set_here(run, name) and (name not in address_names(checks) or not was and "addresses" not in saved):
+            continue
+        if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
         anew = env_name_matches(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
-        if was != now and (name in due or not anew) and not _kept_out(run, name):
+        if was != now and (name in due or not anew):
             out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if was and lost else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = _DAY | _EACH_DAY if all(os.environ.get(name) and saved["values"].get(name) not in (None, _mark(key, name, "")) for name in _DAY) else set()   # temporary ones then and now
     if os.environ.get("GITHUB_ACTIONS") and "GITHUB_ACTIONS" not in out:
@@ -100,7 +103,7 @@ def others(run, cleans, checks):
 def address_changed(run):
     """A check would ask another server than when the attempt began."""
     web = [check for check in run.spec["verify"] if check["type"] == "http"]
-    return not set(address_names(web)).isdisjoint(others(run, False, web)[0] or ())
+    return bool(others(run, False, web)[0])
 
 
 def where(run):
@@ -114,7 +117,7 @@ def asks(run, cleans, checks):
     if not os.path.isdir(where(run)):
         return ""
     asked = sorted(set(found or ()) - told)
-    run.shell_told = _tells(run, cleans, sorted(told) if found is not None else None)
+    run.shell_told = _tells(run, run.spec["teardown"] if cleans else checks, cleans, sorted(told) if found is not None else None)
     if not asked:
         return ""
     path, lost = Path(run.spec["path"]).resolve(), marks_lost(run)
@@ -132,16 +135,16 @@ def asks(run, cleans, checks):
             f"was then. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
 
 
-def _tells(run, cleans, names):
+def _tells(run, commands, cleans, names):
     """What differs where asks() does not ask: temporary keys are other ones each day; or nobody can tell (names is None)."""
     what = "variables that had another value when this attempt was made"
     if names is None:
-        names = sorted(named(run, run.spec["teardown"])) if cleans else ()
+        names = sorted(named(run, commands))
         what = "variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it)"
     if not names:
         return ""
     if not cleans:
-        return f"[{run.run_id}] WARNING the checks use {what}: {', '.join(names)}. If one leads to an account, the checks look there now"
+        return f"[{run.run_id}] WARNING the checks use {what}: {', '.join(names)}. If one leads to another server or account now, the checks look there"
     return (f"[{run.run_id}] WARNING the cleanup uses {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
             "also when the cleanup ends well: look for it, and remove it yourself")
 
