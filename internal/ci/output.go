@@ -12,9 +12,16 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-type notFreshError struct{ out string }
+type notFreshError struct {
+	out  string
+	back []string // these attempts came back just now
+}
 
 func (e *notFreshError) Error() string {
+	if len(e.back) > 0 {
+		return fmt.Sprintf("%s was emptied after an ajx was killed there, and ajx put %s back once; nothing was started. Pass a fresh --output or empty the folder again for a new evaluation, "+
+			"or pass --allow-reuse to resume them", e.out, spec.InputList(e.back))
+	}
 	return fmt.Sprintf("%s already holds attempts; pass a fresh --output for a new evaluation, or --allow-reuse to resume them", e.out)
 }
 
@@ -49,12 +56,13 @@ func (s *Session) claimOutput(out string) error {
 	s.lock = lock
 	s.paths.out = out
 	s.mu.Unlock()
+	back := runner.ReportsAreBack(out, !s.o.AllowReuse, func(line string) { s.o.Say("ci: " + line) }) // before anybody asks whether the folder is fresh, and what changed
 	attempts, err := hasAttempts(out)
 	if err != nil {
 		return err
 	}
 	if attempts && !s.o.AllowReuse {
-		return &notFreshError{out}
+		return &notFreshError{out, back}
 	}
 	if found := s.foreignFiles(out); len(found) > 0 {
 		return fmt.Errorf("%w; nothing was started", &render.ForeignError{Paths: found})

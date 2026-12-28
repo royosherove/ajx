@@ -200,7 +200,19 @@ class Store:
 
     def waits(self):
         """An attempt has not looked again yet."""
-        return any(Path(self.out).glob("runs/*/project-files"))
+        return bool(self.looks())
+
+    def looks(self):
+        """The first looks of those attempts, by their files: in the reports, or in the store when these are gone."""
+        stored = Path(f"{self.dir}/reports").glob("runs/*/project-files")
+        return sorted(Path(self.out).glob("runs/*/project-files")) + sorted(
+            path for path in stored if not os.path.lexists(f"{self.out}/runs/{path.parent.name}/state.json"))
+
+    def closes(self, attempt):
+        """The attempt has looked again. The second name of its look goes first, else it would come back."""
+        self.open.discard(attempt)
+        if home():
+            Path(f"{self.dir}/reports/runs/{attempt}/project-files").unlink(missing_ok=True)
 
     def keep(self, look, say, attempt=""):
         """Sees to it that the bytes of all files of the look are at hand. What goes wrong stops no attempt: it is said."""
@@ -1703,7 +1715,7 @@ def orphans(project):
     [(the store, the output folder, where the copies lie)]"""
     found = []
     for place, out in _outputs():
-        if not os.path.isdir(f"{out}/runs"):
+        if not os.path.isdir(f"{out}/runs") and (not os.path.isdir(f"{place}/reports/runs") or store(out).looks()):   # else it was looked at since
             of = []
             for name in sorted(_alls(place)):
                 with suppress(OSError, ValueError, TypeError, IndexError):

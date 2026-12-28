@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import leftover, spec as specmod, util
+from . import leftover, project_files, spec as specmod, util
 
 
 def in_folder(trial, out, state_of):
@@ -16,18 +16,18 @@ def in_folder(trial, out, state_of):
     whatever the trial file names by then."""
     left, spec = [], None
     try:
-        runs = sorted(d for d in (Path(out) / "runs").iterdir() if d.is_dir())
+        runs = project_files.attempts_of(out)
     except (OSError, ValueError):   # ValueError: a name that no file can have
         return left
-    for run in runs:
+    for name, run in runs:
         try:
-            why, again = leftover.left_cleanup(state_of(run), run)
+            why, again = project_files.cleanup_left_in(out, run, state_of(run))
         except Exception:  # noqa: BLE001 - a damaged record of a folder that was left never stops the page
             why, again = f"what {run / 'state.json'} records cannot be read, so its cleanup is not known", ""
         if not why:
             continue
 
-        def named(text, run_id=run.name):
+        def named(text, run_id=name):
             text = specmod.name_output({"trial": {"output_dir": str(out)}, "_own_output_dir": "?"}, text)
             return text.removesuffix(".").replace("<trial>", shlex.quote(str(trial))).replace("<attempt>", run_id)
         first = ""
@@ -36,8 +36,8 @@ def in_folder(trial, out, state_of):
                 if spec is None:
                     spec = specmod.load(trial, cleanup_only=True)
                     spec["trial"]["output_dir"] = str(out)
-                first = leftover.before_cleanup(spec, run.name).removeprefix(f"{run.name}: ")
-        left.append({"id": run.name, "why": named(why), "first": named(first), "command": named(again)})
+                first = leftover.before_cleanup(spec, name).removeprefix(f"{name}: ")
+        left.append({"id": name, "why": named(why), "first": named(first), "command": named(again)})
     return left
 
 
@@ -58,12 +58,12 @@ def _anothers(trial, out):
 
 
 def folders(trial, out, entries, state_of):
-    """The output folders that a restart or a fresh folder left with such attempts."""
+    """The output folders that a restart, a fresh folder or a killed ajx left with such attempts."""
     left, seen = [], {"", str(out)}
-    for e in entries:
-        folder = e.get("from")
-        folder = os.path.normpath(Path(trial).parent / folder) if folder and isinstance(folder, str) else ""
-        if folder in seen or e.get("kind") not in ("fresh_output", "restart_requested"):
+    named = [e.get("from") for e in entries if e.get("kind") in ("fresh_output", "restart_requested")]
+    named = [os.path.normpath(Path(trial).parent / folder) for folder in named if folder and isinstance(folder, str)]
+    for folder in named + project_files.killed_elsewhere(trial, out):
+        if folder in seen:
             continue
         seen.add(folder)
         if (attempts := in_folder(trial, folder, state_of)) and not _anothers(trial, folder):
