@@ -110,7 +110,7 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
 		if set && then == shellMark(key, name, value) || !set && then == "" || r.notAsked(auth, name) {
 			continue
-		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && cloudauth.Matches(name, job)) ||
+		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
 			then == "" && saved["others"] != nil && (itsOwn || cloudauth.Matches(name, slices.Concat(oneDay, job))) {
 			continue
 		} else if !set {

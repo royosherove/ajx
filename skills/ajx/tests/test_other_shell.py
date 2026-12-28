@@ -74,8 +74,9 @@ class OtherShellTest(unittest.TestCase):
 
     def test_one_of_a_terminal_asks_when_a_command_names_it(self):
         for name in ("CI_JOB_ID", "BUILD_NUMBER", "TMPDIR", "USER"):
-            self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}), ([], []))
-            self.assertEqual(self.asks({}, {name: "77"}, {}), ([name] if "_" in name else [], []))   # no job of a CI: a script of the cleanup can read it
+            self.assertEqual(self.asks({}, {"CI": "1", name: "77"}, {"CI": "1", name: "78"}), ([], []))
+            for later in ({}, {name: "78"}):   # no job of a CI: a script of the cleanup can read it
+                self.assertEqual(self.asks({}, {name: "77"}, later), ([name] if "_" in name else [], []))
             self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
         for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_X", "GIT_DIR"):   # as in the commands of the console
             self.assertEqual(self.asks({}, {}, {name: "1"}, teardown=f"echo ${name}"), ([], []))
