@@ -2481,6 +2481,8 @@ class Run(held_sign_in.Holder):
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
+        if self.state.get("given"):   # to the [[preflight]] of a try before; its marks are made with that token
+            self.state["given_before"] = {key: self.state[key] for key in ("run_token", "given", "given_before") if key in self.state}
         self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
         self.state["given"] = {}
         self.state["compose_project"] = os.path.basename(str(paths["workspace"])).lower()   # its absence marks an older ajx (compose_left.older)

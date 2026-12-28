@@ -91,17 +91,18 @@ def gone(run):
 
 
 def _gone_elsewhere(run):
-    """gone for the other attempts of this output folder: (the variables, the marks of one cannot be read)."""
+    """gone for the other attempts of this output folder, and for this one before it was prepared again: (the variables, the marks of one
+    cannot be read)."""
     _take_sign_ins()
     run._salt(False)   # keys has today's then
     known, runs = {*_values, *os.environ.values()}, run.run_dir.parent
     for path in runs.glob("*/state.json"):
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError, RecursionError):   # a damaged one is told elsewhere
             info = os.stat(path)
             stamp = info.st_ino, info.st_size, info.st_mtime_ns, len(known), len(keys)
             if path.parent != run.run_dir and _elsewhere.get(path, ("",))[0] != stamp:
-                _elsewhere[path] = stamp, _look(path, known)
-    found = _elsewhere_of(run)
+                _elsewhere[path] = stamp, _look(read_json(path, {}), known)
+    found = _elsewhere_of(run) + [_look(run.state.get("given_before"), known)]
     return sorted({name for names, *_ in found for name in names}), any(unread for _, unread, _ in found)
 
 
@@ -109,27 +110,28 @@ def _elsewhere_of(run):
     return [gone for path, (_, gone) in list(_elsewhere.items()) if path.parent.parent == run.run_dir.parent and path.parent != run.run_dir]
 
 
-def _look(path, known):
+def _look(state, known):
     names, unread, keyless = set(), False, False
-    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError, RecursionError):   # a damaged one is told elsewhere
-        state = read_json(path, {})
-        copy = f"{(state.get('paths') or {}).get('config_dir')}/auth.json"
-        if os.path.isfile(copy):   # that worker can have renewed its sign-in just before ajx was killed or stopped
-            known_values.sign_in(copy)
-            _take_sign_ins()
-            known = {*known, *_values}
-        for sign, marks in (state.get("given") or {}).items():
-            if sign.startswith(_NO_KEY):   # of this process, or nobody can read them
-                keyless = keyless or not sign.endswith(inputfiles.keyed_digest(_HERE, "key"))
-                continue
-            salt = inputfiles.keyed_digest(keys[sign], state.get("run_token") or "") if sign in keys else ""
-            here = {inputfiles.keyed_digest(salt, value)[:16]: value for value in known} if salt else {}
-            unread = unread or not salt
-            for mark, name in marks.items():
-                if mark in here:
-                    known_values.note(name, here[mark])   # hidden from now on, and not given to this attempt
-                else:
-                    names.add(name or "a variable")
+    with contextlib.suppress(AttributeError, TypeError):
+        while state:   # and the tries before, see Run.stage_prepare
+            copy = f"{(state.get('paths') or {}).get('config_dir')}/auth.json"
+            if os.path.isfile(copy):   # that worker can have renewed its sign-in just before ajx was killed or stopped
+                known_values.sign_in(copy)
+                _take_sign_ins()
+                known = {*known, *_values}
+            for sign, marks in (state.get("given") or {}).items():
+                if sign.startswith(_NO_KEY):   # of this process, or nobody can read them
+                    keyless = keyless or not sign.endswith(inputfiles.keyed_digest(_HERE, "key"))
+                    continue
+                salt = inputfiles.keyed_digest(keys[sign], state.get("run_token") or "") if sign in keys else ""
+                here = {inputfiles.keyed_digest(salt, value)[:16]: value for value in known} if salt else {}
+                unread = unread or not salt
+                for mark, name in marks.items():
+                    if mark in here:
+                        known_values.note(name, here[mark])   # hidden from now on, and not given to this attempt
+                    else:
+                        names.add(name or "a variable")
+            state = state.get("given_before")
     return names, unread, keyless
 
 
@@ -138,8 +140,8 @@ def _why(run):
     names, whose, way = gone(run), "this attempt", ""
     unread = names and set(run.state["given"]) - {_marks(run, False)[1]}
     if not names:
-        (names, unread), whose = _gone_elsewhere(run), "another attempt of this trial"
-        way = " (under any name), or use a new output_dir"
+        (names, unread), whose = _gone_elsewhere(run), "an earlier run of this trial"
+        way = " (under any name)"
     if not names:
         return "", ""
     key = " (ajx cannot read its marks without the .ajx-console/settings.key that they were made with)" if unread else ""

@@ -994,6 +994,9 @@ func (r *Run) stagePrepare() error {
 	if _, known := r.State["setup_started"]; !known {
 		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
 	}
+	if len(util.MapOr(r.State["given"])) > 0 { // to the [[preflight]] of a try before; its marks are made with that token
+		r.State["given_before"] = pick(r.State, "run_token", "given", "given_before")
+	}
 	r.State["run_token"] = randHex()
 	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
 	r.State["given"] = M{}

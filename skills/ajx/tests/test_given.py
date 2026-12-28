@@ -132,8 +132,18 @@ class GivenTest(unittest.TestCase):
                 texts = [json.loads((run / f"{name}.json").read_text()) for name in ("preflight", "setup")]
                 texts = [texts[0][0]["stdout"], texts[1][0]["stdout"], json.loads((run / "verify.json").read_text())["checks"][0]["stdout"]]
                 for one in texts:
-                    self.assertTrue(one.startswith("client key=<redacted>\n" if kept else "not kept: another attempt of this trial was given a value of OPENAI_API_KEY that ajx"), (one, said))
+                    self.assertTrue(one.startswith("client key=<redacted>\n" if kept else "not kept: an earlier run of this trial was given a value of OPENAI_API_KEY that ajx"), (one, said))
                 self.assertEqual(said.count("what its commands print is not kept"), int(not kept), said)
+
+    def test_an_attempt_that_is_prepared_again(self):
+        # The sign-in check of the first try fails, and the person sets another key.
+        self.trial.write_text(self.trial.read_text() + f'[[preflight]]\nname = "in"\nrun = "echo key=$OPENAI_API_KEY >> {self.root}/app.log; cat {self.root}/app.log; test -e {self.root}/right"\n')
+        self.ajx("prepare,execute", OPENAI_API_KEY=self.key)
+        (self.root / "right").touch()
+        said = self.ajx("prepare,execute", OPENAI_API_KEY=self.new)
+        text = (self.run_dir / "preflight.json").read_text()
+        self.assertNotIn(self.key, text + said)
+        self.assertIn("not kept: an earlier run of this trial was given a value of OPENAI_API_KEY", text, said)
 
     def test_a_version_that_is_hidden_is_still_compared(self):
         spec = {"path": str(self.trial), "trial": {"output_dir": str(self.root / "out")}, "cells": []}

@@ -109,8 +109,8 @@ A log or a file in the home can still hold what an earlier attempt was given. So
 or cell too: when a key changed between two calls, or is missing in the second one, what `[[preflight]]`, `[[setup]]`, the checks, `[[teardown]]` and
 `product_version_cmd` print there is not written down (of a version that is not on record yet a mark is, so that a later one is still compared).
 A sign-in that another attempt's worker renewed just before a stop or a kill is read from its copy. In one call, or in the same shell, nothing is held back.
-After a change, set the old value under any name too, or use a new `output_dir`. ajx cannot know what an attempt was given whose folder is gone, or that an
-older ajx made, or one in a trial folder where `settings.key` cannot be written (it says that once); nor does `ajx ci` in a new output folder, where no earlier attempt lies.
+After a change, set the old value under any name too. An attempt that is prepared again keeps the marks of the try before (`given_before`). ajx cannot know what an attempt was given whose folder is gone, or that an
+older ajx made, or one in a trial folder where `settings.key` cannot be written (it says that once); nor in a new output folder (`ajx ci` makes one), where no earlier attempt lies: clean such a log first.
 
 An `http` check that cannot make its request names the url as the trial file has it. When an auth plugin's own
 command fails, the record names the program and leaves its arguments out. When its `cleanup()` fails, ajx

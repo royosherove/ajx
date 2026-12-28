@@ -123,7 +123,8 @@ type givenThere struct {
 	keyless bool     // there was no settings.key: nobody can read them
 }
 
-// goneElsewhere is goneValues for the other attempts of this output folder. unread: the marks of one cannot be read.
+// goneElsewhere is goneValues for the other attempts of this output folder, and for this one before it was prepared again.
+// unread: the marks of one cannot be read.
 func (r *Run) goneElsewhere() (names []string, unread bool) {
 	r.salt(false) // givenElsewhere.keys has today's then
 	known := map[string]bool{}
@@ -143,13 +144,14 @@ func (r *Run) goneElsewhere() (names []string, unread bool) {
 		dev, ino := util.FileID(path)
 		stamp := fmt.Sprint(dev, ino, st.Size(), st.ModTime().UnixNano(), len(known), len(givenElsewhere.keys))
 		if givenElsewhere.runs[path].stamp != stamp {
-			found := lookGiven(path, known)
+			found := lookGiven(util.ReadMap(path), known) // a damaged one is told elsewhere
 			found.stamp = stamp
 			givenElsewhere.runs[path] = found
 		}
 	}
+	before := lookGiven(util.MapOr(r.State["given_before"]), known)
 	givenElsewhere.Unlock()
-	for _, found := range r.lookedElsewhere() {
+	for _, found := range append(r.lookedElsewhere(), before) {
 		names, unread = append(names, found.names...), unread || found.unread
 	}
 	slices.Sort(names)
@@ -167,8 +169,7 @@ func (r *Run) lookedElsewhere() (all []givenThere) {
 	return all
 }
 
-func lookGiven(path string, known map[string]bool) (found givenThere) {
-	state := util.ReadMap(path)                                                                  // a damaged one is told elsewhere
+func lookGiven(state M, known map[string]bool) (found givenThere) {
 	if copied := util.S(util.Get(state, "paths", "config_dir")) + "/auth.json"; isFile(copied) { // that worker can have renewed its sign-in just before ajx was killed or stopped
 		util.SignInFile(copied)
 		known = maps.Clone(known)
@@ -198,6 +199,10 @@ func lookGiven(path string, known map[string]bool) (found givenThere) {
 			}
 		}
 	}
+	if before := util.MapOr(state["given_before"]); len(before) > 0 { // the tries before, see stagePrepare
+		older := lookGiven(before, known)
+		found.names, found.unread, found.keyless = append(found.names, older.names...), found.unread || older.unread, found.keyless || older.keyless
+	}
 	return found
 }
 
@@ -210,7 +215,7 @@ func (r *Run) whyNotKept() (why, more string) {
 			unread = unread || each != sign
 		}
 	} else if names, unread = r.goneElsewhere(); len(names) > 0 {
-		whose, way = "another attempt of this trial", " (under any name), or use a new output_dir"
+		whose, way = "an earlier run of this trial", " (under any name)"
 	} else {
 		return "", ""
 	}
