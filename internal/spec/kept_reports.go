@@ -195,7 +195,7 @@ func DropReports(out string) {
 func (r *Reports) Begin() {
 	runs, _ := os.ReadDir(r.kept.out + "/runs")
 	for began := time.Now(); len(runs) > 0; runs = runs[1:] {
-		if id := runs[0].Name(); !lexistsThere(r.kept.out + "/runs/" + id + "/state.json") {
+		if id := runs[0].Name(); attemptIn(r.kept.out + "/runs/" + id)["stages"] == nil { // none, or a folder of the person
 			continue
 		} else if !archived(r.kept.out + "/runs/" + id) {
 			r.KeepOutput(id, false)

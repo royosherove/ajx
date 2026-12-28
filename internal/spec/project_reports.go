@@ -99,13 +99,18 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 	}
 }
 
-// attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name.
+// attemptIn is the state of the attempt in this folder, nil when it holds none: what ajx writes there tells, never a name. Without
+// the state its worker's output tells: a sign-in can lie there.
 func attemptIn(folder string) M {
 	if !isFile(folder + "/state.json") {
+		if isFile(folder+"/execute.raw.jsonl") && !lexistsThere(folder+"/state.json") {
+			return M{}
+		}
 		return nil
 	}
 	state := util.ReadMap(folder + "/state.json")
-	if util.Map(state["stages"]) == nil {
+	stages := util.Map(state["stages"])
+	if stages == nil || slices.ContainsFunc(util.SortedKeys(stages), func(name string) bool { return util.Map(stages[name]) == nil }) {
 		return nil
 	}
 	return state

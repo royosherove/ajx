@@ -1428,6 +1428,9 @@ def _read(folder):
                 (_, ident, ref, own), text = mark.partition("\n")[0].split(" "), mark.partition("\n")[2]
                 unit = commits[f"{root}/{rel}"] = _Unit(ident, "c", root, f"{folder}/{top}")
                 unit.repo, unit.ref, unit.text, unit.own = f"{root}/{rel[:-len(ref) - 1]}", ref, text, f"{folder}/{own}"
+                common = os.path.dirname(os.path.dirname(unit.repo))
+                if ref.startswith(STAGED) and os.path.basename(os.path.dirname(unit.repo)) == "worktrees" and not is_repo(unit.repo) and is_repo(common):   # the worktree was removed
+                    unit.repo, unit.text = common, f"{common}\n{text.partition(chr(10))[2]}"
             elif mark == "r":
                 repos.add(f"{os.fsdecode(base64.b64decode(head[2][int(top)]))}/{rel}")
             elif not os.path.lexists(f"{folder}/{name}"):
@@ -1671,7 +1674,7 @@ def not_back(folders, told=(), asked=None):
         refs_at = {unit.repo: _refs_at(unit.repo) for unit, _ in loose.values()}
         brings = {place: _brings_ref(unit, refs_at[unit.repo]) if is_repo(unit.repo) else "" for place, (unit, _) in loose.items()}
         away = {place: f"; its repository `{unit.repo}` is not there now, and once it is back `ajx status` says how" for place, (unit, _) in loose.items() if not is_repo(unit.repo)}
-        show = [f"Then `git -C {shlex.quote(unit.text.partition(chr(10))[0])} show {_staged_tag(unit.kept)}` shows what was staged. " for place, (unit, _) in loose.items() if brings[place] and unit.ref.startswith(STAGED)][:1]
+        show = [f"Then `git -C {shlex.quote(unit.text.partition(chr(10))[0])} show refs/tags/{_staged_tag(unit.kept)}` shows what was staged. " for place, (unit, _) in loose.items() if brings[place] and unit.ref.startswith(STAGED)][:1]
         shown = [f"the {'staged version of' if unit.ref.startswith(STAGED) else 'stash' if unit.text else 'tag' if unit.ref.startswith('refs/tags/') else 'branch'} "
                  f"{_plain(unit.text.partition(chr(10))[2] if unit.ref.startswith(STAGED) else unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else away.get(place) or ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
         steps, at = " && ".join(dict.fromkeys(filter(None, brings.values()))), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
@@ -1743,7 +1746,7 @@ def _brings_ref(unit, there):
             return ""
         git = f"{git} fetch --no-tags {shlex.quote(unit.own)} refs/kept/{unit.kept} && {git}"
     if unit.ref.startswith(STAGED):
-        return f"{git} tag {_staged_tag(unit.kept)} {unit.kept}"
+        return f"{git} -c tag.gpgSign=false tag {_staged_tag(unit.kept)} {unit.kept}"   # to sign it git would ask for a message
     if unit.text:
         git += "" if os.path.basename(unit.repo) == ".git" else " --work-tree=."   # it asks for one
         return f"{git} stash store -m {shlex.quote(_plain(unit.text))} {unit.kept}"
@@ -1754,7 +1757,7 @@ def _brings_ref(unit, there):
         name = f"{name.replace('/', '-')}-before-{short}"
     if name[0] == "-":   # git would take it for an option; '': only when there is none
         return f"{git} update-ref {shlex.quote(f'refs/{kind}/{name}')} {unit.kept} ''"
-    return f"{git} {'tag' if kind == 'tags' else 'branch'} {shlex.quote(name)} {unit.kept}"
+    return f"{git} {'-c tag.gpgSign=false tag' if kind == 'tags' else 'branch'} {shlex.quote(name)} {unit.kept}"
 
 
 class Asked:

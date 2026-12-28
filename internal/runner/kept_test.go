@@ -189,7 +189,7 @@ func TestEachLossComesBackWithThePrintedCommand(t *testing.T) {
 // The person goes on with their work before they type what is printed, and a repository that is away has nothing back.
 func TestWhatIsPrintedHoldsAtAnyTime(t *testing.T) {
 	k := newKeptTrial(t)
-	k.sh("cd p; git init -q -b main .; git config user.name a; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; echo S > a; git stash -q; echo GOOD > a; git add a; echo two > a")
+	k.sh("cd p; git init -q -b main .; git config user.name a; git config tag.gpgSign true; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; echo S > a; git stash -q; echo GOOD > a; git add a; echo two > a")
 	record := k.run(k.trial("cd p; git stash drop -q; git reset -q", 1), false, "prepare", "execute", "verify", "teardown", "render")
 	said := spec.KeptWords(record)
 	k.sh("mv p/.git g")
@@ -207,6 +207,18 @@ func TestWhatIsPrintedHoldsAtAnyTime(t *testing.T) {
 	}
 	if left := spec.KeptWords(record); left != "" {
 		t.Error("all is back", left)
+	}
+}
+
+// The tag is in the repository, also when the worktree that it was staged in is gone.
+func TestAStagedVersionOfARemovedWorktree(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("rmdir p; mkdir m; cd m; git init -q -b main .; git config user.name a; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; git worktree add -q -b w ../p; cd ../p; echo GOOD > a; git add a; echo two > a")
+	record := k.run(k.trial("cd p; git reset -q", 1), false, "prepare", "execute", "verify", "teardown", "render")
+	k.sh("git -C m worktree remove --force ../p")
+	typed := regexp.MustCompile("which writes over nothing, type `(.*?)`\\. Then `(.*?)` shows").FindStringSubmatch(spec.KeptWords(record))
+	if typed == nil || k.sh(typed[1]+"; "+typed[2]) != "GOOD\n" || spec.KeptWords(record) != "" {
+		t.Error(typed, spec.KeptWords(record))
 	}
 }
 

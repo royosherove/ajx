@@ -588,7 +588,7 @@ class KeptTests(unittest.TestCase):
 
     def test_what_is_printed_holds_at_any_time(self):
         # the person goes on with their work before they type it, and a repository that is away has nothing back
-        self.sh("cd p; git init -q -b main .; git config user.name a; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; echo S > a; git stash -q; echo GOOD > a; git add a; echo two > a")
+        self.sh("cd p; git init -q -b main .; git config user.name a; git config tag.gpgSign true; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; echo S > a; git stash -q; echo GOOD > a; git add a; echo two > a")
         self.trial("cd p; git stash drop -q; git reset -q")
         self.run_all()
         record = self.states()["a-r1"]["project_folder"]
@@ -603,6 +603,16 @@ class KeptTests(unittest.TestCase):
         self.sh(typed[1])
         self.assertEqual(self.sh(f"cd p; git show :a; cat a; {typed[2]}").stdout, "NEWER\nlater\nGOOD\n")
         self.assertEqual(kept.words([record]), "")
+
+    def test_a_staged_version_of_a_removed_worktree(self):
+        # the tag is in the repository
+        self.sh("rmdir p; mkdir m; cd m; git init -q -b main .; git config user.name a; git config user.email a@example.com; echo one > a; git add a; git commit -qm x; git worktree add -q -b w ../p; cd ../p; echo GOOD > a; git add a; echo two > a")
+        self.trial("cd p; git reset -q")
+        self.run_all()
+        self.sh("git -C m worktree remove --force ../p")
+        record = self.states()["a-r1"]["project_folder"]
+        typed = re.search(r"which writes over nothing, type `(.*?)`\. Then `(.*?)` shows", kept.words([record]))
+        self.assertEqual((self.sh(f"{typed[1]}; {typed[2]}").stdout, kept.words([record])), ("GOOD\n", ""))
 
     def test_a_note_in_a_kept_attempt_is_named(self):
         # of an attempt that is not archived ajx keeps only what it wrote itself

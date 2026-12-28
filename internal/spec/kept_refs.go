@@ -465,7 +465,7 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 		git += " fetch --no-tags " + util.ShellQuote(u.own) + " refs/kept/" + u.kept + " && " + git
 	}
 	if isStaged(u.ref) {
-		return git + " tag " + stagedTag(u.kept) + " " + u.kept
+		return git + " -c tag.gpgSign=false tag " + stagedTag(u.kept) + " " + u.kept // to sign it git would ask for a message
 	}
 	if u.text != "" && filepath.Base(u.repo) != ".git" {
 		git += " --work-tree=." // it asks for one
@@ -488,7 +488,7 @@ func (u keptUnit) bringsRef(there map[string]lostRef) string {
 	case name[0] == '-': // git would take it for an option; '': only when there is none
 		return git + " update-ref " + util.ShellQuote("refs/"+kind+"/"+name) + " " + u.kept + " ''"
 	case kind == "tags":
-		return git + " tag " + util.ShellQuote(name) + " " + u.kept
+		return git + " -c tag.gpgSign=false tag " + util.ShellQuote(name) + " " + u.kept
 	}
 	return git + " branch " + util.ShellQuote(name) + " " + u.kept
 }

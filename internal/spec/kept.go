@@ -1516,7 +1516,12 @@ func readKept(folder string) (units map[string]keptUnit, away map[string]string,
 				first, text, _ := strings.Cut(one[1][2:], "\n")
 				words := strings.Split(first+"  ", " ")
 				id, ref := words[0], words[1]
-				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: root + "/" + strings.TrimSuffix(rel, "/"+ref), ref: ref, text: text, own: folder + "/" + words[2]}
+				repo := root + "/" + strings.TrimSuffix(rel, "/"+ref)
+				if common := filepath.Dir(filepath.Dir(repo)); isStaged(ref) && filepath.Base(filepath.Dir(repo)) == "worktrees" && !isRepo(repo) && isRepo(common) { // the worktree was removed
+					_, path, _ := strings.Cut(text, "\n")
+					repo, text = common, common+"\n"+path
+				}
+				commits[root+"/"+rel] = keptUnit{kept: id, kind: "c", root: root, top: folder + "/" + top, repo: repo, ref: ref, text: text, own: folder + "/" + words[2]}
 			} else if one[1] == "r" {
 				repos[root+"/"+rel] = true
 			} else if !lexistsThere(folder + "/" + one[0]) {
@@ -2036,7 +2041,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				cleaned = "; its repository `" + unit.repo + "` is not there now, and once it is back `ajx status` says how"
 			} else if step = unit.bringsRef(refs[unit.repo]); step != "" {
 				if top, _, _ := strings.Cut(unit.text, "\n"); isStaged(unit.ref) && show == "" {
-					show = " Then `git -C " + util.ShellQuote(top) + " show " + stagedTag(unit.kept) + "` shows what was staged."
+					show = " Then `git -C " + util.ShellQuote(top) + " show refs/tags/" + stagedTag(unit.kept) + "` shows what was staged."
 				}
 				steps, staged = append(steps, step), staged || unit.text != "" && !isStaged(unit.ref) && unit.hasStaged()
 			} else {

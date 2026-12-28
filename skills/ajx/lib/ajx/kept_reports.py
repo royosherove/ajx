@@ -64,10 +64,13 @@ def _archived(folder):
 
 
 def attempt_in(folder):
-    """The state of the attempt in this folder, None when it holds none: what ajx writes there tells, never a name."""
-    with suppress(OSError, ValueError, AttributeError, RecursionError):
+    """The state of the attempt in this folder, None when it holds none: what ajx writes there tells, never a name. Without the state
+    its worker's output tells: a sign-in can lie there."""
+    if not os.path.lexists(f"{folder}/state.json"):
+        return {} if os.path.isfile(f"{folder}/execute.raw.jsonl") else None
+    with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
         state = read_json(f"{folder}/state.json", {}) if os.path.isfile(f"{folder}/state.json") else {}
-        if isinstance(state.get("stages"), dict):
+        if all(isinstance(stage, dict) for stage in state["stages"].values()):
             return state
     return None
 
@@ -136,7 +139,7 @@ class Reports:
         """Keeps what is there before the first command."""
         began, runs = time.monotonic(), f"{self.kept.out}/runs"
         for name in sorted(os.listdir(runs), key=os.fsencode) if os.path.isdir(runs) else ():
-            if not os.path.lexists(f"{runs}/{name}/state.json"):
+            if "stages" not in (attempt_in(f"{runs}/{name}") or {}):   # none, or a folder of the person
                 continue
             if not _archived(f"{runs}/{name}"):
                 self.keep_output(name)
