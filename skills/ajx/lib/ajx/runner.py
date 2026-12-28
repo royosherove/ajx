@@ -2440,6 +2440,9 @@ class Run(held_sign_in.Holder):
                 self._links_changed(paths["workspace"])
         fixture = self.spec["task"].get("fixture_dir") or ""
         self.state["setups"] = {"ended": 0, "of": len(self.spec["setup"])}   # see _protect
+        self.state.pop("trial_files", None)
+        if self.spec["setup"]:
+            self._note_trial_files("before_setup", inputfiles.check(self.spec).trial_files())
         self._asks_again(paths["workspace"])
         if why := util.say_when_slow()(waysback.leads_back)(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
@@ -2813,6 +2816,11 @@ class Run(held_sign_in.Holder):
             del self.state["still_running"]
         return [stray["name"] for stray in kept]
 
+    def _note_trial_files(self, when, files):
+        """How the files of the trial folder were at one moment, for `ajx compare`; None: not known."""
+        notes = {key: value for key, value in (self.state.get("trial_files") or {}).items() if key != when}
+        self.state["trial_files"] = notes if files is None else {**notes, when: files}
+
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
         try:
@@ -2858,8 +2866,10 @@ class Run(held_sign_in.Holder):
             began = util.parse_ts(self.state["execute"]["started_at"]).timestamp() if (self.state.get("execute") or {}).get("started_at") else 0
             self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"], began))
             self.save()
+        read, settled_one = inputfiles.check(self.spec).trial_files(), False
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
+            settled_one = settled_one or bool(settled)
             if settled and not first[i].get("left_running"):
                 results.append(first[i])  # it judged the world the worker left; that is gone
                 continue
@@ -2937,6 +2947,9 @@ class Run(held_sign_in.Holder):
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
+        if not settled_one:   # else the note of those that judged first stays
+            self._note_trial_files("before_checks", read)
+        self._note_trial_files("after_checks", inputfiles.check(self.spec).trial_files())
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
         not_made = [r["name"] for r in results if r.get("not_made")]
