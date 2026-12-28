@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,12 +45,9 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		tell = func(m string) { fmt.Println(m) }
 	}
 	if util.Truthy(sp["_cleanup_only"]) && !isDir(out) {
-		if err := BringReports(out, tell); err != nil {
-			return nil, err
+		if err := BringReports(out, tell); err != nil || !isDir(out) {
+			return nil, cmp.Or(err, error(spec.Errorf("cleanup requires an existing matrix output directory")))
 		}
-	}
-	if util.Truthy(sp["_cleanup_only"]) && !isDir(out) {
-		return nil, spec.Errorf("cleanup requires an existing matrix output directory")
 	}
 	if err := CheckFixture(sp, o); err != nil {
 		return nil, err
@@ -695,15 +693,21 @@ func reportsOf(out string, log func(string)) *spec.Reports {
 }
 
 // ReportsAreBack is for `ajx ci`, which holds the lock and starts no attempt in a used folder: these came back, of an ajx that was killed.
-// once: a person who empties the folder after that means it.
-func ReportsAreBack(out string, once bool, log func(string)) []string {
-	left := spec.ReportsLeft(out)
-	if len(left) > 0 {
-		if reports := reportsOf(out, log); once && len(spec.ReportsLeft(out)) == 0 {
-			reports.Drop()
+// once: a person who empties the folder after that means it, unless a cleanup is owed.
+func ReportsAreBack(trial, out string, once bool, log func(string)) (back, owed []string) {
+	if back = spec.ReportsLeft(out); len(back) == 0 {
+		return nil, nil
+	}
+	reports := reportsOf(out, log)
+	for _, id := range AttemptsOf(out) {
+		if text := cleanupOwed(trial, out, id); text != "" {
+			owed = append(owed, id+": "+text)
 		}
 	}
-	return left
+	if once && len(owed) == 0 && len(spec.ReportsLeft(out)) == 0 {
+		reports.Drop()
+	}
+	return back, owed
 }
 
 // BringReports is for a command that names the attempts in out: they can be gone, and ajx still has them.

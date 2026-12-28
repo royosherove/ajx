@@ -344,18 +344,25 @@ func CleanupLeftIn(out, id string) (why, again string) {
 	return LeftCleanup(state, filepath.Dir(path))
 }
 
+// cleanupOwed says what the cleanup of one of them owes, with the command; "" for nothing.
+func cleanupOwed(trial, out, id string) string {
+	why, again := CleanupLeftIn(out, id)
+	if why == "" {
+		return ""
+	} else if again != "" {
+		why += ". This goes on with it: `" + again + "`"
+	}
+	text := spec.NameOutput(M{"trial": M{"output_dir": out}, "_own_output_dir": "?"}, why)
+	return "its cleanup is not confirmed: " + strings.ReplaceAll(text, "<trial>", util.ShellQuote(trial)) + "."
+}
+
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
 		for _, id := range AttemptsOf(out) {
-			why, again := CleanupLeftIn(out, id)
-			if why == "" {
-				continue
-			} else if again != "" {
-				why += ". This goes on with it: `" + again + "`"
+			if owed := cleanupOwed(trial, out, id); owed != "" {
+				parts = append(parts, partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true))
 			}
-			text := spec.NameOutput(M{"trial": M{"output_dir": out}, "_own_output_dir": "?"}, why)
-			parts = append(parts, partOf(earlierAttempts([]string{id + " in " + out}), "its cleanup is not confirmed: "+strings.ReplaceAll(text, "<trial>", util.ShellQuote(trial))+".", spec.Now{}, nil, false, true))
 		}
 	}
 	return parts
