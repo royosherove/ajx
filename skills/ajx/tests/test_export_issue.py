@@ -510,6 +510,19 @@ class AskIssueTest(unittest.TestCase):
         self.assertIn(f"apt-get install -y {packages} && psql -U postgres", text)
         self.assertEqual([item["word"] for item in summary["could_be_secret"]], ["postgres", "my_secret_pw", packages, "tigermoon", "butterfly"])
 
+    def test_no_part_of_a_hidden_value_stands_in_silence(self):
+        """A key in groups is hidden whole or its rest is named, and a plain word that was hidden in any form is named where
+        it stands again. The list is shared with the Go CLI's TestNoPartOfAHiddenValueStandsInSilence; {C} stands
+        for curl, {V} and {U} for a password in base64, as the file must pass the secret scan."""
+        encoded = [base64.b64encode(word).decode() for word in (b"tigermoon", b"app:tigermoon")]
+        text = (HERE / "fixtures" / "issue-words-again.json").read_text(encoding="utf-8")
+        for case in json.loads(text.replace("{C}", "curl").replace("{V}", encoded[0]).replace("{U}", encoded[1])):
+            with tempfile.TemporaryDirectory() as tmp:
+                run_dir, lay = _issue_run(tmp, [{**_ask("ASK-001", "Login fails", "E-001"), "how_observed": case["prose"]}], [_tool("E-001", case["command"], case["output"], True)])
+                text, summary = export_issue.ask_issue(run_dir, "ASK-001", home=lay["home"])
+            self.assertEqual([item["word"] for item in summary["could_be_secret"]], case["named"], case["command"])
+            self.assertEqual([piece for piece in case["gone"] if piece in text.partition("\n\n# ")[2]], [], case["output"])
+
     def test_the_log_of_an_install_pushes_no_word_out(self):
         """The list is shared with the Go CLI's TestTheLogOfAnInstallPushesNoWordOut."""
         left = export_issue.issue_left
