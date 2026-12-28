@@ -20,7 +20,7 @@ from . import inputfiles, kept, kept_reports, known_values
 from . import spec as specmod
 from .owncopy import small_text
 from .spec import _inside
-from .util import now, read_json
+from .util import _ignore_marked, now, read_json
 
 # Written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
 QUIET = re.compile(
@@ -34,6 +34,14 @@ FILE = "project-files"
 COMMAND_STAGES = ("prepare", "execute", "verify", "teardown")   # their commands can change the project
 STOPPED = "it was stopped before it looked again"
 MAX_NAMES = 100
+
+# What ajx writes in an output folder beside the attempts; of these a run makes some again or brings them back (kept_reports.py); and
+# what comes and goes while ajx works.
+MATRIX_FILE = re.compile(r"index\.html|matrix\.(?:md|json)|matrix-plan\.json|input-files\.json|task-prompt\.md|synthesis|ci-(?:result\.json|summary\.md|doctor\.txt)|junit\.xml")
+MADE_ANEW = ("index", "matrix", "input-files", "task-prompt")
+PASSING = re.compile(r"\.lock|\.report\.lock|\.ajx-console|\.ajx-workspaces|__pycache__|\.?(?:index|matrix|input-files|task-prompt|ci-|junit).*\.tmp|\.task-prompt-.*", re.S)
+WORKSPACE = re.compile(r"[0-9a-f]{10}")
+MANY_MORE = 5000   # files that one look takes beside the reports themselves; of the rest there is no copy, and its loss is told
 
 
 class Look:
@@ -49,6 +57,9 @@ class Look:
         self.quiet_gone = []   # and folders of tools that say nothing
         self.beside, self.lacks = {}, []   # what is gone from below a repository, and those that miss commits (kept.py)
         self.own = []   # folders of ajx's own, of this trial or of another one in the project
+        self.outs = []   # and those that hold the person's files too: what comes there says nothing
+        self.reports = {}   # what ajx wrote for other trials and runs, to be kept; only that it is gone is said
+        self.more = 0   # of these, how many are no reports: a workspace
 
     def quiet(self, name):
         return bool(QUIET.search(name))
@@ -67,15 +78,19 @@ def look(spec, repos=False):
     gitdirs = {}   # of files here, for repositories that lie elsewhere
     marks = found.marks
 
-    def walk(place, rel, whole):
+    output, reports, _, workspaces, temp = specmod._own_folders(spec)
+
+    def listed(place, rel):
         try:
-            names = sorted(os.listdir(place), key=os.fsencode)   # each look goes the same way: a folder behind two links is seen once
+            return sorted(os.listdir(place), key=os.fsencode)   # each look goes the same way: a folder behind two links is seen once
         except FileNotFoundError:
-            return
+            return []
         except OSError:
             found.missing.append(rel.rstrip("/") or ".")
-            return
-        for name in names:
+            return []
+
+    def walk(place, rel, whole):
+        for name in listed(place, rel):
             visit(f"{place}/{name}", rel + name, whole)
 
     def whole_repo(place, name, kind):
@@ -100,17 +115,81 @@ def look(spec, repos=False):
         """The copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports."""
         if not leave_out(os.path.dirname(path), [os.path.basename(path)]):
             return False
-        found.own.append(name)
-        for state in [*Path(path).glob("runs/*/state.json"), *Path(path).glob("*/*/runs/*/state.json")]:   # of one trial, or of all beside it
-            found.repos.setdefault(name, {})[str(state.parents[2])] = kept.NO_COPY   # its reports: a tool can remove them, and ajx has no copy
-            try:
-                paths = (json.loads(state.read_text(encoding="utf-8")).get("paths") or {}).values()
-            except (OSError, ValueError, AttributeError):
-                continue
-            for at in paths:
-                if isinstance(at, str) and at != folder and _inside(at, folder):   # ajx writes a .gitignore beside them
-                    found.own += [os.path.relpath(at, folder), os.path.relpath(f"{os.path.dirname(at)}/.gitignore", folder)]
+        real = os.path.realpath(path)
+        if real != temp and (real in (output, reports, workspaces) or specmod._output_of_trial_in(real, folder)):
+            among(path, name)
+        else:
+            found.own.append(name)
         return True
+
+    def among(place, rel):
+        """The folders that ajx writes to can be the person's: a shared reports/ was there before the trial. So what ajx wrote there is left out, not the folder."""
+        real = os.path.realpath(place)
+        out = real == output or os.path.isfile(f"{place}/matrix-plan.json") or next(Path(place).glob("runs/*/state.json"), None) is not None
+        if out or real == workspaces:
+            found.outs.append(rel)
+
+        def other(path, name):
+            if os.path.islink(path) or not os.path.isdir(path) or os.path.basename(path) in kept.REPO_PARTS:
+                visit(path, name, False)   # a link can lead to what ajx wrote
+                return
+            outs = len(found.outs)
+            among(path, name)
+            if len(found.outs) == outs:   # else ajx made it, for what is in it
+                with suppress(OSError):
+                    marks[name] = kept.state_of(os.lstat(path))
+
+        for base in listed(place, rel):
+            path, name = f"{place}/{base}", f"{rel}/{base}"
+            folder_too = os.path.isdir(path) and not os.path.islink(path)
+            if base == ".gitignore" and _ignore_marked(place):   # without it git would take in the reports that come back
+                if repos and real != output:
+                    report(path, name, True)
+                continue
+            if PASSING.fullmatch(base) or real == workspaces and folder_too and WORKSPACE.fullmatch(base):
+                continue
+            if out and base == "runs" and folder_too:
+                for run in listed(path, name):
+                    at, state = f"{path}/{run}", f"{path}/{run}/state.json"
+                    if not os.path.isdir(at) or os.path.islink(at) or not os.path.isfile(state) and not re.search(r"-r[0-9]+\Z", run):
+                        other(at, f"{name}/{run}")
+                        continue
+                    paths = {}
+                    with suppress(OSError, ValueError, AttributeError, RecursionError):
+                        paths = json.loads(Path(state).read_text(encoding="utf-8")).get("paths") or {}
+                    for one in paths.values() if isinstance(paths, dict) else ():
+                        if isinstance(one, str) and one != folder and _inside(one, folder):   # ajx writes a .gitignore beside them
+                            found.own += [os.path.relpath(one, folder), os.path.relpath(f"{os.path.dirname(one)}/.gitignore", folder)]
+                    if repos and real != output:   # of this trial kept_reports.py keeps them
+                        report(at, f"{name}/{run}", kept_reports._archived(at))
+            elif out and MATRIX_FILE.fullmatch(base):
+                if repos and (real != output or not base.startswith(MADE_ANEW)):
+                    report(path, name, True)
+            else:
+                other(path, name)
+
+    def report(path, name, whole):
+        """What ajx wrote. whole: else a sign-in can lie there, and only the files that ajx itself writes count."""
+        def take(at):
+            with suppress(OSError):
+                info = os.lstat(at)
+                if stat.S_ISREG(info.st_mode):
+                    found.reports[name + at[len(path):]] = kept.state_of(info)
+        take(path)
+        for file in kept_reports.OWN_FILES:
+            if file != "project-files":   # ajx takes that away
+                take(f"{path}/{file}")
+        for top in listed(path, name) if whole and os.path.isdir(path) else ():   # the workspace, for one
+            if top in kept_reports.OWN_FILES or kept_reports.HOLDS_SIGN_INS.fullmatch(top) or top.endswith(".process.json"):   # the last says what runs now
+                continue
+            below = ((at, names) for at, _, names in os.walk(f"{path}/{top}")) if os.path.isdir(f"{path}/{top}") and not os.path.islink(f"{path}/{top}") else [(path, [top])]
+            for at in (f"{at}/{one}" for at, names in below for one in names):
+                if found.more > MANY_MORE:   # all of it or nothing
+                    found.reports = {one: state for one, state in found.reports.items() if not _inside(one, f"{name}/{top}")}
+                    found.reports[f"{name}/{top}"] = kept.NO_COPY
+                    break
+                found.more += 1
+                take(at)
 
     def visit(path, name, whole):
         try:
@@ -198,11 +277,12 @@ def _what_changed(was, now_is):
 
 
 def save(found, path):
-    """Writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones. 3: with branches."""
+    """Writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones. 3: with branches. 4: with reports."""
     pairs = [*found.marks.items(), *((name, "t " + real) for name, real in found.real.items()), *((name, "r " + state) for files in found.repos.values() for name, state in files.items())]
     refs = [(repo, "c " + json.dumps([ref, *one])) for repo, of in found.refs.items() for ref, one in of.items()]
-    pairs += refs
-    head = [3 if refs else 2 if len(pairs) > len(found.marks) else 1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(pairs)]
+    reports = [(name, "k " + state) for name, state in found.reports.items()]
+    pairs += refs + reports
+    head = [4 if reports else 3 if refs else 2 if len(pairs) > len(found.marks) else 1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(pairs)]
     kept.write_records(path, head, pairs)
 
 
@@ -210,11 +290,12 @@ def read(path):
     """What save wrote, in either CLI."""
     try:
         (version, folder, at, _), pairs = kept.read_records(path)
-        if version in (1, 2, 3):
-            found = Look(os.fsdecode(base64.b64decode(folder)), at, {name: mark for name, mark in pairs if mark[:2] not in ("c ", "r ", "t ")})
+        if version in (1, 2, 3, 4):
+            found = Look(os.fsdecode(base64.b64decode(folder)), at, {name: mark for name, mark in pairs if mark[:2] not in ("c ", "k ", "r ", "t ")})
             for repo, (ref, *one) in ((name, json.loads(mark[2:])) for name, mark in pairs if mark[:2] == "c "):
                 found.refs.setdefault(repo, {})[ref] = tuple(one)
             found.repos = {"": {name: mark[2:] for name, mark in pairs if mark[:2] == "r "}}
+            found.reports = {name: mark[2:] for name, mark in pairs if mark[:2] == "k "}
             found.real = {name: mark[2:] for name, mark in pairs if mark[:2] == "t "}
             return found
     except (ValueError, TypeError):
@@ -224,12 +305,13 @@ def read(path):
 
 def since(before, found):
     """What was added, changed or gone, sorted; how many more there are that say nothing; folders that may hold more."""
-    own = [*before.own, *found.own]
+    own, outs = [*before.own, *found.own], [*before.outs, *found.outs]
     unread, files, quiet = list(dict.fromkeys([*before.missing, *found.missing])), [], 0
 
     def hidden(name):
         return any(place == "." or name != place and _inside(name, place) for place in unread) \
-            or any(_inside(name, place) or _inside(place, name) for place in own)   # ajx's own
+            or any(_inside(name, place) or _inside(place, name) for place in own) \
+            or any(_inside(place, name) or _inside(name, place) and PASSING.fullmatch(os.path.basename(name)) for place in outs)   # ajx's own
 
     def say(name, what):
         nonlocal quiet
@@ -266,7 +348,7 @@ def since(before, found):
     links = {name for name in fresh if found.marks[name].startswith("l ")}
     for name in fresh:
         mark = found.marks[name]
-        if hidden(name) or any(name[:i] in links for i, c in enumerate(name) if c == "/"):   # a new link is one new thing
+        if hidden(name) or any(_inside(name, place) for place in outs) or any(name[:i] in links for i, c in enumerate(name) if c == "/"):   # a new link is one new thing
             continue
         if mark.startswith("d "):
             try:

@@ -1,7 +1,7 @@
 # ajx puts this first in PATH, as docker and docker-compose, while the commands of a trial run. What would remove or stop
 # a container or volume that is not of the attempt is not run. All else goes to the real program as it came. ajx writes above these
 # lines: ajx_dir, this folder ("theirs": what is not of the attempt; "silent": docker did not say), ajx_at, the stage, ajx_own, the
-# attempt's compose project, and ajx_since, when the first command began (empty: a silent docker's things go only by ajx_own). When the folder is gone meanwhile, nothing is removed. Every name here begins with ajx_: a shell hands a
+# attempt's compose project, ajx_server, which docker the lists are of, with ajx_usual, what leads there, ajx_began, when the attempt began, and ajx_since, when the first command began (empty: a silent docker's things go only by ajx_own). When the folder is gone meanwhile, nothing is removed. Every name here begins with ajx_: a shell hands a
 # variable of the person on with the value that the script gives it.
 ajx_me=${0##*/} ajx_real= ajx_file= IFS=:
 ajx_been=${AJX_DOCKER_BEEN:-:}$ajx_dir/$ajx_me: # a wrapper of the person that comes back here, or the script of another ajx, gets the docker behind it
@@ -20,12 +20,14 @@ export AJX_DOCKER_BEEN="$ajx_been$ajx_real:"
 [ ! "$AJX_DOCKER_ASKS" ] || exec "$ajx_real" "$@"
 
 # The command is word $ajx_n; docker's own options are the words before $ajx_g.
-ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to=
+ajx_n=0 ajx_g=0 ajx_i=0 ajx_skip= ajx_verb= ajx_group= ajx_to= ajx_way=
+[ "$DOCKER_HOST $DOCKER_CONTEXT ${DOCKER_CONFIG:-$HOME/.docker}" = "$ajx_usual" ] || ajx_way=1 # the command itself says which docker
 [ "$ajx_me" != docker-compose ] || ajx_group=compose
 for ajx_a; do
   ajx_i=$((ajx_i + 1))
   [ "$ajx_skip" != h ] || ajx_to=$ajx_a
   if [ "$ajx_skip" ]; then ajx_skip=; continue; fi
+  case $ajx_a in -H* | --host* | -c* | --context* | --config*) ajx_way=1 ;; esac
   case $ajx_a in
   -H | --host) ajx_skip=h ;;
   --host=*) ajx_to=${ajx_a#*=} ;;
@@ -38,6 +40,37 @@ for ajx_a; do
   if [ "$ajx_verb" ]; then ajx_n=$ajx_i; break; fi
 done
 [ $ajx_g -gt 0 ] || ajx_g=$ajx_n
+case "$ajx_group.$ajx_verb $* " in ".context "*" use "*) # the trial does it itself: a setup leads the attempt there, for a check or a cleanup it is a visit
+  "$ajx_real" "$@" || exit
+  case $ajx_at$ajx_way in
+  prepare) AJX_DOCKER_ASKS=1 "$ajx_real" info --format '{{.ID}}' 2>/dev/null </dev/null | tr -dc A-Za-z0-9 ;;
+  esac 2>/dev/null >"$ajx_dir/switched"
+  echo 2>/dev/null >"$ajx_dir/named"
+  exit 0
+  ;;
+esac
+[ ! "$ajx_way" ] || echo 2>/dev/null >"$ajx_dir/named"
+[ ! -e "$ajx_dir/switched" ] || ajx_way=1
+ajx_first=$ajx_server
+[ ! "$ajx_way" ] || ajx_server=
+case $ajx_at:$ajx_group.$ajx_verb in
+*. | *:.context | *:.help | *:.login | *:.logout | *:.version | *:compose.version | *:compose.config) ajx_server= ;; # these reach no container
+teardown:* | *.down | *.rm | *.remove | *.kill | *.stop | *.prune) ;;
+*) ajx_server= ;;
+esac
+if [ "$ajx_server" = slow ]; then
+  echo "ajx did not run this $ajx_me command: docker does not say which server it is. Run this again" >&2
+  echo silent >>"$ajx_dir/held"
+  exit 1
+elif [ "$ajx_server" ]; then # `docker context use` can lead to another docker at any time: docker says which one it is
+  [ "$ajx_me" = docker ] || ajx_file=docker # else $ajx_file is the real one
+  ajx_now=$(AJX_DOCKER_ASKS=1 "$ajx_file" info --format '{{.ID}}' 2>/dev/null </dev/null | tr -dc A-Za-z0-9)
+  if [ "$ajx_now" != "$ajx_server" ] && { [ "$ajx_now" ] || AJX_DOCKER_ASKS=1 "$ajx_file" ps -q >/dev/null 2>&1 </dev/null; }; then
+    echo "ajx did not run this $ajx_me command: docker leads to another server than before, so it can reach what is yours there" >&2
+    echo elsewhere >>"$ajx_dir/held"
+    exit 1
+  fi
+fi
 case $ajx_at:$ajx_group.$ajx_verb in
 *:compose.down | *:compose.rm | *:compose.kill | *:compose.stop) ;;
 teardown:.rm | teardown:.kill | teardown:.stop | teardown:container.rm | teardown:container.remove | teardown:container.kill | \
@@ -49,7 +82,7 @@ teardown:.rm | teardown:.kill | teardown:.stop | teardown:container.rm | teardow
   exec "$ajx_real" "$@"
   ;;
 esac
-[ -s "$ajx_dir/theirs" ] || [ -e "$ajx_dir/silent" ] || [ ! -e "$ajx_dir/theirs" ] || exec "$ajx_real" "$@"
+[ "$ajx_way" ] || [ -s "$ajx_dir/theirs" ] || [ -e "$ajx_dir/silent" ] || [ ! -e "$ajx_dir/theirs" ] || exec "$ajx_real" "$@"
 
 ajx_t=$ajx_dir/$$
 { mkdir "$ajx_t" && : >"$ajx_t/hit"; } 2>/dev/null || { echo "ajx did not run this $ajx_me command: the commands of the trial are over" >&2; exit 1; }
@@ -76,6 +109,8 @@ no() {
   exit 1
 }
 ask $ajx_g "ps -q" "$@" >"$ajx_t/out" 2>&1 </dev/null || on "$@" # docker is off: it says so itself
+ajx_aged= # the lists are of another server than the one that this command names: the age tells
+[ ! "$ajx_way" ] || [ ! "$ajx_first" ] || [ "$(ask $ajx_g "info --format '{{.ID}}'" "$@" 2>/dev/null </dev/null | tr -dc A-Za-z0-9)" = "$ajx_first" ] || ajx_aged=1 ajx_since=$ajx_began
 
 if [ "$ajx_group" = compose ]; then # compose itself tells what it would do, with the same words and variables
   ajx_j=0 ajx_plain= ajx_piped=
@@ -150,7 +185,7 @@ else
 fi
 [ -e "$ajx_t/hit" ] || exit 1
 [ -s "$ajx_t/hit" ] || on "$@"
-if [ -e "$ajx_dir/silent" ]; then
+if [ "$ajx_aged" ] || [ -e "$ajx_dir/silent" ]; then
   if [ "$ajx_since" ]; then # it can be another docker, or one that is on now: the age of each thing tells
     ajx_found=$(for ajx_a in container volume; do
       ajx_d=Created

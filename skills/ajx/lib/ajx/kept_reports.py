@@ -9,6 +9,7 @@ import base64
 import errno
 import os
 import re
+import secrets
 import stat
 import time
 from contextlib import suppress
@@ -62,6 +63,16 @@ def _archived(folder):
     return False
 
 
+def _older(there, copy):
+    """The copy is of a finished attempt, and the state that is there was written before the one of the copy: `git checkout` can bring back
+    reports that were committed. What an ajx did since for the attempt has newer times."""
+    from .owncopy import small_text   # it imports this module
+
+    def last(folder):
+        return max(re.findall(r'"20\d\d-\d\d-\d\dT\d\d:[^"]*"', small_text(f"{folder}/state.json")), default="")
+    return os.path.lexists(f"{there}/state.json") and _archived(copy) and last(there) < last(copy)
+
+
 def _cut_off(folder):
     """An ajx was killed in this attempt, and no other one has gone on with it: --runs can name others only."""
     with suppress(OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
@@ -71,6 +82,8 @@ def _cut_off(folder):
 
 def _miss(copy, there):
     """A file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself."""
+    if _older(there, copy):
+        return True
     if not os.path.lexists(f"{copy}/state.json") or _archived(copy) and os.path.lexists(f"{there}/state.json") and not _same_state(copy, there):
         return False
     return not os.path.lexists(there) or any(not os.path.lexists(f"{there}{at[len(copy):]}/{name}") for at, folders, names in os.walk(copy) for name in folders + names)
@@ -174,7 +187,7 @@ class Reports:
             try:
                 self.kept._begin(self.say)
                 source = f"{self.kept.out}/{_at(name)}"
-                if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or _same_state(at, source)):
+                if os.path.lexists(f"{at}/state.json") and _archived(at) and (not os.path.lexists(f"{source}/state.json") or _older(source, at) or _same_state(at, source)):
                     return   # nothing was done for it, so the first copy is the good one: some of the reports can be gone already
                 if os.path.lexists(at):
                     kept._drop(at)
@@ -217,6 +230,22 @@ class Reports:
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
+                if has and mark and _older(there, copy) and os.path.realpath(there) == there:
+                    aside = f"{self.kept.out}/replaced/{name}-{secrets.token_hex(4)}"   # nobody's file is written over
+                    try:
+                        os.makedirs(os.path.dirname(aside), exist_ok=True)
+                        os.rename(there, aside)
+                        try:
+                            self._second(copy, there)
+                        except OSError:
+                            os.rename(aside, there)
+                            raise
+                        _made_here(there)
+                        self.say(f"NOTE older reports stood in the place of those of {name}: something put them there, maybe `git checkout` in a later attempt. "
+                                 f"ajx put back what it wrote last, and moved the others to `{aside}`.")
+                    except OSError:
+                        gone[name], stays = copy, True
+                    continue
                 if has and (not mark or _miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
                         made = self._second(copy, there)

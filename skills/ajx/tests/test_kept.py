@@ -600,6 +600,14 @@ class KeptTests(unittest.TestCase):
         self.assertEqual((" ".join(self.said).count("were gone"), self.gone()), (0, ""))
         self.sh(f"test ! -e {self.out}/runs/a-r1/verify.json")
 
+    def test_other_reports_in_the_place_of_the_last_are_moved_aside(self):
+        # `git checkout .` of reports that were committed, and made anew since
+        self.reports_trial("[ -e n ] && { cp -r @/runs/a-r1 old; sed -i.b s/succeeded/failed/ old/verify.json; sed -i.b s/20[2-9][0-9]-/2009-/g old/state.json; rm -rf @/runs/a-r1; mv old @/runs/a-r1; }; touch n", 2)
+        self.run_reports()
+        self.run_reports()
+        self.assertEqual("\n".join(self.said).count("NOTE older reports stood in the place of those of a-r1: "), 1)
+        self.sh(f"grep -q succeeded {self.out}/runs/a-r1/verify.json && ! grep -q succeeded {self.out}/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
+
     def test_reports_without_a_copy_are_told_as_lost(self):
         self.reports_trial("[ -e n ] && rm -rf @/runs/a-r1 state; touch n", 2)
         self.run_reports()

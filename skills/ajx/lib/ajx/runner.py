@@ -1828,7 +1828,7 @@ class Run(held_sign_in.Holder):
     began_here = False  # this process prepared the attempt or ran its worker, so this cleanup is not one that was owed
     held_back = None  # see _protect
     _left = None  # what setup-left.json has, when this process wrote it
-    guard_folder = guard_files = docker_known = None   # see docker_guard.py
+    guard_folder = guard_files = docker_known = docker_ctx = docker_is = None   # see docker_guard.py
     guard_asked, guard_told, guard_missing = False, False, None
     docker_hangs = False
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -2063,7 +2063,7 @@ class Run(held_sign_in.Holder):
             return   # refuse_values says it: the lost key is needed for more
         else:
             goes_on = not cleans and not checks   # to the worker, and then to all of them
-            why = other_shell.asks(self, cleans or goes_on and bool(self.spec["teardown"]), due if checks or goes_on else [])
+            why = other_shell.asks(self, cleans or goes_on and bool(self.spec["teardown"]), due if checks or goes_on else []) or docker_guard.asks(self)
             if not why:
                 return
         what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were" if checks else "worker was"
@@ -3782,6 +3782,8 @@ class Run(held_sign_in.Holder):
 
     def _held_docker(self, names):
         """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
+        if names == docker_guard.ELSEWHERE:
+            return docker_guard.held_elsewhere(self)
         if names == "silent":
             return {"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
         own = self.state.get("compose_project")

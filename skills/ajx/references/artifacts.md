@@ -354,6 +354,7 @@ gone afterwards, `run`, `status` and the report name it and say what to do:
 | it is changed, or something else stands there now | where its earlier version lies. You decide which one to keep |
 | it is a database (SQLite, DuckDB, LevelDB), or a new file that it keeps beside itself, such as `app.db-wal`, came | which files to move away and which to copy back, before anything opens it. They belong together |
 | a branch, a tag or a stash was deleted, and no branch or tag leads to its commits now | its name, its commit, and the one `git` command that names it again; also when there is a new branch of that name. A stash is not told when what it changed stands in your files, as after `git stash pop`, in the index or in a commit; the same of its staged part, which only `git stash pop --index` brings back. When you deleted it yourself: delete the folder that ajx names, and it says no more of it. When the repository lies elsewhere (your project is a worktree, or a part of a repository), only what was made or checked out in your project's folder counts, for others can work there too |
+| a version of a file that was only staged was dropped, as by `git reset`, and stands in no file and no commit | the file, and the one `git` command that stages it again; a tag brings it back when something else is staged there now. When a newer version was staged or committed in its place, ajx says nothing, unless something else is gone too |
 | two attempts wrote to the same file or database | one set of steps for both: all copies, the newest first. The last one is from before the first loss. Take a file from one place only |
 | the copy is not in the store any more | the name, and `ajx put-back` ends with exit code 1. ajx keeps a list beside the copies; for a folder without one, from an older ajx, it says that it cannot tell |
 | it is gone and ajx never had a copy: an installed `node_modules`, a tool's cache, a file that is written all the time, what is too large | the name, and how many files. `ajx put-back` does not say "All that ajx named is back" until something stands there again |
@@ -371,6 +372,14 @@ until all is back or you delete the folder with the copies that they name.
 When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first, also when the reports are gone or
 the trial has a new output folder. In a new one ajx also names each cleanup that the killed run still owes, with its command.
 
+### Your own files among the reports
+
+An `output_dir` or `workspace_root` can be a folder that you had before, and you can put notes into `ajx-reports/`. ajx looks at each file
+there that it did not write itself, and keeps it like any other file of your project. New files there are not named.
+What it wrote for other trials, or for earlier runs in another output folder, it keeps too, and names only what is gone: a clone or a
+second name costs no room. Of the workspaces that lie with those reports it keeps the first 5,000 files; it names the rest when it is gone, and has no copy.
+A change that you made in a report of another trial is not named when it is lost.
+
 ### Reports that a later attempt deletes
 
 The reports of a finished attempt are paid for and cannot be made again. A command of a later attempt can delete them,
@@ -385,6 +394,8 @@ of the finished attempts has a second name in the store.
 
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
   rewrites a report, both change. ajx does not see that.
+- When other reports stand in the place of a finished attempt at the end, as after `git checkout .` of reports that you committed before you made the attempt
+  anew, ajx puts back those that it wrote last, moves the others to `replaced/<attempt>-<random>` in the output folder, and says so. It tells them by the times in `state.json`. After a kill, or when they cannot be moved, the next `ajx run` does it.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
   or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed:
   ajx names it, also in a new output folder, until it is done or you close it with `--cleaned-by-hand`. When the output folder is gone, they go after 90 days.
@@ -537,6 +548,11 @@ doctor names the folder, which can hold copies of your starting files, and print
   neither, ajx says so before the first command, and no `[[teardown]]` command starts while docker has what the attempt did not make, until you have looked.
   It stands also before the commands that start outside an attempt: a `[[preflight]]` and the `identity_cmd` in `ajx doctor` (so also in `ajx ci`), and the `product_version_cmd`. There all that
   docker had before the first of them is yours.
+  The attempt also keeps *which* docker it was: the server id that `docker info` tells, asked only where the trial or its project works with docker. After `docker context use other` the same words
+  reach another server. Then no docker command of a `[[teardown]]` runs, and an owed cleanup, check or start waits: it names both servers, `docker context use <the first one>` and then the same command go on, and a
+  `touch .ajx-console/right-docker-<id>` says that today's one is right (what the attempt made on the first stays there then). The id stays the same after a restart of docker or of the
+  machine and for each address that leads there. It is another one after Docker Desktop was reset to its factory settings or a VM was made anew. A command that names its docker itself (`-H`, `--context`, a variable, `docker context use` in a check or a cleanup) removes there nothing that is older than the attempt. It, a trial whose `[[setup]]`
+  types `docker context use` (what it leads to is its docker then), a docker that needs more than two seconds to answer or gives another id each time (podman behind docker's client), and a trial with an environment profile are not asked.
   It cannot see a full path (`/usr/bin/docker`), a command that sets `PATH` anew (a login shell on Debian and macOS, `sudo` on most machines), a program that talks to docker itself, a command
   that goes on in the background after the attempt, a
   container with docker's socket, a docker on another machine, podman (one line says so when the trial speaks of docker), and commands that run in the container of a profile. A compose before 2.16 tells only its containers. For these the rules above and below stay.

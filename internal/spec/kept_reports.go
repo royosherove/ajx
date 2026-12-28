@@ -2,6 +2,7 @@ package spec
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -71,6 +72,9 @@ func ReportsLeft(out string) (ids []string) {
 
 // reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
 func reportsMiss(copied, there string) bool {
+	if olderReports(there, copied) {
+		return true
+	}
 	if state := copied + "/state.json"; !lexistsThere(state) || archived(copied) && lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
 		return false
 	}
@@ -80,6 +84,17 @@ func reportsMiss(copied, there string) bool {
 		}
 		return nil
 	}) != nil
+}
+
+var stateTime = regexp.MustCompile(`"20\d\d-\d\d-\d\dT\d\d:[^"]*"`)
+
+// olderReports: the copy is of a finished attempt, and the state that is there was written before the one of the copy: `git checkout` can
+// bring back reports that were committed. What an ajx did since for the attempt has newer times.
+func olderReports(there, copied string) bool {
+	last := func(folder string) string {
+		return slices.Max(append(stateTime.FindAllString(smallText(folder+"/state.json"), -1), ""))
+	}
+	return lexistsThere(there+"/state.json") && archived(copied) && last(there) < last(copied)
 }
 
 // archived: the attempt is finished.
@@ -210,7 +225,7 @@ func (r *Reports) keep(id string, copies bool) {
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.out+reportsAt(id)
 	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
-		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || sameBytes(at, from+"/state.json")) {
+		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || olderReports(from, place) || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
 		_ = util.RemoveOwnTree(place)
@@ -279,6 +294,31 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		missed := !lexistsThere(there + mark)
 		has := KeptHome() != "" && lexistsThere(copied+mark)
 		made, err := 0, error(syscall.ENOENT)
+		madeHere := func() {
+			state := util.ReadMap(there + mark)
+			if place := util.Map(state["place"]); util.S(place["run_dir"]) == there { // no copy of an attempt that was made elsewhere
+				place["dev"], place["ino"] = util.FileID(there)
+				_ = util.WriteJSON(there+mark, state)
+			}
+		}
+		if has && mark != "" && olderReports(there, copied) && Resolve(there) == there {
+			aside := r.kept.out + "/replaced/" + id + "-" + randomName() // nobody's file is written over
+			if err = os.MkdirAll(filepath.Dir(aside), 0o755); err == nil {
+				err = os.Rename(there, aside)
+			}
+			if err == nil {
+				if _, err = r.second(copied, there); err != nil {
+					_ = os.Rename(aside, there)
+				}
+			}
+			if err != nil {
+				stays, gone[id] = true, copied
+				continue
+			}
+			madeHere()
+			r.say(fmt.Sprintf("NOTE older reports stood in the place of those of %s: something put them there, maybe `git checkout` in a later attempt. ajx put back what it wrote last, and moved the others to `%s`.", id, aside))
+			continue
+		}
 		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
 			made, err = r.second(copied, there)
 		}
@@ -286,10 +326,8 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 		case mark == "":
 		case err == nil && made > 0:
 			back = append(back, id)
-			state := util.ReadMap(there + mark)
-			if place := util.Map(state["place"]); missed && util.S(place["run_dir"]) == there { // no copy of an attempt that was made elsewhere
-				place["dev"], place["ino"] = util.FileID(there)
-				_ = util.WriteJSON(there+mark, state)
+			if missed {
+				madeHere()
 			}
 		case has && reportsMiss(copied, there):
 			stays, gone[id] = true, copied
