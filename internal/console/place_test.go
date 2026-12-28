@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,18 +60,7 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	if err := os.RemoveAll(named); err != nil { // as if a link had been there, and was removed
 		t.Fatal(err)
 	}
-	// Another process holds the second lock: what runner.AcquireMatrixLock leaves in /tmp.
-	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(d.trial)))[:16])
-	writeJSONFile(t, path, M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now(), "output": real})
-	t.Cleanup(func() { _ = os.Remove(path) })
-	held, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	secondLock(t, d.trial, real, sleeper.Process.Pid)
 	if got := outputDir(d.trial, d.spec()); got != real {
 		t.Fatal(got)
 	}
@@ -79,6 +69,105 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	}
 	if _, err := Stop(d.trial, "user"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// secondLock: another process holds the second lock, what runner.AcquireMatrixLock leaves in /tmp. The answer ends that.
+func secondLock(t *testing.T, trial, out string, pid int) (release func()) {
+	t.Helper()
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(trial)))[:16])
+	writeJSONFile(t, path, M{"pid": pid, "host": hostname(), "at": util.Now(), "output": out})
+	t.Cleanup(func() { _ = os.Remove(path) })
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Close() })
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	return func() { held.Close() }
+}
+
+// The trial's folder, or one above it, is renamed or deleted during a run whose page is open: the page still says that
+// the run is at work, Stop reaches it, and once it ended the page says that too.
+func TestThePageKnowsTheRunWhenTheTrialsFolderIsGone(t *testing.T) {
+	for how, lose := range map[string]func(dir string) error{
+		"deleted": os.RemoveAll,
+		"renamed": func(dir string) error { return os.Rename(dir, dir+"-2") },
+		"parent":  func(dir string) error { return os.Rename(filepath.Dir(dir), filepath.Dir(dir)+"-2") },
+	} {
+		t.Run(how, func(t *testing.T) {
+			d := newTestServer(t, "0")
+			d.set("trial", "id", "its-own-name", 0) // a page that forgot it looks for "trial"
+			process := func() M { t.Helper(); return util.Map(d.state()["process"]) }
+			if process()["state"] != "idle" {
+				t.Fatal("no run began")
+			}
+			out, sleeper := d.terminalRun(d.trial)
+			over := secondLock(t, d.trial, out, sleeper.Process.Pid)
+			if err := lose(filepath.Dir(d.trial)); err != nil {
+				t.Fatal(err)
+			}
+			if p := process(); p["state"] != "running" || util.Int(p["pid"], 0) != sleeper.Process.Pid {
+				t.Fatal(p)
+			}
+			if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 200 {
+				t.Fatal(status, string(raw))
+			}
+			_ = sleeper.Wait()
+			over()
+			if p := process(); p["state"] != "idle" {
+				t.Fatal(p)
+			}
+			if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 400 || !strings.Contains(string(raw), "no run is in progress") {
+				t.Fatal(status, string(raw))
+			}
+		})
+	}
+}
+
+// The folder goes while a stopped run still cleans up, and the trial file named another output folder before it went: the
+// page still says "stopping", and a second Stop, which would cut the cleanup short, is refused.
+func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
+	d := newTestServer(t, "0")
+	state := func() any { t.Helper(); return util.Get(d.state(), "process", "state") }
+	run := exec.Command("sh", "-c", "trap 'echo stopped' INT; echo ready; while :; do sleep 0.1; done")
+	run.Args[0] = "ajx run x"
+	said, err := run.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = run.Process.Kill(); _ = run.Wait() })
+	lines := bufio.NewReader(said)
+	if line, err := lines.ReadString('\n'); line != "ready\n" {
+		t.Fatal(line, err)
+	}
+	secondLock(t, d.trial, d.out(), run.Process.Pid)
+	if state() != "running" {
+		t.Fatal(state())
+	}
+	if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 200 {
+		t.Fatal(status, string(raw))
+	}
+	if line, err := lines.ReadString('\n'); line != "stopped\n" {
+		t.Fatal(line, err)
+	}
+	d.set("trial", "output_dir", "elsewhere", 0)
+	if state() != "stopping" { // its reports are not there, and the file names another folder
+		t.Fatal(state())
+	}
+	if err := os.RemoveAll(filepath.Dir(d.trial)); err != nil {
+		t.Fatal(err)
+	}
+	if state() != "stopping" {
+		t.Fatal(state())
+	}
+	if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 409 || !strings.Contains(string(raw), "already stopping") {
+		t.Fatal(status, string(raw))
 	}
 }
 
