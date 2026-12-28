@@ -52,6 +52,8 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	if at == "teardown" { // one that was only slow before is asked once more: without an answer nothing is removed
 		r.dockerHangs = false
 	}
+	r.dockerIs = ""
+	r.dockerIsRight(docker, env)
 	theirs, answered := r.lookAtDocker(docker, env, at == "prepare")
 	if !answered && !r.dockerHangs {
 		if says, _ := util.AskDocker(2*time.Second, docker, env, "--version"); strings.Contains(strings.Join(says, " "), "podman") { // it does not know these questions
@@ -69,6 +71,13 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	if prepare := util.MapOr(util.Get(r.State, "stages", "prepare")); r.EnvironmentProfile != nil && r.State["docker_seen"] == nil { // its commands cannot be given another docker: they name it themselves, and ajx asked the usual one, in vain
 		since = min(util.OrStr(util.S(prepare["started_at"]), util.S(prepare["at"]), firstGuard), firstGuard) // of this run: its attempts can share a stack
 	}
+	server := util.S(util.Map(r.State["docker_seen"])["server"])
+	moved := server != "" && r.dockerIs != "" && r.dockerIs != server
+	if moved && at != "teardown" { // the age of each thing tells there; in a teardown the script holds each command
+		if server, since = "", util.OrStr(util.S(util.Get(r.State, "stages", "prepare", "started_at")), firstGuard); r.usesDocker() {
+			r.Log(fmt.Sprintf("[%s] WARNING %s. The commands of this stage reach that one", r.RunID, r.dockerMoved(docker, env, r.dockerIs)))
+		}
+	}
 	list := ""
 	for _, line := range theirs {
 		list += line + "\n"
@@ -79,11 +88,14 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	}
 	for _, name := range []string{"docker", "docker-compose"} {
 		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
-			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_since=" + util.ShellQuote(since) + "\n" + res.MustText("assets/docker-guard.sh")
+			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_since=" + util.ShellQuote(since) +
+				" ajx_server=" + util.ShellQuote(server) + " ajx_usual=" + util.ShellQuote(dockerUsual(env)) + "\n" + res.MustText("assets/docker-guard.sh")
 		}
 	}
 	if err := r.makeGuard(); err != nil {
-		if at == "teardown" && (!answered || len(theirs) > 0) { // the one place where a docker command can take what is not the attempt's: the person looks first
+		if at == "teardown" && moved {
+			r.guardMissing = r.heldDocker(elsewhere + r.dockerIs)
+		} else if at == "teardown" && (!answered || len(theirs) > 0) { // the one place where a docker command can take what is not the attempt's: the person looks first
 			what := "docker gave ajx no whole answer"
 			if answered {
 				if what = "docker has what this attempt did not make: " + strings.Join(theirs[:min(3, len(theirs))], ", "); len(theirs) > 3 {
@@ -98,8 +110,15 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 		return func() {}
 	}
 	r.afterDocker = func() { // after a command of a setup or a check: what it brought is the attempt's, and what was not run is told, also when the command hid it
-		if names := r.guardHeld(); names != "" {
+		if names := r.guardHeld(); strings.HasPrefix(names, elsewhere) {
+			r.Log(fmt.Sprintf("[%s] WARNING a docker command was not run: docker leads to another server than before, so it can reach what is yours there", r.RunID))
+		} else if names != "" {
 			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, strings.Replace(util.S(r.heldDocker(names)["why"]), " of the cleanup", "", 1)))
+		}
+		if seen := util.Map(r.State["docker_seen"]); seen != nil && seen["switches"] == nil && r.guardFolder != "" && exists(filepath.Join(r.guardFolder, "switched")) {
+			seen["switches"] = true // the trial leads docker elsewhere by itself: that is no question
+			delete(seen, "server")
+			_ = r.save()
 		}
 		if r.guardFolder != "" && exists(filepath.Join(r.guardFolder, "brought")) {
 			r.lookAtDocker(docker, env, false)
@@ -331,7 +350,7 @@ func (r *Run) guardHeld() string {
 	_ = os.Remove(note)
 	var names []string
 	for _, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
-		if line == "silent" {
+		if line == "silent" || strings.HasPrefix(line, elsewhere) {
 			return line
 		} else if !slices.Contains(names, line) {
 			names = append(names, line)
@@ -344,6 +363,15 @@ func (r *Run) guardHeld() string {
 func (r *Run) heldDocker(names string) M {
 	if names == "silent" {
 		return M{"why": "docker gave ajx no whole answer, so ajx cannot tell whether the cleanup would delete your own containers or volumes", "step": "Wait until docker answers"}
+	}
+	if now, other := strings.CutPrefix(names, elsewhere); other {
+		docker, env := r.dockerNow()
+		back, then := "Lead docker back to that server", util.S(util.Map(r.State["docker_seen"])["at"])
+		if name, _, _ := strings.Cut(then, " ("); name != "" && !strings.HasPrefix(r.whereDocker(docker, env, now), name+" (") {
+			back += " (`docker context use " + util.ShellQuote(name) + "`)"
+		}
+		return M{"why": r.dockerMoved(docker, env, now) + ". So the cleanup would miss what this attempt made there, and could remove your own things here", "step": back,
+			"or": "If it is right as it is today, first type `touch " + util.ShellQuote(r.rightDocker(now)) + "`: the cleanup works here then, and what this attempt made there stays"}
 	}
 	own := util.S(r.State["compose_project"])
 	if own != "" {
@@ -389,9 +417,14 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		r.dockerHangs = time.Since(began) >= dockerWaits // not waited for at each stage
 		return nil, false
 	}
+	seen := util.Map(r.State["docker_seen"])
+	if was := util.S(seen["server"]); was != "" {
+		if r.dockerIs = r.whichDocker(docker, env); r.dockerIs != was { // the lists of the first one say nothing here
+			return nil, false
+		}
+	}
 	note, later := filepath.Join(r.guardFolder, "brought"), filepath.Join(r.guardFolder, "later")
 	brought, grown := r.guardFolder != "" && exists(note), false
-	seen := util.Map(r.State["docker_seen"])
 	first = first && seen == nil
 	late := !first && (seen == nil || seen["late"] == true) // no list from before the first command
 	prepare := util.MapOr(util.Get(r.State, "stages", "prepare"))
@@ -423,6 +456,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 	}
 	own, root := util.S(r.State["compose_project"]), resolvePath(util.S(util.Get(r.Spec, "trial", "workspace_root")))
+	used := false                                      // something of the attempt is there
 	whose, now := map[string]bool{}, map[string]bool{} // whose: a compose project that is there; true: not the attempt's
 	tell := func(thing string, key string, isTheirs bool) {
 		if isTheirs {
@@ -442,6 +476,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		}
 		now[mine] = true
 		inAttempt := row[2] != "" && row[2] == own || strings.HasPrefix(where, root+"/") && attemptFolder.MatchString(where)
+		used = used || inAttempt
 		made, bad := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(append(strings.Fields(row[4]), "", "", "")[:3], " "))
 		grown = grown || !known[mine]
 		if fresh(mine, made, bad) && !theirs[key] && !inAttempt {
@@ -458,6 +493,7 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 	for _, row := range volumes {
 		key, project := guardKey("volume", row[0], row[2]), row[1] // one that was removed and made again is another one
 		if now[key] = true; project != "" && project == own {
+			used = true
 			continue
 		}
 		others, there := whose[project]
@@ -476,14 +512,25 @@ func (r *Run) lookAtDocker(docker string, env []string, first bool) (found []str
 		_, _ = os.Remove(note), os.Remove(later)
 	}
 	r.dockerKnown = now
-	record := M{}
+	record := maps.Clone(seen)
+	if record == nil {
+		record = M{}
+	}
 	if late {
 		record["late"] = true
+	}
+	if used = used || brought; used {
+		record["used"] = true
+	}
+	if util.S(seen["server"]) == "" && seen["switches"] == nil && r.EnvironmentProfile == nil && (used || first && spec.SpeaksOfDocker(r.Spec)) { // a trial without docker is asked nothing
+		if r.dockerIs = r.whichDocker(docker, env); r.dockerIs != "" {
+			record["server"], record["at"] = r.dockerIs, r.whereDocker(docker, env, r.dockerIs)
+		}
 	}
 	for name, keys := range map[string]map[string]bool{"theirs": theirs, "ours": ours} {
 		record[name] = anyList(slices.Sorted(maps.Keys(keys)))
 	}
-	if seen == nil || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) { // both only grow
+	if seen == nil || record["server"] != seen["server"] || record["used"] != seen["used"] || len(theirs) != len(util.List(seen["theirs"])) || len(ours) != len(util.List(seen["ours"])) { // both only grow
 		r.State["docker_seen"] = record
 		_ = r.save()
 	}

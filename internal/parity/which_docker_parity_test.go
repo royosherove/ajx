@@ -1,0 +1,108 @@
+package parity
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestParityAnotherServer: docker leads to another server than when the attempt began. The cleanup waits and names both, the attempt's own things and
+// the person's stay, the way back goes on by itself, and a yes works on today's server by what is there. The same server asks nothing.
+func TestParityAnotherServer(t *testing.T) {
+	var table struct {
+		Docker string
+		Theirs map[string]string
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
+	if err := json.Unmarshal(data, &table); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		asks           = "docker leads to another server than when this attempt began: now d2 (unix:///d2, server BBBB2222), then d (unix:///d, server AAAA1111)"
+		up, down       = "docker compose -p shop up -d", "docker compose -p shop down -v"
+		first, late    = "test -e HERE/ready && ", "touch HERE/ready; "
+		again, go2     = "ajx run trial.toml --stages teardown", "docker context use 2; "
+		mine, both, no = "shop-db-1 ", "shop-db-1 | shop-db-1 t1 ", " | shop-db-1 t1 "
+	)
+	for _, c := range []struct{ name, setup, worker, teardown, then, says, not, left string }{
+		{"switched while the worker works", up, go2, down, "", asks, "", both},
+		{"a cleanup that only lists", up, go2, "docker ps -aq | xargs true", "", asks, "", both},
+		{"it hides that", up, go2, down + " >/dev/null 2>&1 || true", "", asks, "", both},
+		{"switched and back", up, go2, down, "docker context use ''; " + again, "teardown=ok", "", no},
+		{"switched before an owed cleanup", up, "", first + down, late + go2 + again, asks, "", both},
+		{"a yes: theirs stays there", up, "", first + down, late + go2 + again + "; YES; " + again, "did not make: container shop-db-1, volume shop_data", "", both},
+		{"a yes: its own of there goes", up, "", first + "docker compose down -v", late + go2 + again + "; YES; " + again, "You said that this is right", "did not make", both},
+		{"a yes to another variable is one question", up, "", first + "docker compose down -v", late + "export DOCKER_HOST=2; " + again + "; YES; " + again, "You said that this is right", asks + ". So", both},
+		{"the same server at another address", up, "cp HERE/d/id HERE/d2/id; cp HERE/d/c HERE/d/v HERE/d2/; docker context use 2", down, "", "succeeded", "another server", mine + "| "},
+		{"no id any more", up, "rm HERE/d/id", down, "", "server unknown", "", both},
+		{"the command names another one itself", up, "", "docker --context x compose -p shop down -v", "", "succeeded", "another server", no},
+		{"the trial switches itself", go2 + up, "", go2 + "docker rm -f shop-db-1 x; docker context use ''", "", "succeeded", "another server", " | t1 "},
+		{"off now", up, "touch HERE/d/off", down, "", "CLEANUP NOT CONFIRMED", "another server", both},
+		{"no docker in the trial", "true", "echo 2 >HERE/now", "true", "", "succeeded", "another server", " | shop-db-1 t1 "},
+		{"a check on the other one", up, go2, "true", "CHECK", "docker leads to another server than when this attempt began", "", both},
+	} {
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			check, then := "true", c.then
+			if then == "CHECK" { // the person's stack there is safe from it
+				check, then = "! "+down, ""
+			}
+			dir := printedTrial(t, "true; "+strings.TrimSuffix(c.worker, "; "), check, c.teardown, "[[setup]]\nrun = '''"+c.setup+"'''\n")
+			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
+			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range map[string]string{"d/c": "", "d/v": "", "d/id": "AAAA:1111:x\n", "d2/c": table.Theirs["c"], "d2/v": table.Theirs["v"], "d2/id": "BBBB-2222-x\n"} {
+				put(t, dir+name, text)
+			}
+			path := "export PATH=" + dir + "bin:$PATH; "
+			out := typed(t, which, dir, path+"ajx run trial.toml --no-synthesis")
+			yes := ""
+			for _, step := range strings.Split(strings.ReplaceAll(then, "HERE/", dir), "YES; ") { // typed as printed
+				if step != "" {
+					out = typed(t, which, dir, path+step)
+				}
+				if back := regexp.MustCompile(`(?m)^  (mkdir .*)$`).FindString(out); back != "" { // the worker's files are in the reports
+					typed(t, which, dir, back)
+					out = typed(t, which, dir, path+again)
+				}
+				if found := regexp.MustCompile("`(touch [^`]*/right-[^`]*)`").FindStringSubmatch(out); found != nil && strings.Contains(then, "YES") {
+					yes = found[1]
+					typed(t, which, dir, yes)
+				}
+				if strings.HasPrefix(step, late[:5]) && strings.Contains(step, "export") {
+					path += "export DOCKER_HOST=2; "
+				}
+			}
+			state := readJSON(dir + "own/runs/a-r1/state.json")
+			teardown, _ := state["teardown"].(map[string]any)
+			out += "teardown=" + teardown["status"].(string)
+			left := ""
+			for _, server := range []string{"d", "d2"} {
+				text, _ := os.ReadFile(dir + server + "/c")
+				for _, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
+					if part := strings.Split(line, "\t"); len(part) > 1 {
+						left += part[1] + " "
+					}
+				}
+				left += map[string]string{"d": "| ", "d2": ""}[server]
+			}
+			if want := strings.TrimSpace(c.left); strings.TrimSpace(left) != want || !strings.Contains(out, c.says) || c.not != "" && strings.Contains(out, c.not) || strings.Contains(out, "Traceback") || strings.Contains(out, "panic:") {
+				t.Errorf("%s: %s: left %q, not %q\n%s", which, c.name, left, c.left, out)
+			}
+			calls, _ := os.ReadFile(dir + "d/calls")
+			if asked := strings.Contains(string(calls), "info"); asked == (c.setup == "true") {
+				t.Errorf("%s: %s: docker was asked which one it is: %v", which, c.name, asked)
+			}
+			held, _ := json.Marshal(teardown["held_back"])
+			said[i] = strings.ReplaceAll(string(held), dir, "HERE/")
+			if own, _ := state["compose_project"].(string); own != "" {
+				said[i] = strings.ReplaceAll(said[i], own, "OWN")
+			}
+		}
+		diff(t, c.name, said[0], said[1])
+	}
+}

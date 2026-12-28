@@ -173,6 +173,9 @@ func (r *Run) acceptShell() error {
 	if !r.saidRight {
 		return nil
 	}
+	if r.saidDocker() {
+		r.State["docker_right"] = true
+	}
 	r.recordShell()
 	return r.save()
 }

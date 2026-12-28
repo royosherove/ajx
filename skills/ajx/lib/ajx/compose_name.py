@@ -198,6 +198,15 @@ def fixed_names(spec, read=lambda file, text: None):
     return found, volumes, texts, users, code
 
 
+def speaks_of_docker(spec):
+    """A command of the trial or its worker, or a file of the project that can lead a command, works with docker."""
+    texts = [cmd.get("run") or "" for key in ("setup", "preflight", "verify", "teardown") for cmd in spec.get(key) or ()]
+    texts += [" ".join(map(str, argv)) for adapter in (spec.get("adapters") or {}).values() if isinstance(argv := adapter.get("execute"), list)]
+    if not any(map(_WORKS_WITH_DOCKER.search, texts)):
+        fixed_names(spec, lambda file, text: texts.append(f"{file}\n{text}"))
+    return any(map(_WORKS_WITH_DOCKER.search, texts))
+
+
 def _literal_names(text, file):
     """The names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is missed costs
     the person their stack. So one can be another program's password, and is only told when docker has a project of that name."""

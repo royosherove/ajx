@@ -10,7 +10,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import given, inputfiles, payers, unrun_setup
+from . import docker_guard, given, inputfiles, payers, unrun_setup
 from .util import SKILL_ROOT, env_name_matches
 
 _LIST = json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))
@@ -98,6 +98,8 @@ def asks(run, cleans, checks):
 def accept(run):
     """Today's values are those of the attempt from now on."""
     if getattr(run, "said_right", False):
+        if docker_guard.said_right(run):
+            run.state["docker_right"] = True
         record(run)
         run.save()
 
