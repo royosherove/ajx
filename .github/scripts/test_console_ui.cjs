@@ -45,7 +45,7 @@ function components() {
   const shared = "shared: { changedAreas, envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
   script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs, unread }, " + shared);
-  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, heldBox, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, liveCounts, processCard, heldBox, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null, setItem() {} }, fetch: () => Promise.reject(new Error("no network here")),
@@ -401,6 +401,20 @@ test("a Restart that waits can be taken back on the page, and the page says that
   assert.match(ui.processCard(s).textContent, /You took the restart back: no new attempt starts\. This run still ends/);
   s.process.state = "running";   // another run, started since from a terminal
   assert.ok(!keys().includes("restart-taken-back"));
+});
+
+test("a run whose folder is gone can be stopped, and the page does not say what it cannot see", () => {
+  const s = running({});
+  s.trial = { error: "trial file not found: /t/trial.toml" };
+  Object.assign(s.process, { command: "ajx run (started outside the console)", by: "outside", since: "2026-01-01T10:00:00.000Z" });
+  assert.equal(ui.stopWords(s).label, "Stop", "its worker can be at work");
+  assert.match(ui.stopWords(s).ask, /^Stop the run\?/);
+  const card = ui.processCard(s);
+  assert.ok(descendants(card).some((n) => n.attributes["data-key"] === "stop"));
+  assert.match(card.textContent, /AJX is running the trial\.Started at /);
+  assert.equal(ui.liveCounts(s), "AJX cannot see how far this run is.");
+  s.process.state = "idle";
+  assert.match(ui.liveCounts(s), /^0 running/, "then the lock was free");
 });
 
 test("a copied attempt offers nothing to stop on the page of the copy", () => {
