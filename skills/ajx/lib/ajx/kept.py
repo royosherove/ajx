@@ -802,6 +802,7 @@ class _Lost:
         return folder
 
 
+HOT = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"   # begins a journal of SQLite; one that it is done with, it keeps with zeros there
 BESIDE_IT = re.compile(r"-(?:wal|shm|journal|mj[0-9A-F]+)|\.wal")   # SQLite, DuckDB
 IN_LEVELDB = re.compile(r"CURRENT|LOCK|LOG(?:\.old.*)?|IDENTITY|(?:MANIFEST|OPTIONS)-\d+|\d+\.(?:log|ldb|sst|blob|dbtmp)")   # RocksDB, too
 
@@ -818,7 +819,7 @@ def databases_in(marks, head):
             continue
         for i in range(name.rfind("/") + 2, len(name)):
             if BESIDE_IT.fullmatch(name[i:]) and name[:i] in files and is_database(head(name[:i])) and (
-                    not (own := head(name)) or b"\0" in own and not is_database(own)):   # an open server's log is empty at first
+                    not (own := head(name)) or own.startswith(HOT) or not name.endswith("-journal") and b"\0" in own and not is_database(own)):   # an open server's log is empty at first
                 found.setdefault(name[:i], {name[:i]}).add(name)
                 break
     return found
@@ -1289,6 +1290,7 @@ def not_back(folders, told=(), asked=None):
     now, asked = Now(), asked or Asked()
     gone, commands, taken, lefts, earlier, said, torn = [], [], {}, {}, {}, [], []
     own, is_left, is_earlier = {}, set(), set()   # the last two by place
+    links = set()   # that stand in the place of a folder: root and name
     loose = {}   # commits that nothing leads to: {place: (unit, folder)}
     brought = set()   # what the newer folders bring back, and the folders on the way
     for folder in folders:
@@ -1338,6 +1340,11 @@ def not_back(folders, told=(), asked=None):
                 gone.append(name)
                 commands.append(f"ajx put-back {shlex.quote(folder)}")
                 continue
+            at = os.path.dirname(place)
+            while len(at) > len(unit.root):
+                if os.path.islink(at):
+                    links.add((unit.root, _plain(at[len(unit.root) + 1:])))
+                at = os.path.dirname(at)
             one = _Copied(name, unit.top)
             if unit.kind == "b" and any(mark[0] == "b" and (part == place or part.startswith(place) and part[len(place)] in "-._/") for part, mark in (away or {}).items()):
                 torn.append(f"{name} can be a database, and its copy in `{unit.top}` is not whole: a file of it is missing there.")
@@ -1386,6 +1393,9 @@ def not_back(folders, told=(), asked=None):
     for root in sorted((root for root in earlier if earlier[root]), key=os.fsencode):
         said.append(f"In `{root}`, now as before an earlier attempt: {_some(names(earlier[root]))}. If you put that back, there is nothing more to do for it. "
                     f"If not: what a later attempt found there lies under the same names in {', '.join(dict.fromkeys(one.top for one in earlier[root]))}.")
+    for root, name in sorted(links):
+        said.append(f"In `{root}`, {name} is a link now: what you copy there goes into the folder that it leads to. Move it away, "
+                    "then ask `ajx status` again: ajx can bring back what stood there.")
     said += torn
     for folder in folders:
         if missing := _missing_of(own.get(folder, ({}, None))[1]):
