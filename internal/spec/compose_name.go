@@ -277,6 +277,15 @@ func fixedNames(sp M, read func(file, text string)) (found, volumes []string, te
 	return found, volumes, texts, users, code
 }
 
+// SpeaksOfDocker: a command of the trial or its worker, or a file of the project that can lead a command, works with docker.
+func SpeaksOfDocker(sp M) (says bool) {
+	read := func(file, text string) { says = says || worksWithDocker.MatchString(file+"\n"+text) }
+	if read("", fmt.Sprint(sp["setup"], sp["preflight"], sp["verify"], sp["teardown"], sp["adapters"])); !says {
+		fixedNames(sp, read)
+	}
+	return says
+}
+
 // literalNames are the names that the text of this file gives to docker compose, as it looks. Whose -p it is has no end of spellings, and one that is
 // missed costs the person their stack. So one can be another program's password, and is only told when docker has a project of that name.
 func literalNames(text, file string) (names [][2]string) {

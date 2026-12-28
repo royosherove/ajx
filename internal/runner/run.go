@@ -69,6 +69,7 @@ type Run struct {
 	guardMissing    M
 	dockerKnown     map[string]bool
 	dockerHangs     bool
+	dockerIs        string // the server at the last look
 	afterDocker     func()
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
 	waits           string // what a plain run must leave to the person: see useFirstPlace
