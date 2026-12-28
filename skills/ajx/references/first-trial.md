@@ -37,9 +37,8 @@ type = "shell"
 run = "test -s out.csv"
 ```
 
-Where the check runs: on your machine (the one that runs `ajx`), after the worker stops, with
-that run's fresh workspace as the current folder. So `out.csv` is the file the worker left in
-its workspace. `$AJX_TRIAL_DIR` is the folder that holds `trial.toml`. A check runs inside a
+The check runs on your machine, after the worker stops, in that run's fresh workspace. It runs as you: an `npm test` can reset your own
+database (`ajx docs artifacts`). `$AJX_TRIAL_DIR` is the folder that holds `trial.toml`. A check runs inside a
 container only when it says `location = "environment"`.
 
 ## 3. Validate, then check readiness
@@ -50,7 +49,8 @@ ajx doctor trials/my-cli/trial.toml
 ```
 
 `validate` must exit 0 and print `verify checks=1`. `doctor` should end with `READY`. Do not
-go on while it says `NOT READY`; tell the user what is missing; show any `WARNING` or `Not checked`.
+go on while it says `NOT READY`; tell the user what is missing; show any `WARNING`, `Not checked`
+or `NOTE These commands run as you`.
 
 ## 4. Hand off to the user in the console
 

@@ -80,16 +80,26 @@ class UnrunSetupTests(unittest.TestCase):
                         **{key: [{"run": run} for run in case.get(key, default)] for key, default in (("setup", ()), ("teardown", ["make reset"]))}}
                 cell = {"id": "a", "harness": "sh1"}
                 self.assertEqual("".join(unrun_setup.own_settings(spec, [(cell, 1)])), case["warns"])
-                self.assertEqual("".join(unrun_setup.own_notes(spec, [(cell, 1)])), case["note"])
                 left = unrun_setup.Left(str(workspace), str(project), "t0k", "salt")
                 for run in case.get("setup", ()):
                     subprocess.run(["/bin/sh", "-c", run], cwd=workspace, env={"PATH": _guard.system_path(), "AJX_RUN_TOKEN": "t0k"}, capture_output=True)
                     left.after()
                 self.assertEqual(unrun_setup.own_settings_left(spec, cell, left, str(workspace), str(project)), case["late"])
                 self.assertEqual(unrun_setup.still_own(json.loads(json.dumps(left.record()))["files"], str(workspace), str(project)), case["still_own"])
-                self.assertEqual([unrun_setup.first_told(spec) for _ in range(2)], [True, False])
-                spec["teardown"][0]["run"] += " now"
-                self.assertEqual([unrun_setup.first_told(spec) for _ in range(2)], [True, False])
+
+    def test_what_runs_as_the_person_is_named(self):
+        for run, quiet in [*((run, True) for run in SHARED["harmless"]), *((run, False) for run in SHARED["not_harmless"])]:
+            self.assertEqual(unrun_setup._harmless(run), quiet, run)
+        for run, said in SHARED["secrets"]:
+            self.assertEqual(unrun_setup._in_short(run), said)
+        for case in SHARED["starts"]:
+            with self.subTest(case["name"]):
+                spec = {"task": {}, "env": {}, "trial": {}, "adapters": {"sh1": {"execute": ["sh"]}},
+                        **{key: [one if isinstance(one, dict) else {"type": "shell", "run": one, "location": "host" if key == "verify" else "environment"} for one in case.get(key, ())]
+                           for key in ("setup", "preflight", "verify", "teardown")}}
+                if "network" in case:
+                    spec["trial"]["environment"], spec["environments"] = "box", {"box": {"backend": "container", "network": case["network"]}}
+                self.assertEqual("".join(unrun_setup.own_notes(spec, [({"id": "a", "harness": "sh1"}, 1)])), case["says"])
 
     def test_a_record_that_is_not_whole(self):
         whole = {"files": {".env": [False, {"id": "a"}]}, "names": []}

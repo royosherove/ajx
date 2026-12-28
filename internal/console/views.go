@@ -1357,8 +1357,13 @@ func trialView(trial string, sp M, loadErr string, out string) M {
 		fixture = Short(pstr(task["fixture_dir"]))
 	}
 	materials := listOr(task["materials"])
+	planned := []spec.PlanItem{}
+	for _, c := range util.Maps(sp["cells"]) {
+		planned = append(planned, spec.PlanItem{Cell: c, Rep: 1})
+	}
 	extra := M{
-		"id": t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
+		"runs_as_you": strings.Join(spec.OwnNotes(sp, planned), ""), // before any check, for one press checks and starts
+		"id":          t["id"], "product": t["product"], "output_dir": t["output_dir"], "workspace_root": t["workspace_root"],
 		"timeout_seconds": t["timeout_seconds"], "narrate_timeout_seconds": t["narrate_timeout_seconds"],
 		"repetitions": t["repetitions"], "parallel": t["parallel"], "max_budget_usd": t["max_budget_usd"],
 		"materials": materials, "human": task["human"], "fixture_dir": fixture, "identity_cmd": task["identity_cmd"],

@@ -776,8 +776,9 @@ human = "unavailable"             # headless: a required human action is recorde
 # name = "task credentials work"
 # run = "aws sts get-caller-identity --profile my-sandbox"
 
-# [[setup]]                       # before the clock; recorded as preinstalled setup
-# run = "git init -q"
+# [[setup]]                       # before the clock; recorded as preinstalled setup. It runs as you, like checks and teardown:
+                                  # give a database its own name for each attempt, or yours is used
+# run = "createdb shop_$AJX_RUN_TOKEN && sed -i.bak s/shop_dev/shop_$AJX_RUN_TOKEN/ .env"
 
 # [[verify]]                      # deterministic checks run by ajx AFTER the agent stops
                                   # a shell check runs in the run's workspace (where the agent worked) on the machine running ajx,
@@ -788,7 +789,7 @@ human = "unavailable"             # headless: a required human action is recorde
 # path = "*/package.json"
 
 # [[teardown]]                    # always runs; delete here what the task text asked to tag with $AJX_RUN_TOKEN
-# run = "true"
+# run = "dropdb --if-exists shop_$AJX_RUN_TOKEN"
 
 [reporter]                        # fixed across cells so report quality is not a confounder
 harness = "{reporter}"
