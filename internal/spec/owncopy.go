@@ -881,12 +881,15 @@ func (c ownCopy) ownHooks(gitdir, dst, top string) error {
 
 // linkedHooks is for a worktree or submodule src whose repository, elsewhere, has its hooks folder or a hook as a link to a folder that
 // the repository has its files in (.git/hooks -> ../.githooks). In top, its copy, the link leads to the workspace's own: a hook finds
-// its scripts from there. It stays a copy where a hook would no longer run, for the workspace's own is not there or not executable, and as
-// what is elsewhere does. walk has done this for a repository inside the starting files.
+// its scripts from there. Only where both are the same: else other hooks would run than for the person. So a branch with other hooks,
+// and what is elsewhere, stays a copy. walk has done this for a repository inside the starting files.
 func (c ownCopy) linkedHooks(src, top string) error {
 	gitdir, copied := gitDirOf(src), gitDirOf(top)
 	if gitdir == "" || copied == "" || inside(gitCommon(gitdir), c.fixture) || !inside(gitCommon(copied), c.workspace) {
 		return nil
+	}
+	if st, err := os.Lstat(filepath.Join(gitCommon(copied), "hooks")); err != nil || !st.IsDir() {
+		return nil // what prepared a named environment can have made it a link: nothing is written through it
 	}
 	names := []string{"hooks"}
 	hooks, _ := os.ReadDir(filepath.Join(gitCommon(gitdir), "hooks"))
@@ -895,35 +898,24 @@ func (c ownCopy) linkedHooks(src, top string) error {
 	}
 	for _, name := range names {
 		from, at := filepath.Join(gitCommon(gitdir), name), filepath.Join(gitCommon(copied), name)
-		if _, err := os.Readlink(from); err != nil {
+		if _, err := os.Readlink(from); err != nil || !lexistsThere(at) {
 			continue
 		}
 		what, rel := c.hooksIn(Resolve(from), gitdir)
-		folder := map[string]string{"fixture": c.workspace, "checkout": top}[what]
+		folder, other := map[string]string{"fixture": c.workspace, "checkout": top}[what], M{}
 		own := filepath.Join(folder, rel)
-		is, err := os.Lstat(at)
-		if st, none := os.Stat(own); folder == "" || err != nil || none != nil || st.IsDir() != is.IsDir() || !inside(Resolve(own), c.workspace) || !is.IsDir() && !runs(from, own) {
-			continue
-		}
-		if is.IsDir() && slices.ContainsFunc(hooks, func(e os.DirEntry) bool { return !runs(filepath.Join(from, e.Name()), filepath.Join(own, e.Name())) }) {
+		if differ(Resolve(from), own, "", "", time.Time{}, other); folder == "" || len(other) > 0 || !inside(Resolve(own), c.workspace) {
 			continue
 		}
 		link, err := filepath.Rel(filepath.Dir(at), own)
 		if err != nil {
 			return err
 		}
-		if err := c.replaceByLink(at, link); err != nil || is.IsDir() {
+		if err := c.replaceByLink(at, link); err != nil || name == "hooks" {
 			return err
 		}
 	}
 	return nil
-}
-
-// runs reports whether git runs the hook own wherever it runs the person's: it skips one that is not executable.
-func runs(persons, own string) bool {
-	was, _ := os.Stat(persons)
-	is, err := os.Stat(own)
-	return err == nil && (was == nil || was.Mode()&0o111 == 0 || is.Mode()&0o111 != 0)
 }
 
 func resolveFrom(dir, path string) string {

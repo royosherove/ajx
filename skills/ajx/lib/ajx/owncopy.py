@@ -358,24 +358,26 @@ class _OwnCopy:
     def linked_hooks(self, src, top):
         """For a worktree or submodule src whose repository, elsewhere, has its hooks folder or a hook as a link to a folder that
         the repository has its files in (.git/hooks -> ../.githooks). In top, its copy, the link leads to the workspace's own: a hook
-        finds its scripts from there. It stays a copy where a hook would no longer run, for the workspace's own is not there or not
-        executable, and as what is elsewhere does. walk has done this for a repository inside the starting files."""
+        finds its scripts from there. Only where both are the same: else other hooks would run than for the person. So a branch with
+        other hooks, and what is elsewhere, stays a copy. walk has done this for a repository inside the starting files."""
+        from .outside_links import differ  # it imports this module
         gitdir, copied = git_dir_of(src), git_dir_of(top)
         if not gitdir or not copied or _inside(_git_common(gitdir), self.fixture) or not _inside(_git_common(copied), self.workspace):
             return
-        hooks = [os.path.basename(path) for path in paths_in(f"{_git_common(gitdir)}/hooks")]
-        for name in ("hooks", *(f"hooks/{hook}" for hook in hooks)):
-            source, path = f"{_git_common(gitdir)}/{name}", f"{_git_common(copied)}/{name}"
+        theirs, ours = f"{_git_common(gitdir)}/hooks", f"{_git_common(copied)}/hooks"
+        if os.path.islink(ours) or not os.path.isdir(ours):
+            return   # what prepared a named environment can have made it a link: nothing is written through it
+        for name in ("", *(f"/{os.path.basename(path)}" for path in paths_in(theirs))):
+            source, path = theirs + name, ours + name
             if not os.path.islink(source) or not os.path.lexists(path):
                 continue
             what, rel = hooks_in(os.path.realpath(source), gitdir, self.fixture)
             folder = {"fixture": self.workspace, "checkout": top}.get(what)
-            own, whole = f"{folder}{rel}", os.path.isdir(path) and not os.path.islink(path)
-            if not folder or not os.path.exists(own) or os.path.isdir(own) != whole or not _inside(os.path.realpath(own), self.workspace) \
-                    or not all(_runs(source + part, own + part) for part in ([f"/{hook}" for hook in hooks] if whole else [""])):
+            own = f"{folder}{rel}"
+            if not folder or differ("/", [(os.path.realpath(source), own)], 0) or not _inside(os.path.realpath(own), self.workspace):
                 continue
             self.replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
-            if whole:
+            if not name:
                 return
 
     def settle_git(self, src, dst, worktree, moved):
@@ -812,11 +814,6 @@ def same_venv(folder, env):
         if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or name == os.path.basename(env) and venv_made_at(path, name) == os.path.dirname(env)):
             return name
     return ""
-
-
-def _runs(persons, own):
-    """Whether git runs the hook own wherever it runs the person's: it skips one that is not executable."""
-    return os.path.exists(own) and (not os.path.exists(persons) or not os.stat(persons).st_mode & 0o111 or bool(os.stat(own).st_mode & 0o111))
 
 
 def _set_time(path, info):

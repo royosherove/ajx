@@ -155,7 +155,7 @@ Not seen: notes that are so in the last commit, or in `*.log` files, caches, `no
 in a folder outside the fixture, and what a tool keeps in the home folder (pm2) or finds by its port. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
-changes the user's. Hooks that its main clone links to a folder of the project (`.git/hooks -> ../.githooks`) are links to the workspace's own folder. Worktrees of a copied clone that are outside the fixture are
+changes the user's. Hooks that its main clone links to a folder of the project (`.git/hooks -> ../.githooks`) are links to the workspace's own folder when it holds the same. Worktrees of a copied clone that are outside the fixture are
 not in the copy's list. A Python environment in the fixture (`.venv`) gets its
 programs, `activate` and Jupyter kernels pointed at the copy, and one that is on the user's
 `PATH` is the copy for the worker, the checks and doctor; so is the one that `.pdm-python` names. A package installed in
