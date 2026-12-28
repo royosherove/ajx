@@ -35,6 +35,11 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 		"a name that .NET joins":    {"", "", "ConnectionStrings__Default=Host=h;Database=test", "", "ConnectionStrings__Default is not set, and was when this attempt began"},
 		"a terminal's own":          {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
 		"one that a command names":  {"", "", "CI_JOB_ID=77", "", "CI_JOB_ID is not set, and was when this attempt began"},
+		"another key of an agent":   {"", "", "OPENAI_API_KEY=made-up-1", "OPENAI_API_KEY=made-up-2", "OPENAI_API_KEY has another value than when this attempt began"},
+		"a key is gone":             {"", "", "OPENAI_API_KEY=made-up-1", "", ""},
+		"a key is gone but in .env": {"OPENAI_API_KEY=made-up-2", "", "OPENAI_API_KEY=made-up-1", "", "OPENAI_API_KEY is not set, and was when this attempt began"},
+		"a token was renewed":       {"", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", ""},
+		"a renewed token in .env":   {"CODEX_ACCESS_TOKEN=made-up-3", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", "CODEX_ACCESS_TOKEN has another value than when this attempt began"},
 		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
 	} {
 		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
@@ -283,6 +288,37 @@ func TestParityNoMarkOfTheShellAsks(t *testing.T) {
 				t.Errorf("after the yes: exit %d, ran %q, the yes is gone: %v\n%s", code, did, err != nil, said)
 			}
 		})
+	}
+}
+
+// A [[preflight]] that failed can have made something, so its cleanup asks in another shell too.
+func TestParityCleanupAfterAPreflightAsks(t *testing.T) {
+	for _, which := range []string{"go", "py"} {
+		dir := realpath(t.TempDir())
+		at := func(file string) string { return filepath.Join(dir, file) }
+		os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%[1]s/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"+
+			"[[cells]]\nid = \"s\"\nharness = \"w\"\n[[preflight]]\nrun = \"false\"\n[[teardown]]\nrun = \"echo down >> %[1]s/did\"\nlocation = \"host\"\n", dir)), 0o644)
+		call := func(shell string, args ...string) (string, int) {
+			args = append([]string{"run", "trial.toml", "--keep-workspace"}, args...)
+			cmd := exec.Command(goBin, args...)
+			if which == "py" {
+				cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+			}
+			cmd.Dir, cmd.Env = dir, append(env(), "SHOP_DB="+shell)
+			out, _ := cmd.CombinedOutput()
+			return string(out), cmd.ProcessState.ExitCode()
+		}
+		call("test")
+		os.Remove(at("did"))
+		said, code := call("own", "--stages", "teardown,render")
+		if _, err := os.Stat(at("did")); code != 2 || err == nil || !strings.Contains(said, "its cleanup was not run: SHOP_DB has another value") {
+			t.Errorf("%s in another shell: exit %d, ran %v\n%s", which, code, err == nil, said)
+		}
+		said, _ = call("test", "--stages", "teardown,render")
+		if _, err := os.Stat(at("did")); err != nil {
+			t.Errorf("%s in the same shell: nothing ran\n%s", which, said)
+		}
 	}
 }
 

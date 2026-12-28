@@ -808,6 +808,21 @@ func OwnKeys(root string) (names []string) {
 	return names
 }
 
+// SetsInFiles are the names that a file of the project gives a value: no source code, no prose, no sample.
+func SetsInFiles(root string) (names []string) {
+	for rel := range smallFiles(root) {
+		if quietFile(rel) || isSample(rel) {
+			continue
+		}
+		for _, pair := range pairsOf(root, rel) {
+			if !noPlace.MatchString(pair[1]) {
+				names = append(names, pair[0])
+			}
+		}
+	}
+	return names
+}
+
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.
 func AsksAgain(workspace string) {
 	if StaysAsItIs(workspace) {

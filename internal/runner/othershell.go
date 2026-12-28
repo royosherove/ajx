@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -42,7 +43,8 @@ var (
 	// Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 	eachDay     = []string{"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 	eachJob     = []string{"GITHUB_TOKEN", "GH_TOKEN"}
-	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV") // it is named first in a question
+	renewed     = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"} // short-lived, and only an agent signs in with them
+	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV")       // it is named first in a question
 )
 
 const namedInQuestion = 6
@@ -53,9 +55,10 @@ func (r *Run) notAsked(auth plugin.Auth, name string) bool {
 }
 
 func (r *Run) keptOut(auth plugin.Auth, name string) bool {
+	_, keys := plugin.AgentsOwn(r.Spec)
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
-	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) || plugin.AgentKey(name) ||
-		!slices.Contains(plugin.TableNames(auth), name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
+	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) ||
+		!slices.Contains(plugin.TableNames(auth), name) && !slices.Contains(keys, name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
@@ -88,7 +91,7 @@ func (r *Run) recordShell() {
 			}
 		}
 	}
-	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "values": values}
+	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "values": values}
 }
 
 // noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
@@ -105,10 +108,11 @@ func noMarks(sp M) string {
 // yesFile is the file of ajx's own folder with which the person says yes, or that of the attempt when ajx cannot use its own.
 func (r *Run) yesFile(name string) string {
 	path := spec.Resolve(util.S(r.Spec["path"]))
-	if spec.SettingsKey(path, true) == "" {
+	folder := filepath.Join(filepath.Dir(path), ".ajx-console")
+	if spec.SettingsKey(path, true) == "" || syscall.Access(folder, 2|1) != nil {
 		return filepath.Join(r.RunDir, name)
 	}
-	return filepath.Join(filepath.Dir(path), ".ajx-console", name)
+	return filepath.Join(folder, name)
 }
 
 // otherShell: how each variable differs for what is due now, those that the due commands name, and which are told and not asked. known: false for
@@ -132,13 +136,19 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		names = slices.Concat(util.SortedKeys(was), due, util.SortedKeys(env))
 	}
 	found = map[string]string{}
-	anew, job := slices.Concat(terminals().anew, plugin.AgentsOwn(r.Spec)), strings.Fields(terminals().Job)
+	home, keys := plugin.AgentsOwn(r.Spec)
+	anew, job := slices.Concat(terminals().anew, home), strings.Fields(terminals().Job)
+	inFile := sync.OnceValue(func() []string {
+		return append(spec.SetsInFiles(r.workspaceNow()), spec.SetsInFiles(util.OrStr(util.S(util.Get(r.Spec, "task", "fixture_dir")), "/nowhere"))...)
+	})
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
 		if set && then == shellMark(key, name, value) || !set && then == "" || r.keptOut(auth, name) && (!slices.Contains(addressNames(checks), name) || then == "" && saved["addresses"] == nil) { // an older ajx kept no mark of the last ones
 			continue
-		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
+		} else if isKey := plugin.AgentKey(name) || slices.Contains(keys, name); isKey && (saved["agent_keys"] == nil || (!set || then != "" && !lost && slices.Contains(renewed, name)) && !slices.Contains(due, name) && !slices.Contains(inFile(), name)) {
+			continue // a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
+		} else if itsOwn := cloudauth.Matches(name, anew) && !isKey; !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {
 			continue
 		} else if !set {
@@ -204,13 +214,13 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 		today = append(today, r.workspaceNow()) // that yes is for its files, too
 	}
 	for _, name := range asked {
-		value := os.Getenv(name)
-		if key == "" { // the file's name would give it away
-			value = ""
-		}
-		today = append(today, name+" "+found[name]+" "+value)
+		today = append(today, name+" "+found[name]+" "+os.Getenv(name))
 	}
-	yes := r.yesFile("right-" + shellMark(key, filepath.Base(path), strings.Join(today, "\n")))
+	mark := shellMark(util.OrStr(key, util.S(r.State["run_token"])), filepath.Base(path), strings.Join(today, "\n"))
+	if key == "" { // so short that nobody can test a guess with it, and another shell has another one: 4095 times of 4096
+		mark = mark[:3]
+	}
+	yes := r.yesFile("right-" + mark)
 	st, err := os.Stat(yes)
 	if r.saidRight = err == nil && st.ModTime().Unix() >= int64(util.Int(util.MapOr(r.State["shell_values"])["at"], 0)); r.saidRight {
 		r.saidLost = lost && !never
@@ -252,7 +262,7 @@ func (r *Run) acceptShell() error {
 		return nil
 	}
 	r.recordShell()
-	if r.saidOnce != "" { // it has no mark of a value, so it holds for this call alone
+	if r.saidOnce != "" { // there is no mark for the next call to look at, so it holds for this one alone
 		_ = os.Remove(r.saidOnce)
 	}
 	if r.saidLost {

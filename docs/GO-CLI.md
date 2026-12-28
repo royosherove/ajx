@@ -1404,7 +1404,9 @@ holds for them alone, and for every attempt of the trial that began before it an
 `AWS_SESSION_TOKEN`) are other ones each day, and so is a `GITHUB_TOKEN` in each job of GitHub Actions: for those ajx warns and goes on (not when they are gone, or lasting ones stand there now: then the tools can take another account), as it does when an older ajx began the attempt.
 When `.ajx-console/settings.key` is gone (`git clean -fdx`; a CI job that keeps the reports and not that folder), nothing can be compared with the start: then ajx asks, once for each attempt, for the shell and the files of the workspace together. Not seen: another folder or file behind the same value (an `.env`, `~/.aws/config`).
 When ajx cannot write and read `.ajx-console` as an attempt begins (one `sudo ajx status` or a container that runs as root made it, or the trial's folder is closed for writing), no mark can be kept: the run says so in a
-`WARNING` before the first command. What it leaves owed then asks in every later call, in the same shell too. The file for the yes lies in the attempt's folder then and holds for one call. Make the folder your own, and one more yes is the last.
+`WARNING` before the first command. What it leaves owed then asks in every later call, in the same shell too. The file for the yes lies in the attempt's folder then and holds for one call. Make the folder your own, and one more yes for each attempt is the last.
+An agent's own key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and the like) counts when another one is set, for your product can use it too. One that is only missing holds nothing, unless a file of the project sets it (`.env`), or a
+command or an `[auth]` table for the task names it. The same holds for `CLAUDE_CODE_OAUTH_TOKEN` and `CODEX_ACCESS_TOKEN` when they have another value: they are renewed again and again.
 
 A call that asks or refuses has started nothing. When a killed ajx left workers, the next call ends them first, then looks at all its attempts, and only then begins
 a new one. So one question holds back the new attempts of that call too; `--runs` names those that shall go on without it.

@@ -112,6 +112,33 @@ class OtherShellTest(unittest.TestCase):
         self.assertRegex(said, r"^ZZ is not set, and was when this attempt began\. These differ too: SHOP_DATABASE, A0, A1, A2, A3 and 5 more\. So ")
         self.assertNotIn("v-secret", said + json.dumps(run.state))
 
+    def test_the_keys_of_agents(self):
+        env = {"packages/api/.env": "OPENAI_API_KEY=made-up-3\nCLAUDE_CODE_OAUTH_TOKEN='made-up-3'\n"}
+        for files in ({}, {".env.example": env["packages/api/.env"], "a.py": 'OPENAI_API_KEY = "x"\n', "compose.yml": "  OPENAI_API_KEY: ${OPENAI_API_KEY}\n"}, env, {"settings.yml": "OPENAI_API_KEY: made-up-3\nCLAUDE_CODE_OAUTH_TOKEN: made-up-3\n"}):
+            sets = bool({*files} & {*env, "settings.yml"})
+            for name, renewed in (("OPENAI_API_KEY", False), ("CLAUDE_CODE_OAUTH_TOKEN", True)):
+                first, other = {name: "made-up-1"}, {name: "made-up-2"}
+                with self.subTest(name, files=[*files]):
+                    self.assertEqual(self.asks(files, first, first), ([], []))
+                    self.assertEqual(self.asks(files, {}, other), ([name], []))
+                    self.assertEqual(self.asks(files, first, {}), ([name] * sets, []))
+                    self.assertEqual(self.asks(files, first, other), ([name] * (sets or not renewed), []))
+                    for later in ({}, other):   # a command names it, or a table for the task
+                        self.assertEqual(self.asks(files, first, later, teardown=f"drop ${name}"), ([name], []))
+                        self.assertEqual(self.asks(files, first, later, table=(name,)), ([name], []))
+        run = self.attempt({}, (), "make reset")   # the table hands it to its own agent: only missing says nothing, another one does
+        run.auth.conf = {"env": {"ANTHROPIC_API_KEY": "${MY_KEY}"}}
+        run.spec["auth"] = {"a": run.auth.conf}
+        run.auth.harness = "claude-code"
+        with mock.patch.dict(os.environ, {"MY_KEY": "1"}, clear=True):
+            other_shell.record(run)
+        for later, found in (({}, set()), ({"MY_KEY": "2"}, {"MY_KEY"})):
+            with mock.patch.dict(os.environ, later, clear=True):
+                self.assertEqual({*other_shell.others(run, True, ())[0]}, found)
+        del run.state["shell_values"]["agent_keys"]   # an older ajx kept no mark of the keys
+        with mock.patch.dict(os.environ, {"MY_KEY": "2", "OPENAI_API_KEY": "1"}, clear=True):
+            self.assertEqual(other_shell.others(run, True, ())[0], {})
+
     def test_without_a_folder_for_the_key_it_asks_and_never_goes_on_unasked(self):
         run = self.attempt({}, (), "make reset")
         folder = Path(run.spec["path"]).parent / ".ajx-console"

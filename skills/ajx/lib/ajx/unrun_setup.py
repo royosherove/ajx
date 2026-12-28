@@ -391,6 +391,11 @@ def own_keys(root):
     return {name for rel in _dates(root) if os.path.basename(rel) in (".env", ".env.local") for name, value in _GIVEN.findall(_text(root, rel)) if len(value) >= 16 and re.search("[0-9]", value)}
 
 
+def sets_in_files(root):
+    """The names that a file of the project gives a value: no source code, no prose, no sample."""
+    return {name for rel in _dates(root) if not _quiet(rel) and not _sample(rel) for name, value in _VALUE.findall(_text(root, rel)) if not _NOWHERE.match(value)}
+
+
 def asks_again(workspace):
     """What runs in it from now on is not what the person looked at."""
     if stays(workspace):

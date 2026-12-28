@@ -3,6 +3,7 @@ where it was not. Then the same command works on something else. The attempt kee
 difference counts, whatever its name: libraries join names (ConnectionStrings__Default, SHOP_DB_NAME), so no search in the project finds them all. Only
 what a terminal sets anew by itself does not, unless a command names it (assets/another-terminal.json). internal/runner/othershell.go is the same code."""
 
+import functools
 import json
 import os
 import re
@@ -20,6 +21,7 @@ _ANEW, _JOB, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["job"].sp
 _DAY = {"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
 _EACH_DAY = {"AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 _EACH_JOB = {"GITHUB_TOKEN", "GH_TOKEN"}
+_RENEWED = {"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"}   # short-lived, and only an agent signs in with them
 _NAMED = 6   # so many variables are named in a question
 
 
@@ -46,7 +48,7 @@ def _kept_out(run, name):
 def _set_here(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
-    return not name.isprintable() or env_name_matches(name, _NEVER) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
+    return not name.isprintable() or env_name_matches(name, _NEVER) or name not in payers.table_names(run.auth) | payers.agents_own(run.spec)[1] and (
         any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
 
 
@@ -80,13 +82,14 @@ def no_marks(spec):
 
 def yes_file(run, name):
     """The file of ajx's own folder with which the person says yes, or that of the attempt when ajx cannot use its own."""
-    return Path(run.spec["path"]).resolve().parent / ".ajx-console" / name if _key(run, True) else run.run_dir / name
+    folder = Path(run.spec["path"]).resolve().parent / ".ajx-console"
+    return folder / name if _key(run, True) and os.access(folder, os.W_OK | os.X_OK) else run.run_dir / name
 
 
 def record(run):
     """Before the first command of an attempt."""
     key = _key(run, True)   # without one a mark would give a short value away
-    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True,
+    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True,
                                  "values": {name: _mark(key, name, os.environ[name]) if key else "unknown" for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
@@ -98,6 +101,8 @@ def others(run, cleans, checks):
         return None, set()
     lost = marks_lost(run)
     reaches = not run.environment_profile and (cleans or any(check["type"] not in ("shell", "http") or unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
+    home, keys = payers.agents_own(run.spec)
+    in_file = functools.cache(lambda: unrun_setup.sets_in_files(where(run)) | unrun_setup.sets_in_files(run.spec["task"].get("fixture_dir") or "/nowhere"))
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
@@ -105,7 +110,10 @@ def others(run, cleans, checks):
             continue
         if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
-        anew = env_name_matches(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
+        agents = name in payers.AGENT_KEYS or name in keys
+        if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and name not in in_file()):
+            continue   # a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
+        anew = not agents and (env_name_matches(name, _ANEW) or name in home) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
         if was != now and (name in due or not anew):
             out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if was and lost else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = _DAY | _EACH_DAY if all(os.environ.get(name) and saved["values"].get(name) not in (None, _mark(key, name, "")) for name in _DAY) else set()   # temporary ones then and now
@@ -136,8 +144,9 @@ def asks(run, cleans, checks):
     if not asked:
         return ""
     lost, never = marks_lost(run), run.state["shell_values"].get("key") == ""
-    key = _key(run, lost)   # without one the file's name would give the values away
-    yes = yes_file(run, "right-" + _mark(key, Path(run.spec["path"]).resolve().name, "\n".join([where(run)] * lost + [f"{name} {found[name]} {os.environ.get(name, '') if key else ''}" for name in asked])))   # with a lost key that yes is for the files, too
+    key = _key(run, lost)
+    mark = _mark(key or run.state.get("run_token") or "", Path(run.spec["path"]).resolve().name, "\n".join([where(run)] * lost + [f"{name} {found[name]} {os.environ.get(name, '')}" for name in asked]))   # with a lost key that yes is for the files, too
+    yes = yes_file(run, "right-" + (mark if key else mark[:3]))   # so short that nobody can test a guess with it, and another shell has another one: 4095 times of 4096
     if yes.exists() and int(yes.stat().st_mtime) >= run.state["shell_values"].get("at", 0):
         run.said_right, run.said_lost, run.said_once = True, lost and not never, None if key else yes
         return ""
@@ -175,7 +184,7 @@ def accept(run):
         run.log(said)
     if getattr(run, "said_right", False):
         record(run)
-        if run.said_once:   # it has no mark of a value, so it holds for this call alone
+        if run.said_once:   # there is no mark for the next call to look at, so it holds for this one alone
             run.said_once.unlink(missing_ok=True)
         if run.said_lost:
             run.state["files_right"] = True

@@ -2061,7 +2061,7 @@ class Run(held_sign_in.Holder):
     def _refuse_missing(self, stages):
         """Raise while a variable that the sign-in names for the checks and the cleanup has no value here, or one of the
         shell is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
-        if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
+        if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started") and self.state.get("commands_started") is not True:   # a [[preflight]] can have made something
             return
         cleans, due = self._runs_now(stages)
         cleans = cleans and first_place.cleans_with_command(self)

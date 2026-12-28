@@ -81,7 +81,7 @@ func (r *Run) canStart(stages []string) bool {
 // variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here, or one of the
 // shell is not as it was when the attempt began (othershell.go): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back.
 func (r *Run) variableGone(stages []string) error {
-	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() {
+	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() && r.State["commands_started"] != true { // a [[preflight]] can have made something
 		return nil
 	}
 	auth, err := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
