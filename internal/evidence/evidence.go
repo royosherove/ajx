@@ -1079,7 +1079,7 @@ func MeasureRun(sp, cell M, runDir string, state M) (M, error) {
 		b.WriteString(util.PyJSON(e))
 		b.WriteByte('\n')
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "measure.events.jsonl"), []byte(b.String()), 0o644); err != nil {
+	if err := util.WriteFile(filepath.Join(runDir, "measure.events.jsonl"), []byte(b.String()), 0o644); err != nil {
 		return nil, err
 	}
 	var result, measurementError any

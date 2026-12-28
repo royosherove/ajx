@@ -294,6 +294,8 @@ func writeRecords(path string, head []any, pairs [][2]string) error {
 	}
 	if err != nil {
 		_ = os.Remove(path + ".tmp") // the attempt needs that room
+	} else {
+		util.Wrote(path, false)
 	}
 	return err
 }

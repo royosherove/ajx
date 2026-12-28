@@ -10,7 +10,7 @@ from pathlib import Path
 from .envcheck import CHECK_CUT, check_notes, no_verdict, recorded_notes, task_outcome, was_cut, worker_problem
 from .measure import measure as measure_events
 from .spec import takes
-from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
+from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json, write_text
 
 
 def _ts_key(ev):
@@ -430,9 +430,7 @@ def measure_run(spec, cell, run_dir, state):
 
     manifest = {"sessions": sessions}
     write_json(run_dir / "measure.manifest.json", manifest)
-    with (run_dir / "measure.events.jsonl").open("w", encoding="utf-8") as fh:
-        for e in events:
-            fh.write(json.dumps(e) + "\n")
+    write_text(run_dir / "measure.events.jsonl", "".join(json.dumps(e) + "\n" for e in events))
     try:
         result = measure_events(manifest, events)
         error = None

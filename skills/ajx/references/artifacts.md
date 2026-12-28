@@ -398,6 +398,10 @@ of the finished attempts has a second name in the store.
   back as it was before, and a file that you added there does not come back.
 - When other reports stand in the place of a finished attempt at the end, as after `git checkout .` of reports that you committed before you made the attempt
   anew, ajx puts back those that it wrote last, moves the others to `replaced/<attempt>-<random>` in the output folder, and says so. It tells them by the times in `state.json`. After a kill, or when they cannot be moved, the next `ajx run` does it.
+- The same holds while an attempt is at work, in each stage: ajx knows each file that it wrote for it. Another one in the place of its checks, its costs or what its worker
+  printed goes to `replaced/` too, and ajx's own comes back. When an old folder of an attempt comes back before that attempt began, all of it goes there, and the attempt
+  starts as planned. Until ajx looks again, at the end of a command or a stage, `ajx status` in another terminal can show the old ones. What a paid call prints is not told apart when something writes into that very file, as `cp -r` of
+  older reports does: then the cost and the transcript can be the old ones. The verdict is right.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
   or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed, or because a run asked first or was stopped:
   ajx names it, also in a new output folder, until it is done or you close it with `--cleaned-by-hand`. When the output folder is gone, they go after 90 days.

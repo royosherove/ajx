@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "f63c396c33fb504b741e128e70126b0e3b77c317",
+  "sync_commit": "1e3eb465365843ea7178e846751b944eeda74e34",
   "checks": [
     {
       "id": "go",
@@ -473,7 +473,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "e295b37836de524ff833d3d48adef04edafa1060574adcc01deaf834e0b42f43"
+      "sha256": "af09052b9c66edf91a5d749063fb6c34625ba3940bfb20de4e9068fc980fb1b2"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -508,7 +508,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.save",
-      "sha256": "3706a4ba92d945908f79eaa49c811b8fec844f528a2d603b6e1ce1dd99eeb48d"
+      "sha256": "0b511c665bbc3c2079502665fb2330b5761d3b6894b8e1ad59983974aebcab05"
     },
     {
       "file": "internal/runner/run.go",
@@ -518,7 +518,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.stageExecute",
-      "sha256": "08beb7be3a1d3492f6d9653a7753f9a25cbc947cfba10654b15508a85c9fdf26"
+      "sha256": "8d36112675419b69c9ccd811b5e21a99f215f59928a6bf4dd6ab4284fe518cd1"
     },
     {
       "file": "internal/runner/processes.go",
@@ -558,7 +558,7 @@
     {
       "file": "internal/util/json.go",
       "function": "WriteFileAtomic",
-      "sha256": "131eed471d63b3bed7bff7be6070b55a3c4e16317e5dc901d642857275b28901"
+      "sha256": "f5a53ab3fb6892d6bd26c2afc475020a97c23480338ec595c56c06c772d11bec"
     },
     {
       "file": "internal/util/proc.go",
@@ -593,7 +593,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "8012e126797943f3ac08c2646efa62f31c38b3ddd0ee42a96e77174316b24ee6"
+      "sha256": "b00388dc3ab95151011c2d3c6117f44382cb94a0c8f3236cc7111d57f6da1956"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -608,7 +608,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.save",
-      "sha256": "6c59eb06786c6abbe9874297ae1c1ba806a16d2167e13a0b2592f31df00f228d"
+      "sha256": "572858d6d198443236723c8f1c0194be2050c6caef1842f740651b585ff98e11"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -643,7 +643,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "7db29d0e8ceed895dc1f85567f77a0ec988f0bd86d5d9538b2f45b4488c37615"
+      "sha256": "6bd4be4d792e74a829fa1d9951687f1e95eddaf4f448ed5a8bdf082b847e11f9"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",
@@ -653,7 +653,7 @@
     {
       "file": "skills/ajx/lib/ajx/util.py",
       "function": "write_json",
-      "sha256": "a26787a24d0b65b137c07831847fd61df7fedc5a9ef4e0cc8163bf980b7a0768"
+      "sha256": "4d6083f0df8045d91ecbbe43b92d31ec6c67dc74bd25d9cbc4cbc6c2e4b798fd"
     },
     {
       "file": "internal/runner/lock.go",

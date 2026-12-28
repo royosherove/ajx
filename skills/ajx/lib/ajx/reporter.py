@@ -15,7 +15,7 @@ from . import base, held_sign_in, known_values, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
 from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, loads, note_originals, note_renewal, read_json, remove_files,
-                   write_json)
+                   write_json, write_text)
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -284,7 +284,7 @@ def write_errata(run_dir, errata):
                   f"({', '.join(e.get('event_refs') or [])})" for e in errata]
         block += ["", ERRATA_END, ""]
         text = text.rstrip() + "\n\n" + "\n".join(block)
-    path.write_text(text, encoding="utf-8")
+    write_text(path, text)
 
 
 KEPT_ASKS = "; the asks of the earlier extraction are kept"
@@ -327,7 +327,7 @@ def extract(spec, run_dir):
     sent = both_ends(journey, JOURNEY_PROMPT_MAX, 2000)
     prompt = _prompt("extract.md", journey=sent, digest=digest, product=spec["trial"]["product"],
                      valid_ids=", ".join(valid_ids) if valid_ids else "(none: this harness exposes no events; use journey_anchors only)")
-    (run_dir / "extract.prompt.md").write_text(prompt, encoding="utf-8")
+    write_text(run_dir / "extract.prompt.md", prompt)
     write_asks_stub(run_dir, "in progress")
     try:
         res = _reporter_call(spec, run_dir, "extract", prompt, schema)

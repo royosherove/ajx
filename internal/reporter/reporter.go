@@ -585,7 +585,7 @@ func WriteErrata(runDir string, errata []M) error {
 		block = append(block, "", ErrataEnd, "")
 		text = pyfmt.RStrip(text) + "\n\n" + strings.Join(block, "\n")
 	}
-	return os.WriteFile(path, []byte(text), 0o644)
+	return util.WriteFile(path, []byte(text), 0o644)
 }
 
 func getd(m M, key string, def any) any {
@@ -690,7 +690,7 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "extract.prompt.md"), []byte(prompt), 0o644); err != nil {
+	if err := util.WriteFile(filepath.Join(runDir, "extract.prompt.md"), []byte(prompt), 0o644); err != nil {
 		return nil, err
 	}
 	if err := WriteAsksStub(runDir, "in progress", nil); err != nil {

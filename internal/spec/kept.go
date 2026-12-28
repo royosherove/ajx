@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1673,7 +1674,10 @@ var (
 	keptReads   sync.Mutex
 )
 
-func sameBytes(kept, place string) bool {
+func sameBytes(kept, place string) bool { return sameUpTo(kept, place, math.MaxInt64) }
+
+// sameUpTo: the first size bytes of kept are all that is at place.
+func sameUpTo(kept, place string, size int64) bool {
 	keptReads.Lock()
 	defer keptReads.Unlock()
 	one, err := os.Open(kept)
@@ -1686,9 +1690,9 @@ func sameBytes(kept, place string) bool {
 		return false
 	}
 	defer two.Close()
-	a, b := keptBuffers[0], keptBuffers[1]
+	a, b, first := keptBuffers[0], keptBuffers[1], io.LimitReader(one, size)
 	for {
-		n, errA := io.ReadFull(one, a)
+		n, errA := io.ReadFull(first, a)
 		m, errB := io.ReadFull(two, b)
 		if !bytes.Equal(a[:n], b[:m]) || errA != errB {
 			return false

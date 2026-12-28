@@ -419,7 +419,7 @@ func readText(path string) (string, error) {
 
 // writeText writes a UTF-8 text file (Path.write_text).
 func writeText(path, text string) error {
-	return os.WriteFile(path, []byte(text), 0o644)
+	return util.WriteFile(path, []byte(text), 0o644)
 }
 
 // anyList converts strings to a non-nil []any (JSON [] rather than null).
