@@ -366,6 +366,18 @@ func (r *Run) hasJourney() bool {
 	return told != "" && told != JourneyUnavailable && isFile(filepath.Join(r.RunDir, "journey.md"))
 }
 
+// signInEnds is what a process does with the copy of the sign-in when it leaves the attempt.
+func (r *Run) signInEnds(stages []string, ended bool, err error) {
+	// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
+	var refused *StageRefusalError
+	if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+		r.leaveNoSignIn()
+	} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
+		r.noteRenewal(r.liveRoot("config_dir"))
+	}
+	r.signInsChecked()
+}
+
 // Go runs the wanted stages of this attempt (Python Run.go). ctx cancellation
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
@@ -387,16 +399,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, err
 		}
 	}
-	ended, archives := false, util.Contains(stages, "archive") // named, also when the workspace is kept
+	ended, named := false, stages // archive counts also when the workspace is kept
 	defer func() {
-		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
-		var refused *StageRefusalError
-		if !(r.endsOnly && err == nil) && !((ended || errors.As(err, &refused)) && len(stages) > 0 && !archives && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
-			r.leaveNoSignIn()
-		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
-			r.noteRenewal(r.liveRoot("config_dir"))
+		if !r.endsOnly { // else this process goes on with the attempt, or endCut's caller does it
+			r.signInEnds(named, ended, err)
 		}
-		r.signInsChecked()
 		r.signInGone()
 	}()
 	r.takeUpSignIns()

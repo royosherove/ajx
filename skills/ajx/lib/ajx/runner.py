@@ -5119,12 +5119,15 @@ class Run(held_sign_in.Holder):
             finally:
                 with noted_stops():  # a stop waits until the copy is gone
                     # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
-                    if not (ended and (self.ends_only or stages and "archive" not in stages and self.done("prepare")
-                                       and self.status("narrate") not in TERMINAL)):
+                    if self.ends_only:
+                        pass   # this process goes on with the attempt, or _end_cut does it
+                    elif not (ended and stages and "archive" not in stages and self.done("prepare")
+                              and self.status("narrate") not in TERMINAL):
                         self._leave_no_sign_in()
                     elif not self.state.get("archived"):   # the process of the next stages would not know it
                         self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
-                    self._sign_ins_checked()
+                    if not self.ends_only:
+                        self._sign_ins_checked()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -5911,8 +5914,10 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks):
         _go_parallel(cut, int(spec["trial"]["parallel"]), stages, keep_workspace)   # a stop waits there until they are ended
         return looks()
     except BaseException:
-        for run in cut:
-            run._leave_no_sign_in()
+        with noted_stops():
+            for run in cut:
+                run._leave_no_sign_in()
+                run._sign_ins_checked()
         project_files.stopped_says(spec, cut, log)
         raise
 

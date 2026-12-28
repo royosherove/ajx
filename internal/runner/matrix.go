@@ -824,11 +824,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 		}
 		if err != nil {
-			var refused *StageRefusalError
 			for _, run := range cut {
-				if !errors.As(err, &refused) { // who runs stage by stage needs it once more
-					run.leaveNoSignIn()
-				}
+				run.signInEnds(o.Stages, false, err)
 			}
 			stoppedSays(sp, cut, log)
 			return nil, err
