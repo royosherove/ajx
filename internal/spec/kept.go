@@ -1800,7 +1800,8 @@ func PutBack(folder string) (said string, err error) {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
 	all := []string{real}
-	if project, ok := storedPath(keptHead(real), 3); ok { // what came back can have the damage of an earlier attempt
+	project, ok := storedPath(keptHead(real), 3)
+	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)
 		}
@@ -1812,6 +1813,9 @@ func PutBack(folder string) (said string, err error) {
 	}
 	if len(now.Left) == 0 || now.onlyNever { // the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
 		what := "All is back."
+		if ok { // no more than this folder was looked at
+			what = "All is back in `" + project + "`."
+		}
 		if away == nil {
 			what = "What lies there is back."
 		} else if len(now.Left) > 0 {

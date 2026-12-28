@@ -55,7 +55,8 @@ func (l *lostFiles) findRefs(torn map[string]bool) {
 		loose := looseRefs(place, slices.Collect(maps.Values(was)))
 		for _, ref := range util.SortedKeys(was) {
 			one := was[ref]
-			if loose[[2]string{ref, one.id}] != "loose" || one.text != "" && l.popped(place, one.top, one.id) {
+			state := loose[[2]string{ref, one.id}]
+			if state == "" || state == "gone" && (repo[0] != '/' || is[ref].id != "") || one.text != "" && stands(place, one.top, one.id) { // gone from a repository in the project: Lacks says it
 				continue
 			}
 			one.repo = repo
@@ -169,7 +170,8 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 }
 
 // looseRefs are those of the refs that nothing leads to now, by ref and commit: "loose", or "gone" when git does not know the commit.
-// While a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one.
+// While a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does
+// not count: it goes on when a branch is deleted and made anew.
 func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	is, there := refsAt(repo), map[string]bool{}
 	for _, one := range is {
@@ -197,32 +199,34 @@ func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 			said[key] = "gone"
 		}
 	}
-	for _, logs := range []bool{false, true} {
-		given, args := "", []string{"rev-list", "--stdin", "--not", "--all"}
-		if logs {
-			args = append(args, "--reflog")
-		}
-		var of [][2]string
-		for key, id := range commit {
-			if named := is[key[0]].id != ""; named == logs && (!logs || isDir(repo+"/reftable") || lexistsThere(repo+"/logs/"+key[0])) { // without a log nobody can tell an amend from a new branch of that name
-				given, of = given+id+"\n", append(of, key)
-			}
-		}
-		if len(of) == 0 {
-			continue
-		}
-		out, problem := ask(given, args...)
-		loose := map[string]bool{}
-		for _, id := range strings.Split(out, "\n") {
-			loose[id] = true
-		}
-		for _, key := range of {
-			if problem != "" || loose[commit[key]] {
-				said[key] = "loose"
-			}
+	given := ""
+	for _, id := range commit {
+		given += id + "\n"
+	}
+	if given == "" {
+		return said
+	}
+	out, problem := ask(given, "rev-list", "--stdin", "--not", "--all")
+	loose := map[string]bool{}
+	for _, id := range strings.Split(out, "\n") {
+		loose[id] = true
+	}
+	for key, id := range commit {
+		if (problem != "" || loose[id]) && (is[key[0]].id == "" || !inOwnLog(repo, key[0], key[1])) {
+			said[key] = "loose"
 		}
 	}
 	return said
+}
+
+// inOwnLog: a branch that is made anew begins a new log. Without a log nobody can tell that from an amend; a tag has none.
+func inOwnLog(repo, ref, id string) bool {
+	if isDir(repo + "/reftable") {
+		said, _ := askGit(repo, time.Now().Add(20*time.Second), "", "--git-dir=.", "--work-tree=.", "reflog", "show", "--format=%H", ref, "--")
+		return strings.Contains(said, id)
+	}
+	log := repo + "/logs/" + ref
+	return strings.Contains(smallText(log), id) || strings.HasPrefix(ref, "refs/heads/") && !lexistsThere(log)
 }
 
 const few = int64(200 << 20) // bytes of commits, for a disk without links to them
@@ -282,43 +286,77 @@ func (l *lostFiles) keepCommits(tmp, repo string) string {
 	return name
 }
 
-// popped: each file of the stash stands in the project as it was stashed, or was written since: `git stash pop` did that. The
-// third parent has the files that git did not know.
-func (l *lostFiles) popped(repo, top, id string) bool {
-	count := 0
+// stands: what the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to.
+// That a file was written since says nothing. The third parent has the files that git did not know.
+func stands(repo, top, id string) bool {
+	ask := func(args ...string) string {
+		said, _ := askGit(repo, time.Now().Add(20*time.Second), "", append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
+		return said
+	}
+	count, held := 0, ""
 	for _, of := range [][]string{{id + "^1", id}, {"--root", "--no-commit-id", id + "^3"}} {
-		args := append([]string{"--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames"}, of...)
-		said, _ := askGit(repo, time.Now().Add(20*time.Second), "", args...)
-		parts := strings.Split(said, "\x00")
+		parts := strings.Split(ask(append([]string{"diff-tree", "-r", "-z", "--no-renames"}, of...)...), "\x00")
 		for i := 0; i+1 < len(parts); i += 2 {
 			head, path := strings.Split(parts[i], " "), top+"/"+parts[i+1]
 			if count++; len(head) < 5 {
 				return false
-			}
-			st, err := os.Lstat(path)
-			if err == nil && inside(path, l.before.Folder) && fileState(st) != l.before.marks[strings.TrimPrefix(path, l.before.Folder+"/")] {
+			} else if head[1] == "160000" { // a submodule: a pop leaves its files alone
 				continue
 			}
 			data, err := os.ReadFile(path)
 			if text, linked := os.Readlink(path); linked == nil {
 				data, err = []byte(text), nil
 			}
-			if gone := strings.Trim(head[3], "0") == ""; gone != (err != nil) {
-				return false
-			} else if gone {
+			if strings.Trim(head[3], "0") == "" { // the stash deleted it
+				if err == nil {
+					return false
+				}
 				continue
 			}
-			data = append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...)
-			sum := fmt.Sprintf("%x", sha1.Sum(data))
+			whole := append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...)
+			sum := fmt.Sprintf("%x", sha1.Sum(whole))
 			if len(head[3]) == 64 {
-				sum = fmt.Sprintf("%x", sha256.Sum256(data))
+				sum = fmt.Sprintf("%x", sha256.Sum256(whole))
 			}
-			if sum != head[3] {
+			if err == nil && (sum == head[3] || bringsNothing(ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3]), string(data))) {
+				continue
+			}
+			if held == "" {
+				held = "\n" + ask("rev-list", "--objects", "--all", "--not", id+"^1")
+			}
+			if !strings.Contains(held, "\n"+head[3]) {
 				return false
 			}
 		}
 	}
 	return count > 0
+}
+
+// bringsNothing: each line that the stash brought to a file is in it now, and when it took lines away, one of those is away. Or the
+// stash has only the name of a large file that git keeps beside its own.
+func bringsNothing(base, stash, now string) bool {
+	lines := func(text string) map[string]int {
+		count := map[string]int{}
+		for line := range strings.Lines(text) {
+			count[strings.TrimRight(line, "\r\n")]++
+		}
+		return count
+	}
+	was, has, is := lines(base), lines(stash), lines(now)
+	more, less, away := false, false, false
+	for line, count := range has {
+		if count > was[line] {
+			if more = true; is[line] < count {
+				return strings.Contains(stash, fmt.Sprintf("oid sha256:%x\n", sha256.Sum256([]byte(now))))
+			}
+		}
+	}
+	for line, count := range was {
+		if count > has[line] {
+			less, away = true, away || is[line] <= has[line]
+		}
+	}
+	return away || !less && (more || len(has) == 0)
 }
 
 // bringsRef is the command that names the commit again, "" when there is none. A name that is taken now, or that a screen cannot
