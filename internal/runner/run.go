@@ -994,7 +994,7 @@ func (r *Run) stagePrepare() error {
 	if _, known := r.State["setup_started"]; !known {
 		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
 	}
-	if len(util.MapOr(r.State["given"])) > 0 { // to the [[preflight]] of a try before; its marks are made with that token
+	if len(r.goneValues()) > 0 { // given to the [[preflight]] of a try before; its marks are made with that token
 		r.State["given_before"] = pick(r.State, "run_token", "given", "given_before")
 	}
 	r.State["run_token"] = randHex()
@@ -1453,6 +1453,7 @@ func (r *Run) productVersion(ctx *plugin.Ctx, before any) (any, error) {
 	open.Raw = true
 	r.addGiven()
 	res, err := r.contextShell(cmd, &open, 60, "environment")
+	r.oursBack()
 	if err != nil {
 		return nil, err
 	}

@@ -2481,7 +2481,7 @@ class Run(held_sign_in.Holder):
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
-        if self.state.get("given"):   # to the [[preflight]] of a try before; its marks are made with that token
+        if given.gone(self):   # given to the [[preflight]] of a try before; its marks are made with that token
             self.state["given_before"] = {key: self.state[key] for key in ("run_token", "given", "given_before") if key in self.state}
         self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
         self.state["given"] = {}
@@ -2724,7 +2724,12 @@ class Run(held_sign_in.Holder):
         if not cmd:
             return None, ""
         given.add(self)
-        return product_version(self.spec, lambda: context_shell(cmd, ctx, timeout=60, location="environment", raw=True), create=True)
+
+        def ask():
+            res = context_shell(cmd, ctx, timeout=60, location="environment", raw=True)
+            self._ours_back()
+            return res
+        return product_version(self.spec, ask, create=True)
 
     def _harness_facts(self, ctx, refresh=False):
         manifest = self.state.get("agent_configuration")
