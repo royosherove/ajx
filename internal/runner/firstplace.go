@@ -142,8 +142,7 @@ func (r *Run) owed(stages []string) (asks, cleans bool) {
 	}
 	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && (project != "" || !r.atFirstPlace()))
 	first, _ := r.checkAgain()
-	asks = (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
-		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.OrStr(util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])))
+	asks = r.checksRun(stages) && r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.OrStr(util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])))
 	return asks, cleans
 }
 

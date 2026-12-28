@@ -227,13 +227,11 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 				}
 				put(t, dir+"trial.toml", string(data))
 				r := runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
+				if yes := regexp.MustCompile("first type `touch ([^`]+)`").FindStringSubmatch(r.stderr); c.name == "no key" && yes != nil { // the marks of the shell and of the files cannot be read without it either
+					put(t, yes[1], "")
+					r = runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
+				}
 				if putBack(t, r.stderr) { // not when its setup failed: then the files were never moved
-					if c.name == "no key" { // the marks of what the setups left cannot be read without it either, so the cleanup asks
-						workspace, _ := readJSON(dir + "own/runs/a-r1/state.json")["paths"].(map[string]any)["workspace"].(string)
-						if err := os.Chtimes(workspace, time.Now(), time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)); err != nil {
-							t.Fatal(err)
-						}
-					}
 					r = runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
 				}
 				if here(dir+"res-one-me") || !here(dir+"res-two-me") {

@@ -301,7 +301,7 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 			}
 			_ = os.Remove(dir + ".ajx-console/settings.key")
 			py, gov = run("py", printedCleanup...), run("go", printedCleanup...)
-			if same(t, "no key", py, gov, nil); !strings.Contains(gov.stdout, "ajx cannot tell") || !strings.Contains(gov.stdout, "LATER, STACK_NAME") {
+			if same(t, "no key", py, gov, nil); gov.code != 2 || !strings.Contains(gov.stdout, "STACK_NAME cannot be compared") {
 				t.Errorf("no key: %+v", gov)
 			}
 		})
