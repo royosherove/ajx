@@ -381,7 +381,7 @@ func WithheldFrom(ctx *Ctx, env map[string]string) []string {
 func AuthEnv(auth Auth) map[string]string {
 	env, b := auth.Env(), auth.Base()
 	for name, value := range env {
-		util.NoteSecret(name, value, util.LongSecret)
+		util.Give(name, value, util.LongSecret)
 	}
 	names := append(append([]string{}, b.RequiredEnv...), util.Strings(b.Conf["required_env"])...)
 	for _, name := range b.ModelEnv {
@@ -395,14 +395,14 @@ func AuthEnv(auth Auth) map[string]string {
 	for key, v := range util.Map(b.Conf["env"]) {
 		for _, ref := range EnvRefs(util.S(v)) {
 			if util.NamesASecret(key) {
-				util.NoteSecret(key, os.Getenv(ref), 1)
+				util.Give(key, os.Getenv(ref), 1)
 			} else {
 				names = append(names, ref)
 			}
 		}
 	}
 	for _, name := range names {
-		util.NoteSecret(name, os.Getenv(name), 1)
+		util.Give(name, os.Getenv(name), 1)
 	}
 	return env
 }
