@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ type Reports struct {
 	kept *Kept
 	say  func(string)
 	ids  []string // the attempts that had reports
+	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
 }
 
@@ -42,6 +44,14 @@ func ReportsOf(out string, say func(string)) (r *Reports, back []string) {
 		r.ids = append(r.ids, outFiles...)
 		back, _ = r.End()
 	}
+	for _, id := range back {
+		path := r.kept.out + "/runs/" + id + "/state.json"
+		state := util.ReadMap(path)
+		if st := util.Get(state, "stages", "execute", "status"); st == "running" || st == "interrupted" {
+			state["came_back"] = true // no worker starts for it; what tells it is runner.GoneReports
+			_ = util.WriteJSON(path, state)
+		}
+	}
 	return r, back
 }
 
@@ -59,7 +69,7 @@ func ReportsLeft(out string) (ids []string) {
 
 // reportsMiss: a file of the copy is not there. Of an attempt that was worked on since, as its state says, ajx took some away itself.
 func reportsMiss(copied, there string) bool {
-	if state := copied + "/state.json"; !lexistsThere(state) || lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
+	if state := copied + "/state.json"; !lexistsThere(state) || archived(copied) && lexistsThere(there+"/state.json") && !sameBytes(state, there+"/state.json") {
 		return false
 	}
 	return filepath.WalkDir(copied, func(path string, _ fs.DirEntry, _ error) error {
@@ -68,6 +78,75 @@ func reportsMiss(copied, there string) bool {
 		}
 		return nil
 	}) != nil
+}
+
+// archived: the attempt is finished.
+func archived(folder string) bool {
+	return util.Get(util.ReadMap(folder+"/state.json"), "stages", "archive", "status") == "done"
+}
+
+// ownFiles are what ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home,
+// host-environment), so only these files have a second name. ajx never takes one of them away, so they are missed at any time.
+var ownFiles = strings.Fields(`environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+	telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
+	journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
+	execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
+	state.json`)
+
+// KeepOutput is for an attempt that is not finished: what is gone of its ownFiles comes back, and all have a second name then. begins:
+// the raw output grows from now on, so a copy of it is no use.
+func (r *Reports) KeepOutput(id string, begins bool) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id)
+	r.ids = util.Uniq(append(r.ids, id))
+	if KeptHome() == "" || Resolve(from) != from || r.kept.begin(r.say) != nil || os.MkdirAll(to, 0o700) != nil {
+		return
+	}
+	give := func(source, target string, room bool) (linked, copied bool) {
+		if os.Link(source, target) == nil || !room {
+			return lexistsThere(target), false
+		}
+		err := copyKept(source, target)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			_ = os.Remove(target) // half of it is worse than none
+		}
+		return false, err == nil
+	}
+	for _, name := range ownFiles {
+		is, gone := os.Lstat(from + "/" + name)
+		was, none := os.Lstat(to + "/" + name)
+		switch {
+		case gone != nil && none == nil && name != "state.json" && os.MkdirAll(from, 0o755) == nil:
+			if linked, copied := give(to+"/"+name, from+"/"+name, true); linked || copied {
+				r.back = append(r.back, id)
+			}
+		case gone == nil && is.Mode().IsRegular() && (none != nil || !os.SameFile(is, was) && (is.Size() != was.Size() || !is.ModTime().Equal(was.ModTime()))):
+			_ = os.Remove(to + "/" + name)
+			if _, copied := give(from+"/"+name, to+"/"+name, r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute."))); copied {
+				r.room -= is.Size()
+			}
+		}
+	}
+}
+
+// KeepState renews the second name of state.json, when there is one: what comes back after a kill has to know of each command that began.
+func (r *Reports) KeepState(id string) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	from, to, next := r.kept.out+reportsAt(id)+"/state.json", r.kept.Reports()+reportsAt(id)+"/state.json", r.kept.Reports()+"/state-"+id
+	if KeptHome() == "" || !lexistsThere(to) || Resolve(from) != from {
+		return
+	}
+	_ = os.Remove(next)
+	if os.Link(from, next) == nil || copyKept(from, next) == nil {
+		_ = os.Rename(next, to)
+	}
+}
+
+// StillHas: ajx has a second name of this file of an attempt.
+func (r *Reports) StillHas(id, name string) bool {
+	return KeptHome() != "" && lexistsThere(r.kept.Reports()+reportsAt(id)+"/"+name)
 }
 
 // Reports is where the second names lie.
@@ -81,11 +160,15 @@ func DropReports(out string) {
 	}
 }
 
-// Begin keeps what is there before the first command. but: the attempts that are not finished; Keep comes after them.
-func (r *Reports) Begin(but []string) {
+// Begin keeps what is there before the first command.
+func (r *Reports) Begin() {
 	runs, _ := os.ReadDir(r.kept.out + "/runs")
 	for began := time.Now(); len(runs) > 0; runs = runs[1:] {
-		if id := runs[0].Name(); !slices.Contains(but, id) && lexistsThere(r.kept.out+"/runs/"+id+"/state.json") {
+		if id := runs[0].Name(); !lexistsThere(r.kept.out + "/runs/" + id + "/state.json") {
+			continue
+		} else if !archived(r.kept.out + "/runs/" + id) {
+			r.KeepOutput(id, false)
+		} else {
 			// shortcut: five seconds for those of earlier runs, some 200,000 files; what comes after has no copy, and its loss is told
 			r.keep(id, time.Since(began) < 5*time.Second)
 		}
@@ -111,7 +194,7 @@ func (r *Reports) keep(id string, copies bool) {
 	r.ids = util.Uniq(append(r.ids, id))
 	place, from := r.kept.Reports()+reportsAt(id), r.kept.out+reportsAt(id)
 	if copies && KeptHome() != "" && r.kept.begin(r.say) == nil {
-		if at := place + "/state.json"; lexistsThere(at) && (!lexistsThere(from+"/state.json") || sameBytes(at, from+"/state.json")) {
+		if at := place + "/state.json"; lexistsThere(at) && archived(place) && (!lexistsThere(from+"/state.json") || sameBytes(at, from+"/state.json")) {
 			return // nothing was done for it, so the first copy is the good one: some of the reports can be gone already
 		}
 		_ = util.RemoveOwnTree(place)
@@ -161,7 +244,7 @@ func (r *Reports) End() (back []string, gone map[string]string) {
 			dropEmptyKept(r.kept.dir)
 		}
 	}
-	return back, gone
+	return util.Uniq(append(back, r.back...)), gone
 }
 
 // second gives each file in from a second name in to, where nothing has that name. The state is the last: with it all is there.

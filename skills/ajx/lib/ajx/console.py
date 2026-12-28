@@ -1471,7 +1471,8 @@ def _journey_view(d, st):
 
 def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
-    st = _run_state(d)
+    kept = project_files.state_folder(out, rid)   # of reports that are gone and come back with the next run
+    st = _run_state(kept)
     may_run = older.note(st, d, live=bool(runner.lock_problem(out)))
     if older.setup_began(st, spec or {}, d):
         st["setup_started"] = True
