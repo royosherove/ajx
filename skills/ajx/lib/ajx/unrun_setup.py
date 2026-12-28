@@ -2,7 +2,6 @@
 not look for addresses: no list of them is ever whole. It asks when the workspace is not as the [[setup]] commands left it, in a
 file that they set apart, or when not all of them ended well. (Go: internal/spec/unrun_setup.go.)"""
 
-import contextlib
 import functools
 import hashlib
 import os
@@ -10,15 +9,21 @@ import re
 import shlex
 import stat
 import time
-from pathlib import Path
 
-from . import asks, compose_name, erroroutput, inputfiles, root_inside, spec as specmod, waysback
+from . import asks, compose_name, erroroutput, root_inside, spec as specmod, waysback
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
 STAYS = "touch -t 0102030405"   # what the person types for a workspace that a teardown may use as it is: a date that nothing else gives a folder
 _BIG = 1 << 20
 _QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)"
+_SECRET_URL = re.compile(r"""(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@""", re.A)
+_SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*["']?(?:=|: ?)(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)""", re.A)
+_QUOTED_PART = re.compile(r"""((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'""", re.A)
+_COMMAND_IN = re.compile(r"[$<>]\(([^()`]*)\)|`([^`]*)`", re.A)
+_PLAIN_WORD = re.compile(r"[\w.@=:,%+/~$-]+\Z", re.A)
+_QUIET_OUTPUT = re.compile(r"\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+", re.A)
+_BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+", re.A)
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
 _SETTING = re.compile(r"""^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*""", re.A | re.M)
 _GIVEN = re.compile(r"""^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)""", re.A | re.M)
@@ -182,47 +187,69 @@ def _setup_texts(spec):
 
 
 def own_notes(spec, plan):
-    """The calm line for a [[teardown]] that can reach more than the attempt's own, where own_settings has no file to name. Not said when the
-    trial itself tells the attempt's things apart: a [[setup]] or the command has the run token, or [env] has an address that is no web page's."""
-    fixture, setups, cmd = spec["task"].get("fixture_dir"), _setup_texts(spec), ""
-    loose = {**spec, "teardown": [one for one in spec.get("teardown") or () if "AJX_RUN_TOKEN" not in one["run"]]}
-    stores = {name for rel in _dates(os.path.realpath(fixture)) if _sample(rel) for name in _leading(_text(fixture, rel))} if fixture else set()   # a script can copy a sample
-    for cell, _ in plan if fixture and "AJX_RUN_TOKEN" not in setups else ():
-        env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
-        apart = any(_no_page(place) for name, value in env.items() for place in _places(f"{name}={value}")) and stores <= set(env)
-        if not cmd and not apart and root_inside.starts_here(spec, specmod.environment_for(spec, cell)):
-            cmd = _reaches(loose, cell, fixture)
-    if not cmd or own_settings(spec, plan):
+    """The one line before the first command that names what runs as the person and can do more than read. ajx does not judge whether that is
+    safe: a run token in one place says nothing of the next command, and the worker can change a setting."""
+    folder, token, me, named = spec["task"].get("fixture_dir") or "/nowhere", False, False, {}
+    for kind in ("teardown", "verify", "preflight", "setup"):   # what most often deletes comes first
+        for cmd in spec.get(kind) or ():
+            run = cmd.get("run") or ""
+            token = token or "AJX_RUN_TOKEN" in run
+            if (cmd.get("type") or "shell") != "shell" or _harmless(run):
+                continue
+            for cell, _ in plan:
+                box = specmod.environment_for(spec, cell) or {}
+                inside = box.get("backend") == "container" and cmd.get("location") != "host"
+                unseen = (folder == "/nowhere" or {**(spec.get("env") or {}), **(cell.get("env") or {})}.get("COMPOSE_FILE")) and "compose" in run and _has(r" (?:-v|--volumes)\b", run)
+                if not only_its_own({**spec, "teardown": [{"run": run, "location": cmd.get("location")}]}, cell, folder) or unseen and not (inside and box.get("network") == "none"):
+                    me = me or not inside
+                    named.setdefault(kind, {})[run] = True
+    if not named:
         return []
-    return [f"The cleanup `{' '.join(cmd.split())[:80]}` works with your project's own settings{', unless a [[setup]] changes them' if setups else ''}. "
-            f"What they lead to (a database, a server) is not a copy.{_fixed(setups)}{' Write it into the names there.' if setups else ''}"]
+    room = 40 if sum(map(len, named.values())) > 8 else 80   # each is named still
+    said = "; ".join(f"[[{kind}]] {', '.join(f'`{_in_short(run, room)}`' for run in runs)}" for kind, runs in named.items())
+    way = ("The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own." if token
+           else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network.")
+    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}"]
+
+
+def _harmless(run):
+    """Each program of the command only reads, or makes files in the workspace. What this does not surely know is not harmless."""
+    if len(run) > 20_000 or "$'" in run:
+        return False
+    makes = False
+    while part := _COMMAND_IN.search(run):
+        if not _harmless((part[1] or "") + (part[2] or "")):
+            return False
+        run, makes = run.replace(part[0], "\x02", 1), True   # it can make files too
+    if "`" in run or "$(" in run or "<<" in run:
+        return False
+    run = _QUOTED_PART.sub(lambda m: " " if m[1] else text if _PLAIN_WORD.match(text := (m[2] or "") + (m[3] or "")) else "\x02", run.replace("\\\n", " "))
+    away = False
+    for part in re.split(r"&&|\|\||[;|&\n(){}]", _QUIET_OUTPUT.sub(" ", run)):
+        part = " ".join(part.split()) + " "
+        to = re.sub(LIST["into_file"], " ", part, flags=re.A)
+        makes = makes or to != part
+        part = _BEFORE_WORD.sub("", to, count=1).strip() if _BEFORE_WORD.match(to) else to.strip()
+        word = part.split(" ")[0]
+        if ">" in part:
+            return False
+        if not part or _BEFORE_WORD.match(part + " "):
+            continue
+        if _has(LIST["in_folder"], part):
+            makes = makes or word != "cd"
+        elif word == "cd":
+            away = True
+        elif word in ("curl", "wget", "sort", "uniq") or word not in specmod._SAME_ON_BOTH_SIDES and word not in ("fi", "done", "jq", "tr"):
+            return False
+    return not (makes and away)
+
+
+def _in_short(run, room=80):
+    return _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))[:room]
 
 
 def _fixed(setups):
     return " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data." if setups else ""
-
-
-_TOLD = set()   # where no mark can be written
-
-
-def first_told(spec):
-    """Whether a run says the calm line for the first time for this trial, with these commands. The mark lies beside the console's own."""
-    path = Path(spec["path"]).resolve()
-    texts = [path.name, *("\0".join([key, *(cmd.get("run") or "" for cmd in spec.get(key) or ())]) for key in ("setup", "teardown"))]
-    key = inputfiles.settings_key(path, True)   # a command can hold a password
-    mark = path.parent / ".ajx-console" / "seen" / f"own-settings.{inputfiles.keyed_digest(key, chr(1).join(texts))[:16]}"
-    if mark in _TOLD:
-        return False
-    _TOLD.add(mark)
-    with contextlib.suppress(OSError):
-        mark.parent.mkdir()
-    try:
-        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    except FileExistsError:
-        return False
-    except OSError:
-        pass
-    return True
 
 
 def own_settings_left(spec, cell, left, workspace, fixture):
@@ -273,7 +300,7 @@ def _own_settings(cmd, root, fixture, envs, setups):
     also = f" It does so though [env] sets {', '.join(sorted(sets))}, when it reads the file itself (`source`, `include`, override=True)." if sets else ""
     unless = f", unless a [[setup]] changes {'them' if len(files) > 1 else 'it'}" if setups else ""
     each = few_of([f"{_few_names(names)} in {rel}" for rel, names in files.items()])
-    return [asks.first(f"[[teardown]] `{' '.join(cmd.split())[:80]}` runs with your project's own {few_of(list(files))}{unless}: if that leads to a database or server of yours, it works on that one.{also}"
+    return [asks.first(f"[[teardown]] `{_in_short(cmd)}` runs with your project's own {few_of(list(files))}{unless}: if that leads to a database or server of yours, it works on that one.{also}"
             f"{_fixed(setups)} To keep it apart, a [[setup]] must lead each of these to a database or server of the trial, with $AJX_RUN_TOKEN in its name: {each}")]
 
 

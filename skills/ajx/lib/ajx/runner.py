@@ -6016,12 +6016,18 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {warning}")
             for note in specmod.check_place_notes(spec, starts) + (specmod.left_out_notes(spec) if starts else []) if not dry_run else ():
                 log(f"NOTE {note}")
-            for note in unrun_setup.own_notes(spec, starts) if not dry_run else ():
-                if unrun_setup.first_told(spec):
-                    log(f"NOTE {note}")
             for part in project_files.not_back(spec, [(run.run_id, run.state, True) for run in runs]) if starts and not dry_run else ():
                 if part["earlier"]:   # the worker gets the folder as it is now
                     log(f"NOTE {project_files.line(part)}")
+        if not dry_run:
+            left = dict(spec)   # the commands that this call can still run
+            if stages and not {"prepare", "execute"} & set(stages) or all(run.status("execute") in TERMINAL for run in runs):
+                left["setup"] = left["preflight"] = []
+                for key in ("verify", "teardown"):   # what is owed runs with other stages too
+                    if key not in (stages or ()) and all(run.status(key) in TERMINAL for run in runs):
+                        left[key] = []
+            for note in unrun_setup.own_notes(left, plan):
+                log(f"NOTE {note}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
