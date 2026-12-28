@@ -1149,18 +1149,20 @@ def _in_branch_log(repo, ident, now_is):
 
 def _stands(repo, top, ident, until):
     """What the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to. That a
-    file was written since says nothing. The third parent has the files that git did not know."""
+    file was written since says nothing. The second parent has the staged part, which only `git stash pop --index` stages again, and the
+    third the files that git did not know."""
     from .owncopy import ask_git   # it imports this module
 
     def ask(*args):
         return ask_git(repo, until, "", "--git-dir=.", "--work-tree=.", *args)[0]
-    count, held = 0, ""
-    for of in ([f"{ident}^1", ident], ["--root", "--no-commit-id", f"{ident}^3"]):
+    count, held, working = 0, "", set()
+    for part, of in enumerate(([f"{ident}^1", ident], [f"{ident}^1", f"{ident}^2"], ["--root", "--no-commit-id", f"{ident}^3"])):
         parts = ask("diff-tree", "-r", "-z", "--no-renames", *of).split("\0")
         for head, name in zip(parts[::2], parts[1::2]):
             path, (_, mode, base, blob, _), count = f"{top}/{name}", head.split(" "), count + 1
-            if mode == "160000":   # a submodule: a pop leaves its files alone
+            if mode == "160000" or part == 1 and ((name, blob) in working or not blob.strip("0")):   # a submodule: a pop leaves its files alone; staged: only what the first part has not
                 continue
+            working.add((name, blob))
             try:
                 data = os.fsencode(os.readlink(path)) if os.path.islink(path) else Path(path).read_bytes()
             except OSError:
@@ -1175,11 +1177,26 @@ def _stands(repo, top, ident, until):
             if f"\n{blob}" in held:
                 continue
             of = [os.fsencode(ask("cat-file", "blob", one)) for one in (base, blob)]
-            if data is None or not _brings_nothing(*of, data):   # the file as it was in the newest commits
+            if data is not None and (_brings_nothing(*of, data) or base == blob and os.path.exists(path) and bool(os.stat(path).st_mode & 0o100) == (mode == "100755")):   # chmod alone
+                continue
+            index, why = ask_git(top, until, "", "cat-file", "blob", f":{name}")
+            index = os.fsencode(index)
+            if why or index != of[1] and not _brings_nothing(*of, index):   # the file as it was in the newest commits
                 versions = [line[:len(blob)] for line in held.split("\n") if line[len(blob):] == f" {name}"]
                 if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:20]):
                     return False
     return count > 0 and time.monotonic() < until   # else an answer can be missing
+
+
+def _has_staged(unit):
+    """The stash has a staged part of its own, which a plain `git stash pop` drops."""
+    from .owncopy import ask_git   # it imports this module
+    for repo in (unit.repo, unit.own):
+        said, why = ask_git(repo, None, "", "--git-dir=.", "rev-parse", *(f"{unit.kept}{of}^{{tree}}" for of in ("", "^2", "^1")))
+        if not why:
+            tree, staged, before = said.split()
+            return staged not in (tree, before)
+    return False
 
 
 def _brings_nothing(base, stash, now):
@@ -1201,6 +1218,12 @@ def _brings_nothing(base, stash, now):
         return b"oid sha256:%s\n" % hashlib.sha256(now).hexdigest().encode() in stash
     if (took > 1 or brought < 2) and any(there[line] > has[line] for line in less):
         return False
+    if was == has and has:   # it only moved lines: they stand in its order
+        order = stash.strip().split(b"\n")
+        for line in now.split(b"\n"):
+            if order and line.strip() == order[0].strip():
+                order.pop(0)
+        return not order
     return not has or bool(more) or bool(less) and any(there[line] and word(line) for line in has)
 
 
@@ -1490,6 +1513,7 @@ def not_back(folders, told=(), asked=None):
                  f"{_plain(unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
         steps, at = " && ".join(filter(None, brings.values())), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
         said.append(f"Deleted while the attempt ran, and no branch or tag leads to its commits now: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
+                    + "Then `git stash pop --index` brings the staged part of a stash back too. " * any(brings[place] and unit.text and _has_staged(unit) for place, (unit, _) in loose.items())
                     + f"If that was you, and you need nothing else from there, delete `{at}`, and ajx says no more of it.")
 
     def names(all):
