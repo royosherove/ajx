@@ -1469,7 +1469,7 @@ func pendingStart(entries []M, ready M) any {
 }
 
 func processView(trial string, entries []M, job M, out string, ready M, restarts *bool) M {
-	lock := lockInfo(out, lockName(trial))
+	lock := lockInfo(out, lockNames(trial)...)
 	lastJob := last(entries, "job_started")
 	src := job
 	if src == nil {
@@ -1485,7 +1485,7 @@ func processView(trial string, entries []M, job M, out string, ready M, restarts
 			jobPid = -1
 		}
 		stopPid, _ := intOf(stop["pid"])
-		stopping := stop != nil && stopPid == jobPid && eq(stop["job_n"], job["n"])
+		stopping := stopSent(jobPid) || stop != nil && stopPid == jobPid && eq(stop["job_n"], job["n"])
 		state := "busy"
 		switch {
 		case stopping:
