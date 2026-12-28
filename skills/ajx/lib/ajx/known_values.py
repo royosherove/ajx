@@ -17,6 +17,7 @@ import re
 import stat
 import subprocess
 import threading
+import time
 import traceback
 import urllib.parse
 
@@ -148,7 +149,8 @@ def signed_in():
             note(name, value, LONG)
             if value in _values:
                 _signed_in.add(value)
-        _sign_ins[file] = now
+        if time.time() - info.st_mtime > 1:   # a disk's clock is coarse: a new text can come with the same time
+            _sign_ins[file] = now
     return list(_signed_in)
 
 

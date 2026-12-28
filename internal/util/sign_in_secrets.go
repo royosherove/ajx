@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // The sign-in files that ajx copies, and its copies, each as it was when it was
@@ -65,6 +66,8 @@ func noteSignIns() {
 			}
 			giveFrom("auth.json", name, value, LongSecret)
 		}
-		signIns.files[file] = now
+		if time.Since(now.ModTime()) > time.Second { // a disk's clock is coarse: a new text can come with the same time
+			signIns.files[file] = now
+		}
 	}
 }

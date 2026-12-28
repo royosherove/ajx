@@ -1519,6 +1519,7 @@ def note_renewal(auth, config_dir):
     file = getattr(auth, "sign_in_source", None)
     if file is None or not str(config_dir):
         return ""
+    known_values.signed_in()   # the last look: the new tokens stay hidden
     file = str(file())
     try:
         theirs, their_time = _last_renewal(file)

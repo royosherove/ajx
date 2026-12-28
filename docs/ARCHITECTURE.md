@@ -92,7 +92,7 @@ never given, such as one that a command reads from a file.
 One file is an exception, because AJX itself copies it for the agent: the `auth.json` of Codex's own sign-in (auth `codex-chatgpt`). AJX reads
 your file and each copy, again whenever one changed, so the tokens and a saved API key in them are hidden like a given value wherever a command prints
 them (`cat`, `jq`, `curl -v`, `set -x`), the old ones and those of a renewal. Hidden is each text of 8 or more characters in it (up to 65,536). What stays readable:
-a date, a mail address, a number, what is named as an id, a user or a type (`account_id`, `chatgpt_user_id`), a word of letters alone under 12 characters, and, unless its name
+a date, a mail address, a number, what its name says is an id, a user, a type, an address, a path or the like (`account_id`, `chatgpt_user_id`, `token_type`, `token_url`), a word of letters alone under 12 characters, and, unless its name
 says that it is a key or a token, a UUID and what looks like a name or a few words (`openid profile email`, `Jo's Team`). The limits: tokens that were renewed twice between two outputs, a copy that
 only a container's own user can read, and what the agent prints into its raw output. The sign-in files of other agents are not copied, so AJX does not know what is in them.
 

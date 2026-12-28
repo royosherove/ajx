@@ -48,6 +48,13 @@ func TestTheSecretsOfASignInFileAreHidden(t *testing.T) {
 	if got := Hide(token + ` k/Zq7made1Up9xK4vB2nM8&Kd8made2Up7wR5tY3hJ6"z`); got != "<redacted> <redacted>" {
 		t.Error(got)
 	}
+	last := strings.Repeat("Tc4made8Up2", 3) // renewed once more, and the copy goes before a command prints
+	os.WriteFile(file, []byte(`{"tokens": {"refresh_token": "`+last+`"}}`), 0o600)
+	NoteRenewal(file, file)
+	os.Remove(file)
+	if got := Hide(last); got != "<redacted>" {
+		t.Error(got)
+	}
 }
 
 func TestAFaultInTheSearchCostsTheTextAndNotTheRun(t *testing.T) {
