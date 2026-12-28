@@ -346,8 +346,8 @@ func stands(repo, top, id string, until time.Time) bool {
 				continue
 			}
 			base, stash := ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3])
-			there := err == nil && (bringsNothing(base, stash, string(data)) || head[2] == head[3] && (st.Mode()&0o100 != 0) == (head[1] == "100755")) // chmod alone
-			if index, problem := askGit(top, until, "", "cat-file", "blob", ":"+name); !there && problem == "" {
+			there := err == nil && (bringsNothing(base, stash, string(data)) || head[2] == head[3] && st != nil && (st.Mode()&0o100 != 0) == (head[1] == "100755")) // chmod alone
+			if index, problem := askGit(top, until, "", "cat-file", "blob", ":"+name); !there && problem == "" && head[2] != head[3] {
 				there = index == stash || bringsNothing(base, stash, index)
 			}
 			for tries, rest := 0, held; !there && tries < 20; tries++ { // the file as it was in the newest commits
@@ -415,13 +415,16 @@ func bringsNothing(base, stash, now string) bool {
 		return true
 	}
 	if took == 0 { // it only moved lines: they stand in its order
-		order := strings.Split(strings.TrimSpace(stash), "\n")
-		for line := range strings.Lines(now) {
-			if len(order) > 0 && strings.TrimSpace(line) == strings.TrimSpace(order[0]) {
-				order = order[1:]
+		inOrder := func(text string) bool {
+			order := strings.Split(strings.TrimSpace(stash), "\n")
+			for line := range strings.Lines(text) {
+				if len(order) > 0 && strings.TrimSpace(line) == strings.TrimSpace(order[0]) {
+					order = order[1:]
+				}
 			}
+			return len(order) == 0
 		}
-		return len(order) == 0
+		return inOrder(now) && !inOrder(base)
 	}
 	for line := range has {
 		if is[line] > 0 && hasWord.MatchString(line) {

@@ -1181,7 +1181,7 @@ def _stands(repo, top, ident, until):
                 continue
             index, why = ask_git(top, until, "", "cat-file", "blob", f":{name}")
             index = os.fsencode(index)
-            if why or index != of[1] and not _brings_nothing(*of, index):   # the file as it was in the newest commits
+            if why or base == blob or index != of[1] and not _brings_nothing(*of, index):   # the file as it was in the newest commits
                 versions = [line[:len(blob)] for line in held.split("\n") if line[len(blob):] == f" {name}"]
                 if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:20]):
                     return False
@@ -1219,11 +1219,10 @@ def _brings_nothing(base, stash, now):
     if (took > 1 or brought < 2) and any(there[line] > has[line] for line in less):
         return False
     if was == has and has:   # it only moved lines: they stand in its order
-        order = stash.strip().split(b"\n")
-        for line in now.split(b"\n"):
-            if order and line.strip() == order[0].strip():
-                order.pop(0)
-        return not order
+        def in_order(text):
+            lines = (line.strip() for line in text.split(b"\n"))
+            return all(line.strip() in lines for line in stash.strip().split(b"\n"))
+        return in_order(now) and not in_order(base)
     return not has or bool(more) or bool(less) and any(there[line] and word(line) for line in has)
 
 
@@ -1513,7 +1512,7 @@ def not_back(folders, told=(), asked=None):
                  f"{_plain(unit.text or unit.ref.split('/', 2)[2])} ({unit.kept[:12]}{'' if brings[place] else ', which git has cleaned up since, and ajx has no copy'})" for place, (unit, _) in loose.items()]
         steps, at = " && ".join(filter(None, brings.values())), "` and `".join(dict.fromkeys(folder for _, folder in loose.values()))
         said.append(f"Deleted while the attempt ran, and no branch or tag leads to its commits now: {_some(shown)}. " + f"To bring it back, which writes over nothing, type `{steps}`. " * bool(steps)
-                    + "Then `git stash pop --index` brings the staged part of a stash back too. " * any(brings[place] and unit.text and _has_staged(unit) for place, (unit, _) in loose.items())
+                    + "Then `git stash pop --index` brings the staged part of a stash back too; when git refuses, `git diff 'stash@{0}^1' 'stash@{0}^2'` shows it. " * any(brings[place] and unit.text and _has_staged(unit) for place, (unit, _) in loose.items())
                     + f"If that was you, and you need nothing else from there, delete `{at}`, and ajx says no more of it.")
 
     def names(all):
