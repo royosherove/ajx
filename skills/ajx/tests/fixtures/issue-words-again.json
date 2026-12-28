@@ -32,6 +32,7 @@
 {"command": "username netops01 password sunset99!x", "output": "no", "prose": "It was refused", "gone": ["sunset99", "!x"], "named": ["netops01"]},
 {"command": "host db01 user app1 pass: correct horse battery", "output": "no", "prose": "It was refused", "gone": ["correct", "battery"], "named": ["host db01 user app1 pass"]},
 {"command": "HOST DB01 USER APP1 PASS: tigermoon", "output": "no", "prose": "It was refused", "gone": ["tigermoon"], "named": ["HOST DB01 USER APP1 PASS"]},
+{"command": "cat a.txt", "output": "Password: blue-fox-QA1 SRV DB1 ENV QA2\nlogin with blue-fox-QA1 refused", "prose": "no", "gone": ["blue-fox"], "named": []},
 {"command": "cat a.js", "output": "const password = process.env.PW || 'tigermoon'", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "cat a.py", "output": "password = os.getenv(\"PW\") or \"tigermoon\"", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "{C} -d 'user=admin&password=tigermoon' localhost/orders", "output": "401", "prose": "The orders on localhost for admin and password", "gone": [], "named": []}

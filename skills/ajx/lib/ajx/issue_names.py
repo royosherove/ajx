@@ -923,11 +923,11 @@ def _another(text, start, group):
 
 def join_groups(text):
     """The text with each key that is written in groups as one word, so that no rule hides a part of it. Not a row that
-    holds a group like a word (username netops01) or a name (HOST DB01 PASS X7K2) or runs on behind a sign: a rule reads these word by word."""
+    holds a group like a word (username netops01) or a name (HOST DB01 PASS X7K2) or hangs on a sign (blue-fox-QA1 SRV DB1): a rule reads these word by word."""
     out, last = [], 0
     for start, end in _rows(text):
         key = text[start:end]
-        if _UPPER_CASE.search(key) and not any(_WORDISH.fullmatch(group) for group in key.split()) and not _NAME.search(lower(key)) and not _RUNS_ON.match(text, end):
+        if _UPPER_CASE.search(key) and not any(_WORDISH.fullmatch(group) for group in key.split()) and not _NAME.search(lower(key)) and not _RUNS_ON.match(text, end) and text[start - 1:start] not in tuple("-._,/@#$%&!?+~\\"):
             out.append(text[last:start] + key.replace(" ", GROUPED))
             last = end
     return "".join(out) + text[last:]

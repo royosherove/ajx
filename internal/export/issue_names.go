@@ -1371,15 +1371,15 @@ func keyPlaces(text string) (places [][2]int) {
 	return places
 }
 
-// joinGroups is the text with each key that is written in groups as one
-// word, so that no rule hides a part of it. Not a row that holds a group like a
-// word (username netops01) or a name (HOST DB01 PASS X7K2) or runs on behind a sign: a rule reads
-// these word by word.
+// joinGroups is the text with each key that is written in groups as one word, so
+// that no rule hides a part of it. Not a row that holds a group like a word
+// (username netops01) or a name (HOST DB01 PASS X7K2), or hangs on a sign
+// (blue-fox-QA1 SRV DB1): a rule reads these word by word.
 func joinGroups(text string) string {
 	var b strings.Builder
 	last := 0
 	for _, at := range keyPlaces(text) {
-		if key := text[at[0]:at[1]]; upperCaseRe.MatchString(key) && !slices.ContainsFunc(strings.Fields(key), wordishRe.MatchString) && !nameRe.MatchString(lowerASCII(key)) && !runsOnRe.MatchString(text[at[1]:]) {
+		if key := text[at[0]:at[1]]; upperCaseRe.MatchString(key) && !slices.ContainsFunc(strings.Fields(key), wordishRe.MatchString) && !nameRe.MatchString(lowerASCII(key)) && !runsOnRe.MatchString(text[at[1]:]) && !oneOf(text, at[0]-1, "-._,/@#$%&!?+~\\") {
 			b.WriteString(text[last:at[0]] + strings.ReplaceAll(key, " ", grouped))
 			last = at[1]
 		}
