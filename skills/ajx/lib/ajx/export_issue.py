@@ -61,7 +61,7 @@ _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   
 # What is hidden before the rules run: in quotes, in no quotes, in quotes that are escaped (then the rest of a line
 # may be the same text, and goes with it).
 _HIDDEN, _HIDDEN_BARE, _HIDDEN_ESCAPED = "\ue001", "\ue002", "\ue003"
-_ANY_HIDDEN = re.compile("[\ue001-\ue003]")
+_ANY_HIDDEN, _OUR_SIGN = re.compile("[\ue001-\ue003]"), re.compile("[\ue001-\ue004]")
 _GONE = "[\ue001\ue003][^ \\t\\n,;})\\]\\\\]*"
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 _VALUE = "(?:\ue001[^ \\t\\n,;})\\]\\\\]*|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
@@ -654,7 +654,7 @@ def _tool_places(text):
 
 def _values(text, start, end):
     """What the value there can be, to hide it wherever it stands: as a whole, or a word in it that looks made."""
-    whole = issue_names.whole_values(text, start, end)
+    whole = issue_names.whole_values(text, start, end) + issue_names.plain_words(text[start:end]) + issue_names.key_rows(text[start:end])
     return whole + [word for word in issue_left.made_in(text[start:end]) if word not in whole and issue_names.stands_alone(word, False)]
 
 
@@ -747,6 +747,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
                     counts[kind] = counts.get(kind, 0) + 1
                 if kind == "account":   # Login: admin / V, --user app:V
                     found.extend(word for word in issue_left.made_in(value) if issue_names.stands_alone(word, False))
+                    found.extend(issue_names.plain_words(value, True))   # Login: bob / V
                 return kept + replacement
         return match.group(0)
 
@@ -760,7 +761,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
     text = shorten(text)
     before = text.count(_S)
     # What is hidden first is one character while the rules run, as they take a value up to the next blank.
-    text = _ANY_HIDDEN.sub("\ufffd", text)
+    text = _OUR_SIGN.sub("\ufffd", text)
     found += issue_names.in_addresses(text)
     if not known:   # as they stand, before a rule for something else takes a part of one
         for span in _tool_places(text):
@@ -770,6 +771,7 @@ def mask(text, counts=None, found=None, named=False, known=()):
     spans, runs = issue_names.phrases(text)
     found += runs
     text = _hide(text, spans, [], None)   # a piece of a phrase is no value of its own
+    text = issue_names.join_groups(text)
     text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
@@ -784,6 +786,8 @@ def mask(text, counts=None, found=None, named=False, known=()):
     text = _hide(text, _tool_places(text) + (_tool_places(alone) if alone != text else []), found)
     text = _LATER[1].sub(later, text)
     text = _hide(text, issue_names.nearby(text, named), found)
+    text = text.replace(issue_names.GROUPED, " ")
+    found += issue_names.left_behind(text)
     if counts is not None and text.count(_S) > before:
         counts["secret"] = counts.get("secret", 0) + text.count(_S) - before
     return text
@@ -978,7 +982,8 @@ def _known(found):
     for value in found:
         if value[0] == issue_names.PLAIN:
             continue
-        known.update(_written(value))
+        for blank in (" ", ""):
+            known.update(_written(value.replace(issue_names.GROUPED, blank)))
         try:
             plain = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("ascii")
         except ValueError:

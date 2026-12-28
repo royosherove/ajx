@@ -20,7 +20,7 @@ import (
 // explains: a version, a date, a number with a unit, an option, a variable, a
 // file, a package, a call, an ordinary word or name, a digest or an id with its
 // name in front. A password that looks like one of these is not seen, but where
-// it was hidden beside a name and stands again. First come the
+// it was hidden once and stands again. First come the
 // words that look like a password and those that somebody typed (not a
 // program's output); last the words that stand in a crowd: many of one kind in
 // lines that are alike, as in the log of an install.
