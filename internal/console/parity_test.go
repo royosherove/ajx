@@ -524,6 +524,26 @@ print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.tria
 	}
 	check("lock is a folder", "lock file that cannot be read")
 	os.Remove(lock)
+	// The record of a run on this machine that ended: ajx run takes such a lock over, but only a
+	// file that it can write, and not by way of a link.
+	stale := filepath.Join(d.out(), "stale")
+	writeJSONFile(t, stale, M{"pid": 99999999, "host": host, "at": "2026-01-02T10:00:00.000Z"})
+	if err := os.Symlink("stale", lock); err != nil {
+		t.Fatal(err)
+	}
+	check("lock is a link to a stale record", "lock file that cannot be read")
+	if err := os.Rename(stale, lock); err != nil {
+		t.Fatal(err)
+	}
+	check("a stale record", "no longer active")
+	if out := util.MapOr(d.snap()["output"]); out["blocker"] != nil {
+		t.Errorf("a stale record blocks a start: %v", out["blocker"])
+	}
+	if err := os.Chmod(lock, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	check("a stale record, read only", "lock file that cannot be read")
+	os.Remove(lock)
 	check("no lock", "")
 
 	if err := os.WriteFile(readinessPath(d.trial), []byte(`{"status":"ready","plan":"`+util.S(ready["plan"])+`","x":NaN}`), 0o644); err != nil {

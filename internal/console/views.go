@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -859,8 +860,8 @@ const noSuccessCheck = "No success check: AJX can only report what the worker sa
 // check; a warning of that check and a missing success check count too.
 // plan.complete alone only says that the plan can be fingerprinted.
 // foreignLock names a lock in the output folder that ajx run refuses and the process view does
-// not show: one of another machine, or a file that is no lock record. An empty file that can be
-// read and written is no lock.
+// not show: one of another machine, or a file that ajx run cannot take over. An empty file is no
+// lock, and the record of a run on this machine that ended is replaced.
 func foreignLock(out string) string {
 	path := filepath.Join(out, ".lock")
 	wayOut := " Remove " + path + " only if no ajx is at work in that folder."
@@ -868,17 +869,20 @@ func foreignLock(out string) string {
 	if err != nil {
 		return ""
 	}
-	if lock := lockInfo(out); lock != nil {
-		if util.Truthy(lock["same_host"]) {
-			return ""
-		}
+	lock := lockInfo(out)
+	if lock != nil && !util.Truthy(lock["same_host"]) {
 		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there." + wayOut
 	}
-	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o600 == 0o600 {
+	if lock != nil && util.Truthy(lock["alive"]) {
 		return ""
 	}
-	if readMapOrNil(path) != nil && runner.LockUnusable(out) == "" {
-		return "" // it came along in a copy of the folder that run is in
+	opens := info.Mode().IsRegular() && syscall.Access(path, 6) == nil // 6: read and write
+	// A record that lockInfo leaves out came along in a copy of the folder that run is in.
+	if opens && (info.Size() == 0 || lock != nil || readMapOrNil(path) != nil && runner.LockUnusable(out) == "") {
+		return ""
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return "" // its run ended while this looked
 	}
 	return "The output folder holds a lock file that cannot be read. A start is refused while it is there." + wayOut
 }

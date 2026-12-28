@@ -833,24 +833,25 @@ def _lock(out, named=None):
 
 def _foreign_lock(out):
     """A lock in the output folder that ajx run refuses and the process view does not show: one
-    of another machine, or a file that is no lock record. An empty file that can be read and
-    written is no lock."""
+    of another machine, or a file that ajx run cannot take over. An empty file is no lock, and the
+    record of a run on this machine that ended is replaced."""
     path = Path(out) / ".lock"
     way_out = f" Remove {path} only if no ajx is at work in that folder."
-    if not os.path.lexists(path):
-        return None
-    lock = _lock(out)
-    if lock is not None:
-        return None if lock["same_host"] else ("The output folder holds the lock of a run on another machine. "
-                                               "A start is refused while that lock is there." + way_out)
     try:
         info = path.lstat()   # ajx run follows no link here
-        if stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_mode & 0o600 == 0o600:
-            return None
     except OSError:
-        pass
-    if isinstance(read_json(path, None), dict) and not runner.lock_unusable(out):
-        return None   # it came along in a copy of the folder that run is in
+        return None
+    lock = _lock(out)
+    if lock is not None and not lock["same_host"]:
+        return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there." + way_out
+    if lock is not None and lock["alive"]:
+        return None
+    opens = stat.S_ISREG(info.st_mode) and os.access(path, os.R_OK | os.W_OK)
+    # A record that _lock leaves out came along in a copy of the folder that run is in.
+    if opens and (info.st_size == 0 or lock is not None or isinstance(read_json(path, None), dict) and not runner.lock_unusable(out)):
+        return None
+    if not os.path.lexists(path):
+        return None   # its run ended while this looked
     return "The output folder holds a lock file that cannot be read. A start is refused while it is there." + way_out
 
 
