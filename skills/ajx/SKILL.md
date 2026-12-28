@@ -311,7 +311,7 @@ A teardown that ran is not a teardown that cleaned up: `ajx status` marks one th
 
 Per run the stages are: prepare (fresh directories, environment/profile checks, preflight and setup) -> execute (task prompt only) -> verify (separate check window) -> teardown -> normalize (events and digest) -> narrate (resume with adapter restrictions; labeled reconstruction if unavailable) -> release (owned environment) -> extract (fixed reporter, schema-validated asks and event references) -> measure -> render -> archive (the workspace without files git ignores, and the transcript a report is made from; the rest of the agent's home and configuration is removed).
 
-One `ajx run` per matrix directory: a `.lock` file refuses a second concurrent run (which would otherwise mark live workers interrupted). A stale lock from a dead process is replaced automatically. A copied or cloned trial folder never continues an attempt that the first folder has not finished: finish it there, or set a new `output_dir` in the copy.
+One `ajx run` per matrix directory: a `.lock` file refuses a second concurrent run (which would otherwise mark live workers interrupted). A second run of the same trial file in another output folder starts, and prints a NOTE first that names the run already at work; it is refused when that run's reports were removed meanwhile. A stale lock from a dead process is replaced automatically. A copied or cloned trial folder never continues an attempt that the first folder has not finished: finish it there, or set a new `output_dir` in the copy.
 
 ### 4. Deliver
 

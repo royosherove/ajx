@@ -60,7 +60,7 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	if err := os.RemoveAll(named); err != nil { // as if a link had been there, and was removed
 		t.Fatal(err)
 	}
-	secondLock(t, d.trial, real, sleeper.Process.Pid)
+	secondLock(t, lockName(d.trial), "", real, sleeper.Process.Pid)
 	if got := outputDir(d.trial, d.spec()); got != real {
 		t.Fatal(got)
 	}
@@ -73,9 +73,9 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 }
 
 // secondLock: another process holds the second lock, what runner.AcquireMatrixLock leaves in /tmp. The answer ends that.
-func secondLock(t *testing.T, trial, out string, pid int) (release func()) {
+func secondLock(t *testing.T, name, more, out string, pid int) (release func()) {
 	t.Helper()
-	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(trial)))[:16])
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(name))[:16]) + more
 	writeJSONFile(t, path, M{"pid": pid, "host": hostname(), "at": util.Now(), "output": out})
 	t.Cleanup(func() { _ = os.Remove(path) })
 	held, err := os.Open(path)
@@ -105,7 +105,7 @@ func TestThePageKnowsTheRunWhenTheTrialsFolderIsGone(t *testing.T) {
 				t.Fatal("no run began")
 			}
 			out, sleeper := d.terminalRun(d.trial)
-			over := secondLock(t, d.trial, out, sleeper.Process.Pid)
+			over := secondLock(t, "\x00"+d.trial, "-one", out, sleeper.Process.Pid)
 			if err := lose(filepath.Dir(d.trial)); err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +146,7 @@ func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
 	if line, err := lines.ReadString('\n'); line != "ready\n" {
 		t.Fatal(line, err)
 	}
-	secondLock(t, d.trial, d.out(), run.Process.Pid)
+	secondLock(t, "\x00"+d.trial, "-one", d.out()+"-first", run.Process.Pid)
 	if state() != "running" {
 		t.Fatal(state())
 	}

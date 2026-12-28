@@ -70,6 +70,12 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if left, _ := LeftProblem(sp); left != "" {
 			return nil, &LockedError{left}
 		}
+		refused, note := SecondRun(out, util.S(sp["_output_name"]))
+		if refused != nil {
+			return nil, refused
+		} else if note != "" {
+			tell(note)
+		}
 	}
 	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {

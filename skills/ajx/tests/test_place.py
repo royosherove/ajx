@@ -279,6 +279,45 @@ class PlaceTest(unittest.TestCase):
                 finally:
                     runner.release_lock(lock)
 
+    def test_a_second_run_of_a_trial_is_told_or_refused(self):
+        """A run is found by its trial file alone, whatever output folder it works in. A start in another folder is told of it,
+        and is refused only when the reports of that run went. A copy of the trial, and an ended run, say nothing."""
+        trial, one, two, beside = self.tmp / "a trial.toml", self.tmp / "one", self.tmp / "two", self.tmp / "beside"
+        for folder in (one, two, beside):
+            folder.mkdir()
+        for path in (trial, self.tmp / "a trial-2.toml"):   # the second name is taken
+            path.touch()
+        with unittest.mock.patch.object(runner, "_BESIDE_DIR", str(beside)):
+            lock = runner.acquire_lock(one, specmod.output_name(trial, one))
+            try:
+                self.assertEqual(runner.trial_runs(two, specmod.output_name(trial, two)), [])   # a process is not told of itself
+                (path,) = beside.glob(Path(runner._trial_path(specmod.output_name(trial, one))[0]).name + "*")
+                other = {**read_json(path, {}), "pid": os.getppid(), "started": "then"}   # as if another process held it
+                for file in (path, one / ".lock"):
+                    file.write_text(json.dumps(other))
+                for name, out, named in (("the same folder", one, specmod.output_name(trial, one)), ("no trial", two, None),
+                                         ("a copy", two, specmod.output_name(self.tmp / "copy" / "a trial.toml", two))):
+                    with self.subTest(name):
+                        self.assertEqual(runner.second_run(out, named), [])
+                named = specmod.output_name(trial, two)
+                (note,) = runner.second_run(two, named)
+                self.assertRegex(note, rf"^NOTE another ajx \(pid {os.getppid()}\) is at work on this trial since .*, in {one}\. This is a second run beside it$")
+                with unittest.mock.patch.object(console, "same_process", lambda *_: True), \
+                        unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+                    self.assertEqual(console._lock(two, named)["pid"], os.getppid())
+                shutil.rmtree(one)
+                with self.assertRaises(runner.LockedError) as refused:
+                    runner.second_run(two, named)
+                self.assertIn(f"Stop it with `kill {os.getppid()}`, or wait.", str(refused.exception))
+                self.assertIn(f"`cp '{trial}' '{self.tmp / 'a trial-3.toml'}'`", str(refused.exception))
+            finally:
+                for _, fd in runner._BESIDE.pop(str(lock)):   # killed: the files stay, and nobody holds them
+                    os.close(fd)
+                runner.release_lock(lock)
+            self.assertEqual(runner.second_run(two, named), [])
+        with unittest.mock.patch.object(runner, "_BESIDE_DIR", str(self.tmp / "not there")):   # or one that cannot be written
+            runner.release_lock(runner.acquire_lock(two, named))
+
     def test_a_link_that_two_trials_share_holds_nobody_up(self):
         # When the link is changed, the second trial comes to a folder of its own. It is not held up, and never shown
         # the run of the first one, which its page could stop.

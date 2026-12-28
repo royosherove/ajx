@@ -822,7 +822,16 @@ def reconcile(trial, entries, skip=()):
 
 
 def _lock(out, named=None):
-    info = runner.lock_record(out, read_json, named)
+    """The lock of the run that holds out, or else, with named, that of a run of the same trial file at work in another
+    folder, so that no start is made beside it and no page says that nothing runs."""
+    lock = _live_info(runner.lock_record(out, read_json, named))
+    if lock and lock["alive"]:
+        return lock
+    others = (_live_info(info) for info in runner.trial_runs(out, named))
+    return next(({**info, "elsewhere": True} for info in others if info and info["alive"]), lock)
+
+
+def _live_info(info):
     if runner.no_record(info):
         return None
     same = info.get("host") == socket.gethostname()
@@ -866,8 +875,9 @@ def active_job(trial, entries, out):
             return e
     lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     if lock and lock["alive"]:
+        ways = {"ways": f" since {lock.get('at')}, in {lock['output']}. {runner.trial_run_ways(lock, str(trial))}"} if lock.get("elsewhere") else {}
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
-                "command": "ajx run (started outside the console)", "outside": True}
+                "command": "ajx run (started outside the console)", "outside": True, **ways}
     return None
 
 
@@ -2351,7 +2361,7 @@ def _ensure_idle(trial, entries=None):
         entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
     if job:
-        raise Conflict(f"{job.get('command') or 'a command'} is still running (pid {job.get('pid')})")
+        raise Conflict(f"{job.get('command') or 'a command'} is still running (pid {job.get('pid')}){job.get('ways') or ''}")
     return spec
 
 

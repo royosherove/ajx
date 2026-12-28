@@ -388,9 +388,28 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	return changed
 }
 
+// lockInfo is the lock of the run that holds out, or else, with named, that of a run of the same trial file at work in
+// another folder, so that no start is made beside it and no page says that nothing runs.
 func lockInfo(out string, named ...string) M {
 	info, err := runner.LockRecord(out, named...)
-	if err != nil || info == nil {
+	if err != nil {
+		info = nil
+	}
+	res := liveInfo(info)
+	if util.Truthy(res["alive"]) {
+		return res
+	}
+	for _, other := range runner.TrialRuns(out, named...) {
+		if live := liveInfo(other); util.Truthy(live["alive"]) {
+			live["elsewhere"] = true
+			return live
+		}
+	}
+	return res
+}
+
+func liveInfo(info M) M {
+	if info == nil {
 		return nil
 	}
 	same := util.S(info["host"]) == hostname()
@@ -411,9 +430,13 @@ func activeJob(trial string, entries []M, out string) M {
 			return e
 		}
 	}
-	if lock := lockInfo(out, lockNames(trial)...); lock != nil && util.Truthy(lock["alive"]) {
-		return M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
+	if lock := lockInfo(out, lockName(trial)); lock != nil && util.Truthy(lock["alive"]) {
+		job := M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
 			"command": "ajx run (started outside the console)", "outside": true}
+		if util.Truthy(lock["elsewhere"]) {
+			job["ways"] = fmt.Sprintf(" since %s, in %s. %s", py(lock["at"]), py(lock["output"]), runner.TrialRunWays(lock, trial))
+		}
+		return job
 	}
 	return nil
 }
