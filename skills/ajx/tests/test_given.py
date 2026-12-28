@@ -3,6 +3,7 @@ down, and their verdict counts. internal/parity/given_parity_test.go has the sam
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -66,6 +67,9 @@ class GivenTest(unittest.TestCase):
 
     def later(self, **env):
         said = self.ajx("verify,teardown", **env)
+        if yes := re.search("OLD is set, and was not .*`touch ([^`]+)`", said):   # another name is asked about first
+            Path(yes[1]).touch()
+            said = self.ajx("verify,teardown", **env)
         checks = json.loads((self.run_dir / "verify.json").read_text())["checks"]
         self.assertEqual([check["passed"] for check in checks], [True, False], said)   # the verdicts are what they were
         self.assertTrue(checks[1]["auth_errors"][0].startswith("AccessDenied"), checks)

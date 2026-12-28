@@ -1394,9 +1394,9 @@ What your shell sets counts too: `DATABASE_URL=.../shop_test ajx run trial.toml`
 later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet (exit 2, `WAITS` in `ajx status`)
 when a variable of your shell is gone, has another value, or is set and was not. Every variable counts, whatever its name: frameworks join
 names (`ConnectionStrings__Default`, `SHOP_DB_NAME` for `db.name`), so no search in your project could find them all. Only what a terminal, a login, an editor, a CI job or a
-tool of the system sets anew by itself does not ([the list](../skills/ajx/assets/another-terminal.json): `TMPDIR`, `SSH_TTY`, `TMUX`, `VIRTUAL_ENV`, `GITHUB_RUN_ID`). Repeat the command where
+tool of the system sets anew by itself does not ([the list](../skills/ajx/assets/another-terminal.json): `TMPDIR`, `SSH_TTY`, `TMUX`, `VIRTUAL_ENV`, `GITHUB_RUN_ID`), unless a command of the trial names it (`rm -rf "$TMPDIR/shop"`). Repeat the command where
 the variable is as it was. If it is right as it is today, type the `touch` that the line prints: the file's name is made from today's values, so that yes
-holds for them alone, and for every attempt of the trial that began before it and differs in the same way. Many variables are one question; it names six at most. Temporary AWS keys (with
+holds for them alone, and for every attempt of the trial that began before it and differs in the same way. Many variables are one question; it names six at most. One that is new with every command would ask each time: take it away with `env -u NAME ajx run ...`. Temporary AWS keys (with
 `AWS_SESSION_TOKEN`) are other ones each day, and so is a `GITHUB_TOKEN` in each job of GitHub Actions: for those ajx warns and goes on, as it does when an older ajx began the attempt or
 `.ajx-console/settings.key` is gone. Not seen: another folder or file behind the same value (an `.env`, `~/.aws/config`).
 

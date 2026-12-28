@@ -25,7 +25,7 @@ EVERYDAY = {
     "JetBrains": {"TERMINAL_EMULATOR": "JetBrains-JediTerm", "TERM_SESSION_ID": "a", "IDEA_INITIAL_DIRECTORY": "/x"},
     "macOS": {"__CFBundleIdentifier": "com.apple.Terminal", "XPC_SERVICE_NAME": "0", "XPC_FLAGS": "0x0", "TERM_PROGRAM": "Apple_Terminal"},
     "direnv, nvm, mise": {"DIRENV_DIR": "-/x", "DIRENV_DIFF": "z", "NVM_BIN": "/n", "NVM_DIR": "/d", "MISE_SHELL": "bash", "__MISE_DIFF": "x"},
-    "conda, venv, pyenv": {"CONDA_PREFIX": "/c", "CONDA_SHLVL": "1", "_CE_M": "", "VIRTUAL_ENV": "/v", "VIRTUAL_ENV_PROMPT": "v", "PS1": "$", "PYENV_VERSION": "3"},
+    "conda, venv, pyenv": {"CONDA_PREFIX": "/c", "CONDA_SHLVL": "1", "_CE_M": "", "_P9K_TTY": "/x", "ATUIN_SESSION": "s", "STARSHIP_SESSION_KEY": "k", "MOTD_SHOWN": "pam", "VIRTUAL_ENV": "/v", "VIRTUAL_ENV_PROMPT": "v", "PS1": "$", "PYENV_VERSION": "3"},
     "an agent": {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "GIT_EDITOR": "true", "CODEX_THREAD_ID": "t", "NO_COLOR": "1", "GH_PAGER": "cat"},
     "npm run, make": {"npm_lifecycle_event": "x", "npm_package_name": "shop", "NODE": "/n", "INIT_CWD": "/x", "MAKEFLAGS": "", "MAKELEVEL": "1"},
     "a desktop": {"DESKTOP_SESSION": "gnome", "XDG_SESSION_ID": "3", "SESSION_MANAGER": "l", "INVOCATION_ID": "e", "WAYLAND_DISPLAY": "w"},
@@ -67,10 +67,17 @@ class OtherShellTest(unittest.TestCase):
 
     def test_any_other_variable_asks_whatever_its_name(self):
         for name in ("ConnectionStrings__Default", "SHOP_DB_NAME", "APP__DATABASE__NAME", "shop.db.name", "NODE_CONFIG_ENV", "DOTENV_CONFIG_PATH", "HELM_NAMESPACE", "RAILS_ENV", "PGHOST",
-                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db"):
+                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
             for first, later in (({name: "test"}, {}), ({}, {name: "own"}), ({name: "test"}, {name: "own"})):
                 with self.subTest(name, first=first):
                     self.assertEqual(self.asks({}, first, later), ([name], []))
+
+    def test_one_of_a_terminal_asks_when_a_command_names_it(self):
+        for name in ("CI_JOB_ID", "BUILD_NUMBER", "TMPDIR", "USER"):
+            self.assertEqual(self.asks({}, {name: "77"}, {}), ([], []))
+            self.assertEqual(self.asks({}, {name: "77"}, {}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
+        for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_X", "GIT_DIR"):   # as in the commands of the console
+            self.assertEqual(self.asks({}, {}, {name: "1"}, teardown=f"echo ${name}"), ([], []))
 
     def test_an_attempt_that_kept_the_names_of_some_as_marks(self):   # so for one day
         run = self.attempt({}, (), "make reset")
@@ -89,7 +96,7 @@ class OtherShellTest(unittest.TestCase):
             other_shell.record(run)
         with mock.patch.dict(os.environ, {}, clear=True):
             said = other_shell.asks(run, True, ())
-        self.assertRegex(said, r"^ZZ is not set, and was when this attempt began\. Also other than then: SHOP_DATABASE, A0, A1, A2, A3 and 5 more\. So ")
+        self.assertRegex(said, r"^ZZ is not set, and was when this attempt began\. These differ too: SHOP_DATABASE, A0, A1, A2, A3 and 5 more\. So ")
         self.assertNotIn("v-secret", said + json.dumps(run.state))
 
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):

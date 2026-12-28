@@ -23,18 +23,21 @@ import (
 // Owed checks and cleanups in another shell: a variable that leads to a database or an account can be gone there, have another value, or be
 // set where it was not. The attempt keeps a keyed mark of each variable of the shell that began it, and each difference counts, whatever its
 // name: libraries join names (ConnectionStrings__Default, SHOP_DB_NAME), so no search in the project finds them all. Only what a terminal sets
-// anew by itself does not (assets/another-terminal.json). other_shell.py is the twin.
+// anew by itself does not, unless a command names it (assets/another-terminal.json). other_shell.py is the twin.
 
 var (
-	setAnew = sync.OnceValue(func() (names []string) {
-		var list struct{ Names map[string]string }
+	setAnew = sync.OnceValues(func() (names, never []string) {
+		var list struct {
+			Never string
+			Names map[string]string
+		}
 		if err := json.Unmarshal([]byte(res.MustText("assets/another-terminal.json")), &list); err != nil {
 			panic("invalid bundled list of a terminal's variables: " + err.Error())
 		}
 		for _, group := range list.Names {
 			names = append(names, strings.Fields(group)...)
 		}
-		return names
+		return names, strings.Fields(list.Never)
 	})
 	// Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 	eachDay     = []string{"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
@@ -44,10 +47,11 @@ var (
 
 const namedInQuestion = 6
 
-// notAsked: another terminal has its own, or the trial sets the variable itself; valuesProblem compares that.
+// notAsked: ajx gives the variable or takes it away, or the trial sets it itself; valuesProblem compares that.
 func (r *Run) notAsked(auth plugin.Auth, name string) bool {
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
-	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, setAnew()) || plugin.AgentKey(name) ||
+	_, never := setAnew()
+	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, never) || plugin.AgentKey(name) ||
 		!slices.Contains(plugin.TableNames(auth), name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
 
@@ -100,10 +104,11 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		names = slices.Concat(util.SortedKeys(was), due, util.SortedKeys(env))
 	}
 	found = map[string]string{}
+	anew, _ := setAnew()
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
-		if set && then == shellMark(key, name, value) || !set && then == "" || r.notAsked(auth, name) {
+		if set && then == shellMark(key, name, value) || !set && then == "" || cloudauth.Matches(name, anew) && !slices.Contains(due, name) || r.notAsked(auth, name) {
 			continue
 		} else if !set {
 			found[name] = "is not set, and was when this attempt began"
@@ -155,7 +160,7 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 		rest += fmt.Sprintf(" and %d more", len(asked)-namedInQuestion)
 	}
 	if rest != "" {
-		rest = ". Also other than then: " + rest
+		rest = ". These differ too: " + rest
 	}
 	return fmt.Sprintf("%s%s. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "+
 		"If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, util.ShellQuote(yes))

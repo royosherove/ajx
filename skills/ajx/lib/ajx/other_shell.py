@@ -1,7 +1,7 @@
 """Owed checks and cleanups in another shell: a variable that leads to a database or an account can be gone there, have another value, or be set
 where it was not. Then the same command works on something else. The attempt keeps a keyed mark of each variable of the shell that began it, and each
 difference counts, whatever its name: libraries join names (ConnectionStrings__Default, SHOP_DB_NAME), so no search in the project finds them all. Only
-what a terminal sets anew by itself does not (assets/another-terminal.json). internal/runner/othershell.go is the same code."""
+what a terminal sets anew by itself does not, unless a command names it (assets/another-terminal.json). internal/runner/othershell.go is the same code."""
 
 import json
 import os
@@ -13,7 +13,8 @@ from pathlib import Path
 from . import given, inputfiles, payers, unrun_setup
 from .util import SKILL_ROOT, env_name_matches
 
-_ANEW = [name for names in json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))["names"].values() for name in names.split()]
+_LIST = json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))
+_ANEW, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["never"].split()
 # Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 _DAY = "AWS_SESSION_TOKEN"
 _EACH_DAY = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
@@ -29,7 +30,7 @@ def named(run, commands):
 def _kept_out(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
-    return not name.isprintable() or env_name_matches(name, _ANEW) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
+    return not name.isprintable() or env_name_matches(name, _NEVER) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
         any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
 
 
@@ -60,7 +61,7 @@ def others(run, cleans, checks):
     due, out = named(run, [*(run.spec["teardown"] if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: for one day ajx kept some so
-        if was != now and not _kept_out(run, name):
+        if was != now and (name in due or not env_name_matches(name, _ANEW)) and not _kept_out(run, name):
             out[name] = "is not set, and was when this attempt began" if not now else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = {_DAY, *_EACH_DAY} if _DAY in {*saved["values"], *out} else set()
     if "GITHUB_ACTIONS" in os.environ and "GITHUB_ACTIONS" not in out:
@@ -87,7 +88,7 @@ def asks(run, cleans, checks):
     due = named(run, [*(run.spec["teardown"] if cleans else ()), *checks])
     asked.sort(key=lambda name: (name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
     rest = ", ".join(asked[1:_NAMED]) + (f" and {len(asked) - _NAMED} more" if len(asked) > _NAMED else "")
-    return (f"{asked[0]} {found[asked[0]]}{rest and f'. Also other than then: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
+    return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
             f"was then. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
 
 

@@ -30,6 +30,7 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", "COLOUR has another value than when this attempt began"},
 		"a name that .NET joins":    {"", "", "ConnectionStrings__Default=Host=h;Database=test", "", "ConnectionStrings__Default is not set, and was when this attempt began"},
 		"a terminal's own":          {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
+		"one that a command names":  {"", "", "CI_JOB_ID=77", "", "CI_JOB_ID is not set, and was when this attempt began"},
 		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
 	} {
 		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
@@ -41,7 +42,10 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 				if c.file != "" {
 					os.WriteFile(at("p/.env"), []byte(c.file+"\n"), 0o644)
 				}
-				auth := ""
+				auth, named := "", "NOTHING"
+				if name == "one that a command names" {
+					named = "CI_JOB_ID"
+				}
 				if c.table != "" {
 					auth = "auth = \"k\"\n"
 				}
@@ -58,9 +62,9 @@ execute = ["/bin/sh", "-c", "true"]
 id = "s"
 harness = "w"
 %[3]s[[teardown]]
-run = "echo ran >> %[1]s/ran; test -e %[1]s/ready"
+run = "echo ran >> %[1]s/ran; : ${%[4]s:-dev}; test -e %[1]s/ready"
 location = "host"
-`, dir, c.table, auth)), 0o644)
+`, dir, c.table, auth, named)), 0o644)
 				call := func(which, stages, shell string) (string, int) {
 					args := []string{"run", "trial.toml", "--runs", "s-r1", "--stages", stages}
 					cmd := exec.Command(goBin, args...)
@@ -139,7 +143,7 @@ location = "host"
 			ask := func(which string) string {
 				said, code := call(which, now, "teardown")
 				way := regexp.MustCompile("`touch ([^`]+)`").FindStringSubmatch(said)
-				if code != 2 || way == nil || !strings.Contains(said, "SHOP_DB_NAME is not set, and was when this attempt began. Also other than then: A0, A1, A2, A3, A4 and 4 more. So") {
+				if code != 2 || way == nil || !strings.Contains(said, "SHOP_DB_NAME is not set, and was when this attempt began. These differ too: A0, A1, A2, A3, A4 and 4 more. So") {
 					t.Fatalf("exit %d\n%s", code, said)
 				}
 				return way[1]
