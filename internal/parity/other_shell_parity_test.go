@@ -233,6 +233,14 @@ func TestParityALostKeyAsksOnce(t *testing.T) {
 				if did, _ := os.ReadFile(at("did")); string(did) != want {
 					t.Errorf("ran %q", did)
 				}
+				// It goes while the run is at work: the marks of that run are read with their key.
+				os.RemoveAll(at("ajx-reports"))
+				os.Remove(at("did"))
+				os.WriteFile(at("trial.toml"), []byte(strings.Replace(trial, "echo DB=own > .env", "rm -rf "+at(".ajx-console"), 1)), 0o644)
+				said, _ = call(order[1], "run", "trial.toml", "--stages", "prepare,execute,verify,teardown,render")
+				if did, _ := os.ReadFile(at("did")); !strings.HasPrefix(string(did), "check\n") || (teardown != "") != strings.HasSuffix(string(did), "down\n") || strings.Contains(said, "settings.key") {
+					t.Errorf("the key went during the run: ran %q\n%s", did, said)
+				}
 			})
 		}
 	}

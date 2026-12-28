@@ -126,6 +126,14 @@ class OtherShellTest(unittest.TestCase):
                 with self.subTest(then=then, now=now):   # gone, or lasting ones: another account
                     self.assertEqual(self.asks({}, then, now), (names, []))
 
+    def test_files_that_were_moved_back_from_the_reports(self):
+        run = self.attempt({}, (), "make reset")
+        run.state["archived"] = {"workspace": "/nowhere/saved"}
+        with mock.patch.dict(os.environ, {"SHOP_DB": "test"}, clear=True):
+            other_shell.record(run)
+        with mock.patch.dict(os.environ, {"SHOP_DB": "own"}, clear=True):
+            self.assertIn("SHOP_DB has another value", other_shell.asks(run, True, ()))
+
     def test_which_checks_reach_another_place(self):
         run = self.attempt({}, ("SHOP_ID",), "make reset")
         run.spec["teardown"] = []

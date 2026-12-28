@@ -1977,6 +1977,7 @@ class Run(held_sign_in.Holder):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
         is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
         self.project = project_files.Watch(self)
+        self._settings_key = ""   # of the marks that this process made
         self._look_owed = None   # the look after a [[setup]] that ended well was stopped: that look, and the number of the [[setup]]
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
@@ -2044,6 +2045,8 @@ class Run(held_sign_in.Holder):
         shell is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
         if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
             return
+        if self.done("prepare") and self.status("execute") in TERMINAL and {"prepare", "execute"} & set(stages or ()):
+            return   # such stages pass over an attempt that ran
         cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
         first, refusal = self._check_again()   # refused: no variable brings these checks back
         due = [check for i, check in enumerate(self.spec["verify"]) if (not first or _no_verdict(first[i]) or first[i].get("left_running")) and other_shell.can_reach(check)]   # those still to ask that can reach another place in another shell
@@ -3674,7 +3677,9 @@ class Run(held_sign_in.Holder):
 
     def _salt(self, create):
         """What the marks of setup-left.json are made with, and a sign of the key: the folder is shared, and a weak password could be guessed from a mark."""
-        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
+        key, token = self._settings_key or inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
+        if create:   # the marks of this process are read with their key, also when its file goes meanwhile
+            self._settings_key = key
         return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
 
     def _note_left(self, left):
@@ -5844,10 +5849,11 @@ def refuse_output(spec, plan=None, stages=None):
     return inputs
 
 
-def changed_since(spec):
+def changed_since(spec, note=False):
     """Why the checks of a recorded attempt cannot judge it any more; "" when they can."""
     since = inputs_since(spec, skills=False)
-    since.note_start(spec)
+    if note:   # a look writes nothing
+        since.note_start(spec)
     changed = inputfiles.listing(since.refused())
     if not changed or since.only_starting() and not since.starting_read_by(spec, "verify"):   # the checks look at the copy
         return ""
@@ -6007,7 +6013,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = changed_since(spec) if recovery else ""
+        changed = changed_since(spec, note=True) if recovery else ""
         for run in runs:
             run._pages, run._changed = pages, changed
             if recovery and not changed and run.cell_gone:   # no change above, but the values of its env are on no record

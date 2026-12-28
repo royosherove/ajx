@@ -574,9 +574,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 }
 
 // changedSince is why the checks of a recorded attempt cannot judge it any more; "" when they can.
-func changedSince(sp M) string {
+func changedSince(sp M, note bool) string {
 	since := InputsSinceFor(sp, false)
-	since.NoteStart(sp)
+	if note { // a look writes nothing
+		since.NoteStart(sp)
+	}
 	changed := spec.InputList(since.Refused())
 	if changed == "" || since.OnlyStarting() && !since.StartingReadBy(sp, "verify") { // the checks look at the copy
 		return ""
@@ -749,7 +751,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			changed = changedSince(sp)
+			changed = changedSince(sp, true)
 		}
 		for _, run := range runs {
 			run.changed = changed

@@ -105,6 +105,7 @@ type Run struct {
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
 	shellTold       string             // how the shell differs where askShell does not ask
+	settingsKey     string             // of the marks that this process made
 	saidRight       bool               // the file that askShell named was made
 	saidLost        bool               // the same, where the marks could not be compared: it is for the files, too
 	toldGone        bool               // the line of keepBack was said
@@ -2149,7 +2150,11 @@ func (r *Run) asksAgain(workspace string) {
 // guessed from a mark.
 func (r *Run) salt(create bool) (salt, sign string) {
 	token := util.S(r.State["run_token"])
-	if key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create); key != "" {
+	key := util.OrStr(r.settingsKey, spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create))
+	if create { // the marks of this process are read with their key, also when its file goes meanwhile
+		r.settingsKey = key
+	}
+	if key != "" {
 		return spec.KeyedDigest(key, token), spec.KeyedDigest(key, "key")
 	}
 	return token, ""

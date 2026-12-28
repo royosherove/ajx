@@ -155,7 +155,10 @@ func (r *Run) marksLost() bool {
 }
 
 func (r *Run) workspaceNow() string {
-	return util.OrStr(util.S(r.archived()["workspace"]), util.OrStr(util.S(r.paths()["workspace"]), "/nowhere"))
+	if saved := util.S(r.archived()["workspace"]); isDir(saved) { // else the person may have put it back at its first place
+		return saved
+	}
+	return util.OrStr(util.S(r.paths()["workspace"]), "/nowhere")
 }
 
 // askShell is why what is due waits for the person, "" when it does not. Without its folder no command runs. The name of the file that says yes is

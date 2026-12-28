@@ -107,7 +107,8 @@ def address_changed(run):
 
 
 def where(run):
-    return str((run.state.get("archived") or {}).get("workspace") or (run.state.get("paths") or {}).get("workspace") or "/nowhere")
+    saved = (run.state.get("archived") or {}).get("workspace")   # when it is not there, the person may have put it back at its first place
+    return str(saved if saved and os.path.isdir(saved) else (run.state.get("paths") or {}).get("workspace") or "/nowhere")
 
 
 def asks(run, cleans, checks):

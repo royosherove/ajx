@@ -36,6 +36,9 @@ func (r *Run) variableGone(stages []string) error {
 	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() {
 		return nil
 	}
+	if r.done("prepare") && isTerminal(r.Status("execute")) && (util.Contains(stages, "prepare") || util.Contains(stages, "execute")) {
+		return nil // such stages are refused for an attempt that ran
+	}
 	auth, err := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
 	if err != nil {
 		return nil // whoever needs it says the error
@@ -50,7 +53,7 @@ func (r *Run) variableGone(stages []string) error {
 	}
 	commands := r.asksCommand(first)
 	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (commands || len(addressNames(due)) > 0)
-	if checks && CleanupOnly(stages) && changedSince(r.Spec) != "" {
+	if checks && CleanupOnly(stages) && changedSince(r.Spec, false) != "" {
 		checks = false // the cleanup goes on without them
 	}
 	missing := ""
