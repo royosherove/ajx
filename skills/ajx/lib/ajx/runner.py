@@ -5891,8 +5891,8 @@ def refuse_output(spec, plan=None, stages=None):
     return inputs
 
 
-def _refuse_recovery(spec, plan, stages, cleaned_by_hand):
-    runs = [Run(spec, c, r, None, read_only=True) for c, r in plan]
+def _refuse_recovery(spec, plan, stages, cleaned_by_hand, log):
+    runs = [Run(spec, c, r, log) for c, r in plan]   # not to look at only: a cleanup takes a damaged record
     for run in runs:
         run.cleaned_by_hand = cleaned_by_hand
         run.refuse_place(stages)
@@ -5905,7 +5905,7 @@ def _refuse_recovery(spec, plan, stages, cleaned_by_hand):
 def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks):
     """End what a killed ajx left at work in these attempts, and look at all again. Until then nobody can ask about their checks and their
     cleanup, and a worker that does not end refuses the call: both come before anything of the call starts."""
-    cut = [Run(spec, c, r, log) for c, r in plan if Run(spec, c, r, None, read_only=True).worker_left()]
+    cut = [run for run in (Run(spec, c, r, log) for c, r in plan) if run.worker_left()]
     if not cut:
         return None
     for run in cut:
@@ -6048,7 +6048,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         "put them back: something else stands in their place, the disk is full, or the trial was moved. Put that right and run again. When you do not need them, delete that folder")
         # Cleanup of recorded attempts is not held up by a report file or a change.
         def looks():
-            return _refuse_recovery(spec, plan, stages, cleaned_by_hand) if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
+            return _refuse_recovery(spec, plan, stages, cleaned_by_hand, log) if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
 
         inputs = None if recovery else looks()
         if not recovery and not dry_run:
