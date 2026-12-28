@@ -5933,8 +5933,9 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, re
     cut = [run for run in (Run(spec, c, r, log) for c, r in plan) if run.worker_left()]
     if not cut:
         return None
+    reports.killed = True   # whatever could be read of the copy
     for run in cut:
-        run.ends_only, run.cleaned_by_hand = True, cleaned_by_hand
+        run.ends_only, run.cleaned_by_hand, run.reports = True, cleaned_by_hand, reports   # else what comes back later says that it still runs
     try:
         _go_parallel(cut, int(spec["trial"]["parallel"]), stages, keep_workspace)   # a stop waits there until they are ended
         return looks()
@@ -6119,6 +6120,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             inputs = _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, reports) or inputs
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         for run in runs:
+            if not os.path.lexists(run.run_dir / "state.json") and reports.still_has(run.run_id, "state.json"):   # else its worker would start again
+                raise specmod.SpecError(f"the reports of {run.run_id} were deleted while ajx got ready. Nothing new was started. ajx still has them: the next `ajx run` puts them back")
             run.cleaned_by_hand = cleaned_by_hand
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
             replay = any(s in NOT_REDOABLE and run.status(s) in TERMINAL for s in stages)  # passes over this attempt
@@ -6223,7 +6226,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             back, lost = reports.end()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "
-                    "ajx put the files back. What was written into one of them before is still in it.")
+                    "ajx put back the files that it knew. What a person or a command wrote there meanwhile can be lost: look at your own notes and changes.")
             for run in runs:
                 run.output_there()
             project_files.note_gone(meta, spec, out, runs, lost)
