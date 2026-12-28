@@ -170,7 +170,7 @@ var OtherConsole = func() string { return "" }
 // CleanupWay is the way on for a cleanup that is not confirmed, in the order that works: command repeats it.
 func CleanupWay(state M, command string) string {
 	why, step := Held(state)
-	switch hand := "`" + command + " --cleaned-by-hand`"; {
+	switch hand := "`" + byHandOnly(command) + " --cleaned-by-hand`"; {
 	case TeardownGone(state):
 		return "Remove what is left yourself, then type " + hand + ": no teardown runs then"
 	case why != "":
@@ -208,13 +208,18 @@ func HeldSteps(state M, command string) (first, others []string) {
 		if own != "" {
 			mine = " (" + util.S(own) + " removes what has the attempt's own name)"
 		}
-		return slices.Insert(first, 1, "If it is yours, leave it there: remove only what the attempt made"+mine+", and type `"+command+" --cleaned-by-hand`: no teardown runs then",
+		return slices.Insert(first, 1, "If it is yours, leave it there: remove only what the attempt made"+mine+", and type `"+byHandOnly(command)+" --cleaned-by-hand`: no teardown runs then",
 			"Only if nothing in it is yours, "+or), nil
 	}
 	if or != "" {
 		others = append(others, or)
 	}
-	return first, append(others, "Or remove yourself what the attempt made, and type `"+command+" --cleaned-by-hand`: no teardown runs then")
+	return first, append(others, "Or remove yourself what the attempt made, and type `"+byHandOnly(command)+" --cleaned-by-hand`: no teardown runs then")
+}
+
+// byHandOnly: after a cleanup by hand no check is asked any more.
+func byHandOnly(command string) string {
+	return strings.Replace(command, "--stages verify,", "--stages ", 1)
 }
 
 // Follows puts a CleanupWay behind a sentence: the bare command after words, else a sentence of its own.

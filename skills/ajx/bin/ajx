@@ -1735,6 +1735,8 @@ def cmd_status(args):
                     print(f"  {never}")
         if note := envcheck.not_run(st.get("teardown")):
             print(f"  {d.name}: {note}")
+        if (waits_too := st.get("checks_wait")) and not (st.get("teardown") or {}).get("held_back"):   # else the line about the cleanup has it
+            print(named(f"  CHECK WAITS {d.name}: {waits_too}", d.name))
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
         if waits and not older_worker and not held_sign_in.note_of(d):

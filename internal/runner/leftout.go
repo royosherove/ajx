@@ -933,11 +933,18 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			names = append(names, path)
 		}
 	}
-	back := util.Truthy(util.Get(r.State, "teardown", "held_back"))
-	if waits := r.stillNeeded(); err == nil && (len(names) > 0 || back) && len(waits) > 0 {
+	back := util.Truthy(util.Get(r.State, "teardown", "held_back")) || r.checkWaits()
+	waits := r.stillNeeded()
+	if r.checkWaits() && !slices.Contains(waits, "verify") {
+		waits = append([]string{"verify"}, waits...)
+	}
+	if err == nil && (len(names) > 0 || back) && len(waits) > 0 {
 		r.State["workspace_waits"] = anyList(waits)
 		if err := r.save(); err != nil {
 			return false, err
+		}
+		if r.checkWaits() {
+			return false, runtimeErr("the workspace stays at %s until the waiting check is made: %s", workspace, util.S(r.State["checks_wait"]))
 		}
 		if len(names) == 0 {
 			return false, runtimeErr("the workspace stays at %s until its teardown ended well", workspace)
@@ -953,6 +960,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			"those that you change or add first go to %s",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","), ChangedFolder(workspace))
 	}
+	r.noCheckWaits() // the workspace goes
 	not, then := "take out what your git ignores", ""
 	unsure := func(paths []string, why error) {
 		not = "rule out that a Codex sign-in is in it"

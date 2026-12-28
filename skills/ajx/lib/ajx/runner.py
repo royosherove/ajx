@@ -2511,7 +2511,8 @@ class Run(held_sign_in.Holder):
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        left = util.say_when_slow()(unrun_setup.Left)(str(ctx["workspace"]), fixture, self.state["run_token"], self._salt(True)[0]) if self.spec["teardown"] else None
+        left = util.say_when_slow()(unrun_setup.Left)(str(ctx["workspace"]), fixture, self.state["run_token"], self._salt(True)[0]) if self.spec["teardown"] or any(
+            unrun_setup.check_reaches(self.spec, self.cell, str(ctx["workspace"]), check) for check in self.spec["verify"]) else None
         try:
             with self._trial_commands():
                 for i, cmd in enumerate(self.spec["setup"], 1):
@@ -2878,6 +2879,8 @@ class Run(held_sign_in.Holder):
             self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"], began))
             self.save()
         read, settled_one = inputfiles.check(self.spec).trial_files(), False
+        self.state.pop("checks_wait", None)
+        waits = None   # one look before the first: a check can change files
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             settled_one = settled_one or bool(settled)
@@ -2893,6 +2896,11 @@ class Run(held_sign_in.Holder):
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
+            if not unknown and not removed and unrun_setup.check_reaches(self.spec, self.cell, str(ctx["workspace"]), check):
+                waits = self._checks_wait(ctx) if waits is None else waits
+                if waits:
+                    unknown = waits
+                    self.log(f"[{self.run_id}] could not check {check['name']!r}: {waits}")
             definition = json.loads(json.dumps(check, default=str))  # as task_inputs, and before the plugin could change it
             name = definition.pop("name")
             if unknown:
@@ -3334,13 +3342,18 @@ class Run(held_sign_in.Holder):
             os.unlink(home)
             self._drop_workspace_parent()
 
+    def _not_started(self, cmd):
+        """This [[teardown]] command waits for the person, and none was started in an earlier cleanup.
+        Without the mark (an older ajx began the cleanup) nobody knows."""
+        return self.state.get("cleanup_ran") is False and cmd.get("exit_code") is None and str(cmd.get("stderr") or "").startswith("ajx did not run this command")
+
     def _world_changed(self):
         """(changed, cleaned): whether ajx may have ended or removed something since the worker stopped, that a check
         asked now would look for, and whether a [[teardown]] command was started."""
         left, began = self.state.get("worker_left_running"), self._cleanup_began()
         try:
-            cleaned = began and bool(read_json(self.run_dir / "teardown.json", []))
-        except (OSError, ValueError):
+            cleaned = began and (self.state.get("cleanup_ran") is True or not all(map(self._not_started, read_json(self.run_dir / "teardown.json", []) or [])))
+        except (OSError, ValueError, AttributeError):
             cleaned = False
         return bool(cleaned or left or began and (self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
                     or left is None and self.done("execute")
@@ -3376,7 +3389,11 @@ class Run(held_sign_in.Holder):
         if not isinstance(ran, list) or not all(isinstance(cmd, dict) for cmd in ran) \
                 or (teardown or {}).get("status") == "unfinished":
             return refuse("its [[teardown]] began")
+        if not ran and self.state.get("cleanup_ran"):   # its record is lost
+            return refuse("its [[teardown]] ran")
         for cmd in ran:
+            if self._not_started(cmd):
+                continue   # the cleanup waits for the person
             errors = "\n".join([*(cmd.get("auth_errors") or []), *(cmd.get("allowed_auth_errors") or [])])
             if not any(re.search(pattern, errors) for pattern in envcheck.CREDENTIAL_PATTERNS):
                 return refuse("its [[teardown]] ran")
@@ -3654,14 +3671,10 @@ class Run(held_sign_in.Holder):
             self._look_owed = None
         if unrun_setup.stays(workspace):
             self.state["teardown_may_run"] = True   # its own commands can write in the folder
-        if self.state.get("teardown_may_run") or unrun_setup.only_its_own(self.spec, self.cell, workspace):
+        waits = self._check_waits()
+        if self.state.get("teardown_may_run") or not waits and unrun_setup.only_its_own(self.spec, self.cell, workspace):
             return ""
-        told, (salt, key) = None, self._salt(False)   # no notes: they are lost, or an older ajx made the attempt
-        try:
-            left = self._left or read_json(self.run_dir / "setup-left.json", None)   # a command of the trial can remove the file
-            told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token, salt) if unrun_setup.has_notes(left) and left.get("key") == key else None
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
-            pass
+        told, left = self._told_changed(workspace, token)
         touch = f"`{unrun_setup.STAYS} {shlex.quote(workspace)}`"
         look = f"Look what the cleanup would reach from {workspace}. If that is only the attempt's own, type {touch}"
         if setups and setups["ended"] < setups["of"]:
@@ -3670,13 +3683,64 @@ class Run(held_sign_in.Holder):
             fixture = self.spec["task"].get("fixture_dir")
             if not told and (not self.state.get("interruption_cleanup") or (self.state.get("execute") or {}).get("started_at") or not fixture or not unrun_setup.still_own(left["files"], workspace, fixture)):
                 return ""
-            self.held_back = {"why": "the worker never started, and ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to", "step": look} if not told else {"why": f"since the {'last [[setup]]' if setups and setups['of'] else 'start'}, {'; '.join(told[:3] + [f'{len(told) - 3} more files differ'] * (len(told) > 3))}, so the workspace can lead to your own databases or servers now",
-                              "step": ("Put back what the [[setup]] commands had there" if setups and setups["of"] else "Take out what was put there again") + f", in {workspace}", "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
+            since, step = self._since_setup(told, workspace)
+            if waits:
+                self.held_back = {"why": f"{since}, so the workspace can lead to your own databases or servers now, and a check waits for that too", "step": self._look_first(step, workspace)}
+                return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
+            self.held_back = {"why": "the worker never started, and ajx sees no [[setup]] that leads away from your project's own settings, so the cleanup can work on what they lead to", "step": look} if not told else {
+                "why": f"{since}, so the workspace can lead to your own databases or servers now", "step": step, "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
         else:
             self.held_back = {"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
+
+    def _no_check_waits(self):
+        """No waiting check can be made any more, so nothing may name the way to it."""
+        if self.state.pop("checks_wait", None) and self.state.get("workspace_waits"):
+            self.state["workspace_waits"] = [stage for stage in self.state["workspace_waits"] if stage != "verify"]
+
+    def _check_waits(self):
+        """A check of this attempt waits for the person. Who then asks for the cleanup alone gave its verdict up."""
+        return bool(self.state.get("checks_wait")) and "verify" in (self._wanted or ())
+
+    def _told_changed(self, workspace, token):
+        """(what is not as the [[setup]] commands left it, the notes). None: they are lost, or an older ajx made the attempt."""
+        told = left = None
+        try:
+            left = self._left or read_json(self.run_dir / "setup-left.json", None)   # a command of the trial can remove the file
+            if unrun_setup.has_notes(left) and left.get("key") == (keyed := self._salt(False))[1]:
+                told = unrun_setup.changed(left, workspace, self.spec["task"].get("fixture_dir") or "", token, keyed[0])
+        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+            pass
+        return told, left
+
+    def _since_setup(self, told, workspace):
+        """The words for what is not as it was, and the first way on."""
+        of = (self.state.get("setups") or {}).get("of")
+        words = "; ".join(told[:3] + [f"{len(told) - 3} more files differ"] * (len(told) > 3))
+        return (f"since the {'last [[setup]]' if of else 'start'}, {words}",
+                ("Put back what the [[setup]] commands had there" if of else "Take out what was put there again") + f", in {workspace}")
+
+    def _checks_wait(self, ctx):
+        """Why a check that can reach more than the attempt's own is not started, "" when it is: the workspace is not as the [[setup]] commands
+        left it, so it can lead to the person's own. Without whole notes (an older ajx) the checks are asked as ever."""
+        workspace = str(ctx["workspace"])
+        if unrun_setup.stays(workspace):
+            self.state["teardown_may_run"] = True
+        told = [] if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx.get("run_token") or "")[0]
+        if not told:
+            return ""
+        since, step = self._since_setup(told, workspace)
+        stages = first_place.cleanup_stages({**self.state, "checks_wait": True}) if self.spec["teardown"] else "verify,render"
+        self.state["checks_wait"] = (f"{since}, so this check could reach your own databases or servers. {self._look_first(step, workspace)}, "
+                                     f"then `ajx run <trial> --runs {self.run_id} --stages {stages}`")
+        return self.state["checks_wait"]
+
+    def _look_first(self, step, workspace):
+        """While a check waits: who puts the setup's text back in right work makes it wrong."""
+        return (f"Look at that change. Either type `{unrun_setup.STAYS} {shlex.quote(workspace)}` (it is the worker's right work and leads to nothing of yours), "
+                f"or {step[0].lower()}{step[1:]}")
 
     def _held_docker(self, names):
         """Why a cleanup is not confirmed when docker, or the script before it, holds what this attempt may not have made."""
@@ -3717,6 +3781,11 @@ class Run(held_sign_in.Holder):
                 if self.guard_missing and not self.state.get("teardown_may_run"):
                     self.held_back = self.guard_missing
                     stays = f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
+            if not stays:
+                self._no_check_waits()   # the cleanup begins: no check is asked after it, also when a later one is held
+                if self.spec["teardown"]:
+                    self.state["cleanup_ran"] = True
+                self.save()
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3881,10 +3950,9 @@ class Run(held_sign_in.Holder):
     def _clean_up_now(self, ctx):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
-        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
 
         def again():
-            return render.cleanup_way(self.state, f"ajx run <trial> --runs {self.run_id} --stages {retry}")
+            return render.cleanup_way(self.state, f"ajx run <trial> --runs {self.run_id} --stages {first_place.cleanup_stages(self.state)}")
         if self.cleaned_by_hand:
             still_open = self._not_ended_well(owed)
             if self.done("prepare") and self.status("execute") not in TERMINAL and not first_place.in_project(self):   # there no worker starts any more
@@ -3903,6 +3971,7 @@ class Run(held_sign_in.Holder):
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now(),
                                       "by_hand_for": [cmd["run"] for cmd in self.spec["teardown"]]}
             self.state.pop("older_shell", None)
+            self._no_check_waits()
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             if still_open:
                 self.state["teardown"]["not_run"] = still_open
@@ -3919,6 +3988,8 @@ class Run(held_sign_in.Holder):
         beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             well = self._ended_well_once()
+            if earlier is None or self.state.get("cleanup_ran") is None and not (self.run_dir / "teardown.json").exists():
+                self.state["cleanup_ran"] = False   # the first cleanup of this prepare
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -3955,7 +4026,7 @@ class Run(held_sign_in.Holder):
                 # The cleanup that belongs to a run goes on as ever: nobody is there to ask.
                 if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown", (self.state.get("paths") or {}).get("workspace") or "")):
                     raise RuntimeError(f"{why}; no [[teardown]] command was started, and what the task created may still exist. Set that right in "
-                                       f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
+                                       f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {first_place.cleanup_stages(self.state)}`. Or remove yourself what was "
                                        "made, and add --cleaned-by-hand to that command")
                 with self._trial_commands():
                     ran = self._teardown_commands(ctx, results)
@@ -4028,7 +4099,7 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone. "
                      f"Resources the task created may still exist. If the files can come back (a disk that is not mounted), bring "
                      f"them back first. Else make the folder again (`mkdir -p {folder}`), then `ajx "
-                     f"run <trial> --runs {self.run_id} --stages {retry}`"
+                     f"run <trial> --runs {self.run_id} --stages {first_place.cleanup_stages(self.state)}`"
                      + render.teardown_owed(self.state))
         elif held := render.held(self.state)[0]:
             self.log(f"[{self.run_id}] WARNING {'no [[teardown]] command was started: ' if render.not_begun(self.state) else ''}{held}. {again()}{render.teardown_owed(self.state)}")
@@ -4530,9 +4601,13 @@ class Run(held_sign_in.Holder):
                 return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
             names = [*names, *(path for path in copies if not goes(path))]
             waits = self._still_needed() if names or (self.state.get("teardown") or {}).get("held_back") else []
+            if self._check_waits() and "verify" not in waits:
+                waits = ["verify", *waits]
             if waits:
                 self.state["workspace_waits"] = waits
                 self.save()
+                if self._check_waits():
+                    raise RuntimeError(f"the workspace stays at {workspace} until the waiting check is made: {self.state['checks_wait']}")
                 if not names:
                     raise RuntimeError(f"the workspace stays at {workspace} until its teardown ended well")
                 if render.teardown_gone(self.state):
@@ -4546,6 +4621,7 @@ class Run(held_sign_in.Holder):
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run "
                     f"`ajx run <trial> --runs {self.run_id} --stages {','.join(waits)},render`. These files are deleted then, but "
                     f"those that you change or add first go to {leftout.changed_folder(workspace)}")
+            self._no_check_waits()   # the workspace goes
             if alike or unread:   # also what git ignores: it would be deleted
                 why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"

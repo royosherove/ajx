@@ -238,10 +238,14 @@ func (r *Run) otherValues() string {
 }
 
 func cleanupStages(state M) string {
-	if util.Truthy(state["environment"]) {
-		return "teardown,release,render,archive"
+	first := ""
+	if util.Truthy(state["checks_wait"]) { // they are asked before the cleanup takes their world away
+		first = "verify,"
 	}
-	return "teardown,render"
+	if util.Truthy(state["environment"]) {
+		return first + "teardown,release,render,archive"
+	}
+	return first + "teardown,render"
 }
 
 // HeldNote is the file that a person must follow before anything else is done

@@ -374,7 +374,7 @@ def other_console():
 
 def cleanup_way(state, command):
     """The way on for a cleanup that is not confirmed, in the order that works: command repeats it."""
-    hand = f"`{command} --cleaned-by-hand`"
+    hand = f"`{_by_hand_only(command)} --cleaned-by-hand`"
     if teardown_gone(state):
         return f"Remove what is left yourself, then type {hand}: no teardown runs then"
     why, step = held(state)
@@ -394,6 +394,11 @@ def cleanup_way(state, command):
     return f"`{command}`"
 
 
+def _by_hand_only(command):
+    """After a cleanup by hand no check is asked any more."""
+    return command.replace("--stages verify,", "--stages ", 1)
+
+
 def held_steps(state, command):
     """What a person does before a held cleanup is repeated, in this order, and the other ways out of it."""
     why, step = held(state)
@@ -403,10 +408,10 @@ def held_steps(state, command):
     first = [text for text in (step, other_console().removeprefix(". ")) if text]
     if own is not None:   # the way that leaves the person's own there comes first
         mine = f" ({own} removes what has the attempt's own name)" if own else ""
-        return [first[0], f"If it is yours, leave it there: remove only what the attempt made{mine}, and type `{command} --cleaned-by-hand`: no teardown runs then",
+        return [first[0], f"If it is yours, leave it there: remove only what the attempt made{mine}, and type `{_by_hand_only(command)} --cleaned-by-hand`: no teardown runs then",
                 f"Only if nothing in it is yours, {other}", *first[1:]], []
     return first, [*([other] if other else []), "Or remove yourself what the attempt made, and "
-                                                                        f"type `{command} --cleaned-by-hand`: no teardown runs then"]
+                                                                        f"type `{_by_hand_only(command)} --cleaned-by-hand`: no teardown runs then"]
 
 
 def follows(words, way):

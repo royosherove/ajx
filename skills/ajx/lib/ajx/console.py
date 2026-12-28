@@ -65,6 +65,8 @@ STOP_STAGES = abandoned.STOP_STAGES  # what Stop does for a live attempt
 STAGE_SETS = {
     "teardown,render": "Retry task cleanup",
     "teardown,release,render,archive": "Retry task cleanup in the kept environment",
+    "verify,teardown,render": "Make the waiting checks, then clean up",
+    "verify,teardown,release,render,archive": "Make the waiting checks, then clean up the kept environment",
     "release,render": "Release the environment",
     STOP_STAGES: "Stop the worker and clean up",
     "extract,measure,render": "Re-run the analysis (makes reporter model calls)",
@@ -1152,10 +1154,11 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
             and cleanup.get("teardown_repeatable") is not False \
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
+        container = f" Container {cleanup['name']} was left running for it." if stages != "teardown,render" and cleanup.get("name") else ""
+        if _run_state(run_dir).get("checks_wait"):
+            stages = f"verify,{stages}"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
-                    "why": "Cleanup was not confirmed; resources the task created may still exist."
-                    + (f" Container {cleanup['name']} was left running for it." if stages != "teardown,render"
-                       and cleanup.get("name") else "")})
+                    "why": f"Cleanup was not confirmed; resources the task created may still exist.{container}"})
     elif left:
         name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
