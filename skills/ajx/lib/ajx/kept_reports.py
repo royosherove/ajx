@@ -8,6 +8,7 @@ The Go CLI does the same (internal/spec/kept_reports.go), and each goes on with 
 import base64
 import errno
 import os
+import re
 import stat
 import time
 from contextlib import suppress
@@ -16,6 +17,9 @@ from . import inputfiles, kept
 from .util import file_id, read_json, write_json
 
 ROOM = 100 << 20   # on another disk each file is copied: that is to cost less than a second
+# In these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it never gets a
+# second name and never comes back.
+HOLDS_SIGN_INS = re.compile(r"[a-z]+\.reporter|host-environment")
 # These stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json")
 
@@ -153,7 +157,7 @@ class Reports:
             elif not stat.S_ISDIR(os.lstat(at).st_mode):
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
             for name in sorted(os.listdir(path), key=os.fsencode):
-                if f"{path}/{name}" != but:
+                if f"{path}/{name}" != but and not (but and HOLDS_SIGN_INS.fullmatch(name)):
                     self._give(f"{path}/{name}", f"{at}/{name}", made)
         elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
             return

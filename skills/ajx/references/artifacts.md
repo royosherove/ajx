@@ -386,6 +386,7 @@ of the finished attempts has a second name in the store.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
 - An attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, has no second names before the run that works on it is done with it.
+- The folders of ajx's own report calls (`*.reporter`) and `host-environment` never get second names: after a kill a copy of your sign-in can lie there.
 - When the store is on another disk, ajx copies up to 100 MB. The rest has no copy.
 - An `output_dir` outside your project is safe from a tool that cleans the project.
 

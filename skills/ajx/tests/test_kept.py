@@ -659,13 +659,17 @@ class KeptTests(unittest.TestCase):
         self.reports_trial("true", 2)
         self.run_reports()
         reports = kept_reports.Reports(self.out, self.said.append)
+        for name in ("extract.reporter/config", "host-environment"):   # a killed ajx left a copy of a sign-in there
+            self.sh(f"mkdir -p {self.out}/runs/a-r2/{name}; echo x > {self.out}/runs/a-r2/{name}/auth.json")
         reports.begin([])
+        self.sh(f'test -z "$(find state -name auth.json)" && rm -rf {self.out}/runs/a-r2/extract.reporter {self.out}/runs/a-r2/host-environment')
         self.sh(f"rm -rf {self.out}/runs/a-r1 {self.out}/runs/a-r2/verify.json")
         reports.keep("a-r1")   # its turn comes in the plan, and nothing is to do for it
         reports.keep("a-r2")
         self.assertEqual(reports.end(), (["a-r1", "a-r2"], {}))
         kept.store(self.out).finish()
-        self.sh(f"test -s {self.out}/runs/a-r1/verify.json && test -s {self.out}/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports")
+        self.sh(f"test -s {self.out}/runs/a-r1/verify.json && test -s {self.out}/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports "
+                f"&& test ! -e {self.out}/runs/a-r2/extract.reporter && test ! -e {self.out}/runs/a-r2/host-environment")
 
     def test_a_report_file_that_cannot_come_back_is_told(self):
         self.reports_trial('[ -e n ] && { chmod -R u+w @/runs/a-r1; rm -rf @/runs/a-r1/verify.json @/runs/a-r1/workspace; echo mine > @/runs/a-r1/workspace; }; '

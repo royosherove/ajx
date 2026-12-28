@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -26,6 +27,10 @@ type Reports struct {
 }
 
 const reportsRoom = int64(100 << 20) // on another disk each file is copied: that is to cost less than a second
+
+// holdsSignIns: in these folders of an attempt a killed ajx can have left a copy of the person's sign-in. ajx takes it away, so it
+// never gets a second name and never comes back.
+var holdsSignIns = regexp.MustCompile(`/(?:[a-z]+\.reporter|host-environment)$`)
 
 // outFiles stand beside the attempts: without the first git would take the reports in, without the others no ajx goes on with them.
 var outFiles = []string{".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json"}
@@ -192,9 +197,15 @@ func (r *Reports) second(from, to string) (int, error) {
 	}
 	err := os.MkdirAll(filepath.Dir(to), 0o700)
 	if err == nil {
-		err = filepath.WalkDir(from, func(path string, _ fs.DirEntry, err error) error {
+		err = filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || path == from+"/state.json" {
 				return err
+			}
+			if filepath.Dir(path) == from && holdsSignIns.MatchString(path) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			return give(path)
 		})

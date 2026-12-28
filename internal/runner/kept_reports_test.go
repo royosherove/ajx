@@ -131,7 +131,11 @@ func TestAFinishedAttemptKeepsItsFirstCopy(t *testing.T) {
 	out := k.root + "/trial/ajx-reports/p/t"
 	k.run(k.trial("true", 2), false, withArchive...)
 	r, _ := spec.ReportsOf(out, func(string) {})
+	for _, name := range []string{"extract.reporter/config", "host-environment"} { // a killed ajx left a copy of a sign-in there
+		k.sh("mkdir -p " + out + "/runs/a-r2/" + name + "; echo x > " + out + "/runs/a-r2/" + name + "/auth.json")
+	}
 	r.Begin(nil)
+	k.sh("test -z \"$(find state -name auth.json)\" && rm -rf " + out + "/runs/a-r2/extract.reporter " + out + "/runs/a-r2/host-environment")
 	k.sh("rm -rf " + out + "/runs/a-r1 " + out + "/runs/a-r2/verify.json")
 	r.Keep("a-r1") // its turn comes in the plan, and nothing is to do for it
 	r.Keep("a-r2")
@@ -139,7 +143,7 @@ func TestAFinishedAttemptKeepsItsFirstCopy(t *testing.T) {
 		t.Fatal(back, gone)
 	}
 	spec.KeptFor(out).Finish()
-	k.sh("test -s " + out + "/runs/a-r1/verify.json && test -s " + out + "/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports")
+	k.sh("test -s " + out + "/runs/a-r1/verify.json && test -s " + out + "/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports && test ! -e " + out + "/runs/a-r2/extract.reporter && test ! -e " + out + "/runs/a-r2/host-environment")
 }
 
 func TestAReportFileThatCannotComeBackIsTold(t *testing.T) {
