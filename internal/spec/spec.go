@@ -262,8 +262,7 @@ func DeadLink(out string) string {
 	}
 	out, _ = filepath.Abs(out)
 	for at := out; at != filepath.Dir(at); at = filepath.Dir(at) {
-		to, err := os.Readlink(at)
-		if err != nil {
+		if _, err := os.Readlink(at); err != nil {
 			if lexistsThere(at) {
 				return ""
 			}
@@ -272,7 +271,15 @@ func DeadLink(out string) string {
 		if _, err := os.Stat(at); !os.IsNotExist(err) {
 			return ""
 		}
-		to = joinBase(filepath.Dir(at), to)
+		to := at
+		for range 40 { // a link can lead to another one
+			next, err := os.Readlink(to)
+			if err != nil {
+				break
+			}
+			to = joinBase(Resolve(filepath.Dir(to)), next)
+		}
+		to = Resolve(to)
 		return fmt.Sprintf("the output folder %s cannot be used: %s is a link to %s, and that folder is not there. Nothing was started. Put it back, or make an empty one with `mkdir -p %s`, "+
 			"or name another output_dir", out, at, to, util.ShellQuote(to))
 	}

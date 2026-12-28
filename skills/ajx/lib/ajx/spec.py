@@ -124,7 +124,7 @@ def dead_link(out):
             try:
                 os.stat(at)
             except FileNotFoundError:
-                to = os.path.normpath(at.parent / os.readlink(at))
+                to = os.path.realpath(at)
                 return (f"the output folder {out} cannot be used: {at} is a link to {to}, and that folder is not there. Nothing was started. Put it back, or make an empty one with "
                         f"`mkdir -p {shlex.quote(to)}`, or name another output_dir")
             except OSError:

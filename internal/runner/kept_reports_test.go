@@ -343,3 +343,23 @@ func TestSecondNamesStayWhileAPlannedAttemptIsNotFinished(t *testing.T) {
 	SeesReports(out)
 	k.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json")
 }
+
+func TestOnlyTheAttemptThatOwesACleanupKeepsItsSecondNames(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("true", 2), false, withArchive...)
+	kill := func() *spec.Reports {
+		r, _ := spec.ReportsOf(out, func(string) {})
+		r.Begin()
+		return r
+	}
+	kill() // an ajx that is killed now
+	r := kill()
+	r.Owed = func(id string) bool { return id == "a-r2" }
+	r.End()
+	k.sh("test -e state/ajx/kept/*/reports/runs/a-r2/state.json && test ! -e state/ajx/kept/*/reports/runs/a-r1")
+	r = kill()
+	r.Owed = func(string) bool { return false } // it is done
+	r.End()
+	k.sh("test ! -e state/ajx/kept/*/reports")
+}

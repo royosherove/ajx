@@ -27,8 +27,8 @@ type Reports struct {
 	back []string // those of which something came back before the end
 	room int64    // for bytes that have to be copied
 
-	killed bool        // an ajx before this one was killed, or left them for what is owed
-	Owed   func() bool // a cleanup is: then they stay, so that it is told and can be done, also when the folder goes
+	killed bool              // an ajx before this one was killed, or left them for what is owed
+	Owed   func(string) bool // this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
 }
 
 const reportsRoom = int64(100 << 20) // on another disk each file is copied: that is to cost less than a second
@@ -234,8 +234,15 @@ func ReportsHeld(out, id string) *Reports {
 func (r *Reports) End() (back []string, gone map[string]string) {
 	back, gone, stays := r.bring()
 	runs, _ := os.ReadDir(r.kept.Reports() + "/runs")
-	if !stays && !(r.killed && r.Owed != nil && r.Owed()) && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.out + "/runs/" + e.Name()) }) {
-		r.Drop()
+	if !stays && !slices.ContainsFunc(runs, func(e os.DirEntry) bool { return cutOff(r.kept.out + "/runs/" + e.Name()) }) {
+		done := slices.DeleteFunc(slices.Clone(runs), func(e os.DirEntry) bool { return r.killed && r.Owed != nil && r.Owed(e.Name()) })
+		if len(done) == len(runs) {
+			r.Drop()
+		} else {
+			for _, e := range done { // a person who deletes one of these means it
+				dropKept(r.kept.Reports() + "/runs/" + e.Name())
+			}
+		}
 	}
 	return util.Uniq(append(back, r.back...)), gone
 }

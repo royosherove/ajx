@@ -43,6 +43,8 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if dead := spec.DeadOutput(sp); dead != "" { // before anything makes that folder
 		if left, _ := LeftProblem(sp); left != "" {
 			return nil, &LockedError{left}
+		} else if err := LockError(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"])); err != nil {
+			return nil, err
 		}
 		return nil, spec.Errorf("%s", dead)
 	}
@@ -981,7 +983,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	reports.Begin()
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
-	reports.Owed = func() bool { return owes(out) }
+	reports.Owed = func(id string) bool { return owes(out, id) }
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {

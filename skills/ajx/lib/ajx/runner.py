@@ -5963,6 +5963,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     if dead := specmod.dead_output(spec):   # before anything makes that folder
         from . import left_worker
         left_worker.refuse(spec)
+        if problem := lock_problem(out, spec.get("_output_name")):
+            raise LockedError(problem)
         raise specmod.SpecError(dead)
     if recovery and not out.is_dir():
         bring_reports(out, log)
@@ -6138,7 +6140,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if reports.ended:
                 return
             reports.ended = True
-            reports.owed = lambda: project_files.owes(out)
+            reports.owed = lambda name: project_files.owes(out, name)
             back, lost = reports.end()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "

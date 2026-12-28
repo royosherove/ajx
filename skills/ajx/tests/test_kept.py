@@ -720,6 +720,21 @@ class KeptTests(unittest.TestCase):
         project_files.sees_reports(self.out)
         self.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json")
 
+    def test_only_the_attempt_that_owes_a_cleanup_keeps_its_second_names(self):
+        self.reports_trial("true", 2)
+        self.run_reports()
+
+        def begun(owed):
+            reports = kept_reports.Reports(self.out, self.said.append)
+            reports.begin()
+            reports.owed = lambda name: name == owed
+            return reports
+        begun("")   # an ajx that is killed now
+        begun("a-r2").end()
+        self.sh("test -e state/ajx/kept/*/reports/runs/a-r2/state.json && test ! -e state/ajx/kept/*/reports/runs/a-r1")
+        begun("").end()   # it is done
+        self.sh("test ! -e state/ajx/kept/*/reports")
+
     def test_output_without_a_copy_is_told(self):
         self.reports_trial("rm -rf @/runs state", 1)
         self.run_reports()

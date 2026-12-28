@@ -96,7 +96,7 @@ class Reports:
         self.kept, self.say, self.room, self.ids, self.back = kept.store(out), say, ROOM, left(out) if bring else [], []
         self.ended = False   # the run has seen to it
         self.killed = os.path.isdir(place(out))   # an ajx before this one was killed, or left them for what is owed
-        self.owed = lambda: False   # a cleanup is: then they stay, so that it is told and can be done, also when the folder goes
+        self.owed = lambda name: False   # this attempt owes a cleanup: then its names stay, so that it is told and can be done, also when the folder goes
         self.came = set()    # the attempts of which something came back before the end
         if bring and os.path.isdir(place(out)):
             self.back, *_ = self._bring()   # the second names stay: this run can be refused
@@ -188,8 +188,14 @@ class Reports:
         after a full disk or when something stands in their place; "": no copy})."""
         back, gone, stays = self._bring()
         runs = f"{self.kept.dir}/reports/runs"
-        if not stays and not (self.killed and self.owed()) and not any(_cut_off(f"{self.kept.out}/runs/{name}") for name in (os.listdir(runs) if os.path.isdir(runs) else ())):
-            self.drop()
+        names = os.listdir(runs) if os.path.isdir(runs) else []
+        if not stays and not any(_cut_off(f"{self.kept.out}/runs/{name}") for name in names):
+            done = [name for name in names if not (self.killed and self.owed(name))]
+            if len(done) == len(names):
+                self.drop()
+            else:
+                for name in done:   # a person who deletes one of these means it
+                    kept._drop(f"{runs}/{name}")
         return sorted({*back, *self.came}, key=os.fsencode), gone
 
     def drop(self):
