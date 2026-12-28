@@ -191,7 +191,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"verified": util.Get(r, "verify", "outcome"), "verified_doubt": util.Get(r, "verify", "doubt"), "cleanup": r["teardown"], "cleanup_note": util.Or(r["teardown_note"], nil),
 			"exit_code": result["exit_code"], "stop_reason": result["stop_reason"], "error": result["error"],
 			"could_not_start": result["could_not_start"], "asks": asksV, "review_status": r["review_status"],
-			"files": files, "abandoned": r["abandoned"]})
+			"files": files, "abandoned": r["abandoned"], "cleanup_left": r["cleanup_left"]})
 	}
 	head, own := strings.TrimRight(headline(snap), ".")+".", []any{}
 	for _, part := range util.Maps(snap["own_files"]) { // before the rest: the user has to know it before anything else starts
@@ -204,7 +204,12 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		}
 	}
 	for _, r := range util.Maps(snap["runs"]) {
-		if box := util.S(r["container_left"]); box != "" {
+		if left := util.Map(r["cleanup_left"]); left != nil {
+			head += " The cleanup of " + util.S(r["id"]) + " is not confirmed: " + util.S(left["why"]) + "."
+		}
+	}
+	for _, r := range util.Maps(snap["runs"]) {
+		if box := util.S(r["container_left"]); box != "" && r["cleanup_left"] == nil {
 			head += " " + util.S(r["id"]) + ": " + box + "."
 		}
 	}

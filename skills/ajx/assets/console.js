@@ -195,12 +195,12 @@
 
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
-                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete, r.own_files]), s.own_files, s.plan_model, s.plan_options]),
+                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete, r.own_files, r.cleanup_left]), s.own_files, s.plan_model, s.plan_options]),
     live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.start_dropped]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
-                                                       r.current, r.abandoned, r.container_left, r.own_files, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
+                                                       r.current, r.abandoned, r.container_left, r.cleanup_left, r.own_files, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
                                     s.output.index, s.output.kept_pages, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, ui.exportAsks, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
@@ -235,9 +235,13 @@
     box.replaceChildren(...own.map((part) => h("div", { class: "left-cleanup" }, ownFilesBox(part, "earlier"))), ...folders.map((f) => h("div", { class: "errbox left-cleanup" },
       h("b", { text: `The cleanup of ${someIds(f.attempts.map((a) => a.id))} in an earlier output folder is not confirmed` }),
       h("p", { text: `What was made there may still exist or run. The trial has moved to another folder, so the tabs below do not show it. Folder: ${f.dir}` }),
-      h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map((a) => [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
-        a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? copyRow(line.trim()) : h("p", { text: line }))) : null,
-        a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When that is gone, and nothing that it used is left, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), copyRow(a.command)] : null])))));
+      h("details", { "data-key": `left-${f.dir}` }, h("summary", { text: "Why, and how to clean it up" }), f.attempts.map(cleanupLeft)))));
+  }
+
+  function cleanupLeft(a) {  // why the cleanup of an attempt is not confirmed, and what to do
+    return [h("p", {}, h("b", { text: a.id }), `: ${a.why}.`),
+      a.first ? `First: ${a.first}.`.split("\n").map((line) => (line.startsWith("  ") ? copyRow(line.trim()) : h("p", { text: line }))) : null,
+      a.command ? [h("p", { text: a.command.includes(" --cleaned-by-hand") ? "When that is gone, and nothing that it used is left, say so with:" : a.first ? "Then clean it up with:" : "Clean it up with:" }), copyRow(a.command)] : null];
   }
 
   async function copyText(text, done) {
@@ -1064,7 +1068,7 @@
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
     const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
                       "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
-    const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
+    const open = s.runs.filter((r) => ["failed", "auth_errors", "skipped", "unfinished"].includes(r.teardown) || (r.abandoned && r.abandoned.worker !== "elsewhere") || r.cleanup_left || (r.environment_cleanup && r.environment_cleanup.confirmed !== true)).map((r) => r.id);
     const freshAsks = ["Run again in a new, empty output folder?", (s.own_files || []).some((part) => part.kept) ? "Files of yours are not as they were before an attempt. The new attempt gets your folder as it is now. To bring them back first, press Cancel: this page says how." : "", open.length ? `The cleanup of ${someIds(open)} is not confirmed, and this does not do it: what was made may still exist or run. The Live tab offers to clean up first. If you go on, this page keeps saying it.` : "", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
                        "Use this after changing the task or settings. The current folder and its attempts stay where they are."].filter(Boolean).join("\n\n");
     return h("div", { class: "againbox" },
@@ -3468,6 +3472,7 @@
                 : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.", failedCommands(r))
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
                   : isCopy(r) ? step("none", "Task cleanup", "belongs to the folder this one was copied from")
+                  : r.cleanup_left ? step("bad", "Task cleanup", "not confirmed. Why, and what to do, is at the top of this tab.")
                   : crashed ? step("warn", "Task cleanup", `did not run: ${crashed}. Not confirmed; Resume on the Plan tab runs it.`)
                     : tds === "error" || tds === "interrupted" ? step(tds === "error" ? "bad" : "warn", "Task cleanup", `${tds}: not confirmed`)
                       : step("none", "Task cleanup", "runs after verification");
@@ -3573,7 +3578,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left, r.cleanup_left])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3643,7 +3648,7 @@
     const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
     const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
     const names = gone.map((r) => r.id).join(", ");
-    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || worker || dead.length || s.runs.some((r) => r.container_left) ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || worker || dead.length || s.runs.some((r) => r.container_left || r.cleanup_left) ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const pausedStop = p.paused && p.state === "stopping"; // Ctrl-Z in the middle of the cleanup
     const lines = p.log_tail || [];
@@ -3671,6 +3676,8 @@
         "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."
           : "No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.")) : null,
       tried ? h("div", { class: "errbox", "data-key": "left-not-stopped", style: "margin:8px 0" }, `The last try did not end it. ${tried}`) : null,
+      s.runs.filter((r) => r.cleanup_left).map((r) => h("div", { class: "errbox left-cleanup", "data-key": `cleanup-left-${r.id}`, style: "margin:8px 0" },
+        h("b", { text: `The cleanup of ${r.id} is not confirmed` }), h("p", { text: "What the attempt made may still exist or run." }), cleanupLeft(r.cleanup_left))),
       dead.filter((r) => !r.abandoned.may_run).map((r) => h("div", { class: "warnbox", "data-key": `dead-${r.id}`, style: "margin:8px 0" }, `${r.abandoned.text}.`)),
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
         p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
@@ -4039,7 +4046,7 @@
       if (["running", "stopping"].includes(s.process.state)) return "The journey is written after the transcript is read.";
       const err = r.stages.find((x) => x.status === "error");
       return err ? `Not written: the run ended after an error in ${err.name}. The Live tab shows the error.`
-        : `Not written yet${r.container_left ? "" : ", and nothing is running"}. Resume on the Plan tab to write it.`;
+        : `Not written yet${r.container_left || r.cleanup_left ? "" : ", and nothing is running"}. Resume on the Plan tab to write it.`;
     }
 
     // ---------------------------------------------------------------- evidence links

@@ -801,7 +801,8 @@ func status(path string, tail int, skills bool) (int, error) {
 		if r.owed {
 			owed++
 		}
-		if r.redo || r.first { // the command is refused before this
+		waits := func() bool { return trial != nil && runner.WaitsForVariable(trial, filepath.Base(dirs[i])) != "" } // and its line has said so
+		if r.redo || r.first || r.owed && r.left == nil && !waits() {                                                // the command is refused before this
 			if first := runner.BeforeCleanup(trial, filepath.Base(dirs[i])); first != "" {
 				outln("First: " + name(first))
 			}
