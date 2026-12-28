@@ -697,6 +697,19 @@ class KeptTests(unittest.TestCase):
         self.run_reports()
         self.assertTrue(self.gone().startswith(f"a-r1: what its worker printed is gone from `{self.out}/runs/a-r1`"), self.gone())
 
+    def test_a_cleanup_that_deletes_the_reports_of_its_own_attempt(self):
+        for more, want in (("", "1/1 ajx checks passed; c"), ("state", "the results of its checks are gone: something deleted them")):   # state: ajx's own copies too
+            with self.subTest(more):
+                self.begin()
+                self.reports_trial("true", 1)
+                path = self.root / "trial/trial.toml"
+                path.write_text(path.read_text() + f"\n[[teardown]]\nrun = \"cd '{self.root}' && rm -rf '{self.out}/runs' {more}\"\n")
+                self.spec = specmod.load(str(path))
+                self.run_all(["prepare", "execute", "verify", "teardown", "normalize", "measure", "render"])
+                self.assertEqual(json.loads((self.out / "runs/a-r1/run.json").read_text())["verification_scope"], want)
+                self.assertEqual("harness" in json.loads((self.out / "runs/a-r1/environment.json").read_text()), not more)
+                self.assertEqual(self.gone() == "", not more)
+
     def test_an_unfinished_attempt_that_a_killed_run_still_has(self):
         self.reports_trial("echo x >> starts", 1)
         self.run_all(["prepare", "execute"])
