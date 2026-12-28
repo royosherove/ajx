@@ -786,8 +786,8 @@ def mask(text, counts=None, found=None, named=False, known=()):
     text = _hide(text, _tool_places(text) + (_tool_places(alone) if alone != text else []), found)
     text = _LATER[1].sub(later, text)
     text = _hide(text, issue_names.nearby(text, named), found)
-    found += issue_names.left_behind(text)
     text = text.replace(issue_names.GROUPED, " ")
+    found += issue_names.left_behind(text)
     if counts is not None and text.count(_S) > before:
         counts["secret"] = counts.get("secret", 0) + text.count(_S) - before
     return text

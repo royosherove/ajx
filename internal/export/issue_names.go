@@ -1007,18 +1007,21 @@ var (
 	anyMarkRe     = regexp.MustCompile("[\ue000-\ue004]|removed>|://")
 
 	// The first three match every word, so that a long one is read once.
-	rowRe       = regexp.MustCompile(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+)*`)
-	keyGroupRe  = regexp.MustCompile(`[A-Za-z0-9]+`)
-	keyRowRe    = regexp.MustCompile("[A-Za-z0-9]+(?:\ue004+[A-Za-z0-9]+)*")
-	countedRe   = whole(`[A-Za-z]*[0-9]+|[0-9]+[A-Za-z]+`)
-	notHexRe    = regexp.MustCompile(`[G-Zg-z]`)
-	valueHereRe = regexp.MustCompile("[:=][ \t*]*[\"'`]?\\z")
+	rowRe        = regexp.MustCompile(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+)*`)
+	aSmallWordRe = whole(`[a-z]+`)
+	keyGroupRe   = regexp.MustCompile(`[A-Za-z0-9]+`)
+	keyRowRe     = regexp.MustCompile("[A-Za-z0-9]+(?:\ue004+[A-Za-z0-9]+)*")
+	countedRe    = whole(`[A-Za-z]*[0-9]+|[0-9]+[A-Za-z]+`)
+	notHexRe     = regexp.MustCompile(`[G-Zg-z]`)
+	valueHereRe  = regexp.MustCompile("[:=][ \t*]*[\"'`]?\\z")
 	// What stands behind a hidden value up to the end of its line: "Secret key: <secret removed> EFGH".
 	leftBehindRe   = regexp.MustCompile(`(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\z)`)
 	groupsBehindRe = regexp.MustCompile(`<secret removed>(?:[ \t]*\n)?` + betweenGroups + `([A-Za-z0-9]{2,12}(?:` + betweenGroups + `[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\z)`) // or in front of another word
 	// A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
 	inValueRe     = regexp.MustCompile(`(?:^|[=/:][ \t]*["'-]?|["'&%,;|]|\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)`)
-	firstWordRe   = regexp.MustCompile(`\A[ \t\n]*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*)?`)
+	wordsRe       = whole(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}`)
+	runsOnRe      = regexp.MustCompile("\\A(?:[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9])")
+	firstWordRe   = regexp.MustCompile("\\A[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?")
 	userFirstRe   = regexp.MustCompile(`\A["']?[^ \t\n"':/]+ ?[:/]`)
 	nameBeforeRe  = regexp.MustCompile(`(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}\\{0,8}["']?\z`)
 	noValueNextRe = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=\]])`) // it is a name or a call
@@ -1305,6 +1308,9 @@ func plainWords(value string, behind bool) (out []string) {
 			out = append(out, plainMark+word)
 		}
 	}
+	if words := strings.Trim(value, " \t\n\"'"); strings.Contains(words, " ") && wordsRe.MatchString(words) && slices.ContainsFunc(strings.Fields(words), func(word string) bool { return !ordinary(lowerASCII(word)) }) { // correct horse battery staple
+		out = append(out, plainMark+words)
+	}
 	for _, word := range base64WordRe.FindAllString(value, -1) {
 		if plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(word, "=")); err == nil && utf8.Valid(plain) {
 			out = append(out, plainWords(string(plain), false)...)
@@ -1333,34 +1339,49 @@ func keyRows(text string) []string {
 	return rows
 }
 
-// joinGroups is the text with each key that is written in groups (ABCD EFGH
-// IJKL) as one word, so that no rule hides a part of it.
-func joinGroups(text string) string {
-	var b strings.Builder
-	last := 0
+// keyPlaces is where each row of groups of one length stands that looks like a
+// key: ABCD EF2H IJKL.
+func keyPlaces(text string) (places [][2]int) {
 	for _, row := range rowRe.FindAllStringIndex(text, -1) {
 		groups := keyGroupRe.FindAllStringIndex(text[row[0]:row[1]], -1)
 		long := func(i int) int { return groups[i][1] - groups[i][0] }
 		for i := 0; i < len(groups); {
 			first, size := i, long(i)
-			for i < len(groups) && long(i) == size {
+			another := func(i int) bool { // a word of small letters behind capitals: SETUP_KEY=ABCD EF2H IJKL acme
+				return aSmallWordRe.MatchString(text[row[0]+groups[i][0]:row[0]+groups[i][1]]) && upperCaseRe.MatchString(text[row[0]+max(groups[first][0], groups[i][0]-30):row[0]+groups[i][0]])
+			}
+			for i < len(groups) && long(i) == size && !another(i) {
 				i++
 			}
 			n := i - first
-			if i == len(groups)-1 && long(i) < size { // the last one can be shorter
+			if i == len(groups)-1 && long(i) < size && !another(i) { // the last one can be shorter
 				i++
 			}
 			start, end := row[0]+groups[first][0], row[0]+groups[i-1][1]
-			key := text[start:end]
-			least := 4
+			key, least := text[start:end], 4
 			if valueHereRe.MatchString(text[backward(text, start, 9):start]) {
 				least = 3
 			}
 			if 3 <= size && size <= 8 && notHexRe.MatchString(key) && (!(lowerCaseRe.MatchString(key) && upperCaseRe.MatchString(key)) || shuffled(strings.ReplaceAll(key, " ", ""))) &&
 				madeGroups(strings.Fields(key)[:n], least) {
-				b.WriteString(text[last:start] + strings.ReplaceAll(key, " ", grouped))
-				last = end
+				places = append(places, [2]int{start, end})
 			}
+		}
+	}
+	return places
+}
+
+// joinGroups is the text with each key that is written in groups as one
+// word, so that no rule hides a part of it. Not a row that holds a group like a
+// word (username netops01) or a name (HOST DB01 PASS X7K2) or runs on behind a sign: a rule reads
+// these word by word.
+func joinGroups(text string) string {
+	var b strings.Builder
+	last := 0
+	for _, at := range keyPlaces(text) {
+		if key := text[at[0]:at[1]]; upperCaseRe.MatchString(key) && !slices.ContainsFunc(strings.Fields(key), wordishRe.MatchString) && !nameRe.MatchString(lowerASCII(key)) && !runsOnRe.MatchString(text[at[1]:]) {
+			b.WriteString(text[last:at[0]] + strings.ReplaceAll(key, " ", grouped))
+			last = at[1]
 		}
 	}
 	return b.String() + text[last:]
@@ -1402,13 +1423,9 @@ func leftBehind(text string) (out []string) {
 			out = append(out, plainMark+m[1])
 		}
 	}
-	for _, row := range keyRows(text) {
-		least := 3
-		if utf8.RuneCountInString(row) < 15 {
-			least = 4
-		}
-		if !strings.HasPrefix(row, plainMark) && madeGroups(strings.Split(row, grouped), least) {
-			out = append(out, plainMark+strings.ReplaceAll(row, grouped, " "))
+	for _, at := range keyPlaces(text) {
+		if at[1]-at[0] > 13 {
+			out = append(out, plainMark+text[at[0]:at[1]])
 		}
 	}
 	return out

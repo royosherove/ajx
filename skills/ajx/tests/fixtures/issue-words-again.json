@@ -1,8 +1,8 @@
 [
 {"command": "acme 2fa on", "output": "Secret key: JQ7M WX2K PLRT 5NVG HZQA T3YS\nThen enter the code.", "prose": "I put JQ7M WX2K PLRT 5NVG HZQA T3YS and JQ7MWX2KPLRT5NVGHZQAT3YS into the app", "gone": ["JQ7M", "WX2K", "T3YS", "JQ7MWX2KPLRT5NVGHZQAT3YS"], "named": []},
-{"command": "acme 2fa on", "output": "Setup key: jq7m wx2k plrt 5nvg hzqa t3ys\nPrivate key: JQ7M WX2K PLRT 5NVG HZQA T3YS RB", "prose": "It was refused", "gone": ["jq7m", "wx2k", "t3ys", "WX2K", " RB"], "named": []},
-{"command": "curl localhost/2fa", "output": "{\"success\":\"OK\",\"key\":\"jq7m wx2k plrt 5nvg hzqa t3ys\",\"qr\":\"data:\"}", "prose": "It was refused", "gone": ["wx2k", "t3ys"], "named": []},
-{"command": "curl localhost/2fa", "output": "<p>Enter this key <kbd>jq7m wx2k plrt 5nvg hzqa t3ys</kbd> into your app.</p>", "prose": "It was refused", "gone": ["wx2k", "t3ys"], "named": []},
+{"command": "acme 2fa on", "output": "Setup key: jq7m wx2k plrt 5nvg hzqa t3ys\nPrivate key: JQ7M WX2K PLRT 5NVG HZQA T3YS RB", "prose": "It was refused", "gone": ["WX2K", " RB"], "named": ["jq7m wx2k plrt 5nvg hzqa t3ys"]},
+{"command": "curl localhost/2fa", "output": "{\"success\":\"OK\",\"key\":\"jq7m wx2k plrt 5nvg hzqa t3ys\",\"qr\":\"data:\"}", "prose": "It was refused", "gone": [], "named": ["jq7m wx2k plrt 5nvg hzqa t3ys"]},
+{"command": "curl localhost/2fa", "output": "<p>Enter this key <kbd>jq7m wx2k plrt 5nvg hzqa t3ys</kbd> into your app.</p>", "prose": "It was refused", "gone": [], "named": ["jq7m wx2k plrt 5nvg hzqa t3ys"]},
 {"command": "SETUP_KEY=JQ7M WX2K PLRT 5NVG HZQA T3YS acme", "output": "no", "prose": "It was refused", "gone": ["WX2K", "T3YS"], "named": []},
 {"command": "cat a.txt", "output": "Private key: abcd efgh ijkl mnop\nSecret key = JQ7M WX2 PLRT5 NVG, valid until 2027", "prose": "It was refused", "gone": ["abcd", "JQ7M"], "named": ["efgh ijkl mnop", "WX2 PLRT5 NVG"]},
 {"command": "acme 2fa on", "output": "Secret key: JQ7M WX2K\nMaster key: 4821 9034 5517 2206", "prose": "It was refused", "gone": ["JQ7M", "4821"], "named": ["WX2K", "9034 5517 2206"]},
@@ -29,5 +29,10 @@
 {"command": "cat a.md", "output": "| Secret key | JQ7M | WX2K | PLRT |", "prose": "no", "gone": [], "named": ["WX2K | PLRT"]},
 {"command": "cat a.md", "output": "Secret key: `JQ7M` `WX2K` `PLRT`", "prose": "no", "gone": [], "named": ["WX2K` `PLRT"]},
 {"command": "cat a.txt", "output": "token: A tiger\npassword: moonrise token: silver", "prose": "silver, moonrise", "gone": [], "named": ["moonrise", "silver"]},
+{"command": "username netops01 password sunset99!x", "output": "no", "prose": "It was refused", "gone": ["sunset99", "!x"], "named": ["netops01"]},
+{"command": "host db01 user app1 pass: correct horse battery", "output": "no", "prose": "It was refused", "gone": ["correct", "battery"], "named": ["host db01 user app1 pass"]},
+{"command": "HOST DB01 USER APP1 PASS: tigermoon", "output": "no", "prose": "It was refused", "gone": ["tigermoon"], "named": ["HOST DB01 USER APP1 PASS"]},
+{"command": "cat a.js", "output": "const password = process.env.PW || 'tigermoon'", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.py", "output": "password = os.getenv(\"PW\") or \"tigermoon\"", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "{C} -d 'user=admin&password=tigermoon' localhost/orders", "output": "401", "prose": "The orders on localhost for admin and password", "gone": [], "named": []}
 ]

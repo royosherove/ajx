@@ -368,8 +368,8 @@ func (k *masker) mask(text string, named bool) string {
 	}
 	text = k.maskLater(laterRes[1], k.maskTools(text))
 	text = k.hide(text, nearby(text, named), secretMarker)
-	k.found = append(k.found, leftBehind(text)...)
 	text = strings.ReplaceAll(text, grouped, " ")
+	k.found = append(k.found, leftBehind(text)...)
 	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
 		k.counts["secret"] += n
 	}

@@ -691,6 +691,7 @@ GROUPED = "\ue004"   # a blank inside a key that is written in groups: while the
 # These match every word, so that a long one is read once.
 _ROW, _GROUP, _KEY_ROW = re.compile("[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+)*"), re.compile("[A-Za-z0-9]+"), re.compile("[A-Za-z0-9]+(?:\ue004+[A-Za-z0-9]+)*")
 _COUNTED = re.compile("[A-Za-z]*[0-9]+|[0-9]+[A-Za-z]+")
+_RUNS_ON = re.compile("[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9]")
 _NOT_HEX, _VALUE_HERE = re.compile("[G-Zg-z]"), re.compile("[:=][ \t*]*[\"'`]?\\Z")
 # What stands behind a hidden value up to the end of its line: "Secret key: <secret removed> EFGH".
 _LEFT_BEHIND = re.compile("(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\\Z)")
@@ -698,10 +699,11 @@ _BETWEEN = "(?:[ \t]*[,|+\u00b7\u2022][ \t]*[\"'`]?|[\"'`]?[ \t]*[,|+\u00b7\u202
 _GROUPS_BEHIND = re.compile("<secret removed>(?:[ \t]*\n)?" + _BETWEEN + "([A-Za-z0-9]{2,12}(?:" + _BETWEEN + "[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\\Z)")   # or in front of another word
 # A word of a hidden value that begins behind a sign: V of a=1&password=V&b=2, s/X=.*/X=V/, ${X:-V}, app:V, bob / V, V\\nV.
 _IN_VALUE = re.compile("(?:^|[=/:][ \t]*[\"'-]?|[\"'&%,;|]|\\\\{1,8}[nrt])((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)")
-_FIRST_WORD, _USER_FIRST = re.compile("[ \t\n]*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*)?"), re.compile("[\"']?[^ \t\n\"':/]+ ?[:/]")
+_FIRST_WORD, _USER_FIRST = re.compile("[ \t\n]*(?:(?:[!-/:-@\\[-`{-~]+|or)[ \t]+)*[^ \t\n]*(?:[ \t]*/[ \t]+[^ \t\n]+|[ \t]+'[^ \t\n:]*|[ \t]+(?:[|]{2}|[?]{2}|or)[ \t]+[\"'`][^ \t\n]*)?"), re.compile("[\"']?[^ \t\n\"':/]+ ?[:/]")
 _NAME_BEFORE = re.compile("(?:" + _STRONG + "|[^a-z](?:key|" + _SHORT + "))[a-z0-9_-]{0,20}\\\\{0,8}[\"']?\\Z")
 _NO_VALUE_NEXT = re.compile("[(]|\\\\{0,8}[\"']?[ \t]*[:=\\]]")   # it is a name, a call or a file
 _WORDISH, _ONLY_DIGITS = re.compile("[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*"), re.compile("[0-9]+")
+_WORDS = re.compile("[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}")
 _BASE64 = re.compile("[A-Za-z0-9+/]{6,}={0,2}")
 _ONLY_JOINS = re.compile("[A-Za-z0-9_./:,@-]+")
 _LETTER, _ANY_MARK = re.compile("[A-Za-z]|[^\x00-\x7f]"), re.compile("[\ue000-\ue004]|removed>|://")
@@ -879,6 +881,9 @@ def plain_words(value, behind=False):
         word, sign = match.group(1).rstrip("_.-"), match.group()[0]
         if (sign in "=:" and _NAME_BEFORE.search(lower(value[:match.start()])) or (sign in ":/" and user if behind else match.start(1) < first)) and not _NO_VALUE_NEXT.match(value, match.end()) and _plain_value(word):
             out.append(PLAIN + word)
+    words = value.strip(" \t\n\"'")
+    if " " in words and _WORDS.fullmatch(words) and not all(_ORDINARY.fullmatch(lower(word)) for word in words.split()):   # correct horse battery staple
+        out.append(PLAIN + words)
     for match in _BASE64.finditer(value):
         word = match.group().rstrip("=")
         try:
@@ -894,23 +899,37 @@ def key_rows(text):
     return rows + [PLAIN + group for row in rows for group in row.split(GROUPED) if _plain_value(group)]
 
 
-def join_groups(text):
-    """The text with each key that is written in groups (ABCD EFGH IJKL) as one word, so that no rule hides a part of it."""
-    out, last = [], 0
+def _rows(text):
+    """(start, end) of each row of groups of one length that looks like a key: ABCD EF2H IJKL."""
     for row in _ROW.finditer(text):
         groups, i = list(_GROUP.finditer(text, *row.span())), 0
         while i < len(groups):
             first, size = i, len(groups[i].group())
-            while i < len(groups) and len(groups[i].group()) == size:
+            while i < len(groups) and len(groups[i].group()) == size and not _another(text, groups[first].start(), groups[i]):
                 i += 1
-            n = i - first
-            i += i == len(groups) - 1 and len(groups[i].group()) < size   # the last one can be shorter
+            n = i
+            i += i == len(groups) - 1 and len(groups[i].group()) < size and not _another(text, groups[first].start(), groups[i])   # the last one can be shorter
             start, end = groups[first].start(), groups[i - 1].end()
             key = text[start:end]
-            if 3 <= size <= 8 and _NOT_HEX.search(key) and (not (_LOWER_CASE.search(key) and _UPPER_CASE.search(key)) or _shuffled(key.replace(" ", ""))) and (
-                    _made_groups(key.split()[:n], 3 if _VALUE_HERE.search(text, max(0, start - 9), start) else 4)):
-                out.append(text[last:start] + key.replace(" ", GROUPED))
-                last = end
+            least = 3 if _VALUE_HERE.search(text, max(0, start - 9), start) else 4
+            if 3 <= size <= 8 and _NOT_HEX.search(key) and (not (_LOWER_CASE.search(key) and _UPPER_CASE.search(key)) or _shuffled(key.replace(" ", ""))) and _made_groups([group.group() for group in groups[first:n]], least):
+                yield start, end
+
+
+def _another(text, start, group):
+    """A word of small letters behind capitals: SETUP_KEY=ABCD EF2H IJKL acme."""
+    return bool(_SMALL_WORD.fullmatch(group.group()) and _UPPER_CASE.search(text, max(start, group.start() - 30), group.start()))
+
+
+def join_groups(text):
+    """The text with each key that is written in groups as one word, so that no rule hides a part of it. Not a row that
+    holds a group like a word (username netops01) or a name (HOST DB01 PASS X7K2) or runs on behind a sign: a rule reads these word by word."""
+    out, last = [], 0
+    for start, end in _rows(text):
+        key = text[start:end]
+        if _UPPER_CASE.search(key) and not any(_WORDISH.fullmatch(group) for group in key.split()) and not _NAME.search(lower(key)) and not _RUNS_ON.match(text, end):
+            out.append(text[last:start] + key.replace(" ", GROUPED))
+            last = end
     return "".join(out) + text[last:]
 
 
@@ -933,10 +952,7 @@ def left_behind(text):
     for match in _LEFT_BEHIND.finditer(text):
         if not all(_ORDINARY.fullmatch(lower(word)) for word in match.group(1).split()):
             out.append(PLAIN + match.group(1))
-    for row in key_rows(text):
-        if row[0] != PLAIN and _made_groups(row.split(GROUPED), 4 if len(row) < 15 else 3):
-            out.append(PLAIN + row.replace(GROUPED, " "))
-    return out
+    return out + [PLAIN + text[start:end] for start, end in _rows(text) if end - start > 13]
 
 
 def in_addresses(text):
