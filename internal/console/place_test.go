@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -123,6 +124,48 @@ func TestThePageKnowsTheRunWhenTheTrialsFolderIsGone(t *testing.T) {
 				t.Fatal(status, string(raw))
 			}
 		})
+	}
+}
+
+// The folder goes while a stopped run still cleans up, and the trial file named another output folder before it went: the
+// page still says "stopping", and a second Stop, which would cut the cleanup short, is refused.
+func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
+	d := newTestServer(t, "0")
+	state := func() any { t.Helper(); return util.Get(d.state(), "process", "state") }
+	run := exec.Command("sh", "-c", "trap 'echo stopped' INT; echo ready; while :; do sleep 0.1; done")
+	run.Args[0] = "ajx run x"
+	said, err := run.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = run.Process.Kill(); _ = run.Wait() })
+	lines := bufio.NewReader(said)
+	if line, err := lines.ReadString('\n'); line != "ready\n" {
+		t.Fatal(line, err)
+	}
+	secondLock(t, d.trial, d.out(), run.Process.Pid)
+	if state() != "running" {
+		t.Fatal(state())
+	}
+	if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 200 {
+		t.Fatal(status, string(raw))
+	}
+	if line, err := lines.ReadString('\n'); line != "stopped\n" {
+		t.Fatal(line, err)
+	}
+	d.set("trial", "output_dir", "elsewhere", 0)
+	_ = state() // a page looks at it
+	if err := os.RemoveAll(filepath.Dir(d.trial)); err != nil {
+		t.Fatal(err)
+	}
+	if state() != "stopping" {
+		t.Fatal(state())
+	}
+	if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 409 || !strings.Contains(string(raw), "already stopping") {
+		t.Fatal(status, string(raw))
 	}
 }
 

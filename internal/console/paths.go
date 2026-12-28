@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -482,7 +483,7 @@ func load(trial string) (M, string) {
 // folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
 	out := configuredOutput(trial, sp)
-	if lock := lockInfo(out, lockName(trial)); util.Truthy(lock["alive"]) {
+	if lock := lockInfo(out, lockNames(trial)...); util.Truthy(lock["alive"]) {
 		if at := util.S(lock["output"]); isDir(at) { // a link that led there was changed under the run
 			return at
 		}
@@ -577,18 +578,24 @@ func configuredOutput(trial string, sp M) string {
 	return resolvePath(outputName(trial))
 }
 
-// lockNames is what lockName last said of each trial. A run keeps its second lock under that name, so a console still
-// finds the run of a trial whose file, or whole folder, was renamed or deleted meanwhile.
-var lockNames sync.Map
+func lockName(trial string) string { return spec.OutputName(trial, outputName(trial)) }
 
-func lockName(trial string) string {
-	name := spec.OutputName(trial, outputName(trial))
-	if len(rawTOML(trial)) > 0 { // asked last: the file can go between two looks
-		lockNames.Store(trial, name)
-	} else if seen, ok := lockNames.Load(trial); ok {
-		return seen.(string)
+// seenNames holds, by trial, each lockName that its file gave this process.
+var seenNames sync.Map
+
+// lockNames are the names under which a run of the trial can hold its second lock. With the trial's file, or its whole
+// folder, renamed or deleted, that is each name seen before: the file may have been changed since that run began.
+func lockNames(trial string) []string {
+	name := lockName(trial)
+	last, _ := seenNames.Load(trial)
+	seen, _ := last.([]string)
+	if len(rawTOML(trial)) == 0 { // asked last: the file can go between two looks
+		return append(slices.Clone(seen), name)
 	}
-	return name
+	if !slices.Contains(seen, name) {
+		seenNames.Store(trial, append(slices.Clone(seen), name))
+	}
+	return []string{name}
 }
 
 // outputName is the path that the trial file names, before its links are followed.
