@@ -1128,7 +1128,7 @@ def _loose(repo, refs):
     if of:
         out, why = ask_git(repo, None, "".join(f"{commit[one]}\n" for one in of), *git, "rev-list", "--stdin", "--not", "--all")
         loose, until = set(out.split("\n")), time.monotonic() + 20   # for all of the stashes
-        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and _in_own_log(repo, *one) or tops[one] and _stands(repo, tops[one], one[1], until))}
+        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and (_in_own_log(repo, *one) or one[0].startswith("refs/tags/") and _in_branch_log(repo, commit[one], now_is)) or tops[one] and _stands(repo, tops[one], one[1], until))}
     return said | {one: "gone" for one in asked if not commit.get(one)}
 
 
@@ -1139,6 +1139,12 @@ def _in_own_log(repo, ref, ident):
         return ident in ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "reflog", "show", "--format=%H", ref, "--")[0]
     log = f"{repo}/logs/{ref}"
     return ident in small_text(log) or ref.startswith("refs/heads/") and not os.path.lexists(log)
+
+
+def _in_branch_log(repo, ident, now_is):
+    """A tag was moved along after an amend or a rebase, and the log of that branch leads to the old commit."""
+    return any(_in_own_log(repo, ref, ident) for ref in now_is
+               if ref.startswith("refs/heads/") and (os.path.isdir(f"{repo}/reftable") or os.path.lexists(f"{repo}/logs/{ref}")))
 
 
 def _stands(repo, top, ident, until):
@@ -1165,11 +1171,11 @@ def _stands(repo, top, ident, until):
                 continue
             if data is not None and hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == blob:
                 continue
-            of = [os.fsencode(ask("cat-file", "blob", one)) for one in (base, blob)]
-            if data is not None and _brings_nothing(*of, data):
-                continue
             held = held or "\n" + ask("rev-list", "--objects", "--all", "--not", f"{ident}^1")
-            if f"\n{blob}" not in held:   # the file as it was in the newest commits
+            if f"\n{blob}" in held:
+                continue
+            of = [os.fsencode(ask("cat-file", "blob", one)) for one in (base, blob)]
+            if data is None or not _brings_nothing(*of, data):   # the file as it was in the newest commits
                 versions = [line[:len(blob)] for line in held.split("\n") if line[len(blob):] == f" {name}"]
                 if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:20]):
                     return False
@@ -1177,17 +1183,25 @@ def _stands(repo, top, ident, until):
 
 
 def _brings_nothing(base, stash, now):
-    """Each line that the stash brought to a file is in it now, and each that it took away is away; beside a line with a word, a bracket
-    or an empty line can have come anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash has only the
-    name of a large file that git keeps beside its own."""
+    """Each line that the stash brought to a file is in it now, and each that it took away is away. Lines that stand in the file more than
+    once, brackets and empty lines come and go with other work, so they count only when nothing else tells. Of a stash that only took
+    lines away, one that it left must be there: else the file is another one. Or the stash has only the name of a large file that git
+    keeps beside its own."""
     was, has, there = (collections.Counter(line.rstrip(b"\r") for line in text.removesuffix(b"\n").split(b"\n") if text) for text in (base, stash, now))
-    more, less = has - was, was - has
-    if any(there[line] < has[line] for line in more):
+
+    def word(line):
+        return re.search(rb"[\w\x80-\xff]", line)
+
+    def telling(one, other):   # of the lines that one has more of, those that tell most
+        tells = {line: 1 if not word(line) else 2 if other[line] else 3 for line in one - other}
+        best = max(tells.values(), default=0)
+        return [line for line in tells if tells[line] == best], best
+    (more, brought), (less, took) = telling(has, was), telling(was, has)
+    if (brought > 1 or took < 2) and any(there[line] < has[line] for line in more):
         return b"oid sha256:%s\n" % hashlib.sha256(now).hexdigest().encode() in stash
-    words = [line for line in less if re.search(rb"[\w\x80-\xff]", line)]
-    if any(there[line] > has[line] for line in words or less):
+    if (took > 1 or brought < 2) and any(there[line] > has[line] for line in less):
         return False
-    return not has or bool(more) or bool(less) and any(there[line] and re.search(rb"[\w\x80-\xff]", line) for line in has)
+    return not has or bool(more) or bool(less) and any(there[line] and word(line) for line in has)
 
 
 def _missing_of(away):

@@ -214,7 +214,7 @@ func looseRefs(repo string, refs []lostRef) map[[2]string]string {
 	until := time.Now().Add(20 * time.Second) // for all of the stashes
 	for _, one := range refs {
 		key := [2]string{one.ref, one.id}
-		if id := commit[key]; id == "" || problem == "" && !loose[id] || is[one.ref].id != "" && inOwnLog(repo, one.ref, one.id) {
+		if id := commit[key]; id == "" || problem == "" && !loose[id] || is[one.ref].id != "" && (inOwnLog(repo, one.ref, one.id) || strings.HasPrefix(one.ref, "refs/tags/") && inBranchLog(repo, id, is)) {
 			continue
 		} else if one.text == "" || !stands(repo, cmp.Or(one.top, filepath.Dir(repo)), one.id, until) {
 			said[key] = "loose"
@@ -231,6 +231,16 @@ func inOwnLog(repo, ref, id string) bool {
 	}
 	log := repo + "/logs/" + ref
 	return strings.Contains(smallText(log), id) || strings.HasPrefix(ref, "refs/heads/") && !lexistsThere(log)
+}
+
+// inBranchLog: a tag was moved along after an amend or a rebase, and the log of that branch leads to the old commit.
+func inBranchLog(repo, id string, is map[string]lostRef) bool {
+	for ref := range is {
+		if strings.HasPrefix(ref, "refs/heads/") && (isDir(repo+"/reftable") || lexistsThere(repo+"/logs/"+ref)) && inOwnLog(repo, ref, id) {
+			return true
+		}
+	}
+	return false
 }
 
 const few = int64(200 << 20) // bytes of commits, for a disk without links to them
@@ -326,14 +336,14 @@ func stands(repo, top, id string, until time.Time) bool {
 			if err == nil && sum == head[3] {
 				continue
 			}
-			base, stash := ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3])
-			if err == nil && bringsNothing(base, stash, string(data)) {
-				continue
-			}
 			if held == "" {
 				held = "\n" + ask("rev-list", "--objects", "--all", "--not", id+"^1")
 			}
-			there := strings.Contains(held, "\n"+head[3])
+			if strings.Contains(held, "\n"+head[3]) {
+				continue
+			}
+			base, stash := ask("cat-file", "blob", head[2]), ask("cat-file", "blob", head[3])
+			there := err == nil && bringsNothing(base, stash, string(data))
 			for tries, rest := 0, held; !there && tries < 20; tries++ { // the file as it was in the newest commits
 				at := strings.Index(rest, " "+name+"\n")
 				if at < 0 {
@@ -352,9 +362,10 @@ func stands(repo, top, id string, until time.Time) bool {
 
 var hasWord = regexp.MustCompile(`\w|[^\x00-\x7f]`)
 
-// bringsNothing: each line that the stash brought to a file is in it now, and each that it took away is away; beside a line
-// with a word, a bracket or an empty line can have come anew. Of a stash that only took lines away, one that it left must be there: else the file is another one. Or the stash
-// has only the name of a large file that git keeps beside its own.
+// bringsNothing: each line that the stash brought to a file is in it now, and each that it took away is away. Lines that stand in the
+// file more than once, brackets and empty lines come and go with other work, so they count only when nothing else tells. Of a stash
+// that only took lines away, one that it left must be there: else the file is another one. Or the stash has only the name of a large
+// file that git keeps beside its own.
 func bringsNothing(base, stash, now string) bool {
 	lines := func(text string) map[string]int {
 		count := map[string]int{}
@@ -363,26 +374,46 @@ func bringsNothing(base, stash, now string) bool {
 		}
 		return count
 	}
+	telling := func(one, other map[string]int) (found []string, best int) { // of the lines that one has more of, those that tell most
+		for line, count := range one {
+			tells := 1
+			if hasWord.MatchString(line) {
+				tells = 2
+				if other[line] == 0 {
+					tells = 3
+				}
+			}
+			if count <= other[line] || tells < best {
+				continue
+			} else if tells > best {
+				found, best = nil, tells
+			}
+			found = append(found, line)
+		}
+		return found, best
+	}
 	was, has, is := lines(base), lines(stash), lines(now)
-	changed, left, words := len(has) == 0, len(has) == 0, false
-	for line, count := range was {
-		words = words || count > has[line] && hasWord.MatchString(line)
-	}
-	for line, count := range has {
-		if left = left || is[line] > 0 && hasWord.MatchString(line); count > was[line] {
-			if changed, left = true, true; is[line] < count {
-				return strings.Contains(stash, fmt.Sprintf("oid sha256:%x\n", sha256.Sum256([]byte(now))))
-			}
+	more, brought := telling(has, was)
+	less, took := telling(was, has)
+	if brought > 1 || took < 2 {
+		if slices.ContainsFunc(more, func(line string) bool { return is[line] < has[line] }) {
+			return strings.Contains(stash, fmt.Sprintf("oid sha256:%x\n", sha256.Sum256([]byte(now))))
 		}
 	}
-	for line, count := range was {
-		if count > has[line] {
-			if changed = true; is[line] > has[line] && (!words || hasWord.MatchString(line)) {
-				return false
-			}
+	if took > 1 || brought < 2 {
+		if slices.ContainsFunc(less, func(line string) bool { return is[line] > has[line] }) {
+			return false
 		}
 	}
-	return changed && left
+	if brought > 0 || len(has) == 0 {
+		return true
+	}
+	for line := range has {
+		if took > 0 && is[line] > 0 && hasWord.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // bringsRef is the command that names the commit again, "" when there is none. A name that is taken now, or that a screen cannot

@@ -129,6 +129,12 @@
   {"name": "a branch and a tag are made anew and the log of HEAD has the old ones", "before": "cd p; git init -q .; echo a > a; printf '1\\n2\\n' > b; echo c > c; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; git checkout -qb f; git -c user.name=a -c user.email=a@example.com commit -qm f --allow-empty; git checkout -q --detach; git -c user.name=a -c user.email=a@example.com commit -qm t --allow-empty; git tag v1; git checkout -q -", "run": "cd p; git checkout -q --detach HEAD~1; git branch -qD f; git branch f; git tag -d v1; git tag v1", "words": "<loose the branch f (*), the tag v1 (*)>", "still": null}
  ],
  "stash_lines": [
+  ["f\n}\ng\n}\n", "f\n}\ng\n}\nfour\n}\n", "g\n}\nfour\n}\n", true],
+  ["a\nerr\nb\nerr\n", "a\nerr\nb\nerr\nfour\nerr\n", "b\nerr\nfour\nerr\n", true],
+  ["a\nerr\n", "a\nerr\nerr\n", "a\nerr\n", false],
+  ["a\nerr\nerr\n", "a\nerr\n", "a\nerr\nerr\n", false],
+  ["a\nb\n", "a\n}\n", "a\nmore\n", true],
+  ["a\n}\n", "a\nfour\n", "a\n}\n", false],
   ["1\n2\n", "1\n2\nnew\n", "1\n2\n", false],
   ["1\n2\n", "1\n2\nnew\n", "0\n1\n2\nnew\nmore", true],
   ["1\n2\n", "1\r\n2\r\nnew\r\n", "1\n2\nnew\n", true],
