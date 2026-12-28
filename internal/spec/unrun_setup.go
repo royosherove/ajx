@@ -45,19 +45,27 @@ var (
 	plainText     = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\v", "", "\f", "", "\r", "", `"`, "", "'", "", "`", "", ";", "", ",", "")
 	sampleWords   = []string{"example", "sample", "template", "tpl", "tmpl", "dist", "default", "defaults"}
 
-	commandEnds = regexp.MustCompile(`&&|;|\n`)
-	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
-	namedVolume = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
-	secretURL   = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
-	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
-	quotedPart  = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
-	commandIn   = regexp.MustCompile("[$<>]\\(([^()`]*)\\)|`([^`]*)`")
-	longComment = regexp.MustCompile(`#[^\n]*\\\n`) // to a shell the next line is none
-	plainWord   = regexp.MustCompile(`^[\w.@=:,%+/~$-]+$`)
-	quietOutput = regexp.MustCompile(`\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+`)
-	commandCut  = regexp.MustCompile(`&&|\|\||[;|&\n(){}]`)
-	beforeWord  = regexp.MustCompile(`^(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+`)
-	quietEnd    = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
+	commandEnds  = regexp.MustCompile(`&&|;|\n`)
+	withVolumes  = regexp.MustCompile(` (?:-v|--volumes)\b`)
+	namedVolume  = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
+	isUp         = regexp.MustCompile(`^https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
+	heredocWord  = regexp.MustCompile(`^<<-?[ \t]*["']?(\w+)`)
+	inBraces     = regexp.MustCompile(`\$\{[^}]*\}`)
+	inAddress    = regexp.MustCompile(`([?&;][^=&;\s]*=)[^&;#\s]+`)
+	userInURL    = regexp.MustCompile(`(://)[^\s/?#]+@`)
+	quotedValue  = regexp.MustCompile(`=\$?(?:"(?:\\.|[^"\\])*"|'[^']*')`)
+	beforeSecret = regexp.MustCompile(`^(?:-[aPpkw]|--[\w-]*(?:pass|pw|token|key|secret|auth)[\w-]*)$`)
+	longInPath   = regexp.MustCompile(`/[^\s/?#]{20,}`)
+	secretURL    = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
+	secretIn     = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
+	quotedPart   = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
+	commandIn    = regexp.MustCompile("[$<>]\\(([^()`]*)\\)|`([^`]*)`")
+	longComment  = regexp.MustCompile(`#[^\n]*\\\n`) // to a shell the next line is none
+	plainWord    = regexp.MustCompile(`^[\w.@=:,%+/~$-]+$`)
+	quietOutput  = regexp.MustCompile(`\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+`)
+	commandCut   = regexp.MustCompile(`&&|\|\||[;|&\n(){}]`)
+	beforeWord   = regexp.MustCompile(`^(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+`)
+	quietEnd     = regexp.MustCompile(`[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)`)
 )
 
 const bigFile = 1 << 20
@@ -415,24 +423,27 @@ const runToken = "AJX_RUN_TOKEN"
 // OwnNotes is the one line before the first command that names what runs as the person and can do more than read. ajx does not judge
 // whether that is safe: a run token in one place says nothing of the next command, and the worker can change a setting.
 func OwnNotes(sp M, plan []PlanItem) []string {
-	folder, token, me := util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), false, false
+	folder, token, me, program, cut := util.OrStr(util.S(util.Get(sp, "task", "fixture_dir")), "/nowhere"), false, false, false, false
 	named, all := []string{}, 0
 	list := map[string][]string{}
 	for _, kind := range []string{"teardown", "verify", "preflight", "setup"} { // what most often deletes comes first
 		for _, cmd := range util.Maps(sp[kind]) {
 			run, reaches := util.S(cmd["run"]), false
 			token = token || strings.Contains(run, runToken)
-			if util.OrStr(util.S(cmd["type"]), "shell") != "shell" || harmless(run) {
+			items := plan
+			if away := awayFromHere(cmd); away != "" && len(plan) > 0 {
+				run, reaches, me, items = away, true, true, nil
+			} else if util.OrStr(util.S(cmd["type"]), "shell") != "shell" || harmless(run) {
 				continue
 			}
-			for _, item := range plan {
+			for _, item := range items {
 				env, one := trialEnv(sp, item.Cell), maps.Clone(sp)
 				one["teardown"] = []any{M{"run": run, "location": cmd["location"]}}
 				unseen := strings.Contains(run, "compose") && (env[ComposeName] != "" || (folder == "/nowhere" || env["COMPOSE_FILE"] != "") && withVolumes.MatchString(run))
 				box := EnvironmentFor(sp, item.Cell)
 				inside := box["backend"] == "container" && cmd["location"] != "host"
 				if !OnlyItsOwn(one, item.Cell, folder) || unseen && !(inside && box["network"] == "none") {
-					reaches, me = true, me || !inside
+					reaches, program, me = true, true, me || !inside
 				}
 			}
 			if reaches && !slices.Contains(list[kind], run) {
@@ -451,7 +462,8 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 	for _, kind := range []string{"teardown", "verify", "preflight", "setup"} {
 		said := []string{}
 		for _, run := range list[kind] {
-			said = append(said, "`"+inShort(run, room)+"`")
+			short := inShort(run, room)
+			said, cut = append(said, "`"+short+"`"), cut || isCut(run, short)
 		}
 		if len(said) > 0 {
 			named = append(named, "[["+kind+"]] "+strings.Join(said, ", "))
@@ -461,10 +473,34 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 	if !me {
 		who = "in a container with a network"
 	}
+	if !program { // no token and no container leads an address elsewhere
+		way = "Look that each leads to a server of the trial's own."
+	}
 	if token {
 		way = "The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own."
 	}
+	if cut {
+		way += cutSays
+	}
 	return []string{fmt.Sprintf("These commands run %s: %s. Which database, server or account they use, ajx cannot see. %s", who, strings.Join(named, "; "), way)}
+}
+
+// awayFromHere is what a check that is no command asks for, on this machine: an address, or a plugin's check by its type. "" for a
+// command, for a file, and for an address that only says whether a server is up.
+func awayFromHere(check M) string {
+	switch kind := util.OrStr(util.S(check["type"]), "shell"); {
+	case kind == "shell" || kind == "file_exists" || kind == "http" && isUp.MatchString(util.S(check["url"])):
+		return ""
+	case kind == "http": // the values of a query can be anything, and a long part with a digit can be a webhook's secret
+		return "GET " + longInPath.ReplaceAllStringFunc(inAddress.ReplaceAllString(userInURL.ReplaceAllString(util.S(check["url"]), "$1***@"), "$1***"), func(part string) string {
+			if strings.ContainsAny(part, "0123456789") {
+				return "/***"
+			}
+			return part
+		})
+	default:
+		return kind
+	}
 }
 
 // harmless: each program of the command only reads, or makes files in the workspace. What this does not surely know is not harmless.
@@ -513,12 +549,85 @@ func harmless(run string) bool {
 
 const fixedNamesSay = " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data."
 
+const (
+	cutMark = " [...] "
+	cutSays = " The trial file has what [...] leaves out."
+)
+
+// inShort shows the start of a long command and, after a mark, the last one in it that can do more than read: a reset often stands there.
 func inShort(run string, room int) string {
-	if long := []rune(run); len(long) > 2000 {
-		run = string(long[:2000])
+	long := []rune(run)
+	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(string(long[:min(2000, len(long))])), " "), "$1$2***@"), "$1***"))
+	if len(long) <= 2000 && len(short) <= room {
+		return string(short)
 	}
-	short := []rune(secretIn.ReplaceAllString(secretURL.ReplaceAllString(strings.Join(strings.Fields(run), " "), "$1$2***@"), "$1***"))
-	return string(short[:min(room, len(short))])
+	return strings.TrimSpace(string(short[:min(room, len(short))]) + cutMark + lastCommand(run, room/2))
+}
+
+// lastCommand shows the last command with a program of a short list (plain_program): of its words those of another (plain_word), all else is
+// ***, for a password can stand in any place. A mark behind it says that more follows. "" when there is none, or it cannot tell.
+func lastCommand(run string, room int) string {
+	if i := strings.LastIndex(run, "<<"); i >= 0 { // a text for a command: go on behind it
+		word := heredocWord.FindStringSubmatch(run[i:])
+		if word == nil {
+			return ""
+		}
+		_, after, _ := strings.Cut(run[i:], "\n")
+		_, run, _ = strings.Cut("\n"+after+"\n", "\n"+word[1]+"\n")
+	}
+	if len(run) > 20_000 || strings.HasPrefix(run, "GET ") {
+		return ""
+	}
+	more := false
+	run = commandIn.ReplaceAllStringFunc(run, func(text string) string {
+		m := commandIn.FindStringSubmatch(text)
+		more = more || !harmless(m[1]+m[2])
+		return "$"
+	})
+	run = quotedPart.ReplaceAllStringFunc(quotedValue.ReplaceAllString(run, "=?"), func(text string) string {
+		if m := quotedPart.FindStringSubmatch(text); m[1] != "" {
+			return " "
+		} else if text[0] == '\\' {
+			return "?"
+		} else {
+			return commandCut.ReplaceAllString(m[2]+m[3], " ? ")
+		}
+	})
+	if strings.ContainsAny(run, "\"'`") {
+		return ""
+	}
+	run = quietOutput.ReplaceAllString(inBraces.ReplaceAllString(strings.ReplaceAll(run, "\\\n", " "), "$$"), " ")
+	for _, part := range slices.Backward(commandCut.Split(run, -1)) {
+		words := strings.Fields(beforeWord.ReplaceAllString(strings.Join(strings.Fields(part), " ")+" ", ""))
+		if len(words) == 0 {
+			continue
+		}
+		if !realThings().PlainProgram.MatchString(words[0]) {
+			more = more || !harmless(strings.Join(words, " "))
+			continue
+		}
+		said := words[0]
+		for i, word := range words[1:] {
+			if !realThings().PlainWord.MatchString(word) || beforeSecret.MatchString(words[i]) {
+				word = "***"
+			}
+			if len(said)+len(word) >= room {
+				said += " ***"
+				break
+			} else if word != "***" || !strings.HasSuffix(said, "***") {
+				said += " " + word
+			}
+		}
+		if more {
+			said += cutMark
+		}
+		return said
+	}
+	return ""
+}
+
+func isCut(run, short string) bool {
+	return strings.Contains(short, strings.TrimSpace(cutMark)) && !strings.Contains(run, strings.TrimSpace(cutMark))
 }
 
 // OwnSettingsLeft is the same after the last [[setup]], where nothing was said before the start: the setups use the run token, but no

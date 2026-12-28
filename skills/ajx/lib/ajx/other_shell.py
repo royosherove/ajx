@@ -22,6 +22,7 @@ _DAY = {"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
 _EACH_DAY = {"AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 _EACH_JOB = {"GITHUB_TOKEN", "GH_TOKEN"}
 _RENEWED = {"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"}   # short-lived, and only an agent signs in with them
+_LEADS_ANYWAY = re.compile(r"(?:^|_)(?:DB|DATABASE|HOME)(?:_|$)")   # KIRO_HOME, KITTY_DB: no prefix of the list takes it
 _NAMED = 6   # so many variables are named in a question
 
 
@@ -50,6 +51,11 @@ def _set_here(run, name):
     own = own.get("env") if isinstance(own, dict) else None
     return not name.isprintable() or env_name_matches(name, _NEVER) or name not in payers.table_names(run.auth) | payers.agents_own(run.spec)[1] and (
         any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
+
+
+def _terminal_sets(name, names):
+    """The list has the name, or a prefix of it."""
+    return name in names or env_name_matches(name, names) and not _LEADS_ANYWAY.search(name)
 
 
 def _key(run, create):
@@ -91,7 +97,7 @@ def yes_file(run, name):
 def record(run):
     """Before the first command of an attempt."""
     key = _key(run, True)   # without one a mark would give a short value away
-    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True,
+    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True, "agent_keys": True, "ajx_names": True,
                                  "values": {name: _mark(key, name, os.environ[name]) if key else "unknown" for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
@@ -119,9 +125,10 @@ def others(run, cleans, checks):
         agents = name in payers.AGENT_KEYS or name in keys
         if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and not leads(name, now)):
             continue   # a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
-        anew = not agents and (env_name_matches(name, _ANEW) or name in home) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
+        anew = not agents and (_terminal_sets(name, _ANEW) or name in home) or was and now and os.environ.get("CI") and _terminal_sets(name, _JOB)
+        unknown = was and lost or not was and name.startswith("AJX_") and "ajx_names" not in saved   # an older ajx kept no mark of these
         if was != now and (name in due or not anew):
-            out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if was and lost else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
+            out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if unknown else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = _DAY | _EACH_DAY if all(os.environ.get(name) and saved["values"].get(name) not in (None, _mark(key, name, "")) for name in _DAY) else set()   # temporary ones then and now
     if os.environ.get("GITHUB_ACTIONS") and "GITHUB_ACTIONS" not in out:
         told |= {name for name in _EACH_JOB if out.get(name, "").startswith("has")}
@@ -166,7 +173,8 @@ def asks(run, cleans, checks):
     if lost:
         return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too, or cannot be compared: {rest}'}. {KEY_LOST}differs in this shell and in the files of {where(run)}. So the commands could reach another database, server or "
                 f"account. The attempt stays as it is. Put that file back, or look where both lead. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`{once}")
-    return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
+    too = "These differ too, or cannot be compared" if found[asked[-1]].startswith("cannot") else "These differ too"   # those stand last
+    return (f"{asked[0]} {found[asked[0]]}{rest and f'. {too}: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
             f"was then. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
 
 

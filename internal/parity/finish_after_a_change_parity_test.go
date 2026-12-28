@@ -104,7 +104,8 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 					t.Fatal(err)
 				}
 				proj, trial := filepath.Join(dir, "my shop"), filepath.Join(dir, "my shop", "trials", "t")
-				files := map[string]string{filepath.Join(dir, "bin", "claude"): string(standin), filepath.Join(dir, "home", "x"): "", filepath.Join(trial, "task.md"): "Make made.txt\n", filepath.Join(trial, "want.csv"): "1\n",
+				files := map[string]string{filepath.Join(dir, "bin", "claude"): strings.Replace(string(standin), `os.environ.get("AJX_STANDIN_FAIL") == NAME`, fmt.Sprintf("os.path.exists(%q)", filepath.Join(dir, "fail")), 1), // no variable: ajx asks about each that differs
+					filepath.Join(dir, "home", "x"): "", filepath.Join(trial, "task.md"): "Make made.txt\n", filepath.Join(trial, "want.csv"): "1\n",
 					filepath.Join(trial, "up.sh"): `test -f "$(dirname "$0")/../../src/a.txt"`, filepath.Join(trial, "own.sh"): `test -f "$(dirname "$0")/want.csv"`, filepath.Join(trial, "named.sh"): `test -f "${0%/*}/fixture/src/a.txt"`,
 					filepath.Join(dir, "where"): filepath.Join(proj, ".next", "cache", "a"),
 					filepath.Join(trial, "trial.toml"): fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = %q\noutput_dir = \"ajx-reports\"\n%s[task]\nprompt_file = \"task.md\"\nfixture_dir = %q\n[reporter]\nharness = \"claude-code\"\n"+
@@ -123,7 +124,8 @@ func TestParityAnAttemptIsFinishedAfterAStartingFileChanged(t *testing.T) {
 					cmd := exec.Command(argv[0], append(argv[1:], args...)...)
 					cmd.Env = append(env(), "HOME="+filepath.Join(dir, "home"), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "STANDIN_REC="+filepath.Join(dir, "rec"))
 					if fail {
-						cmd.Env = append(cmd.Env, "AJX_STANDIN_FAIL=claude")
+						write(t, filepath.Join(dir, "fail"), "")
+						defer os.Remove(filepath.Join(dir, "fail"))
 					}
 					out, _ := cmd.CombinedOutput()
 					return string(out), cmd.ProcessState.ExitCode()

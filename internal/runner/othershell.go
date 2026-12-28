@@ -44,10 +44,16 @@ var (
 	eachDay     = []string{"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 	eachJob     = []string{"GITHUB_TOKEN", "GH_TOKEN"}
 	renewed     = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"} // short-lived, and only an agent signs in with them
+	leadsAnyway = regexp.MustCompile("(?:^|_)(?:DB|DATABASE|HOME)(?:_|$)")  // KIRO_HOME, KITTY_DB: no prefix of the list takes it
 	likelyLeads = regexp.MustCompile("(?i)DB|DATA|URL|CONN|HOST|ENV")       // it is named first in a question
 )
 
 const namedInQuestion = 6
+
+// terminalSets: the list has the name, or a prefix of it.
+func terminalSets(name string, list []string) bool {
+	return slices.Contains(list, name) || cloudauth.Matches(name, list) && !leadsAnyway.MatchString(name)
+}
 
 // notAsked: ajx gives the variable or takes it away, or the trial sets it itself; valuesProblem compares that.
 func (r *Run) notAsked(auth plugin.Auth, name string) bool {
@@ -91,7 +97,7 @@ func (r *Run) recordShell() {
 			}
 		}
 	}
-	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "values": values}
+	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "agent_keys": true, "ajx_names": true, "values": values}
 }
 
 // noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
@@ -157,12 +163,12 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 			continue
 		} else if isKey := plugin.AgentKey(name) || slices.Contains(keys, name); isKey && (saved["agent_keys"] == nil || (!set || then != "" && !lost && slices.Contains(renewed, name)) && !slices.Contains(due, name) && !leads(name, set)) {
 			continue // a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
-		} else if itsOwn := cloudauth.Matches(name, anew) && !isKey; !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
+		} else if itsOwn := terminalSets(name, anew) && !isKey; !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && terminalSets(name, job)) ||
 			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {
 			continue
 		} else if !set {
 			found[name] = "is not set, and was when this attempt began"
-		} else if then != "" && lost {
+		} else if then != "" && lost || then == "" && strings.HasPrefix(name, "AJX_") && saved["ajx_names"] == nil { // an older ajx kept no mark of these
 			found[name] = "cannot be compared with how it was when this attempt began"
 		} else if then != "" {
 			found[name] = "has another value than when this attempt began"
@@ -247,7 +253,7 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 		rest += fmt.Sprintf(" and %d more", len(asked)-namedInQuestion)
 	}
 	if rest != "" {
-		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost] + rest
+		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost || strings.HasPrefix(found[asked[len(asked)-1]], "cannot")] + rest // those stand last
 	}
 	once := map[bool]string{true: ". That holds for one call, while ajx cannot use its folder"}[key == ""]
 	if never {

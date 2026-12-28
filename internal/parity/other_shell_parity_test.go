@@ -42,6 +42,7 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 		"a renewed token in a script": {"", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", "CODEX_ACCESS_TOKEN has another value than when this attempt began"},
 		"a renewed token in .env":     {"CODEX_ACCESS_TOKEN=made-up-3", "", "CODEX_ACCESS_TOKEN=made-up-1", "CODEX_ACCESS_TOKEN=made-up-2", "CODEX_ACCESS_TOKEN has another value than when this attempt began"},
 		"an account in the table":     {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
+		"a name that begins as ajx":   {"", "", "AJX_SHOP_DB=test", "", "AJX_SHOP_DB is not set, and was when this attempt began"},
 	} {
 		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
 			t.Run(order[0]+" then "+order[1]+" "+name, func(t *testing.T) {

@@ -3662,7 +3662,7 @@ class Run(held_sign_in.Holder):
                     r"|read\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*))", cmd["run"]):
                 if not name or name not in used.findall(value):   # NAME=${NAME:-x} is the person's, too
                     sets |= {name, *others}
-            names |= {name for name in used.findall(cmd["run"]) if name and not name.startswith("AJX_")
+            names |= {name for name in used.findall(cmd["run"]) if name
                       and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES", *sets)}
         return sorted(names)
 
