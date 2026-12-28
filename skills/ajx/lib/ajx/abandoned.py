@@ -1,6 +1,7 @@
 """An attempt whose ajx is gone in the middle of a stage (a kill, a crash, a lost machine): its state still
 says "running". The Go CLI has the same rule (internal/runner/abandoned.go)."""
 
+import os
 import socket
 import time
 from pathlib import Path
@@ -56,6 +57,9 @@ def _worker(run_dir, state, stage):
         worker, left = worker_owner.recorded_worker(record), worker_owner.worker_left(record)
     if worker not in (worker_owner.RUNS, worker_owner.CHILD_RUNS):
         left = []  # whose they are is not proven
+    was = (state.get("execute") or {}).get("process_record")
+    if was and not boxed and not os.path.lexists(record) and not left_worker.look(Path(str(was)).parent.parent.parent):
+        return worker_owner.HAS_ENDED, []   # the record went with the reports, and its other copy names no worker any more
     if state["stages"]["execute"].get("status") != "running" and not record.is_file():
         worker = worker_owner.HAS_ENDED  # it came back, and no launch is on record
     if worker == worker_owner.HAS_ENDED and boxed:   # what ended is only its docker client: docker is asked

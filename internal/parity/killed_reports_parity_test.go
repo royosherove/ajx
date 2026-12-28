@@ -1,0 +1,114 @@
+package parity
+
+import (
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// TestParityTheNextRunHasAllItNeeds: a [[setup]] deletes the output folder and a file of the person, then ajx is killed while
+// the worker runs. The other CLI goes on with what ajx has, or a fresh output folder says what the first one owes.
+func TestParityTheNextRunHasAllItNeeds(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		other := map[string]string{"py": "go", "go": "py"}[first]
+		for _, then := range []string{"run", "looked and deleted", "fresh folder"} {
+			t.Run(first+" "+then, func(t *testing.T) {
+				dir := printedTrial(t, `echo x >> HERE/starts; echo $$ > HERE/worker.pid; [ -e HERE/quick ] || exec sleep 300`, "true", "echo x >> HERE/cleaned",
+					"[[setup]]\nrun = 'rm -rf HERE/own HERE/fixture/a.txt'\n")
+				worker := killedCommand(t, dir, append(ajxArgv(first), "run", "trial.toml", "--no-synthesis")...)
+				_ = syscall.Kill(worker, syscall.SIGKILL)
+				if !ended(worker) {
+					t.Fatal("the worker runs on")
+				}
+				put(t, dir+"quick", "")
+				status := runCLI(t, other, dir, "status", "trial.toml") // it only looks
+				if text := status.stdout; !strings.Contains(text, "The next `ajx run` of this trial looks") || strings.Contains(text, "an older ajx") || strings.Contains(text, "changed since, so it") {
+					t.Error(text)
+				}
+				if then != "run" {
+					if err := os.RemoveAll(dir + "own"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want, back := 1, "a-r1: "
+				if then == "fresh folder" {
+					put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), `"own"`, `"fresh"`, 1))
+					want, back = 2, "a-r1 in "+dir+"own: "
+				}
+				r := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis")
+				command := regexp.MustCompile(regexp.QuoteMeta(back) + ".*ajx kept what is gone now: a.txt.*over nothing: `(ajx put-back [^`]+)`").FindStringSubmatch(r.stdout)
+				if n := strings.Count(readFile(dir+"starts"), "x"); n != want || command == nil || strings.Contains(r.stdout, "could not see") {
+					t.Fatalf("exit %d, %d workers\n%s%s", r.code, n, r.stdout, r.stderr)
+				}
+				if then == "fresh folder" {
+					owed := regexp.MustCompile("its cleanup is not confirmed: .*`(ajx run [^`]+ --output [^`]+)`").FindStringSubmatch(r.stdout)
+					if owed == nil {
+						t.Fatal(r.stdout)
+					}
+					out := typed(t, other, dir, owed[1])
+					if again := runCLI(t, first, dir, "status", "trial.toml"); strings.Count(readFile(dir+"cleaned"), "x") != 2 || strings.Contains(again.stdout, "not confirmed") {
+						t.Fatal(out, again.stdout)
+					}
+				}
+				typed(t, first, dir, command[1])
+				if readFile(dir+"fixture/a.txt") != "a\n" {
+					t.Error("a.txt is not back")
+				}
+			})
+		}
+	}
+}
+
+// TestCIAfterAKillAsksAboutWhatCameBack: ci is killed, the folder is emptied and a file changes. What comes back counts as a used
+// folder: no verdict about the old files. Until its cleanup is done it comes back each time. Only the Go CLI has ci.
+func TestCIAfterAKillAsksAboutWhatCameBack(t *testing.T) {
+	dir := printedTrial(t, `echo x >> HERE/starts; echo $$ > HERE/worker.pid; [ -e HERE/quick ] || exec sleep 300`, "true", "echo x >> HERE/cleaned", "")
+	ci := []string{"ci", "trial.toml", "--output", "own", "--no-synthesis", "--skip-doctor"}
+	worker := killedCommand(t, dir, append(ajxArgv("go"), ci...)...)
+	_ = syscall.Kill(worker, syscall.SIGKILL)
+	if !ended(worker) {
+		t.Fatal("the worker runs on")
+	}
+	put(t, dir+"quick", "")
+	put(t, dir+"fixture/a.txt", "another commit\n")
+	said := ""
+	for i, want := range []struct {
+		code, starts int
+		says         string
+	}{{2, 1, "ajx put them back; nothing was started. First: a-r1: its cleanup is not confirmed"}, {2, 1, "First: a-r1"}, {0, 2, "decision passed"}} {
+		if i == 2 {
+			typed(t, "go", dir, regexp.MustCompile("`(ajx run [^`]+)`").FindStringSubmatch(said)[1])
+			if readFile(dir+"cleaned") != "x\n" {
+				t.Fatal("the printed command did not clean up:", said)
+			}
+		}
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		r := runCLI(t, "go", dir, ci...)
+		said = r.stdout + r.stderr
+		if n := strings.Count(readFile(dir+"starts"), "x"); r.code != want.code || n != want.starts || !strings.Contains(said, want.says) {
+			t.Fatalf("%d: exit %d, %d workers\n%s", i, r.code, n, said)
+		}
+	}
+}
+
+// TestParityACleanupAloneEndsTheWorkerThatWasLeft: the reports are gone, and the worker of the killed ajx still works. The cleanup
+// that ajx names brings the reports back and ends that worker first.
+func TestParityACleanupAloneEndsTheWorkerThatWasLeft(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		dir := printedTrial(t, `echo $$ > HERE/worker.pid; exec sleep 300`, "true", "echo x >> HERE/cleaned", "")
+		worker := killedCommand(t, dir, append(ajxArgv(first), "run", "trial.toml", "--no-synthesis")...)
+		defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+		if err := os.RemoveAll(dir + "own"); err != nil {
+			t.Fatal(err)
+		}
+		other := map[string]string{"py": "go", "go": "py"}[first]
+		r := runCLI(t, other, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,release,archive")
+		if !ended(worker) || readFile(dir+"cleaned") != "x\n" || strings.Contains(r.stdout, "no launch record") {
+			t.Fatalf("%s: exit %d\n%s%s", other, r.code, r.stdout, r.stderr)
+		}
+	}
+}

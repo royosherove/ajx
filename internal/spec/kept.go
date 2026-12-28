@@ -192,10 +192,7 @@ func (k *Kept) begin(say func(string)) error {
 }
 
 // waits: an attempt has not looked again yet.
-func (k *Kept) waits() bool {
-	runs, _ := os.ReadDir(filepath.Join(k.out, "runs"))
-	return slices.ContainsFunc(runs, func(e os.DirEntry) bool { return lexistsThere(filepath.Join(k.out, "runs", e.Name(), "project-files")) })
-}
+func (k *Kept) waits() bool { return len(k.looks()) > 0 }
 
 // Keep sees to it that the bytes of all files of the look are at hand. What goes wrong stops no attempt: it is said. The
 // one error is a stop.
@@ -280,8 +277,15 @@ func (k *Kept) DropRun(folder string) {
 // Opens: an attempt goes on that an ajx before this one looked at first. Closes: it has looked again.
 func (k *Kept) Opens(attempt string) { k.mu.Lock(); k.open[attempt] = true; k.mu.Unlock() }
 
-// Closes ends that.
-func (k *Kept) Closes(attempt string) { k.mu.Lock(); delete(k.open, attempt); k.mu.Unlock() }
+// Closes ends that. The second name of the look goes first, else it would come back.
+func (k *Kept) Closes(attempt string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.open, attempt)
+	if attempt != "" && KeptHome() != "" {
+		_ = os.Remove(k.Reports() + "/runs/" + attempt + "/project-files")
+	}
+}
 
 // Hold: these copies stay, until a person removes them. It gives where they lie, "" when there are none.
 func (k *Kept) Hold() string {
