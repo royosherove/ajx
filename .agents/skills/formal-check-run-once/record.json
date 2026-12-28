@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "958ac9bf9397e905977b6c41a3d83ce082d7542e",
+  "sync_commit": "7c277bbfa74009eda0c3f5022e17e7f82ee26293",
   "checks": [
     {
       "id": "go",
@@ -473,7 +473,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "8c57eba27e5bf6cbad994d112d551af36979ab24d9ac7748d2f8427fa0ffb5bc"
+      "sha256": "3c954e432acd5f0f0bec1aea238a3d01179a2395d0e823472dd7a99b9558d96d"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -518,7 +518,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.stageExecute",
-      "sha256": "8cbe222f03bd48a5c4cdb20054d49dc960bb0c7cc16f6c3df36f5f60f68c6d41"
+      "sha256": "08beb7be3a1d3492f6d9653a7753f9a25cbc947cfba10654b15508a85c9fdf26"
     },
     {
       "file": "internal/runner/processes.go",
@@ -593,7 +593,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "571ddd18896f41a4f6c0748a794a3945709107adf7bdeac38266bd2fb1e1f122"
+      "sha256": "f4d57d583fd6846df8968624f9fa08de5da1a243209f3adfc3fa29e329c9baa4"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -603,7 +603,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.__init__",
-      "sha256": "0fccf5be3df7aae66501ee2cf41301f0e08066e65d5dfed9cec980f3a896f21e"
+      "sha256": "3631a96610fb9ed9d2c79fb6c66a7bd570b4b7070cb035c70c8da3f634248e08"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -643,7 +643,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "dda02c0958d895cbfc54e406db35942856b47860df19ca36fb141e1cc8ed9b28"
+      "sha256": "7db29d0e8ceed895dc1f85567f77a0ec988f0bd86d5d9538b2f45b4488c37615"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",
