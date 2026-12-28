@@ -828,7 +828,7 @@ def _lock(out, named=None):
     if lock and lock["alive"]:
         return lock
     others = (_live_info(info) for info in runner.trial_runs(out, named))
-    return next(({**info, "elsewhere": True} for info in others if info and info["alive"]), lock)
+    return next((info for info in others if info and info["alive"]), lock)
 
 
 def _live_info(info):
@@ -875,10 +875,21 @@ def active_job(trial, entries, out):
             return e
     lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     if lock and lock["alive"]:
-        ways = {"ways": f" since {lock.get('at')}, in {lock['output']}. {runner.trial_run_ways(lock, str(trial))}"} if lock.get("elsewhere") else {}
+        at = lock.get("output") or os.path.realpath(out)
+        # the file names another folder, so a second run can be meant
+        ways = {"ways": f" since {lock.get('at')}, in {at}. {runner.trial_run_ways(lock, str(trial))}"} \
+            if Path(trial).is_file() and at != str(_configured_output(trial)) else {}
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
                 "command": "ajx run (started outside the console)", "outside": True, **ways}
     return None
+
+
+def _beside_job(trial, job):
+    """Refuse a restart of job while another run of the same trial file works in another folder: the new attempt would be
+    refused beside it, after the stop."""
+    for run in runner.trial_runs("/", specmod.output_name(trial, _output_name(trial))):
+        if _live_info(run)["alive"] and run["pid"] != job["pid"]:
+            raise Conflict(f"Not restarted, and the run goes on: {runner.trial_run_text(run)}. {runner.trial_run_ways(run, str(trial))}")
 
 
 def launch(trial, job, args, actor, **fields):
@@ -3729,6 +3740,7 @@ def _handler(app):
                     job = active_job(t, read_entries(t)[0], output_dir(t, spec))
                     if not job:
                         raise ConsoleError("nothing is running; use Run again")
+                    _beside_job(t, job)
                     _restart_preflight(t, spec, mode, plan)
                     _told_other(body.get("starts"), _would_start(t, mode, True), "Not restarted, and the run goes on: ")
                     left = left_cleanups.way(t, output_dir(t, spec))   # asked before the stop: then the trial file can name another one
@@ -3748,7 +3760,8 @@ def _handler(app):
                     deadline = time.time() + 15 * 60
                     while restart and time.time() < deadline and not waits.is_set():
                         spec, _ = load(t)
-                        if not active_job(t, read_entries(t)[0], output_dir(t, spec)):
+                        now_ = active_job(t, read_entries(t)[0], output_dir(t, spec))
+                        if not now_ or now_["pid"] != job["pid"]:   # another run: the start says so
                             break
                         time.sleep(0.5)
                     if restart and waits.is_set():

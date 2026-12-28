@@ -487,10 +487,11 @@ test("a run whose trial file names another output folder now says so, and is not
   s.output.dir = "/t/old";
   s.plan.approval = { state: "valid", plan: s.plan.sha };
   const here = () => descendants(ui.processCard(s)).find((n) => n.tag === "button" && n.textContent.startsWith("Restart here")).attributes;
-  assert.match(ui.processCard(s).textContent, /This run writes to \/t\/old\. The trial file was changed since and names \/t\/new now/);
+  assert.match(ui.processCard(s).textContent, /This run writes to \/t\/old\. The trial file names \/t\/new\./);
+  assert.match(ui.stopWords(s).ask, /It works in \/t\/old\./);
   assert.ok("disabled" in here());
   s.trial.output_dir = "/t/old";
-  assert.doesNotMatch(ui.processCard(s).textContent, /was changed since/);
+  assert.doesNotMatch(ui.processCard(s).textContent, /The trial file names/);
   assert.ok(!("disabled" in here()));
   ui.pageState.restartOpen = false;
 });

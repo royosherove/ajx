@@ -356,6 +356,9 @@ func SecondRun(output string, named ...string) (refused error, note string) {
 	for _, record := range TrialRuns(output, named...) {
 		held := util.ReadMap(filepath.Join(util.S(record["output"]), ".lock"))
 		if held["pid"] == nil || lockPid(held["pid"]) != lockPid(record["pid"]) || util.S(held["started"]) != util.S(record["started"]) {
+			if !slices.ContainsFunc(TrialRuns(output, named...), func(now M) bool { return lockPid(now["pid"]) == lockPid(record["pid"]) }) {
+				continue // it ended just now, and took its .lock with it
+			}
 			return &LockedError{TrialRunText(record) + ". The reports in that folder were removed or moved while it ran. " + TrialRunWays(record, trial)}, ""
 		}
 		note += "\nNOTE " + TrialRunText(record) + ". This is a second run beside it"

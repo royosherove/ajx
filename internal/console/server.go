@@ -437,6 +437,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 	// or changed, and again when the new attempt starts.
 	plan := planArg(body)
 	var waits *restarting
+	var stopped any
 	a.lock.Lock()
 	err := func() error {
 		if a.checking.Load() {
@@ -449,6 +450,10 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if job == nil {
 				return Errorf("nothing is running; use Run again")
 			}
+			if err := besideJob(t, job); err != nil {
+				return err
+			}
+			stopped = job["pid"]
 			if err := restartPreflight(t, sp, mode, plan); err != nil {
 				return err
 			}
@@ -500,7 +505,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 		for restart && time.Now().Before(deadline) && waits.ctx.Err() == nil {
 			sp, _ := load(t)
 			entries, _ := readEntries(t, 0)
-			if activeJob(t, entries, outputDir(t, sp)) == nil {
+			if job := activeJob(t, entries, outputDir(t, sp)); job == nil || !eq(job["pid"], stopped) { // another run: the start says so
 				break
 			}
 			select {

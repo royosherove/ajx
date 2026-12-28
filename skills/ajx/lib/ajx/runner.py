@@ -1024,6 +1024,8 @@ def second_run(out, named=None):
     for info in trial_runs(out, named):
         held = _lock_record(Path(info["output"]) / ".lock")
         if held.get("pid") is None or (held.get("pid"), held.get("started")) != (info.get("pid"), info.get("started")):
+            if info.get("pid") not in [now_["pid"] for now_ in trial_runs(out, named)]:
+                continue   # it ended just now, and took its .lock with it
             raise LockedError(f"{trial_run_text(info)}. The reports in that folder were removed or moved while it ran. {trial_run_ways(info, _trial_path(named)[1])}")
         notes.append(f"NOTE {trial_run_text(info)}. This is a second run beside it")
     return notes

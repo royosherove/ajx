@@ -3623,7 +3623,8 @@
     ].filter(Boolean);
     // Beside the run, a worker that an ajx killed before it left: the stop of the run is not for it (a restart ends it).
     const gone = leftRunning(s), left = gone.length ? [`${gone.map((r) => r.id).join(", ")}: an ajx that was killed before left ${leftWords(gone)}. Stop ends the run that is on now, not that. This page then shows how to end it: with \u201cStop it and clean up\u201d, or by hand when an older ajx started it. If the run is over before your yes, Stop ends what was left.`] : [];
-    const ask = (...lines) => [...lines, ...left, ...cut].join("\n\n");
+    const where = s.trial && !s.trial.error && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir ? [`It works in ${s.output.dir}.`] : [];
+    const ask = (...lines) => [...lines, ...where, ...left, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
     if (!unseen(s) && !waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
       return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
@@ -3695,7 +3696,7 @@
         h("div", { class: "tiny", text: broken })) : null,
       p.unplaced ? h("div", { class: "notebox", "data-key": "run-unplaced", style: "margin:8px 0", text: p.unplaced }) : null,
       moved && active ? h("div", { class: "notebox", "data-key": "output-moved", style: "margin:8px 0" },
-        `This run writes to ${s.output.dir}. The trial file was changed since and names ${s.trial.output_dir} now.`) : null,
+        `This run writes to ${s.output.dir}. The trial file names ${s.trial.output_dir}.`) : null,
       ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" },
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d also finishes the report of each stopped attempt whose worker had started"

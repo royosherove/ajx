@@ -305,6 +305,9 @@ class PlaceTest(unittest.TestCase):
                 with unittest.mock.patch.object(console, "same_process", lambda *_: True), \
                         unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
                     self.assertEqual(console._lock(two, named)["pid"], os.getppid())
+                    console._beside_job(str(trial), {"pid": os.getppid()})
+                    with self.assertRaisesRegex(console.Conflict, "^Not restarted, and the run goes on: another ajx .* Stop it with"):
+                        console._beside_job(str(trial), {"pid": 1})
                 shutil.rmtree(one)
                 with self.assertRaises(runner.LockedError) as refused:
                     runner.second_run(two, named)

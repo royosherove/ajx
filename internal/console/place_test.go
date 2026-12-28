@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -168,6 +169,27 @@ func TestASecondStopIsRefusedWhenTheTrialsFolderWentInTheCleanup(t *testing.T) {
 	}
 	if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 409 || !strings.Contains(string(raw), "already stopping") {
 		t.Fatal(status, string(raw))
+	}
+}
+
+// `ajx ci --output` works on the trial beside the page's run. A restart would stop the one and wait for the other: refused.
+func TestARestartIsRefusedBesideAnotherRunOfTheTrial(t *testing.T) {
+	d := newTestServer(t, "0")
+	_, own := d.terminalRun(d.trial)
+	other := exec.Command("sleep", "60")
+	other.Args[0] = "ajx ci x"
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	until(t, 5*time.Second, func() bool { return isAjx(other.Process.Pid, "ci") == 1 })
+	secondLock(t, "\x00"+d.trial, "-ci", d.out()+"-ci", other.Process.Pid)
+	status, _, raw := d.request("/api/restart", M{"mode": "fresh-folder", "plan": d.plan()}, true, nil)
+	if status != 409 || !strings.Contains(string(raw), "Not restarted, and the run goes on: another ajx (pid "+fmt.Sprint(other.Process.Pid)+")") {
+		t.Fatal(status, string(raw))
+	}
+	if !alive(own.Process.Pid) || !alive(other.Process.Pid) {
+		t.Fatal("a run was stopped")
 	}
 }
 

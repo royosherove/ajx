@@ -401,7 +401,6 @@ func lockInfo(out string, named ...string) M {
 	}
 	for _, other := range runner.TrialRuns(out, named...) {
 		if live := liveInfo(other); util.Truthy(live["alive"]) {
-			live["elsewhere"] = true
 			return live
 		}
 	}
@@ -433,10 +432,22 @@ func activeJob(trial string, entries []M, out string) M {
 	if lock := lockInfo(out, lockName(trial)); lock != nil && util.Truthy(lock["alive"]) {
 		job := M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
 			"command": "ajx run (started outside the console)", "outside": true}
-		if util.Truthy(lock["elsewhere"]) {
-			job["ways"] = fmt.Sprintf(" since %s, in %s. %s", py(lock["at"]), py(lock["output"]), runner.TrialRunWays(lock, trial))
+		at := util.OrStr(util.S(lock["output"]), resolvePath(out))
+		if isFile(trial) && at != configuredOutput(trial, nil) { // the file names another folder, so a second run can be meant
+			job["ways"] = fmt.Sprintf(" since %s, in %s. %s", py(lock["at"]), at, runner.TrialRunWays(lock, trial))
 		}
 		return job
+	}
+	return nil
+}
+
+// besideJob refuses a restart of job while another run of the same trial file works in another folder: the new attempt
+// would be refused beside it, after the stop.
+func besideJob(trial string, job M) error {
+	for _, run := range runner.TrialRuns("/", lockName(trial)) {
+		if util.Truthy(liveInfo(run)["alive"]) && !eq(run["pid"], job["pid"]) {
+			return Conflict("Not restarted, and the run goes on: %s. %s", runner.TrialRunText(run), runner.TrialRunWays(run, trial))
+		}
 	}
 	return nil
 }
