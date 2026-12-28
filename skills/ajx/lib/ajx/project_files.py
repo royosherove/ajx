@@ -45,6 +45,7 @@ class Look:
         self.copies = {}   # the kept bytes, by name and state
         self.repos = {}   # each repository: its files, to be kept; since says nothing of them
         self.lost = []   # what since found changed or gone
+        self.refs = {}   # of repositories: {a branch, tag or stash: (its commit, the text of a stash, the folder of the files)}
         self.quiet_gone = []   # and folders of tools that say nothing
         self.beside, self.lacks = {}, []   # what is gone from below a repository, and those that miss commits (kept.py)
         self.own = []   # folders of ajx's own, of this trial or of another one in the project
@@ -63,6 +64,7 @@ def look(spec, repos=False):
     if not os.path.isdir(folder):
         raise ValueError(f"{folder} is not there")
     leave_out, seen, found = specmod.fixture_leaves_out(spec), {folder}, Look(folder, now(), {})
+    gitdirs = {}   # of files here, for repositories that lie elsewhere
     marks = found.marks
 
     def walk(place, rel, whole):
@@ -120,6 +122,7 @@ def look(spec, repos=False):
             marks[name] = kept.state_of(info)
             if base == ".git" and kept.is_repo(repo := kept.repository_named(path)) and not _inside(repo, folder):   # a worktree, or a submodule: ajx keeps no copy of that
                 found.repos[name] = {repo: kept.NO_COPY}
+                gitdirs[repo] = os.path.dirname(path)
         elif stat.S_ISLNK(info.st_mode):
             marks[name] = "l "
             try:
@@ -134,6 +137,7 @@ def look(spec, repos=False):
             found.real[name] = real
             if base == ".git":
                 git(real, name)
+                gitdirs[real] = os.path.dirname(path)
             elif stat.S_ISDIR(there.st_mode) and real not in seen and (whole or not leaves(path, name)):
                 seen.add(real)
                 walk(path, name + "/", whole)
@@ -160,6 +164,18 @@ def look(spec, repos=False):
 
     marks["."] = kept.state_of(os.stat(folder))
     walk(folder, "", False)
+    if repos:
+        top = os.path.dirname(folder)
+        while top != os.path.dirname(top) and not os.path.lexists(f"{folder}/.git"):   # the project is a part of a repository
+            at = kept.repository_named(f"{top}/.git") if os.path.isfile(f"{top}/.git") else os.path.realpath(f"{top}/.git")
+            if kept.is_repo(at):
+                gitdirs[at] = top
+                break
+            top = os.path.dirname(top)
+        found.refs = kept.refs_of_folder(folder, {at: top for at, top in gitdirs.items() if kept.is_repo(at)})
+        for name in found.repos:   # git keeps its branches in tables
+            if os.path.isdir(f"{folder}/{name}/reftable"):
+                found.refs[name] = {ref: (*one, os.path.dirname(f"{folder}/{name}")) for ref, one in kept._refs_at(f"{folder}/{name}").items()}
     return found
 
 
@@ -182,9 +198,11 @@ def _what_changed(was, now_is):
 
 
 def save(found, path):
-    """Writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones."""
+    """Writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones. 3: with branches."""
     pairs = [*found.marks.items(), *((name, "t " + real) for name, real in found.real.items()), *((name, "r " + state) for files in found.repos.values() for name, state in files.items())]
-    head = [2 if len(pairs) > len(found.marks) else 1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(pairs)]
+    refs = [(repo, "c " + json.dumps([ref, *one])) for repo, of in found.refs.items() for ref, one in of.items()]
+    pairs += refs
+    head = [3 if refs else 2 if len(pairs) > len(found.marks) else 1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(pairs)]
     kept.write_records(path, head, pairs)
 
 
@@ -192,8 +210,10 @@ def read(path):
     """What save wrote, in either CLI."""
     try:
         (version, folder, at, _), pairs = kept.read_records(path)
-        if version in (1, 2):
-            found = Look(os.fsdecode(base64.b64decode(folder)), at, {name: mark for name, mark in pairs if mark[:2] not in ("r ", "t ")})
+        if version in (1, 2, 3):
+            found = Look(os.fsdecode(base64.b64decode(folder)), at, {name: mark for name, mark in pairs if mark[:2] not in ("c ", "r ", "t ")})
+            for repo, (ref, *one) in ((name, json.loads(mark[2:])) for name, mark in pairs if mark[:2] == "c "):
+                found.refs.setdefault(repo, {})[ref] = tuple(one)
             found.repos = {"": {name: mark[2:] for name, mark in pairs if mark[:2] == "r "}}
             found.real = {name: mark[2:] for name, mark in pairs if mark[:2] == "t "}
             return found
