@@ -59,7 +59,7 @@ refused() {
     local what=$1 err; shift; n=$((n + 1))
     if err=$("$@" 2>&1 >/dev/null); then
         echo "FAIL  not refused: $what"; fails=$((fails + 1))
-    elif ! printf '%s\n' "$err" | grep -q '^verify-ajx: \|^browser.py: error'; then
+    elif ! grep -q '^verify-ajx: \|^browser.py: error' <<< "$err"; then  # no pipe: grep -q would end it early
         echo "FAIL  failed without a refusal message: $what: $err"; fails=$((fails + 1))
     fi
 }
