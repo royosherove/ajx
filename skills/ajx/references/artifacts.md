@@ -52,6 +52,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `compose_project` | The name that docker compose gets for the project of this attempt, [see below](#each-attempt-has-its-own-docker-compose-project) |
 | `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
+| `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of checks and cleanup reads `not kept: ...`. Missing: an older ajx made the attempt |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `teardown.not_run` | The `[[teardown]]` commands that had not ended well when a person confirmed the cleanup (`--cleaned-by-hand`): they were not run again. In `run.json` their number |
