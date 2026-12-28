@@ -599,7 +599,7 @@ func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, 
 		if err == nil && run.workerLeft() {
 			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
 				run.endsOnly, run.cleanedByHand, run.reports = true, o.CleanedByHand, reports // else what comes back later says that it still runs
-				cut = append(cut, run)
+				cut, reports.Killed = append(cut, run), true // whatever could be read of the copy
 			}
 		}
 		if err != nil {
@@ -857,6 +857,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			run, err := NewRun(sp, it.Cell, it.Rep, logf)
 			if err != nil {
 				return nil, err
+			}
+			if !lexists(run.StatePath) && reports.StillHas(run.RunID, "state.json") { // else its worker would start again
+				return nil, spec.Errorf("the reports of %s were deleted while ajx got ready. Nothing new was started. ajx still has them: the next `ajx run` puts them back", run.RunID)
 			}
 			run.cleanedByHand = o.CleanedByHand
 			runs = append(runs, run)
