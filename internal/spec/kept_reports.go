@@ -190,36 +190,48 @@ func (r *Reports) own(id string) {
 		case none == nil && (os.SameFile(is, was) || is.Size() == was.Size() && sameBytes(second, path)): // `git stash` and `pop` give the same again
 			util.Wrote(path, false)
 			continue
-		case none == nil && is.Size() < was.Size() && (strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")) && sameUpTo(second, path, is.Size()): // or what had been printed until then
+		case none == nil && is.Size() < was.Size() && grows(name) && sameUpTo(second, path, is.Size()): // or what had been printed until then
 			err = os.Remove(path)
 		default:
 			err = cmp.Or(os.MkdirAll(aside, 0o755), os.Rename(path, aside+"/"+name))
 			moved = moved || err == nil
 		}
 		if err == nil && none == nil {
-			if os.Link(second, path) != nil {
-				_ = copyKept(second, path)
-			}
+			give(second, path, true)
 			util.Wrote(path, false)
 		}
 	}
 	if moved {
-		r.say(fmt.Sprintf("NOTE other files stood in the place of those of %s while ajx worked on it: something put them there, maybe `git checkout`. ajx put back its own, and moved the others to `%s`.", id, aside))
+		r.say(fmt.Sprintf("NOTE other files stood in the place of those of %s while ajx worked on it: something put them there, maybe `git checkout`. ajx put back what it has of its own, and moved the others to `%s`.", id, aside))
 	}
+}
+
+// grows: a command prints into it.
+func grows(name string) bool {
+	return strings.HasSuffix(name, ".raw.jsonl") || strings.HasSuffix(name, ".stderr.txt")
+}
+
+// give: a second name, or a copy on another disk. What ajx writes at once is copied everywhere, when it is small: `cp -r` of older
+// reports writes into the file that is there, and with it into each name of it.
+func give(source, target string, room bool) (linked, copied bool) {
+	if is, err := os.Lstat(source); err == nil && !slices.Contains(outFiles, filepath.Base(source)) && !grows(source) && is.Size() <= 10<<20 {
+		if copyKept(source, target) == nil {
+			return true, false // it costs no room
+		}
+		_ = os.Remove(target) // half of it is worse than none
+	}
+	if os.Link(source, target) == nil || !room {
+		return lexistsThere(target), false
+	}
+	err := copyKept(source, target)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		_ = os.Remove(target)
+	}
+	return false, err == nil
 }
 
 // keepFiles gives these files second names in to; came: one that was gone came back.
 func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came bool) {
-	give := func(source, target string, room bool) (linked, copied bool) {
-		if os.Link(source, target) == nil || !room {
-			return lexistsThere(target), false
-		}
-		err := copyKept(source, target)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
-			_ = os.Remove(target) // half of it is worse than none
-		}
-		return false, err == nil
-	}
 	for _, name := range names {
 		is, gone := os.Lstat(from + "/" + name)
 		was, none := os.Lstat(to + "/" + name)

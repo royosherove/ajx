@@ -634,6 +634,22 @@ class KeptTests(unittest.TestCase):
                     self.sh(f"grep -q 'from worker 2' {at}/execute.raw.jsonl && ! grep -q 'from worker 1' {at}/events.jsonl {at}/digest.md && grep -q 'from worker 1' {self.out}/replaced/{name}-*/execute.raw.jsonl")
                 self.sh("test ! -e state/ajx/kept/*/reports")
 
+    def test_other_reports_written_into_those_of_an_attempt_at_work(self):
+        # `cp -r` of a backup writes into the files that are there
+        self.reports_trial("true", 1)
+        path = self.root / "trial/trial.toml"
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"[ ! -e '{self.root}/old' ]\"", 1)
+                        + f"\n[[teardown]]\nrun = \"[ ! -e '{self.root}/old' ] || cp -R '{self.root}/old/.' '{self.out}/runs/'\"\n")
+        self.spec = specmod.load(str(path))
+        self.run_reports()
+        self.sh(f"mv {self.out}/runs old")
+        self.said.clear()
+        self.run_reports()
+        said = "\n".join(self.said)
+        self.assertEqual(json.loads((self.out / "runs/a-r1/verify.json").read_text())["outcome"], "failed", said)
+        self.assertEqual(said.count("NOTE other files stood in the place of those of a-r1"), 1, said)
+        self.sh(f"grep -q '\"succeeded\"' {self.out}/replaced/a-r1-*/verify.json")
+
     def test_other_reports_in_the_place_of_an_attempt_that_a_kill_cut(self):
         self.reports_trial("echo x >> starts", 1)
         self.run_reports()

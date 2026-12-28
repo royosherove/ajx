@@ -202,7 +202,7 @@ class Reports:
                 wrote(path)
                 continue
             try:
-                if copy and there.st_size < copy.st_size and file.endswith((".raw.jsonl", ".stderr.txt")) and _starts_as(second, path):   # or what had been printed until then
+                if copy and there.st_size < copy.st_size and _grows(file) and _starts_as(second, path):   # or what had been printed until then
                     os.unlink(path)
                 else:
                     os.makedirs(aside, exist_ok=True)
@@ -215,7 +215,7 @@ class Reports:
                 wrote(path)
         if moved:
             self.say(f"NOTE other files stood in the place of those of {name} while ajx worked on it: something put them there, maybe `git checkout`. "
-                     f"ajx put back its own, and moved the others to `{aside}`.")
+                     f"ajx put back what it has of its own, and moved the others to `{aside}`.")
 
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
@@ -390,8 +390,21 @@ def _starts_as(longer, path):
         return False
 
 
+def _grows(file):
+    """A command prints into it."""
+    return file.endswith((".raw.jsonl", ".stderr.txt"))
+
+
 def _gives(path, at, copies=True):
-    """A second name for path, or a copy on another disk."""
+    """A second name for path, or a copy on another disk. What ajx writes at once is copied everywhere, when it is small: `cp -r` of older
+    reports writes into the file that is there, and with it into each name of it."""
+    if os.path.basename(path) not in OUT_FILES and not _grows(path) and (info := _info(path)) and info.st_size <= 10 << 20:
+        try:
+            kept._bring(path, at)
+            return "whole"   # it costs no room
+        except OSError:
+            with suppress(OSError):
+                os.unlink(at)
     with suppress(OSError):
         os.link(path, at)
         return "linked"

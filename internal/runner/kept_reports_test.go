@@ -86,6 +86,26 @@ func TestOtherReportsInThePlaceOfAnAttemptAtWork(t *testing.T) {
 	}
 }
 
+// `cp -r` of a backup writes into the files that are there.
+func TestOtherReportsWrittenIntoThoseOfAnAttemptAtWork(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 1)
+	text := strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, `run = "[ ! -e '`+k.root+`/old' ]"`, 1) + "\n[[teardown]]\nrun = \"[ ! -e '" + k.root + "/old' ] || cp -R '" + k.root + "/old/.' '" + out + "/runs/'\"\n"
+	if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, withArchive...)
+	k.sh("mv " + out + "/runs old")
+	k.said = nil
+	k.run(path, false, withArchive...)
+	said := strings.Join(k.said, "\n")
+	if v := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]); v != "failed" || strings.Count(said, "NOTE other files stood in the place of those of a-r1") != 1 {
+		t.Fatal(v, said)
+	}
+	k.sh("grep -q '\"succeeded\"' " + out + "/replaced/a-r1-*/verify.json")
+}
+
 // After `kill -9` in the attempt the next ajx tells them apart too.
 func TestOtherReportsInThePlaceOfAnAttemptThatAKillCut(t *testing.T) {
 	k := newKeptTrial(t)
