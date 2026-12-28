@@ -83,7 +83,7 @@ config = "clean"
 						if which == "py" {
 							cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
 						}
-						cmd.Dir, cmd.Env = dir, env("PATH=" + filepath.Join(dir, "bin") + ":" + testenv.SystemPath())
+						cmd.Dir, cmd.Env = dir, env("PATH="+filepath.Join(dir, "bin")+":"+testenv.SystemPath())
 						out, _ := cmd.CombinedOutput()
 						return string(out)
 					}
