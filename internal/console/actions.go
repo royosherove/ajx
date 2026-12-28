@@ -437,7 +437,13 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 // suspended (Ctrl-Z), stops the worker of every running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 // When no ajx runs, it ends the workers that a killed one left.
-func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil, nil) }
+func Stop(trial, actor string) (M, error) {
+	trial, err := watchedTrial(trial)
+	if err != nil {
+		return nil, err
+	}
+	return stopRun(trial, actor, nil, nil)
+}
 
 // unplaced is what a person has to hear before a stop ends a run, or a left
 // worker, whose records do not prove which folder it belongs to: an older ajx made
@@ -476,7 +482,7 @@ func unplacedJob(trial, out string, job M) M {
 		return nil
 	}
 	pid, _ := intOf(job["pid"])
-	lock := lockInfo(out, lockName(trial)) // not that of a copy; the second lock names its folder in output
+	lock := lockInfo(out, lockNames(trial)...) // not that of a copy; the second lock names its folder in output
 	if holder, ok := intOf(lock["pid"]); ok && holder == pid && (util.Map(lock["place"]) != nil || util.S(lock["output"]) != "") {
 		return nil
 	}
@@ -491,11 +497,23 @@ func askUnplaced(ask M, sure any) error {
 	return &Error{Status: 409, Extra: M{"unplaced": ask}, Msg: "Nothing was stopped. " + util.S(ask["text"])}
 }
 
+// stopsSent holds, by pid, when each process began that this one asked to stop: the journal, which says it too, can go
+// with the trial's folder, and a second signal would cut the cleanup short.
+var stopsSent sync.Map
+
+func stopAsked(trial, actor string, pid int, jobN any) {
+	began, _ := util.ProcessStart(pid)
+	stopsSent.Store(pid, began)
+	record(trial, actor, "stop_requested", M{"pid": pid, "job_n": jobN})
+}
+
+func stopSent(pid int) bool {
+	began, sent := stopsSent.Load(pid)
+	now, _ := util.ProcessStart(pid)
+	return sent && began == now
+}
+
 func stopRun(trial, actor string, launched onLaunch, sure any) (M, error) {
-	trial, err := watchedTrial(trial)
-	if err != nil {
-		return nil, err
-	}
 	sp, _ := load(trial)
 	entries, _ := readEntries(trial, 0)
 	out := outputDir(trial, sp)
@@ -507,8 +525,8 @@ func stopRun(trial, actor string, launched onLaunch, sure any) (M, error) {
 		return nil, Errorf("no run is in progress")
 	}
 	pid, _ := intOf(job["pid"])
-	stopping := false
-	if l := last(entries, "stop_requested"); l != nil {
+	stopping := stopSent(pid)
+	if l := last(entries, "stop_requested"); l != nil && !stopping {
 		lp, _ := intOf(l["pid"])
 		stopping = lp == pid && eq(l["job_n"], job["n"])
 	}
@@ -533,7 +551,7 @@ func stopRun(trial, actor string, launched onLaunch, sure any) (M, error) {
 		}
 		return nil, err
 	}
-	record(trial, actor, "stop_requested", M{"pid": pid, "job_n": job["n"]})
+	stopAsked(trial, actor, pid, job["n"])
 	return M{"pid": pid}, nil
 }
 
@@ -600,7 +618,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 		}
 		answer["pid"] = cmd.Process.Pid
 		// It is the stop: another one must not cut its cleanup short.
-		record(trial, actor, "stop_requested", M{"pid": cmd.Process.Pid, "job_n": entry["n"]})
+		stopAsked(trial, actor, cmd.Process.Pid, entry["n"])
 		if launched != nil {
 			launched(cmd, entry)
 		}
