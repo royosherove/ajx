@@ -194,7 +194,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"files": files, "abandoned": r["abandoned"], "cleanup_left": r["cleanup_left"]})
 	}
 	head, own := strings.TrimRight(headline(snap), ".")+".", []any{}
-	for _, part := range util.Maps(snap["own_files"]) { // before the rest: the user has to know it before anything else starts
+	for _, part := range append(util.Maps(snap["own_files"]), util.Maps(snap["gone_reports"])...) { // before the rest: the user has to know it before anything else starts
 		own = append(own, runner.ProjectLine(part))
 		head += " " + runner.ProjectLine(part)
 	}
