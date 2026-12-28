@@ -639,7 +639,9 @@ NOTE These commands run as you: [[teardown]] `npm run db:drop`; [[verify]] `npm 
   Only a few plain programs count so. `find`, `awk`, a script and `git commit` (it runs the project's hooks) are named: ajx cannot tell what they do.
 - With `$AJX_RUN_TOKEN` somewhere in the trial the end is another one: "ajx cannot see whether each command uses it". One command, one file or one address with
   the token says nothing of the others, and a worker that copies a settings sample can lead all of them back to yours.
-- A long command is cut, and a password that ajx knows by its place (`--password x`, `://me:x@host`) is shown as `***`. Better: no password in a trial file.
+- An `http` check is named with its address, the values in its query as `***` (``[[verify]] `GET http://localhost:3000/test/reset` ``): some servers reset their data on such a request. Not named is
+  one that only asks whether a server is up: the bare address, or `/health`, `/healthz`, `/healthcheck`, `/ready`, `/readyz`, `/live`, `/livez`, `/ping`, `/status` or `/up`, also under `/api/`, with no `?`. A plugin's check is named by its type; `file_exists` never.
+- Of a long command the line shows the start, `[...]`, and the last command in it whose program ajx knows (`npx prisma migrate reset --force`). There it shows scripts and common words; every other word is `***`, for it could be a password. A `[...]` behind it says that more follows. The trial file has the whole. A password that ajx knows by its place (`--password x`, `://me:x@host`) is shown as `***`. Better: no password in a trial file.
 
 A pattern that keeps yours apart, for a project whose `.env` has `DATABASE_URL=postgres://localhost/shop_dev`:
 

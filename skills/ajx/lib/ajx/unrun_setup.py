@@ -22,6 +22,8 @@ _SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[
 _QUOTED_PART = re.compile(r"""((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'""", re.A)
 _COMMAND_IN = re.compile(r"[$<>]\(([^()`]*)\)|`([^`]*)`", re.A)
 _PLAIN_WORD = re.compile(r"[\w.@=:,%+/~$-]+\Z", re.A)
+_IS_UP = re.compile(r"https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?", re.A)
+_COMMAND_CUT = re.compile(r"&&|\|\||[;|&\n(){}]")
 _QUIET_OUTPUT = re.compile(r"\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+", re.A)
 _BEFORE_WORD = re.compile(r"(?:(?:!|if|then|else|elif|do|while|until|\w+=\S*) )+", re.A)
 # A line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), and a text in quotes.
@@ -189,11 +191,15 @@ def _setup_texts(spec):
 def own_notes(spec, plan):
     """The one line before the first command that names what runs as the person and can do more than read. ajx does not judge whether that is
     safe: a run token in one place says nothing of the next command, and the worker can change a setting."""
-    folder, token, me, named = spec["task"].get("fixture_dir") or "/nowhere", False, False, {}
+    folder, token, me, program, named = spec["task"].get("fixture_dir") or "/nowhere", False, False, False, {}
     for kind in ("teardown", "verify", "preflight", "setup"):   # what most often deletes comes first
         for cmd in spec.get(kind) or ():
             run = cmd.get("run") or ""
             token = token or "AJX_RUN_TOKEN" in run
+            if away := _away_from_here(cmd):
+                if plan:
+                    me = named.setdefault(kind, {})[away] = True
+                continue
             if (cmd.get("type") or "shell") != "shell" or _harmless(run):
                 continue
             for cell, _ in plan:
@@ -202,15 +208,30 @@ def own_notes(spec, plan):
                 env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
                 unseen = "compose" in run and (env.get(compose_name.NAME) or (folder == "/nowhere" or env.get("COMPOSE_FILE")) and _has(r" (?:-v|--volumes)\b", run))
                 if not only_its_own({**spec, "teardown": [{"run": run, "location": cmd.get("location")}]}, cell, folder) or unseen and not (inside and box.get("network") == "none"):
-                    me = me or not inside
+                    me, program = me or not inside, True
                     named.setdefault(kind, {})[run] = True
     if not named:
         return []
     room = 40 if sum(map(len, named.values())) > 8 else 80   # each is named still
-    said = "; ".join(f"[[{kind}]] {', '.join(f'`{_in_short(run, room)}`' for run in runs)}" for kind, runs in named.items())
+    shown = {kind: [(run, _in_short(run, room)) for run in runs] for kind, runs in named.items()}
+    said = "; ".join(f"[[{kind}]] {', '.join(f'`{short}`' for _, short in runs)}" for kind, runs in shown.items())
+    cut = " The trial file has what [...] leaves out." if any("[...]" in short and "[...]" not in run for runs in shown.values() for run, short in runs) else ""
     way = ("The trial has $AJX_RUN_TOKEN, but ajx cannot see whether each command uses it, also after the worker changed a setting. Look that each has its own." if token
-           else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network.")
-    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}"]
+           else "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network." if program
+           else "Look that each leads to a server of the trial's own.")   # no token and no container leads an address elsewhere
+    return [f"These commands run {'as you' if me else 'in a container with a network'}: {said}. Which database, server or account they use, ajx cannot see. {way}{cut}"]
+
+
+def _away_from_here(check):
+    """What a check that is no command asks for, on this machine: an address, or a plugin's check by its type. "" for a command, for a file,
+    and for an address that only says whether a server is up."""
+    kind = check.get("type") or "shell"
+    if kind in ("shell", "file_exists") or kind == "http" and _IS_UP.fullmatch(check.get("url") or ""):
+        return ""
+    if kind != "http":
+        return kind
+    url = re.sub(r"([?&;][^=&;\s]*=)[^&;#\s]+", r"\1***", re.sub(r"(://)[^\s/?#]+@", r"\1***@", check.get("url") or "", flags=re.A), flags=re.A)
+    return "GET " + re.sub(r"/[^\s/?#]{20,}", lambda m: "/***" if re.search("[0-9]", m[0]) else m[0], url, flags=re.A)   # the values of a query can be anything, and a long part with a digit can be a webhook's secret
 
 
 def _harmless(run):
@@ -227,7 +248,7 @@ def _harmless(run):
         return False
     run = _QUOTED_PART.sub(lambda m: " " if m[1] else text if _PLAIN_WORD.match(text := (m[2] or "") + (m[3] or "")) else "\x02", run.replace("\\\n", " "))
     away = False
-    for part in re.split(r"&&|\|\||[;|&\n(){}]", _QUIET_OUTPUT.sub(" ", run)):
+    for part in _COMMAND_CUT.split(_QUIET_OUTPUT.sub(" ", run)):
         part = " ".join(part.split()) + " "
         to = re.sub(LIST["into_file"], " ", part, flags=re.A)
         makes = makes or to != part
@@ -246,8 +267,50 @@ def _harmless(run):
     return not (makes and away)
 
 
+_CUT = " [...] "
+
+
 def _in_short(run, room=80):
-    return _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))[:room]
+    """The start of a long command and, after a mark, the last one in it that can do more than read: a reset often stands there."""
+    short = _SECRET.sub(r"\1***", _SECRET_URL.sub(r"\1\2***@", " ".join(run[:2000].split())))
+    return short if len(run) <= 2000 and len(short) <= room else (short[:room] + _CUT + _last_command(run, room // 2)).strip()
+
+
+def _last_command(run, room):
+    """The last command with a program of a short list (plain_program): of its words those of another (plain_word), all else is ***, for a
+    password can stand in any place. A mark behind it says that more follows. "" when there is none, or it cannot tell."""
+    if "<<" in run:   # a text for a command: go on behind it
+        run = run[run.rindex("<<"):]
+        if not (word := re.match(r"""<<-?[ \t]*["']?(\w+)""", run, re.A)):
+            return ""
+        run = f"\n{run.partition(chr(10))[2]}\n".partition(f"\n{word[1]}\n")[2]
+    if len(run.encode()) > 20_000 or run.startswith("GET "):
+        return ""
+    more = any(not _harmless((m[1] or "") + (m[2] or "")) for m in _COMMAND_IN.finditer(run))
+    run = re.sub(r"""=\$?(?:"(?:\\.|[^"\\])*"|'[^']*')""", "=?", _COMMAND_IN.sub("$", run))
+    run = _QUOTED_PART.sub(lambda m: " " if m[1] else "?" if m[0][0] == "\\" else _COMMAND_CUT.sub(" ? ", (m[2] or "") + (m[3] or "")), run)
+    if re.search("[\"'`]", run):
+        return ""
+    run = _QUIET_OUTPUT.sub(" ", re.sub(r"\$\{[^}]*\}", "$", run.replace("\\\n", " ")))
+    for part in reversed(_COMMAND_CUT.split(run)):
+        part = " ".join(part.split()) + " "
+        words = part[before.end() if (before := _BEFORE_WORD.match(part)) else 0:].split()
+        if not words:
+            continue
+        if not re.search(LIST["plain_program"], words[0], re.A):
+            more = more or not _harmless(" ".join(words))
+            continue
+        said = words[0]
+        for before, word in zip(words, words[1:]):
+            if not re.search(LIST["plain_word"], word, re.A) or re.match(r"(?:-[aPpkw]|--[\w-]*(?:pass|pw|token|key|secret|auth)[\w-]*)$", before, re.A):
+                word = "***"
+            if len(said) + len(word) >= room:
+                said += " ***"
+                break
+            if word != "***" or not said.endswith("***"):
+                said += " " + word
+        return said + _CUT * more
+    return ""
 
 
 def _fixed(setups):
