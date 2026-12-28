@@ -72,8 +72,9 @@ class _OwnCopy:
                                        f"the workspace a copy of its own of: {exc}") from exc
             if os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs"):
                 parts = [entry for entry in os.scandir(dst) if entry.name not in ("objects", "refs", "worktrees")]
-                # .git/hooks -> ../.githooks. A file stays a copy: ajx settles config, and not the file of the project.
-                parts = [entry for entry in parts if not (entry.is_dir() and os.path.islink(f"{src}/{entry.name}") and self.relink(f"{src}/{entry.name}", entry.path))]
+                # .git/hooks -> ../.githooks. Files and info stay copies: ajx writes in config and info/exclude, and not in a file
+                # of the project.
+                parts = [entry for entry in parts if not (entry.is_dir() and entry.name != "info" and os.path.islink(f"{src}/{entry.name}") and self.relink(f"{src}/{entry.name}", entry.path))]
                 if self.rest:
                     with _unsafe(src):  # a .git folder, a bare repository
                         self.settle_git(src, dst, None, moved=False)
