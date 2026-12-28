@@ -122,7 +122,7 @@ func TestParityWorkerWhoseReportsAreGone(t *testing.T) {
 					t.Errorf("%d workers were started", starts())
 				}
 				put(t, dir+"quick", "")
-				if !moved { // nobody knows who deleted them, and the worker was paid: what it printed is back, and a new start is for the person to ask
+				{ // moved or deleted, a look in between or not: nobody knows who deleted them, and the worker was paid: what it printed is back, and a new start is for the person to ask
 					r := runCLI(t, other, dir, "status", "trial.toml")
 					kept := regexp.MustCompile("a-r1: reports of it are gone from .* ajx still has them in `([^`]+)`.*delete that folder too").FindStringSubmatch(r.stdout)
 					again := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis")

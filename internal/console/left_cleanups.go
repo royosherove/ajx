@@ -18,9 +18,8 @@ import (
 func cleanupsLeft(trial, out string) []any {
 	left := []any{}
 	var sp M
-	for _, id := range runDirs(out) {
-		dir := filepath.Join(out, "runs", id)
-		why, again := runner.LeftCleanup(readMap(filepath.Join(dir, "state.json")), dir)
+	for _, id := range runner.AttemptsOf(out) {
+		why, again := runner.CleanupLeftIn(out, id)
 		if why == "" {
 			continue
 		}
@@ -59,16 +58,22 @@ func anothers(trial, out string) bool {
 	return file != filepath.Base(trial) && isFile(filepath.Join(filepath.Dir(trial), file))
 }
 
-// foldersLeft are the output folders that a restart or a fresh folder left with such attempts. The page
+// foldersLeft are the output folders that a restart, a fresh folder or a killed ajx left with such attempts. The page
 // shows them until the cleanup is confirmed: nothing else there looks at a folder that is not the trial's.
 func foldersLeft(trial, out string, entries []M) []any {
 	left, seen := []any{}, map[string]bool{"": true, out: true}
+	folders := []string{}
 	for _, e := range entries {
 		from := util.S(e["from"])
 		if from != "" && !filepath.IsAbs(from) {
 			from = filepath.Join(filepath.Dir(trial), from)
 		}
-		if seen[from] || e["kind"] != "fresh_output" && e["kind"] != "restart_requested" {
+		if e["kind"] == "fresh_output" || e["kind"] == "restart_requested" {
+			folders = append(folders, from)
+		}
+	}
+	for _, from := range append(folders, runner.KilledElsewhere(trial, spec.Resolve(out))...) {
+		if seen[from] {
 			continue
 		}
 		seen[from] = true

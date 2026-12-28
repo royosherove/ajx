@@ -167,16 +167,38 @@ func inNewer(brought map[string]bool, unit keptUnit, place string) bool {
 	return false
 }
 
-// LooksOwed are the first looks at this project of attempts that an ajx was killed in, by their files.
-func LooksOwed(project string) (paths []string) {
+// looks are the first looks of attempts that have not looked again, by their files: in the reports, or in the store when these are gone.
+func (k *Kept) looks() []string {
+	paths := util.GlobIn(k.out, "runs/*/project-files")
+	for _, path := range util.GlobIn(k.Reports(), "runs/*/project-files") {
+		if !lexistsThere(k.out + filepath.Dir(path)[len(k.Reports()):] + "/state.json") {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// LooksOwed are the first looks at this project of attempts that an ajx was killed in: the output folder of each file.
+func LooksOwed(project string) map[string]string {
+	outs := map[string]string{}
 	eachStore(func(_, out string) {
-		for _, path := range util.GlobIn(out, "runs/*/project-files") {
+		for _, path := range KeptFor(out).looks() {
 			if look, err := ReadProjectFiles(path); err == nil && look.Folder == Resolve(project) {
-				paths = append(paths, path)
+				outs[path] = out
 			}
 		}
 	})
-	return paths
+	return outs
+}
+
+// KilledIn are the output folders in which an ajx was killed, by what it left in the store.
+func KilledIn() (outs []string) {
+	eachStore(func(store, out string) {
+		if isDir(store + "/reports/runs") {
+			outs = append(outs, out)
+		}
+	})
+	return outs
 }
 
 // Orphan are copies of a project that no report tells of: an ajx was killed, and then the reports were removed.
@@ -195,7 +217,7 @@ func Orphans(project string) (found []Orphan) {
 				one.Places = append(one.Places, "`"+store+"/"+name+"/f`")
 			}
 		}
-		if len(one.Places) > 0 && !isDir(out+"/runs") {
+		if len(one.Places) > 0 && !isDir(out+"/runs") && (!isDir(store+"/reports/runs") || len(KeptFor(out).looks()) > 0) { // else it was looked at since
 			found = append(found, one)
 		}
 	})

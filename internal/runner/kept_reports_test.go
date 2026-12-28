@@ -306,3 +306,40 @@ func TestACleanupThatDeletesTheReportsOfItsOwnAttempt(t *testing.T) {
 		}
 	}
 }
+
+// A look alone lets nothing go that the next run needs, and what comes back never says more than the checks did.
+func TestSecondNamesOfAnAttemptThatIsNotFinished(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 1)
+	text := strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, `run = "[ ! -e '`+k.root+`/bad' ]"`, 1) +
+		fmt.Sprintf("\n[[teardown]]\nrun = \"rm -rf '%s/seen'; cp -r '%s'/state/ajx/kept/*/reports '%s/seen'\"\n", k.root, k.root, k.root)
+	if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.sh("touch bad")
+	k.run(path, false, "prepare", "execute", "verify", "teardown")
+	if seen := util.ReadMap(k.root + "/seen/runs/a-r1/verify.json"); seen["outcome"] != "failed" {
+		t.Fatal(seen)
+	}
+	k.sh("test -s seen/matrix-plan.json && test -s seen/input-files.json && test -s seen/task-prompt.md && test -s seen/runs/a-r1/project-files && test ! -e " + out + "/runs/a-r1/project-files && test ! -e state/ajx/kept/*/reports")
+	r, _ := spec.ReportsOf(out, func(string) {})
+	r.Begin()
+	spec.KeptFor(out).Finish()
+	SeesReports(out) // its archive stage is not done
+	k.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json && rm " + out + "/matrix-plan.json")
+	spec.ReportsOf(out, func(string) {})
+	k.sh("test -s " + out + "/matrix-plan.json && test -e state/ajx/kept/*/reports")
+}
+
+func TestSecondNamesStayWhileAPlannedAttemptIsNotFinished(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("true", 2), false, withArchive...)
+	k.sh("rm -rf " + out + "/runs/a-r2") // as if ajx was killed before it began
+	r, _ := spec.ReportsOf(out, func(string) {})
+	r.Begin()
+	spec.KeptFor(out).Finish()
+	SeesReports(out)
+	k.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json")
+}
