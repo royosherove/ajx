@@ -2956,7 +2956,8 @@
   }
 
   // A cleanup that AJX held back: what the person does, in order, and the button that goes on is the last step.
-  const heldRetry = (r) => (r.recovery || []).find((x) => x.stages.startsWith("teardown"));
+  const cleansUp = (x) => /^(verify,)?teardown/.test(x.stages);  // "verify,": a check waits for the person too
+  const heldRetry = (r) => (r.recovery || []).find((x) => cleansUp(x));
   const heldSteps = (r) => (r.teardown_held && r.held_steps && r.held_steps.first.length && heldRetry(r) ? r.held_steps : null);
   function heldBox(s, r) {
     const steps = heldSteps(r), retry = heldRetry(r);
@@ -3450,12 +3451,12 @@
 
     function owedCommands(r) {  // the cleanup waits for a command that the trial file no longer has
       if (!(r.teardown_owed || []).length || r.teardown === "ok") return null;
-      const retry = r.recovery.find((x) => x.stages.startsWith("teardown"));
+      const retry = r.recovery.find((x) => cleansUp(x));
       return h("div", { class: "errbox small" },
         "Still owed, as it was when the attempt ran, and no longer in the trial file:",
         h("ul", { class: "lv-cmds" }, r.teardown_owed.map((c) => h("li", {}, h("code", { text: c })))),
         "Put it back into the trial file, then retry.",
-        retry ? [" Or clean up by hand and say so in a terminal: ", h("code", { text: `${retry.command} --cleaned-by-hand` })] : null);
+        retry ? [" Or clean up by hand and say so in a terminal: ", h("code", { text: `${retry.command.replace("--stages verify,", "--stages ")} --cleaned-by-hand` })] : null);
     }
 
     function cleanupSection(s, r, e) {
@@ -3497,7 +3498,7 @@
         : cur(r) === "archive" ? "archiving…" : arc === "error" ? "archiving failed" : "archived last");
       return h("div", { class: "mini" }, h("h3", { text: "Cleanup" }), h("ul", { class: "lv-steps" }, task, place, archive),
         owedCommands(r),
-        r.recovery.filter((x) => x.stages !== "extract,measure,render" && !(heldSteps(r) && x.stages.startsWith("teardown"))).map((x) => recoveryBox(s, r, x)));
+        r.recovery.filter((x) => x.stages !== "extract,measure,render" && !(heldSteps(r) && cleansUp(x))).map((x) => recoveryBox(s, r, x)));
     }
 
     function journeySays(s, r) {
@@ -3791,7 +3792,7 @@
           h("span", { class: "t", text: clock(e.at) + " " }), h("span", { class: "k", text: (e.kind || "").padEnd(5) + " " }), e.text)))
       : r.feed_note ? h("p", { class: "note", text: r.feed_note })
         : ex.status === "running" ? h("p", { class: "note", text: "Waiting for the worker's first event\u2026" }) : null;
-    const recovery = r.recovery.filter((x) => !(heldSteps(r) && x.stages.startsWith("teardown"))).map((x) => recoveryBox(s, r, x));
+    const recovery = r.recovery.filter((x) => !(heldSteps(r) && cleansUp(x))).map((x) => recoveryBox(s, r, x));
     return h("div", { class: "card" },
       h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", { text: r.id, style: "margin:0" }), runStatus(r),
           h("span", { class: "tiny muted", text: `model: ${r.model || "agent default"}` })),

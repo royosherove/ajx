@@ -45,7 +45,7 @@ function components() {
   const shared = "shared: { changedAreas, envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
   script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs, unread }, " + shared);
-  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, heldBox, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null, setItem() {} }, fetch: () => Promise.reject(new Error("no network here")),
@@ -891,4 +891,15 @@ test("a command field never is a one-line input", () => {
   assert.ok(source.indexOf("o.check(v) : null };  // before") < source.indexOf("if (v) push(P.cur, v);"), "a typed name is not compared with itself");
   assert.match(source, /if \(o\.cmd\) o = \{ mono: 1, area: 1,/);
   assert.match(source, /h\(o\.cmd \? "textarea" : "input"/);
+});
+
+test("a held cleanup shows its steps, and the button that goes on is the last, also when a check waits too", () => {
+  for (const stages of ["teardown,render", "verify,teardown,render", "verify,teardown,release,render,archive"]) {
+    const r = { ...run(null), id: "a-r1", stages: [{ name: "teardown", status: "done", at: "2026-01-01T00:00:00Z" }], teardown_held: "why",
+      held_steps: { first: ["Look at that change"], others: [] }, recovery: [{ stages, label: "Go on", command: "ajx run" }] };
+    const box = ui.heldBox(snapshot(), r);
+    assert.ok(box, stages);
+    assert.match(box.textContent, /Look at that change[^]*Go on$/);
+  }
+  assert.equal(ui.heldBox(snapshot(), { ...run(null), teardown_held: "why", held_steps: { first: ["x"], others: [] }, recovery: [{ stages: "release,render" }] }), null);
 });

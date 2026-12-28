@@ -780,6 +780,9 @@ func status(path string, tail int, skills bool) (int, error) {
 		if note := envcheck.NotRun(util.MapOr(row.state["teardown"])); note != "" {
 			outln("  " + filepath.Base(d) + ": " + note)
 		}
+		if waits := util.S(row.state["checks_wait"]); waits != "" && util.Get(row.state, "teardown", "held_back") == nil { // else the line about the cleanup has it
+			outln("  CHECK WAITS " + name(filepath.Base(d)+": "+waits))
+		}
 		if lost := envcheck.OutputLost(row.state); lost != "" {
 			outln("  " + filepath.Base(d) + ": " + lost)
 		}

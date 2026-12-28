@@ -12,7 +12,7 @@ import stat
 import time
 from pathlib import Path
 
-from . import asks, compose_name, inputfiles, root_inside, spec as specmod, waysback
+from . import asks, compose_name, erroroutput, inputfiles, root_inside, spec as specmod, waysback
 from .owncopy import ask_git, is_venv, small_text
 from .real_things import LIST, _has
 
@@ -442,6 +442,17 @@ def only_its_own(spec, cell, workspace):
             if part and (not _has(LIST["own_only"], part) or part.startswith("docker") and "compose" in part and (not ours or _has(r" (?:-v|--volumes)\b", part) and (fixed or " -f " in part))):
                 return False
     return True
+
+
+def check_reaches(spec, cell, workspace, check):
+    """A check can do more than read, and more than to the attempt's own: then it waits like a [[teardown]] when the workspace is not as the
+    [[setup]] commands left it."""
+    if check["type"] != "shell":
+        return False
+    run = check["run"]
+    if ">" not in re.sub(_QUIET, "", run) and not any(part.words and (part.words[0] not in specmod._SAME_ON_BOTH_SIDES or part.words[0] in ("curl", "wget")) for part in erroroutput.command_parts(run)):
+        return False
+    return not only_its_own({**spec, "teardown": [{"run": run, "location": check.get("location") or "host"}]}, cell, workspace)
 
 
 def few_of(files):
