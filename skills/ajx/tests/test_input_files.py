@@ -68,7 +68,6 @@ class InputFilesTest(unittest.TestCase):
             ("expected.csv (gone)", expected.unlink, lambda: expected.write_text(text)),
             ("check.sh (changed)", lambda: script.chmod(0o755), lambda: script.chmod(0o644)),
             ("shared.txt (changed)", lambda: outside.write_text("2\n"), lambda: outside.write_text("1\n")),
-            ("fixture/more/case.json (new)", new_case, no_case),
             ("the [env] values of demo (changed)", lambda: self.edit('FLAG = "yes"', 'FLAG = "no"'),
              lambda: self.trial.write_text(original)),
         )
@@ -85,6 +84,14 @@ class InputFilesTest(unittest.TestCase):
                 os.utime(expected)   # only its time changed
                 since = self.since()
                 self.assertEqual((since.changed, since.unsure), ([], []))
+        new_case()   # a starting file: the attempt has its own copy, and its report is not done
+        self.assertEqual(self.since().changed, ["fixture/more/case.json (new)"])
+        self.run_matrix(dry_run=True)
+        expected.write_text("NEVER\n")   # and a file of the checks
+        with self.assertRaises(specmod.SpecError):
+            self.run_matrix(dry_run=True)
+        expected.write_text(text)
+        no_case()
         self.run_matrix()
 
     def test_what_ajx_and_its_tools_write_is_no_change(self):

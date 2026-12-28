@@ -672,7 +672,11 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		fixture := Resolve(joinBase(base, fd))
 		if !cleanupOnly {
 			st, err := os.Stat(fixture)
-			if err := need(err == nil && st.IsDir(), "fixture_dir not found: %s", fixture); err != nil {
+			own := ""
+			if err != nil && len(util.GlobIn(outputDir, "runs/*/state.json")) > 0 {
+				own = ". An attempt that began and is not finished has its own copy of it: put the folder back, or make an empty one there, and the same command finishes that attempt"
+			}
+			if err := need(err == nil && st.IsDir(), "fixture_dir not found: %s%s", fixture, own); err != nil {
 				return nil, err
 			}
 		}

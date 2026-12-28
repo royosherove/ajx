@@ -4901,6 +4901,19 @@ class Run(held_sign_in.Holder):
             return False
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
 
+    def _left_to_do(self):
+        """The stages that a plain rerun of this attempt, which began, still does."""
+        ran, left = self.status("execute"), []
+        for stage in STAGES:
+            if self._skip(stage) or not ran and stage not in ("teardown", "archive"):   # no worker comes any more, only the cleanup
+                continue
+            if stage == "verify" and self._checks_refused():
+                continue
+            if stage == "archive" and not self.status(stage) and self.state.get("workspace_kept") is not False:   # --keep-workspace
+                continue
+            left.append(stage)
+        return left
+
     def _asks_owed(self):
         """The extract stage reads done, but it holds no answer and there is a journey to ask about. An older ajx
         called a failed extraction done, also when only the journey was told again later."""
@@ -5621,6 +5634,49 @@ def _how_back(spec, out):
     return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"
 
 
+def finishes(spec, c, plan, stages=None):
+    """Only starting files changed since (c), and these attempts are finished without them. Each began, so it has its copy and
+    no worker starts; one of them at least has something left to do. A finished one is refused as ever: who changes a file and
+    runs again wants to hear about today's."""
+    if not c.only_starting():
+        return False
+    some = False
+    for cell, rep in plan:
+        state, prepare, execute, _ = _stages_of(spec, f"{cell['id']}-r{rep}")
+        if not _has_begun(spec, state, prepare, execute):
+            if not stages or {"prepare", "execute"} & set(stages):
+                return False
+            continue
+        try:
+            run = Run(spec, cell, rep, None, read_only=True)
+            left, (_, asks, cleans) = run._left_to_do(), first_place.put_back(run, None)   # these wait for the person: no command runs now
+        except (specmod.SpecError, OSError, ValueError, TypeError, AttributeError, KeyError):   # a damaged record is refused by itself
+            return False
+        if any(stage in left and not waits and c.starting_read_by(spec, stage) for stage, waits in (("verify", asks), ("teardown", cleans))):
+            return False
+        some = some or bool(left)
+    return some
+
+
+def finishes_attempt(spec, c, run_id):
+    """finishes for one attempt of the trial, by its name."""
+    plan = [(cell, rep) for cell, rep in specmod.run_plan(spec) if f"{cell['id']}-r{rep}" == run_id]
+    return bool(plan) and finishes(spec, c, plan)
+
+
+def finished_as_begun(c):
+    """Says it before that is done."""
+    return (f"Starting files changed since: {inputfiles.listing(c.refused())}. No worker starts: each attempt is finished with the copy that it "
+            "began with. Only a program of a check or a cleanup that looks for your own folder by itself gets today's.")
+
+
+def can_finish(spec, c, plan):
+    """Names the attempts of a refused plan that are finished without the changed starting files, and the command."""
+    names = ",".join(f"{cell['id']}-r{rep}" for cell, rep in plan if finishes(spec, c, [(cell, rep)]))
+    return names and (". What has begun has its own copy of the starting files and can be finished as it is: `"
+                      + specmod.name_output(spec, f"ajx run <trial> --runs {names}").replace("<trial>", shlex.quote(spec["path"]), 1) + "`")
+
+
 def refuse_output(spec, plan=None, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
@@ -5637,20 +5693,21 @@ def refuse_output(spec, plan=None, stages=None):
         if changed := changed_conditions(spec, read_json(out / "matrix-plan.json", {}) or {}, out):
             raise specmod.SpecError(changed[0][1])
     inputs = inputfiles.check(spec)
-    if inputs.changed:
+    plan = specmod.run_plan(spec) if plan is None else plan
+    finished = finishes(spec, inputs, plan, stages)
+    if inputs.changed and not finished:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
             "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts"
-            + _how_back(spec, out))
-    if inputs.doubt:
+            + can_finish(spec, inputs, plan) + _how_back(spec, out))
+    if inputs.doubt and not finished:
         raise specmod.SpecError(
             "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
             f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
             "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
-            "stages to recover the original attempts")
-    plan = specmod.run_plan(spec) if plan is None else plan
+            "stages to recover the original attempts" + can_finish(spec, inputs, plan))
     for cell, rep in plan:
         run = Run(spec, cell, rep, None, read_only=True)
         run.refuse_place(stages)
@@ -5663,7 +5720,7 @@ def refuse_output(spec, plan=None, stages=None):
                 left = {name: way for name, way in left.items() if way}
                 raise WaitsForVariable(f"{exc}" + (f". The worker of {', '.join(left)} still runs.{list(left.values())[-1]}" if left else "")) from None
     refuse_older_workers(spec, plan)
-    refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
+    refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in plan], stages)
     return inputs
 
 
@@ -5777,6 +5834,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
         if not recovery and not dry_run:
             refuse_today(spec, log)
+        if inputs and inputs.refused():
+            log(f"NOTE {finished_as_begun(inputs)}{_how_back(spec, out).removeprefix('.')}")
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
@@ -5810,7 +5869,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec, skills=False).refused()) if recovery else ""
+        since = inputs_since(spec, skills=False) if recovery else None
+        changed = inputfiles.listing(since.refused()) if recovery else ""
+        if since:
+            since.note_start(spec)
+        if changed and since.only_starting() and not since.starting_read_by(spec, "verify"):
+            changed = ""   # the checks look at the copy
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -5871,6 +5935,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
+                inputs.note_start(spec)
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None

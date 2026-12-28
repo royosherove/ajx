@@ -301,20 +301,22 @@ func onlyCleansUp(line, dir string, trial util.M, refused func() string) string 
 }
 
 // runRefuses is what changed since the attempts, so that `ajx run` refuses to go
-// on: "The trial", "The docker image", or "" for nothing. The image is asked
+// on with the attempt in dir: "The trial", "The docker image", or "" for nothing. The image is asked
 // once, and only when a command that is printed hangs on it.
-func runRefuses(trial util.M, since *spec.InputCheck) (image, any func() string) {
+func runRefuses(trial util.M, since *spec.InputCheck) (image func() string, any func(dir string) func() string) {
 	image = sync.OnceValue(func() string {
 		if trial != nil && runner.ImageRefused(trial) {
 			return theImage
 		}
 		return ""
 	})
-	return image, func() string {
-		if since != nil && len(since.Refused()) > 0 {
-			return "The trial"
+	return image, func(dir string) func() string {
+		return func() string {
+			if since != nil && len(since.Refused()) > 0 && !runner.FinishesAttempt(trial, since, filepath.Base(dir)) {
+				return "The trial"
+			}
+			return image()
 		}
-		return image()
 	}
 }
 
@@ -613,7 +615,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M, image fu
 	util.MapOr(full["trial"])["output_dir"] = abs(out)
 	err = runner.DoctorOutputError(full)
 	refused := ""
-	if runner.TrialRefused(err) {
+	if runner.TrialRefused(err) && !runner.FinishesAttempt(full, runner.InputsSince(full), runID) {
 		refused = "The trial"
 	} else if err == nil {
 		refused = image()
@@ -737,8 +739,9 @@ func status(path string, tail int, skills bool) (int, error) {
 	name := namer(out, sp)
 	trial := trialOf(out, sp)
 	since := inputsSince(out, trial, skills)
-	image, refused := runRefuses(trial, since)
+	image, refuses := runRefuses(trial, since)
 	for _, d := range dirs {
+		refused := refuses(d)
 		row, c, err := readRun(d)
 		if err != nil {
 			return 1, err
@@ -853,8 +856,9 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 	name := namer(out, sp)
 	trial := trialOf(out, sp)
 	since := inputsSince(out, trial, skills)
-	image, refused := runRefuses(trial, since)
+	image, refuses := runRefuses(trial, since)
 	for _, d := range dirs {
+		refused := refuses(d)
 		row, c, err := readRun(d)
 		if err != nil {
 			return 1, nil, err
