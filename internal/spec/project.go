@@ -29,15 +29,15 @@ type ProjectFiles struct {
 	Folder    string
 	At        string
 	marks     map[string]string
-	real      map[string]string            // where each link that leads out leads to
-	repos     map[string]map[string]string // each repository: its files, to be kept; Since says nothing of them
-	lost      []string                     // what Since found changed or gone
-	refs      map[string]seenRefs
-	quietGone []string // and folders of tools that say nothing
-	Beside    []string // what is gone from below a repository
-	Lacks     []string // the repositories that miss commits
-	missing   []string // folders that could not be read
-	own       []string // folders of ajx's own, of this trial or of another one in the project
+	real      map[string]string             // where each link that leads out leads to
+	repos     map[string]map[string]string  // each repository: its files, to be kept; Since says nothing of them
+	lost      []string                      // what Since found changed or gone
+	refs      map[string]map[string]lostRef // of repositories: branches, tags and stashes
+	quietGone []string                      // and folders of tools that say nothing
+	Beside    []string                      // what is gone from below a repository
+	Lacks     []string                      // the repositories that miss commits
+	missing   []string                      // folders that could not be read
+	own       []string                      // folders of ajx's own, of this trial or of another one in the project
 }
 
 // quietFiles are written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
@@ -183,7 +183,11 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 	p.refs = refsOfFolder(gitdirs)
 	for name := range p.repos { // git keeps its branches in tables
 		if at := p.Folder + "/" + name; isDir(at + "/reftable") {
-			p.refs[name] = seenRefs{filepath.Dir(at), refsAt(at)}
+			p.refs[name] = refsAt(at)
+			for ref, one := range p.refs[name] {
+				one.top = filepath.Dir(at)
+				p.refs[name][ref] = one
+			}
 		}
 	}
 	return p, nil
@@ -283,9 +287,9 @@ func (p *ProjectFiles) Save(path string) error {
 			version, pairs = 2, append(pairs, [2]string{name, "r " + state})
 		}
 	}
-	for repo, seen := range p.refs {
-		for ref, one := range seen.refs {
-			text, err := json.Marshal([]string{seen.top, ref, one.id, one.text})
+	for repo, refs := range p.refs {
+		for ref, one := range refs {
+			text, err := json.Marshal([]string{ref, one.id, one.text, one.top})
 			if err != nil {
 				return err
 			}
@@ -345,7 +349,7 @@ func ReadProjectFiles(path string) (*ProjectFiles, error) {
 	var folder []byte
 	_ = json.Unmarshal([]byte(`"`+util.S(head[1])+`"`), &folder)
 	files := map[string]string{}
-	p := &ProjectFiles{Folder: string(folder), At: util.S(head[2]), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{"": files}, refs: map[string]seenRefs{}}
+	p := &ProjectFiles{Folder: string(folder), At: util.S(head[2]), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{"": files}, refs: map[string]map[string]lostRef{}}
 	for _, pair := range pairs {
 		if state, ok := strings.CutPrefix(pair[1], "r "); ok {
 			files[pair[0]] = state
@@ -353,10 +357,10 @@ func ReadProjectFiles(path string) (*ProjectFiles, error) {
 			var one []string
 			if json.Unmarshal([]byte(text), &one) != nil || len(one) != 4 {
 				return nil, Errorf("what ajx wrote down of it before is damaged")
-			} else if _, more := p.refs[pair[0]]; !more {
-				p.refs[pair[0]] = seenRefs{one[0], map[string]lostRef{}}
+			} else if p.refs[pair[0]] == nil {
+				p.refs[pair[0]] = map[string]lostRef{}
 			}
-			p.refs[pair[0]].refs[one[1]] = lostRef{ref: one[1], id: one[2], text: one[3]}
+			p.refs[pair[0]][one[0]] = lostRef{ref: one[0], id: one[1], text: one[2], top: one[3]}
 		} else if real, ok := strings.CutPrefix(pair[1], "t "); ok {
 			p.real[pair[0]] = real
 		} else {

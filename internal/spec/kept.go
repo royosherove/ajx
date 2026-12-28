@@ -972,7 +972,7 @@ func (l *lostFiles) find() {
 		}
 		if base := bases[name]; base == "" {
 			l.file(name, state, at)
-		} else if !holdsNothing(name) {
+		} else if !holdsNothing(name) && !(isIdle(l.k.have[[2]string{name, state}]) && isIdle(at[0]+"/"+at[1])) {
 			databases[base] = true
 		}
 	}
@@ -1014,7 +1014,7 @@ func (l *lostFiles) find() {
 		}
 	}
 	for name, base := range bases { // what a server of the trial wrote to a database is in a new file beside it at first
-		databases[base] = databases[base] || marks[name] == "" && !holdsNothing(name)
+		databases[base] = databases[base] || marks[name] == "" && !holdsNothing(name) && !isIdle(l.before.Folder+"/"+name)
 	}
 	for name, base := range bases { // all of it
 		if databases[base] && marks[name] != "" {
@@ -1117,7 +1117,7 @@ func databasesIn(marks map[string]string, head func(name string) string) map[str
 			continue
 		}
 		if base := besideIt.ReplaceAllString(name, ""); base != name && strings.HasPrefix(marks[base], "f ") && isDatabase(head(base)) {
-			if own := head(name); own == "" || strings.HasPrefix(own, hotJournal) || !strings.HasSuffix(name, "-journal") && strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
+			if own := head(name); own == "" || strings.HasPrefix(own, hotJournal) || strings.Contains(own, "\x00") && !isDatabase(own) { // an open server's log is empty at first
 				of[name], of[base] = base, base
 			}
 		}
@@ -1127,6 +1127,11 @@ func databasesIn(marks map[string]string, head func(name string) string) map[str
 
 // hotJournal begins a journal of SQLite; one that it is done with, it keeps with zeros there.
 const hotJournal = "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
+
+// isIdle: a journal of SQLite that it is done with.
+func isIdle(path string) bool {
+	return strings.HasSuffix(path, "-journal") && !strings.HasPrefix(headOf(path), hotJournal)
+}
 
 func isDatabase(head string) bool {
 	return strings.HasPrefix(head, "SQLite format 3\x00") || len(head) > 12 && head[8:12] == "DUCK"
@@ -1232,7 +1237,7 @@ func (l *lostFiles) write(attempt string) (folder string, err error) {
 				return "", err
 			}
 		}
-		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one) + "\n" + one.text})
+		copied = append(copied, [2]string{fmt.Sprintf("%d/%s/%s", slices.Index(roots, at[0]), at[1], one.ref), "c " + one.id + " " + one.ref + " " + l.keepCommits(tmp, one.repo) + "\n" + one.text})
 	}
 	for name := range l.gitRepos { // what of it lies here goes only into it
 		at := l.place(name)
@@ -1579,8 +1584,7 @@ func headOf(path string) string {
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" {
-		leads := !isRepo(u.repo) || leadsTo(u.repo, u.ref, u.kept, refsAt(u.repo)) == 1
-		return leads
+		return !isRepo(u.repo) || len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept}})) == 0
 	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
@@ -1592,7 +1596,7 @@ func (u keptUnit) isBack(place string, strict bool) bool {
 		return !slices.ContainsFunc(slices.Collect(maps.Keys(u.parts)), func(part string) bool {
 			a, errA := os.Stat(u.parts[part])
 			b, errB := os.Stat(part)
-			empty := (errA != nil || a.Size() == 0) && (errB != nil || b.Size() == 0)
+			empty := (errA != nil || a.Size() == 0 || isIdle(u.parts[part])) && (errB != nil || b.Size() == 0 || isIdle(part))
 			return !holdsNothing(part) && !empty && !keptSame(u.parts[part], part)
 		})
 	}
@@ -1954,6 +1958,7 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 	}
 	if len(loose) > 0 {
 		var shown, steps []string
+		refs := map[string]map[string]lostRef{}
 		for _, place := range looseAt {
 			unit := loose[place]
 			what, name := "branch", unit.ref[strings.Index(unit.ref[5:], "/")+6:]
@@ -1963,7 +1968,10 @@ func NotBack(folders []string, told map[string]bool, asked *Asked) (now Now) {
 				what = "tag"
 			}
 			cleaned := ""
-			if step := unit.bringsRef(); step != "" {
+			if refs[unit.repo] == nil {
+				refs[unit.repo] = refsAt(unit.repo)
+			}
+			if step := unit.bringsRef(refs[unit.repo]); step != "" {
 				steps = append(steps, step)
 			} else {
 				cleaned = ", which git has cleaned up since, and ajx has no copy"

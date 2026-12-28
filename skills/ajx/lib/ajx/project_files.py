@@ -45,7 +45,7 @@ class Look:
         self.copies = {}   # the kept bytes, by name and state
         self.repos = {}   # each repository: its files, to be kept; since says nothing of them
         self.lost = []   # what since found changed or gone
-        self.refs = {}   # of repositories: (the folder of the files, {a branch, tag or stash: (its commit, the text of a stash)})
+        self.refs = {}   # of repositories: {a branch, tag or stash: (its commit, the text of a stash, the folder of the files)}
         self.quiet_gone = []   # and folders of tools that say nothing
         self.beside, self.lacks = {}, []   # what is gone from below a repository, and those that miss commits (kept.py)
         self.own = []   # folders of ajx's own, of this trial or of another one in the project
@@ -175,7 +175,7 @@ def look(spec, repos=False):
         found.refs = kept.refs_of_folder(folder, {at: top for at, top in gitdirs.items() if kept.is_repo(at)})
         for name in found.repos:   # git keeps its branches in tables
             if os.path.isdir(f"{folder}/{name}/reftable"):
-                found.refs[name] = os.path.dirname(f"{folder}/{name}"), kept._refs_at(f"{folder}/{name}")
+                found.refs[name] = {ref: (*one, os.path.dirname(f"{folder}/{name}")) for ref, one in kept._refs_at(f"{folder}/{name}").items()}
     return found
 
 
@@ -200,7 +200,7 @@ def _what_changed(was, now_is):
 def save(found, path):
     """Writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones. 3: with branches."""
     pairs = [*found.marks.items(), *((name, "t " + real) for name, real in found.real.items()), *((name, "r " + state) for files in found.repos.values() for name, state in files.items())]
-    refs = [(repo, "c " + json.dumps([top, ref, *one])) for repo, (top, of) in found.refs.items() for ref, one in of.items()]
+    refs = [(repo, "c " + json.dumps([ref, *one])) for repo, of in found.refs.items() for ref, one in of.items()]
     pairs += refs
     head = [3 if refs else 2 if len(pairs) > len(found.marks) else 1, base64.b64encode(os.fsencode(found.folder)).decode(), found.at, len(pairs)]
     kept.write_records(path, head, pairs)
@@ -212,8 +212,8 @@ def read(path):
         (version, folder, at, _), pairs = kept.read_records(path)
         if version in (1, 2, 3):
             found = Look(os.fsdecode(base64.b64decode(folder)), at, {name: mark for name, mark in pairs if mark[:2] not in ("c ", "r ", "t ")})
-            for repo, (top, ref, *one) in ((name, json.loads(mark[2:])) for name, mark in pairs if mark[:2] == "c "):
-                found.refs.setdefault(repo, (top, {}))[1][ref] = tuple(one)
+            for repo, (ref, *one) in ((name, json.loads(mark[2:])) for name, mark in pairs if mark[:2] == "c "):
+                found.refs.setdefault(repo, {})[ref] = tuple(one)
             found.repos = {"": {name: mark[2:] for name, mark in pairs if mark[:2] == "r "}}
             found.real = {name: mark[2:] for name, mark in pairs if mark[:2] == "t "}
             return found
