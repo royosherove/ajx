@@ -59,7 +59,7 @@ func (r *Run) variableGone(stages []string) error {
 		what, lost = "its checks and its cleanup were not run", " (its checks are not asked then)"
 	}
 	if cleans && (isTerminal(r.Status("execute")) || !r.done("prepare")) { // one whose worker can still start has nothing to confirm
-		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`" + lost
+		hand = ". Or remove what it made yourself, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + byHandStages(r.State) + " --cleaned-by-hand`" + lost
 	} else if !cleans {
 		what = map[bool]string{true: "its worker was not run", false: "its checks were not run"}[goesOn]
 	}
@@ -114,7 +114,7 @@ func (r *Run) valuesProblem(stages []string) error {
 	}
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
 		", so its commands could remove something else and leave what this attempt made. "+first+put+" what it made yourself, and say so: `ajx run <trial> --runs "+
-		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
+		r.RunID+" --stages "+byHandStages(r.State)+" --cleaned-by-hand`"))
 }
 
 var (
@@ -209,6 +209,9 @@ func cleanupStages(state M) string {
 	}
 	return first + "teardown,render"
 }
+
+// byHandStages: no check is asked then.
+func byHandStages(state M) string { return strings.TrimPrefix(cleanupStages(state), "verify,") }
 
 // HeldNote is the file that a person must follow before anything else is done
 // with an attempt whose agent moved their sign-in; "" when there is none.

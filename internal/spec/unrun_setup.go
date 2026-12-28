@@ -33,7 +33,7 @@ var (
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
-	envName       = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*:?=|(?:\$\{?|(?:env|ENV|environ|[gG]etenv)[^\w\n]{1,4}(?:(?:get|fetch|var)[^\w\n]{1,3})?)([A-Z][A-Z0-9_]{2,})\b`)
+	notOurs       = regexp.MustCompile(`(?:^|/)(?:vendor/.*|go\.sum|npm-shrinkwrap\.json|[\w.-]*[.-]lock(?:b|\.\w+)?)$`) // another project's text
 	anyValue      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue  = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue     = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
@@ -758,27 +758,46 @@ func StaysAsItIs(workspace string) bool {
 // IsAddress: the value is an address, and no web page's.
 func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
 
-// EnvNames are those that a project gives or reads: what a .env (a sample too: a [[setup]] can copy it), .envrc and the files of settingsOf set, and
-// what any small file takes from the environment, as `${DB_NAME:-shop}`, `ENV["DB_NAME"]` or `process.env.DB_NAME`.
-func EnvNames(root string) (names []string) {
-	root = Resolve(root)
-	sets := settingsOf(root, root, "")
-	for rel := range smallFiles(root) {
-		given := slices.Contains(sets, rel) || realThings().Dotenv.MatchString(rel) || filepath.Base(rel) == ".envrc"
-		for _, found := range envName.FindAllStringSubmatch(textOf(root, rel), -1) {
-			if given || found[2] != "" {
-				names = append(names, found[1]+found[2])
+// Mentions are those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as
+// `db_name` or by its first part alone, as `env_prefix = "DB_"`. shortcut: a linked folder is not looked into, nor a file above 1 MB.
+func Mentions(trial string, folders, names []string) (out []string) {
+	forms := map[string][]string{} // as it can stand there -> the names
+	for _, name := range names {
+		forms[name] = append(forms[name], name)
+		if first, _, more := strings.Cut(name, "_"); more && len(first) > 1 {
+			forms[strings.ToLower(name)] = append(forms[strings.ToLower(name)], name)
+			forms[first+"_"] = append(forms[first+"_"], name)
+		}
+	}
+	look := func(root, rel string) {
+		if len(forms) == 0 || notOurs.MatchString(rel) {
+			return
+		}
+		for _, word := range strings.FieldsFunc(textOf(root, rel), func(c rune) bool { return c != '_' && (c > 'z' || !unicode.IsLetter(c) && !unicode.IsDigit(c)) }) {
+			word = strings.TrimLeft(word, "0123456789")
+			out = append(out, forms[word]...)
+			delete(forms, word)
+		}
+	}
+	beside, _ := os.ReadDir(trial)
+	for _, file := range beside {
+		look(trial, file.Name())
+	}
+	for _, folder := range util.Uniq(folders) {
+		if folder != "" && len(forms) > 0 {
+			for rel := range smallFiles(Resolve(folder)) {
+				look(folder, rel)
 			}
 		}
 	}
-	return util.Uniq(names)
+	return util.Uniq(out)
 }
 
-// OwnKeys are the names that a .env of the project gives a value as long as a key.
+// OwnKeys are the names that the .env of the project gives a value as long as a key. That of .env.test is made up.
 func OwnKeys(root string) (names []string) {
 	for rel := range smallFiles(root) {
 		for _, found := range givenValue.FindAllStringSubmatch(textOf(root, rel), -1) {
-			if realThings().Dotenv.MatchString(rel) && !isSample(rel) && len(found[2]) >= 16 && strings.ContainsAny(found[2], "0123456789") {
+			if (filepath.Base(rel) == ".env" || filepath.Base(rel) == ".env.local") && len(found[2]) >= 16 && strings.ContainsAny(found[2], "0123456789") {
 				names = append(names, found[1])
 			}
 		}

@@ -19,6 +19,9 @@ from ajx import other_shell, runner  # noqa: E402
 TERMINAL = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "WINDOW_NAME": "w0", "LINK_FROM": "10.0.0.2 5022 10.0.0.9 22", "SCREEN": "localhost:10.0", "http_proxy": "http://proxy:3128"}
 ANOTHER = {"HOME": "/h", "PWD": "/h", "OLDPWD": "/h/p", "SHLVL": "3", "WINDOW_NAME": "w5", "LINK_FROM": "10.0.0.7 6011 10.0.0.9 22", "SCREEN": "localhost:12.0", "http_proxy": "http://other:3128"}
 
+FORMS = {"Makefile": "SHOP_NAME ?= own\n", "compose.yml": "environment:\n  - SHOP_NAME\n", "m.py": 'os.environ.setdefault("SHOP_NAME", "own")', "s.py": "class S(BaseSettings):\n    shop_name: str",
+         "p.py": 'env_prefix="SHOP_"', "d.js": "const { SHOP_NAME = 'own' } = process.env", ".env.example": "\ufeffSHOP_NAME=own\r\n", "justfile": 'env_var("SHOP_NAME")'}
+
 
 class OtherShellTest(unittest.TestCase):
     def asks(self, files, first, later, table=(), teardown="make reset"):
@@ -43,6 +46,14 @@ class OtherShellTest(unittest.TestCase):
         for case in (*shared["cases"], *shared["told"]):
             with self.subTest(case["name"]):
                 self.assertEqual(self.asks(case.get("files") or {}, TERMINAL, ANOTHER), ([], []))
+
+    def test_a_name_counts_wherever_a_file_of_the_project_has_it(self):   # internal/spec/mentions_test.go has the same ones
+        for file, text in FORMS.items():
+            with self.subTest(text):
+                self.assertEqual(self.asks({file: text}, {"SHOP_NAME": "test"}, {}), (["SHOP_NAME"], []))
+                self.assertEqual(self.asks({file: text}, {}, {"SHOP_NAME": "own"}), (["SHOP_NAME"], []))
+        for file, text in {"a.py": "SHOP_NAMES = MY_SHOP_NAME", "vendor/x/a.go": "SHOP_NAME", "yarn.lock": "SHOP_NAME"}.items():
+            self.assertEqual(self.asks({file: text}, {"SHOP_NAME": "test"}, {}), ([], []))
 
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):
         first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_X")}

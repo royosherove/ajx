@@ -2,7 +2,9 @@ package runner
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,45 +17,50 @@ import (
 )
 
 // Owed checks and cleanups in another shell: a variable that leads to a database or an account can be gone there, have another value, or be
-// set where it was not. The attempt keeps a keyed mark of each such variable of the shell that began it: those that the commands and the
-// sign-in table name, that the project gives or reads, whose value is an address, and a few that tools read. other_shell.py is the twin.
+// set where it was not. The attempt keeps a keyed mark of each variable of the shell that began it. One counts when the commands, the sign-in
+// table or any text file of the project has its name, when its value is an address, or when a tool reads it. other_shell.py is the twin.
 
 var (
 	// keptOut is what another terminal, or the next step of a CI job, has of its own.
-	keptOut = strings.Fields("HOME USER LOGNAME HOSTNAME SHELL TERM* PATH PWD OLDPWD SHLVL _ TMPDIR TMP TEMP EDITOR VISUAL PAGER LANG LC_* COLUMNS LINES DISPLAY SSH_* XDG_* CI DEBUG NO_COLOR FORCE_COLOR " +
-		"ALL_PROXY HTTP_PROXY HTTPS_PROXY NO_PROXY all_proxy http_proxy https_proxy no_proxy RUNNER_* GITHUB_ACTION* GITHUB_ENV GITHUB_JOB GITHUB_OUTPUT GITHUB_PATH GITHUB_RUN_* GITHUB_STEP_SUMMARY AJX_*")
-	eachDay  = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} // told, not asked: a new token each day
-	toolsOwn = []string{"AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_REGION", "DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG", "MYSQL_HOST", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE", "TF_WORKSPACE"}
+	keptOut = strings.Fields("HOME USER LOGNAME HOSTNAME SHELL TERM* PATH PWD OLDPWD SHLVL _ TMPDIR TMP TEMP EDITOR VISUAL PAGER LANG LC_* COLUMNS LINES DISPLAY SSH_AGENT_PID SSH_ASKPASS " +
+		"SSH_AUTH_SOCK SSH_CLIENT SSH_CONNECTION SSH_TTY XDG_* CI DEBUG NO_COLOR FORCE_COLOR COLORTERM ALL_PROXY FTP_PROXY HTTP_PROXY HTTPS_PROXY NO_PROXY RSYNC_PROXY all_proxy ftp_proxy http_proxy " +
+		"https_proxy no_proxy VIRTUAL_ENV* CONDA_* BASH_ENV TMUX* NVIM* INIT_CWD JAVA_HOME CLAUDE_PROJECT_DIR RUNNER_* GITHUB_ACTION* GITHUB_ENV GITHUB_JOB GITHUB_OUTPUT GITHUB_PATH GITHUB_RUN_* " +
+		"GITHUB_SHA GITHUB_STEP_SUMMARY AJX_*")
+	eachDay = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} // told, not asked: a new token each day
+	// toolsOwn: read by a tool or a framework itself, the project does not have to name them.
+	toolsOwn = strings.Fields("APP_ENV ASPNETCORE_ENVIRONMENT AWS_DEFAULT_REGION AWS_ENDPOINT_URL* AWS_PROFILE AWS_REGION CLOUDSDK_* COMPOSE_FILE COMPOSE_PROJECT_NAME DJANGO_SETTINGS_MODULE DOCKER_CONTEXT " +
+		"DOCKER_HOST DOTNET_ENVIRONMENT GOOGLE_CLOUD_PROJECT KUBECONFIG MIX_ENV MYSQL_* NODE_ENV PG* PULUMI_STACK RACK_ENV RAILS_ENV REDISCLI_* SPRING_PROFILES_ACTIVE TF_*")
 )
 
-// setHere: the trial sets the variable itself; valuesProblem compares that.
-func (r *Run) setHere(auth plugin.Auth, name string) bool {
+// notAsked: another terminal has its own, or the trial sets the variable itself; valuesProblem compares that.
+func (r *Run) notAsked(auth plugin.Auth, name string) bool {
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
-	return in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset()))
+	return cloudauth.Matches(name, keptOut) || plugin.AgentKey(name) || !slices.Contains(plugin.TableNames(auth), name) &&
+		(in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
 func (r *Run) namedVariables(auth plugin.Auth, commands []M) []string {
-	names := slices.DeleteFunc(r.shellNames(commands), func(name string) bool { return r.setHere(auth, name) })
-	names = slices.DeleteFunc(append(names, plugin.TableNames(auth)...), func(name string) bool { return cloudauth.Matches(name, keptOut) || plugin.AgentKey(name) })
+	names := append(r.shellNames(commands), plugin.TableNames(auth)...)
 	slices.Sort(names)
-	return slices.Compact(names)
+	return slices.Compact(slices.DeleteFunc(names, func(name string) bool { return r.notAsked(auth, name) }))
 }
 
-// leading: these, and the others of the shell that lead somewhere though nothing of the trial names them.
-func (r *Run) leading(auth plugin.Auth, names []string) []string {
+// leading: those of these that lead somewhere though no command names them.
+func (r *Run) leading(names []string, workspace string) (sure []string) {
 	if r.EnvironmentProfile != nil {
 		return nil
 	}
-	names = append(names, toolsOwn...)
-	for name, value := range util.Environ() {
-		if strings.HasSuffix(name, "_ENV") || strings.HasPrefix(name, "TF_") || spec.IsAddress(value) && !strings.Contains(value, "unix:") {
-			names = append(names, name)
+	var others []string
+	for _, name := range names {
+		if value := os.Getenv(name); cloudauth.Matches(name, toolsOwn) || spec.IsAddress(value) && !strings.Contains(value, "unix:") {
+			sure = append(sure, name)
+		} else {
+			others = append(others, name)
 		}
 	}
-	return slices.DeleteFunc(names, func(name string) bool {
-		return cloudauth.Matches(name, keptOut) || plugin.AgentKey(name) || r.setHere(auth, name)
-	})
+	folders := []string{util.S(util.Get(r.Spec, "task", "fixture_dir")), workspace}
+	return append(sure, spec.Mentions(filepath.Dir(spec.Resolve(util.S(r.Spec["path"]))), folders, others)...)
 }
 
 func shellMark(key, name string, value ...string) string {
@@ -68,31 +75,25 @@ func (r *Run) recordShell(workspace string) {
 	if key == "" || len(commands) == 0 {
 		return
 	}
-	auth, _ := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
-	var files []string
-	for _, folder := range []string{util.S(util.Get(r.Spec, "task", "fixture_dir")), workspace} {
-		if folder != "" && r.EnvironmentProfile == nil {
-			files = append(files, spec.EnvNames(folder)...)
-		}
-	}
-	// The names of those that were not set are marks too: a .env can have many, and the reports are shared.
-	values, unset, env := M{}, []string{}, util.Environ()
-	for _, name := range append(r.namedVariables(auth, commands), r.leading(auth, files)...) {
-		if value, set := env[name]; set {
-			values[name] = shellMark(key, name, value)
+	auth, _ := spec.AuthFor(r.Spec, r.Cell, "")     // an attempt that is only looked at has none
+	env, values, others := util.Environ(), M{}, M{} // the names of the others are marks too: the reports are shared
+	names := slices.DeleteFunc(util.SortedKeys(env), func(name string) bool { return r.notAsked(auth, name) })
+	leads := append(r.namedVariables(auth, commands), r.leading(names, workspace)...)
+	for _, name := range names {
+		if mark := shellMark(key, name, env[name]); slices.Contains(leads, name) {
+			values[name] = mark
 		} else {
-			unset = append(unset, shellMark(key, name))
+			others[shellMark(key, name)] = mark
 		}
 	}
-	slices.Sort(unset)
-	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "values": values, "unset": anyList(slices.Compact(unset))}
+	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "values": values, "others": others}
 }
 
 // otherShell: how each variable differs for what is due now, and which are told and not asked. known: false for an older ajx's attempt, or a lost key.
 func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, told []string, known bool) {
 	saved := util.MapOr(r.State["shell_values"])
 	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), false)
-	if saved["unset"] == nil || key == "" || saved["key"] != spec.KeyedDigest(key, "key") {
+	if saved["others"] == nil || key == "" || saved["key"] != spec.KeyedDigest(key, "key") {
 		return nil, nil, false
 	}
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
@@ -100,23 +101,25 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, told
 	if cleans {
 		checks = append(slices.Clone(checks), util.Maps(r.Spec["teardown"])...)
 	}
-	due, leading, env := r.namedVariables(auth, checks), r.leading(auth, nil), util.Environ()
-	was, unset := util.MapOr(saved["values"]), util.Strings(saved["unset"])
+	due, was, others, env := r.namedVariables(auth, checks), util.MapOr(saved["values"]), util.MapOr(saved["others"]), util.Environ()
 	found = map[string]string{}
-	for name, mark := range was {
-		if value, set := env[name]; !reaches && !slices.Contains(due, name) {
+	for _, name := range slices.Concat(util.SortedKeys(was), due, util.SortedKeys(env)) {
+		value, set := env[name]
+		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
+		if set && then == shellMark(key, name, value) || !set && then == "" || !reaches && !slices.Contains(due, name) || r.notAsked(auth, name) {
 			continue
 		} else if !set {
 			found[name] = "is not set, and was when this attempt began"
-		} else if mark != shellMark(key, name, value) {
+		} else if then != "" {
 			found[name] = "has another value than when this attempt began"
-		}
-	}
-	for name := range env {
-		if _, there := was[name]; !there && (reaches && slices.Contains(leading, name) || (reaches || slices.Contains(due, name)) && slices.Contains(unset, shellMark(key, name))) {
+		} else {
 			found[name] = "is set, and was not when this attempt began"
 		}
 	}
+	// Nothing named these when it began: do they lead somewhere now?
+	more := slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return was[name] != nil || slices.Contains(due, name) })
+	lead := r.leading(more, r.workspaceNow())
+	maps.DeleteFunc(found, func(name, _ string) bool { return slices.Contains(more, name) && !slices.Contains(lead, name) })
 	if found["AWS_SESSION_TOKEN"] != "" || was["AWS_SESSION_TOKEN"] != nil {
 		told = eachDay
 	}
@@ -136,15 +139,11 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	if len(asked) == 0 || err != nil {
 		return ""
 	}
-	key, said, marks := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), false), []string{}, []string{}
+	key, said, values := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), false), []string{}, []string{}
 	for _, name := range asked {
-		mark := shellMark(key, name)
-		if value, set := os.LookupEnv(name); set {
-			mark = shellMark(key, name, value)
-		}
-		said, marks = append(said, name+" "+found[name]), append(marks, mark)
+		said, values = append(said, name+" "+found[name]), append(values, os.Getenv(name))
 	}
-	n, _ := strconv.ParseInt(spec.KeyedDigest(key, strings.Join(marks, "\n"))[:8], 16, 64)
+	n, _ := strconv.ParseInt(spec.KeyedDigest(key, strings.Join(slices.Concat(said, values), "\n"))[:8], 16, 64)
 	today := time.Unix(1015218360+60*(n%400_000), 0).Format("0601021504")
 	if r.saidRight = st.ModTime().Format("0601021504") == today; r.saidRight {
 		return ""
@@ -183,7 +182,8 @@ func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	names := slices.DeleteFunc(r.goneValues(), func(name string) bool {
 		return !plugin.AgentKey(name) || strings.TrimSpace(os.Getenv(name)) != "" || cloudauth.Matches(name, ctx.UnsetEnv)
 	})
-	if len(names) == 0 || !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
+	inText := func(name string) bool { return strings.Contains(util.S(check["run"]), name) }
+	if len(names) == 0 || !slices.ContainsFunc(names, inText) && !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
 		return nil
 	}
 	own := spec.OwnKeys(ctx.Workspace)

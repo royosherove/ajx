@@ -357,23 +357,26 @@ def stays(workspace):
         return False
 
 
-_ENV_NAMES = re.compile(r"""^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*:?=|(?:\$\{?|(?:env|ENV|environ|[gG]etenv)[^\w\n]{1,4}(?:(?:get|fetch|var)[^\w\n]{1,3})?)([A-Z][A-Z0-9_]{2,})\b""", re.A | re.M)
+# Another project's text: it says nothing of this one.
+_NOT_OURS = re.compile(r"(?:^|/)(?:vendor/.*|go\.sum|npm-shrinkwrap\.json|[\w.-]*[.-]lock(?:b|\.\w+)?)\Z", re.A)
 
 
-def env_names(root):
-    """The names that a project gives or reads: what a .env (a sample too: a [[setup]] can copy it), .envrc and the files of _settings_of set, and
-    what any small file takes from the environment, as `${DB_NAME:-shop}`, `ENV["DB_NAME"]` or `process.env.DB_NAME`."""
-    root = os.path.realpath(root)
-    sets, out = set(_settings_of(root, root)), set()
-    for rel in _dates(root):
-        given = rel in sets or _has(LIST["dotenv"], rel) or os.path.basename(rel) == ".envrc"
-        out |= {name or read for name, read in _ENV_NAMES.findall(_text(root, rel)) if given or read}
-    return out
+def mentions(trial, folders, names):
+    """Those of these names that stand as a word in a text file of the folders, or right beside the trial, in any language: DB_NAME, also as `db_name`
+    or by its first part alone, as `env_prefix = "DB_"`. shortcut: a linked folder is not looked into, nor a file above 1 MB."""
+    forms = {name: {name, *([name.lower(), name[:name.index("_") + 1]] if name.find("_") > 1 else ())} for name in names}
+    left = set().union(*forms.values())
+    want = set(left)
+    for root, files in ((trial, os.listdir), *((os.path.realpath(folder), _dates) for folder in {*folders})):
+        for rel in files(root) if left else ():
+            if not _NOT_OURS.search(rel):
+                left -= left.intersection(re.findall(r"[A-Za-z_]\w*", _text(root, rel), re.A))
+    return {name for name, all_of in forms.items() if all_of & (want - left)}
 
 
 def own_keys(root):
-    """The names that a .env of the project gives a value as long as a key."""
-    return {name for rel in _dates(root) if _has(LIST["dotenv"], rel) and not _sample(rel) for name, value in _GIVEN.findall(_text(root, rel)) if len(value) >= 16 and re.search("[0-9]", value)}
+    """The names that the .env of the project gives a value as long as a key. That of .env.test is made up."""
+    return {name for rel in _dates(root) if os.path.basename(rel) in (".env", ".env.local") for name, value in _GIVEN.findall(_text(root, rel)) if len(value) >= 16 and re.search("[0-9]", value)}
 
 
 def asks_again(workspace):
