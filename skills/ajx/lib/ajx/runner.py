@@ -5876,20 +5876,18 @@ def _refuse_recovery(spec, plan, stages, cleaned_by_hand):
 def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks):
     """End what a killed ajx left at work in these attempts, and look at all again. Until then nobody can ask about their checks and their
     cleanup, and a worker that does not end refuses the call: both come before anything of the call starts."""
-    cut, problem = [Run(spec, c, r, log) for c, r in plan if Run(spec, c, r, None, read_only=True).worker_left()], None
+    cut = [Run(spec, c, r, log) for c, r in plan if Run(spec, c, r, None, read_only=True).worker_left()]
+    if not cut:
+        return None
+    for run in cut:
+        run.ends_only, run.cleaned_by_hand = True, cleaned_by_hand
     try:
-        for run in cut:
-            run.ends_only, run.cleaned_by_hand = True, cleaned_by_hand
-            try:
-                run.go(stages, keep_workspace)
-            except Exception as exc:  # noqa: BLE001  (the others are ended, too)
-                problem = problem or exc
-        if problem:
-            raise problem
-        return looks() if cut else None
+        _go_parallel(cut, int(spec["trial"]["parallel"]), stages, keep_workspace)   # a stop waits there until they are ended
+        return looks()
     except BaseException:
         for run in cut:
             run._leave_no_sign_in()
+        project_files.stopped_says(spec, cut, log)
         raise
 
 

@@ -575,24 +575,20 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 
 // endCut ends what a killed ajx left at work in these attempts, and returns them. Until then nobody can ask about their checks and
 // their cleanup, and a worker that does not end refuses the call: both come before anything of the call starts.
-func endCut(ctx context.Context, sp M, plan []spec.PlanItem, o MatrixOpts, log func(string)) (cut []*Run, err error) {
-	for _, it := range plan {
-		run, problem := loadRun(sp, it.Cell, it.Rep, log, true)
-		if problem != nil {
-			return cut, problem
-		} else if !run.workerLeft() {
-			continue
+func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, log func(string)) (cut []*Run, err error) {
+	for _, it := range checked.plan {
+		run, err := loadRun(sp, it.Cell, it.Rep, log, true)
+		if err == nil && run.workerLeft() {
+			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
+				run.endsOnly, run.cleanedByHand = true, o.CleanedByHand
+				cut = append(cut, run)
+			}
 		}
-		if run, problem = loadRun(sp, it.Cell, it.Rep, log, false); problem != nil {
-			return cut, problem
+		if err != nil {
+			return nil, err
 		}
-		run.endsOnly, run.cleanedByHand = true, o.CleanedByHand
-		if _, problem = run.Go(ctx, o.Stages, o.KeepWorkspace); problem != nil && (err == nil || util.Interrupted(problem)) {
-			err = problem
-		}
-		cut = append(cut, run)
 	}
-	return cut, err
+	return cut, runAll(ctx, cut, checked.parallel, o.Stages, o.KeepWorkspace)
 }
 
 // workerLeft: detectInterrupted has a worker of this attempt to end, or its container.
@@ -753,22 +749,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			return nil, err
 		}
 	}
-	if !o.DryRun {
-		cut, err := endCut(ctx, sp, checked.plan, o, log)
-		if err == nil && len(cut) > 0 { // each can be asked now: before a new attempt begins
-			if problem, stopped := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err }); stopped != nil {
-				err = &interruptError{}
-			} else {
-				err = problem
-			}
-		}
-		if err != nil {
-			for _, run := range cut {
-				run.leaveNoSignIn()
-			}
-			return nil, err
-		}
-	}
 	trial, out, plan := checked.trial, checked.out, checked.plan
 	meta, profiles := checked.meta, checked.profiles
 	parallel, recovery := checked.parallel, checked.recovery
@@ -786,6 +766,27 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log(m)
 		}
 	}
+	if !o.DryRun {
+		cut, err := endCut(ctx, sp, checked, o, logf)
+		if err == nil && len(cut) > 0 { // each can be asked now: before a new attempt begins
+			if problem, stopped := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err }); stopped != nil {
+				err = &interruptError{}
+			} else {
+				err = problem
+			}
+		}
+		if err != nil {
+			var refused *StageRefusalError
+			for _, run := range cut {
+				if !errors.As(err, &refused) { // who runs stage by stage needs it once more
+					run.leaveNoSignIn()
+				}
+			}
+			stoppedSays(sp, cut, log)
+			return nil, err
+		}
+	}
+	plan = checked.plan
 	var runs []*Run
 	if !o.DryRun {
 		for _, it := range plan {
