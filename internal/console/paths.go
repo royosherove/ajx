@@ -577,7 +577,19 @@ func configuredOutput(trial string, sp M) string {
 	return resolvePath(outputName(trial))
 }
 
-func lockName(trial string) string { return spec.OutputName(trial, outputName(trial)) }
+// lockNames is what lockName last said of each trial. A run keeps its second lock under that name, so a console still
+// finds the run of a trial whose file, or whole folder, was renamed or deleted meanwhile.
+var lockNames sync.Map
+
+func lockName(trial string) string {
+	name := spec.OutputName(trial, outputName(trial))
+	if len(rawTOML(trial)) > 0 { // asked last: the file can go between two looks
+		lockNames.Store(trial, name)
+	} else if seen, ok := lockNames.Load(trial); ok {
+		return seen.(string)
+	}
+	return name
+}
 
 // outputName is the path that the trial file names, before its links are followed.
 func outputName(trial string) string {

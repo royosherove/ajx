@@ -437,7 +437,13 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 // suspended (Ctrl-Z), stops the worker of every running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 // When no ajx runs, it ends the workers that a killed one left.
-func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil, nil) }
+func Stop(trial, actor string) (M, error) {
+	trial, err := watchedTrial(trial)
+	if err != nil {
+		return nil, err
+	}
+	return stopRun(trial, actor, nil, nil)
+}
 
 // unplaced is what a person has to hear before a stop ends a run, or a left
 // worker, whose records do not prove which folder it belongs to: an older ajx made
@@ -492,10 +498,6 @@ func askUnplaced(ask M, sure any) error {
 }
 
 func stopRun(trial, actor string, launched onLaunch, sure any) (M, error) {
-	trial, err := watchedTrial(trial)
-	if err != nil {
-		return nil, err
-	}
 	sp, _ := load(trial)
 	entries, _ := readEntries(trial, 0)
 	out := outputDir(trial, sp)

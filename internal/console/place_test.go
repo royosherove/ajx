@@ -59,18 +59,7 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	if err := os.RemoveAll(named); err != nil { // as if a link had been there, and was removed
 		t.Fatal(err)
 	}
-	// Another process holds the second lock: what runner.AcquireMatrixLock leaves in /tmp.
-	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(d.trial)))[:16])
-	writeJSONFile(t, path, M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now(), "output": real})
-	t.Cleanup(func() { _ = os.Remove(path) })
-	held, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	secondLock(t, d.trial, real, sleeper.Process.Pid)
 	if got := outputDir(d.trial, d.spec()); got != real {
 		t.Fatal(got)
 	}
@@ -79,6 +68,61 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	}
 	if _, err := Stop(d.trial, "user"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// secondLock: another process holds the second lock, what runner.AcquireMatrixLock leaves in /tmp. The answer ends that.
+func secondLock(t *testing.T, trial, out string, pid int) (release func()) {
+	t.Helper()
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(trial)))[:16])
+	writeJSONFile(t, path, M{"pid": pid, "host": hostname(), "at": util.Now(), "output": out})
+	t.Cleanup(func() { _ = os.Remove(path) })
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Close() })
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	return func() { held.Close() }
+}
+
+// The trial's folder, or one above it, is renamed or deleted during a run whose page is open: the page still says that
+// the run is at work, Stop reaches it, and once it ended the page says that too.
+func TestThePageKnowsTheRunWhenTheTrialsFolderIsGone(t *testing.T) {
+	for how, lose := range map[string]func(dir string) error{
+		"deleted": os.RemoveAll,
+		"renamed": func(dir string) error { return os.Rename(dir, dir+"-2") },
+		"parent":  func(dir string) error { return os.Rename(filepath.Dir(dir), filepath.Dir(dir)+"-2") },
+	} {
+		t.Run(how, func(t *testing.T) {
+			d := newTestServer(t, "0")
+			d.set("trial", "id", "its-own-name", 0) // a page that forgot it looks for "trial"
+			process := func() M { t.Helper(); return util.Map(d.state()["process"]) }
+			if process()["state"] != "idle" {
+				t.Fatal("no run began")
+			}
+			out, sleeper := d.terminalRun(d.trial)
+			over := secondLock(t, d.trial, out, sleeper.Process.Pid)
+			if err := lose(filepath.Dir(d.trial)); err != nil {
+				t.Fatal(err)
+			}
+			if p := process(); p["state"] != "running" || util.Int(p["pid"], 0) != sleeper.Process.Pid {
+				t.Fatal(p)
+			}
+			if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 200 {
+				t.Fatal(status, string(raw))
+			}
+			_ = sleeper.Wait()
+			over()
+			if p := process(); p["state"] != "idle" {
+				t.Fatal(p)
+			}
+			if status, _, raw := d.request("/api/stop", M{}, true, nil); status != 400 || !strings.Contains(string(raw), "no run is in progress") {
+				t.Fatal(status, string(raw))
+			}
+		})
 	}
 }
 
