@@ -974,6 +974,44 @@ func TestAWordHiddenAtOnePlaceIsNamedAtTheOther(t *testing.T) {
 	}
 }
 
+// A key in groups is hidden whole or its rest is named, and a plain word that was hidden in any form is named where it
+// stands again. The list is shared with the Python CLI; {C} stands for curl, {V} and {U} for a password in
+// base64, as the file must pass the secret scan.
+func TestNoPartOfAHiddenValueStandsInSilence(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(paritytest.Root(), "skills", "ajx", "tests", "fixtures", "issue-words-again.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Command, Output, Prose string
+		Gone, Named            []string
+	}
+	encoded := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	list := strings.NewReplacer("{C}", "curl", "{V}", encoded("tigermoon"), "{U}", encoded("app:tigermoon")).Replace(string(data))
+	if err := json.Unmarshal([]byte(list), &cases); err != nil || len(cases) < 20 {
+		t.Fatal(err, len(cases))
+	}
+	for _, c := range cases {
+		ask := askOf("ASK-001", "Login fails", "E-001")
+		ask["how_observed"] = c.Prose
+		runDir, l := issueRun(t, []any{ask}, []util.M{tool("E-001", c.Command, c.Output, true)}, nil)
+		text, summary := issueText(t, runDir, l, "ASK-001")
+		named := []string{}
+		for _, item := range util.List(summary["could_be_secret"]) {
+			named = append(named, util.Str(util.Map(item)["word"]))
+		}
+		if !slices.Equal(named, c.Named) {
+			t.Errorf("%s: named %q, want %q", c.Command, named, c.Named)
+		}
+		_, body, _ := strings.Cut(text, "\n\n# ")
+		for _, piece := range c.Gone {
+			if strings.Contains(body, piece) {
+				t.Errorf("%s: %q stands in the text", c.Output, piece)
+			}
+		}
+	}
+}
+
 // TestTheLogOfAnInstallPushesNoWordOut: the list is shared with the Python CLI.
 func TestTheLogOfAnInstallPushesNoWordOut(t *testing.T) {
 	text := "I replaced changeme with Welcome@123, not dragon22.\nOutput:\n\n```text\n"

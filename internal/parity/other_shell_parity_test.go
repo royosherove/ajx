@@ -32,6 +32,7 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 		"an address and no file":    {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
 		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", "COLOUR has another value than when this attempt began"},
 		"a name that .NET joins":    {"", "", "ConnectionStrings__Default=Host=h;Database=test", "", "ConnectionStrings__Default is not set, and was when this attempt began"},
+		"a name that begins as ajx": {"", "", "AJX_SHOP_DB=test", "", "AJX_SHOP_DB is not set, and was when this attempt began"},
 		"a terminal's own":          {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
 		"one that a command names":  {"", "", "CI_JOB_ID=77", "", "CI_JOB_ID is not set, and was when this attempt began"},
 		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},

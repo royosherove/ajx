@@ -71,15 +71,18 @@ class _OwnCopy:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
             if os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs"):
-                if not self.rest:
-                    continue
-                with _unsafe(src):  # a .git folder, a bare repository
-                    self.settle_git(src, dst, None, moved=False)
-                    self.own_hooks(src, dst, os.path.dirname(dst))
-                # Below it: the repositories of submodules, also those not checked out, and worktrees that a tool
-                # keeps there.
-                todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path, self.linked) for entry in os.scandir(dst)
-                         if entry.is_dir() and entry.name not in ("objects", "refs", "worktrees")]
+                parts = [entry for entry in os.scandir(dst) if entry.name not in ("objects", "refs", "worktrees")]
+                # .git/hooks -> ../.githooks. Files and info stay copies: ajx writes in config and info/exclude, and not in a file
+                # of the project.
+                parts = [entry for entry in parts if not (entry.is_dir() and entry.name != "info" and os.path.islink(f"{src}/{entry.name}") and self.relink(f"{src}/{entry.name}", entry.path))]
+                if self.rest:
+                    with _unsafe(src):  # a .git folder, a bare repository
+                        self.settle_git(src, dst, None, moved=False)
+                        self.own_hooks(src, dst, os.path.dirname(dst))
+                # Below it: single hooks, the repositories of submodules, also those not checked out, and worktrees that
+                # a tool keeps there.
+                todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path, self.linked) for entry in parts
+                         if entry.is_dir(follow_symlinks=False)]
                 continue
             # record: when that of a process of the person's was written, in this folder.
             record, entries = None, sorted(os.scandir(dst), key=lambda e: os.fsencode(e.name))
@@ -160,19 +163,39 @@ class _OwnCopy:
         for path, text in self.made:
             there = os.path.dirname(path) + "/" + text
             if not os.path.isabs(text) and os.path.exists(path) and os.path.exists(there) and os.path.samefile(path, there):
-                _replace_by_link(path, text)
-        for source, top in self.repos:
-            if self.rest:
+                self.replace_by_link(path, text)
+        if self.rest:
+            for source, top in self.repos:
                 self.tracked_caches(source, top)
-            if not self.links:
-                continue
+            self.keep_times()   # before git notes them
+        for _, top in self.repos if self.links else ():
             # No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
             named = ask_git(top, None, "", "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$")[0].split("\0")
             off = [arg for name in named if name for arg in ("-c", name + ("=false" if name.endswith(".required") else "="))]
+            lock = ask_git(top, None, "", "rev-parse", "--git-path", "index.lock")[0].strip()
+            lock = lock and _resolve_from(top, lock)
+            index = lock.removesuffix(".lock")
+            times = [(path, os.stat(path)) for path in (index, os.path.dirname(index))] if os.path.exists(index) else ()
             ask_git(top, None, "", "-c", f"core.hooksPath={os.devnull}", *off, "update-index", "-q", "--refresh")
-            if lock := ask_git(top, None, "", "rev-parse", "--git-path", "index.lock")[0].strip():   # it took too long
+            if lock:   # it took too long
                 with suppress(OSError):
-                    os.remove(_resolve_from(top, lock))
+                    os.remove(lock)
+            for path, info in times:
+                _set_time(path, info)
+
+    def keep_times(self):
+        """Gives what ajx wrote, removed or linked in the workspace the time that it has in the starting files, as a plain copy
+        has it: make and the like compare times, also those of folders. What is newer in the starting files was changed there since."""
+        todo = [self.workspace]
+        while todo:
+            path = todo.pop()
+            with suppress(OSError):   # gone there, or not made of them
+                info, link = os.lstat(path), os.path.islink(path)
+                if stat.S_ISDIR(info.st_mode):
+                    todo += paths_in(path)
+                was = os.stat(self.fixture + path[len(self.workspace):], follow_symlinks=not link)   # the copy followed links
+                if was.st_mtime_ns < info.st_mtime_ns:
+                    _set_time(path, was)
 
     def tracked_caches(self, source, top):
         """Brings the files in __pycache__ that git tracks: the copy leaves those folders out, and git would call them
@@ -228,7 +251,7 @@ class _OwnCopy:
         at = step
         while at != self.fixture and _inside(at, self.fixture):
             if bazel_link(at) or mill_output(at):   # dist -> bazel-bin/dist: it leads nowhere until the tool builds here
-                _replace_by_link(path, os.path.relpath(step, os.path.dirname(source)))
+                self.replace_by_link(path, os.path.relpath(step, os.path.dirname(source)))
                 return True
             at = os.path.dirname(at)
         for target in (os.path.realpath(source), os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step)), step):
@@ -238,9 +261,30 @@ class _OwnCopy:
             if not own or _inside(path, own) or not (os.path.isdir if folder else os.path.isfile)(own):
                 continue  # left out of the copy
             self.made.append((path, text))
-            _replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
+            self.replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
             return True
         return False
+
+    def replace_by_link(self, path, link):
+        """Puts a link in the place of path, also where the copied folders are read-only. The link has the time of the one that
+        it is a copy of, and its folder keeps its own."""
+        parent = os.path.dirname(path)
+        info = os.stat(parent)
+        mode = stat.S_IMODE(info.st_mode)
+        os.chmod(parent, mode | 0o700)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                for folder, _, _ in os.walk(path):
+                    os.chmod(folder, 0o700)
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            os.symlink(link, path)
+        finally:
+            os.chmod(parent, mode)
+        with suppress(OSError):
+            _set_time(path, os.lstat(self.fixture + path[len(self.workspace):]))
+        _set_time(parent, info)
 
     # ------------------------------------------------------------------ git
 
@@ -744,21 +788,10 @@ def same_venv(folder, env):
     return ""
 
 
-def _replace_by_link(path, link):
-    """Puts a link in the place of path, also where the copied folders are read-only."""
-    parent = os.path.dirname(path)
-    mode = stat.S_IMODE(os.stat(parent).st_mode)
-    os.chmod(parent, mode | 0o700)
-    try:
-        if os.path.isdir(path) and not os.path.islink(path):
-            for folder, _, _ in os.walk(path):
-                os.chmod(folder, 0o700)
-            shutil.rmtree(path)
-        else:
-            os.remove(path)
-        os.symlink(link, path)
-    finally:
-        os.chmod(parent, mode)
+def _set_time(path, info):
+    """Gives path, a link itself too, the time of info."""
+    with suppress(OSError):
+        os.utime(path, ns=(info.st_mtime_ns, info.st_mtime_ns), follow_symlinks=False)
 
 
 def is_venv(folder):
