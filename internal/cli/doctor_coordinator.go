@@ -127,13 +127,13 @@ func coordinatorUnixSocket(parent string) (err error) {
 }
 
 func coordinatorProcessInspection() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Match the guardian's inventory command. Do not expose the process
 	// inventory in doctor output; only verify that our own group is visible.
 	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pgid=,stat=")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-	cmd.WaitDelay = 100 * time.Millisecond
+	cmd.WaitDelay = 2 * time.Second // on a loaded machine what ps wrote is read late, and that is no refusal
 	data, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("/bin/ps process inspection failed: %w", err)

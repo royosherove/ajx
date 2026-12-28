@@ -246,6 +246,59 @@ func TestParityALostKeyAsksOnce(t *testing.T) {
 	}
 }
 
+// ajx was killed while its workers were at work, and one attempt has not begun. A call that asks about the killed ones has started nothing, whether
+// one attempt runs at a time or two, and with `ajx ci`; where the run began, the same call goes on with all.
+func TestParityACallThatAsksHasStartedNothing(t *testing.T) {
+	for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "ci"}} {
+		for _, parallel := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s then %s %d at once", order[0], order[1], parallel), func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				at := func(file string) string { return filepath.Join(dir, file) }
+				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+				os.WriteFile(at("slow"), nil, 0o644)
+				// The cell that has not begun stands first: with one at a time it was started before the question, too.
+				os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"%[1]s/ws\"\nparallel = %[2]d\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+					"[adapters.w]\nexecute = [\"/bin/sh\", \"-c\", \"echo $AJX_CELL >> %[1]s/began; echo $$ > %[1]s/worker.pid; test ! -e %[1]s/slow || exec sleep 60\"]\n"+
+					"[[cells]]\nid = \"new\"\nharness = \"w\"\n[[cells]]\nid = \"a\"\nharness = \"w\"\n[[cells]]\nid = \"b\"\nharness = \"w\"\n[[verify]]\nname = \"w\"\nrun = \"echo $SHOP_DB >> %[1]s/did\"\n", dir, parallel)), 0o644)
+				command := func(which, shell string, args ...string) *exec.Cmd {
+					cmd := exec.Command(goBin, args...)
+					if which == "py" {
+						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+					}
+					cmd.Dir, cmd.Env = dir, append(env(), shell)
+					return cmd
+				}
+				began := func() int { data, _ := os.ReadFile(at("began")); return strings.Count(string(data), "\n") }
+				first := command(order[0], "SHOP_DB=test", "run", "trial.toml", "--cells", "a,b", "--no-synthesis")
+				if err := first.Start(); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 600 && began() < parallel; i++ {
+					time.Sleep(50 * time.Millisecond)
+				}
+				first.Process.Kill()
+				first.Wait()
+				if began() != parallel {
+					t.Fatalf("%d workers began", began())
+				}
+				os.Remove(at("slow"))
+				again := []string{"run", "trial.toml", "--no-synthesis"}
+				if order[1] == "ci" {
+					again = []string{"ci", "trial.toml", "--allow-reuse"}
+				}
+				out, _ := command(order[1], "SHOP_DB=own", again...).CombinedOutput()
+				if _, err := os.Stat(at("did")); !strings.Contains(string(out), "-r1: its checks were not run: SHOP_DB has another value") || began() != parallel || err == nil {
+					t.Errorf("%d workers more\n%s", began()-parallel, out)
+				}
+				out, _ = command(order[1], "SHOP_DB=test", again...).CombinedOutput()
+				if did, _ := os.ReadFile(at("did")); string(did) != "test\ntest\ntest\n" || began() != 3 {
+					t.Errorf("%d workers in all, the checks got %q\n%s", began(), did, out)
+				}
+			})
+		}
+	}
+}
+
 // One yes is for all attempts of the trial that began before it and differ in the same way, also when each is typed by itself. Many variables are one question.
 func TestParityOneYesForAllAttempts(t *testing.T) {
 	for _, order := range [][2]string{{"go", "py"}, {"py", "go"}} {

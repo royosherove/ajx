@@ -591,6 +591,34 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
 }
 
+// endCut ends what a killed ajx left at work in these attempts, and returns them. Until then nobody can ask about their checks and
+// their cleanup, and a worker that does not end refuses the call: both come before anything of the call starts.
+func endCut(ctx context.Context, sp M, checked *matrixInspection, o MatrixOpts, log func(string)) (cut []*Run, err error) {
+	for _, it := range checked.plan {
+		run, err := loadRun(sp, it.Cell, it.Rep, log, true)
+		if err == nil && run.workerLeft() {
+			if run, err = loadRun(sp, it.Cell, it.Rep, log, false); err == nil {
+				run.endsOnly, run.cleanedByHand = true, o.CleanedByHand
+				cut = append(cut, run)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return cut, runAll(ctx, cut, checked.parallel, o.Stages, o.KeepWorkspace)
+}
+
+// workerLeft: detectInterrupted has a worker of this attempt to end, or its container.
+func (r *Run) workerLeft() bool {
+	execute, cleanup := r.Status("execute"), r.State["worker_cleanup"]
+	if r.copied || execute == "done" && !isTerminal(r.Status("teardown")) && cleanup == nil { // what it left stays up for the checks
+		return false
+	}
+	return execute == "running" || (isTerminal(execute) || util.Get(r.State, "worker_cleanup", "confirmed") == false) &&
+		(!util.WorkerSettled(r.State) || exists(filepath.Join(r.RunDir, "runner.container.json")))
+}
+
 // changedSince is why the checks of a recorded attempt cannot judge it any more; "" when they can.
 func changedSince(sp M, note bool) string {
 	since := InputsSinceFor(sp, false)
@@ -762,6 +790,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if !o.DryRun {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		reports = reportsOf(out, log)
+		reports.Owed = func(id string) bool { return owes(out, id) }
 		looksAgain(sp, out, log)
 		kept := keptReports(out, true)
 		maps.DeleteFunc(kept, func(id, _ string) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
@@ -800,6 +829,28 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log(m)
 		}
 	}
+	if !o.DryRun {
+		cut, err := endCut(ctx, sp, checked, o, logf)
+		if err == nil && len(cut) > 0 { // each can be asked now: before a new attempt begins
+			if problem, stopped := util.While(ctx, func() (err error) { checked, err = inspectMatrix(sp, o); return err }); stopped != nil {
+				err = &interruptError{}
+			} else {
+				err = problem
+			}
+		}
+		if err != nil {
+			for _, run := range cut {
+				run.signInEnds(o.Stages, false, err)
+			}
+			if len(cut) > 0 { // the killed ajx's copy has done its work: who deletes the reports now begins anew, but for what is owed
+				reports.End()
+				spec.KeptFor(out).Finish()
+			}
+			stoppedSays(sp, cut, log)
+			return nil, err
+		}
+	}
+	plan = checked.plan
 	var runs []*Run
 	if !o.DryRun {
 		for _, it := range plan {
@@ -983,7 +1034,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	reports.Begin()
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
-	reports.Owed = func(id string) bool { return owes(out, id) }
 	back, lost := reports.End()
 	spec.KeptFor(out).Finish()
 	if len(back) > 0 {

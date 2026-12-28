@@ -1843,6 +1843,7 @@ class Run(held_sign_in.Holder):
     _older_owes = False  # an older ajx left the mark `preflight_made` to this one
     remade = False  # this call did narrate or extract again
 
+    ends_only = False        # go() only ends what a killed ajx left at work: see _end_cut
     _settings_key = ""   # of the marks that this process made
 
     def __init__(self, spec, cell, rep, log, read_only=False):
@@ -4996,6 +4997,13 @@ class Run(held_sign_in.Holder):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
             self._end_recorded_container()
 
+    def worker_left(self):
+        """_detect_interrupted has a worker of this attempt to end, or its container."""
+        execute, cleanup = self.status("execute"), self.state.get("worker_cleanup")
+        if self.copied or execute == "done" and self.status("teardown") not in TERMINAL and not cleanup:   # what it left stays up for the checks
+            return False
+        return execute == "running" or execute in TERMINAL and (not util.worker_settled(self.state) or (self.run_dir / "runner.container.json").exists())
+
     def _end_recorded_container(self):
         """A container that is still on record, also when no stage is left to run or the cleanup is refused."""
         try:
@@ -5113,12 +5121,15 @@ class Run(held_sign_in.Holder):
             finally:
                 with noted_stops():  # a stop waits until the copy is gone
                     # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
-                    if not (ended and stages and "archive" not in stages and self.done("prepare")
-                            and self.status("narrate") not in TERMINAL):
+                    if self.ends_only:
+                        pass   # this process goes on with the attempt, or _end_cut does it
+                    elif not (ended and stages and "archive" not in stages and self.done("prepare")
+                              and self.status("narrate") not in TERMINAL):
                         self._leave_no_sign_in()
                     elif not self.state.get("archived"):   # the process of the next stages would not know it
                         self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
-                    self._sign_ins_checked()
+                    if not self.ends_only:
+                        self._sign_ins_checked()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -5130,6 +5141,8 @@ class Run(held_sign_in.Holder):
         self._detect_interrupted()
         if "run_dir_mode" in self.state:   # left by an ajx that was killed
             self._close_archived(self._checks_owed())
+        if self.ends_only:
+            return self.state
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]
@@ -5884,6 +5897,39 @@ def refuse_output(spec, plan=None, stages=None):
     return inputs
 
 
+def _refuse_recovery(spec, plan, stages, cleaned_by_hand, log):
+    runs = [Run(spec, c, r, log) for c, r in plan]   # not to look at only: a cleanup takes a damaged record
+    for run in runs:
+        run.cleaned_by_hand = cleaned_by_hand
+        run.refuse_place(stages)
+        if run.status("execute") != "running":   # else its worker is ended first
+            run.refuse_values(stages)
+    refuse_older_workers(spec, plan)   # after the place: a copy's worker belongs to another folder
+    refuse_in_reports(runs, stages)
+
+
+def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, reports):
+    """End what a killed ajx left at work in these attempts, and look at all again. Until then nobody can ask about their checks and their
+    cleanup, and a worker that does not end refuses the call: both come before anything of the call starts."""
+    cut = [run for run in (Run(spec, c, r, log) for c, r in plan) if run.worker_left()]
+    if not cut:
+        return None
+    for run in cut:
+        run.ends_only, run.cleaned_by_hand = True, cleaned_by_hand
+    try:
+        _go_parallel(cut, int(spec["trial"]["parallel"]), stages, keep_workspace)   # a stop waits there until they are ended
+        return looks()
+    except BaseException:
+        with noted_stops():
+            for run in cut:
+                run._leave_no_sign_in()
+                run._sign_ins_checked()
+        reports.end()   # the killed ajx's copy has done its work: who deletes the reports now begins anew, but for what is owed
+        kept.store(Path(spec["trial"]["output_dir"])).finish()
+        project_files.stopped_says(spec, cut, log)
+        raise
+
+
 def changed_since(spec, note=False):
     """Why the checks of a recorded attempt cannot judge it any more; "" when they can."""
     since = inputs_since(spec, skills=False)
@@ -6009,13 +6055,17 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
             reports = _reports_of(out, log)
+            reports.owed = lambda name: project_files.owes(out, name)
             project_files.looks_again(spec, out, log)
             left = {name: place for name, place in project_files.kept_reports_of(out).items() if not (out / "runs" / name / "state.json").exists()}
             if left and not cleanup_only(stages):   # it would be paid again
                 raise specmod.SpecError(f"the reports of {inputfiles.listing(sorted(left, key=os.fsencode))} are gone from the output folder. ajx has them in `{left[min(left, key=os.fsencode)]}` and cannot "
                                         "put them back: something else stands in their place, the disk is full, or the trial was moved. Put that right and run again. When you do not need them, delete that folder")
         # Cleanup of recorded attempts is not held up by a report file or a change.
-        inputs = None if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
+        def looks():
+            return _refuse_recovery(spec, plan, stages, cleaned_by_hand, log) if recovery else util.say_when_slow()(refuse_output)(spec, plan, stages=stages)
+
+        inputs = None if recovery else looks()
         if not recovery and not dry_run:
             refuse_today(spec, log)
         if inputs and inputs.refused():
@@ -6027,17 +6077,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     if (out / "runs" / f"{c['id']}-r{r}" / "state.json").is_file()]
             if not plan:
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
+            looks()
+            log("Recovering original attempts with cleanup and offline rendering only.")
+        if not dry_run:
+            inputs = _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, reports) or inputs
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         for run in runs:
             run.cleaned_by_hand = cleaned_by_hand
-        for run in runs if recovery else ():
-            run.refuse_place(stages)
-            if run.status("execute") != "running":   # else its worker is ended first
-                run.refuse_values(stages)
-        if recovery:
-            refuse_older_workers(spec, plan)   # after the place: a copy's worker belongs to another folder
-            refuse_in_reports(runs, stages)
-            log("Recovering original attempts with cleanup and offline rendering only.")
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
             replay = any(s in NOT_REDOABLE and run.status(s) in TERMINAL for s in stages)  # passes over this attempt
             refusal = "" if replay else run._check_again()[1]
@@ -6142,7 +6188,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if reports.ended:
                 return
             reports.ended = True
-            reports.owed = lambda name: project_files.owes(out, name)
             back, lost = reports.end()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "

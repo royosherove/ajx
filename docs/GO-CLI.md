@@ -1403,6 +1403,9 @@ holds for them alone, and for every attempt of the trial that began before it an
 `AWS_SESSION_TOKEN`) are other ones each day, and so is a `GITHUB_TOKEN` in each job of GitHub Actions: for those ajx warns and goes on (not when they are gone, or lasting ones stand there now: then the tools can take another account), as it does when an older ajx began the attempt.
 When `.ajx-console/settings.key` is gone (`git clean -fdx`; a CI job that keeps the reports and not that folder), nothing can be compared with the start: then ajx asks, once for each attempt, for the shell and the files of the workspace together. Not seen: another folder or file behind the same value (an `.env`, `~/.aws/config`).
 
+A call that asks or refuses has started nothing. When a killed ajx left workers, the next call ends them first, then looks at all its attempts, and only then begins
+a new one. So one question holds back the new attempts of that call too; `--runs` names those that shall go on without it.
+
 A check that failed while the agent's own key was missing, and the attempt had begun with that key, is recorded as "could not
 check". Without a `[[teardown]]` it is asked again once the key is back; a cleanup does not wait for that key, and after it the check
 stays without a verdict.

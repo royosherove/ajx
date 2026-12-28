@@ -106,6 +106,7 @@ type Run struct {
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
 	shellTold       string             // how the shell differs where askShell does not ask
+	endsOnly        bool               // Go only ends what a killed ajx left at work: see endCut
 	settingsKey     string             // of the marks that this process made
 	saidRight       bool               // the file that askShell named was made
 	saidLost        bool               // the same, where the marks could not be compared: it is for the files, too
