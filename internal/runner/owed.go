@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,32 +31,67 @@ func (r *Run) checksRun(stages []string) bool {
 		(len(stages) == 0 || util.Contains(stages, "teardown") || r.addsTeardown(stages))
 }
 
+// runsNow is what these stages (none: a plain run) do with an attempt that began: they run its [[teardown]], and ask these of its [[verify]]
+// checks. The question about another shell and the line that names the commands before the first one are both made from it.
+func (r *Run) runsNow(stages []string) (cleans bool, checks []M) {
+	ran := isTerminal(r.Status("execute"))
+	if r.done("prepare") && ran && (util.Contains(stages, "prepare") || util.Contains(stages, "execute")) {
+		return false, nil // such stages are refused for an attempt that ran
+	}
+	cleans = r.teardownRuns(stages) && !r.cleanedByHand && !r.teardownSettled() && !r.nothingStarted()
+	first, refusal := r.checkAgain()
+	if ran && refusal == "" && r.checksRun(stages) && !(CleanupOnly(stages) && changedSince(r.Spec, false) != "") { // else the cleanup goes on without them
+		checks = r.stillAsked(first)
+	}
+	return cleans, checks
+}
+
+// namedNow is the trial with only the commands that this call can still run, and the attempts that run one.
+func namedNow(sp M, plan []spec.PlanItem, runs []*Run, stages []string) (M, []spec.PlanItem) {
+	left, items, asked := maps.Clone(sp), []spec.PlanItem{}, []any{}
+	left["setup"], left["preflight"], left["teardown"] = nil, nil, nil
+	for i, r := range runs {
+		cleans, checks := r.runsNow(stages)
+		if r.canStart(stages) {
+			cleans, checks = true, util.Maps(sp["verify"])
+			if !r.done("prepare") {
+				left["setup"], left["preflight"] = sp["setup"], sp["preflight"]
+			}
+		}
+		if cleans {
+			left["teardown"] = sp["teardown"]
+		}
+		for _, check := range checks {
+			asked = append(asked, check)
+		}
+		if cleans || len(checks) > 0 {
+			items = append(items, plan[i])
+		}
+	}
+	left["verify"] = asked
+	return left, items
+}
+
+// canStart: the worker of this attempt can still start with these stages. After a [[setup]] that did not end well only the cleanup is owed.
+func (r *Run) canStart(stages []string) bool {
+	return !isTerminal(r.Status("execute")) && (len(stages) == 0 || util.Contains(stages, "prepare") || util.Contains(stages, "execute")) &&
+		(r.done("prepare") || !r.setupStarted() || !isTerminal(r.Status("prepare")))
+}
+
 // variableGone refuses the checks and the cleanup of an attempt while a variable that its sign-in names for them has no value here, or one of the
 // shell is not as it was when the attempt began (othershell.go): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back.
 func (r *Run) variableGone(stages []string) error {
 	if r.cleanedByHand || !r.done("prepare") && !r.setupStarted() {
 		return nil
 	}
-	if r.done("prepare") && isTerminal(r.Status("execute")) && (util.Contains(stages, "prepare") || util.Contains(stages, "execute")) {
-		return nil // such stages are refused for an attempt that ran
-	}
 	auth, err := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
 	if err != nil {
 		return nil // whoever needs it says the error
 	}
-	cleans := r.teardownRuns(stages) && r.cleansWithCommand()
-	first, refusal := r.checkAgain() // refused: no variable brings these checks back
-	var due []M                      // the checks still to ask that can reach another place in another shell
-	for i, check := range util.Maps(r.Spec["verify"]) {
-		if (len(first) == 0 || noVerdict(first[i]) || util.Truthy(first[i]["left_running"])) && canReach(check) {
-			due = append(due, check)
-		}
-	}
-	commands := r.asksCommand(first)
-	checks := refusal == "" && isTerminal(r.Status("execute")) && r.checksRun(stages) && (commands || len(addressNames(due)) > 0)
-	if checks && CleanupOnly(stages) && changedSince(r.Spec, false) != "" {
-		checks = false // the cleanup goes on without them
-	}
+	cleans, due := r.runsNow(stages)
+	cleans = cleans && r.cleansWithCommand()
+	commands := slices.ContainsFunc(due, r.startsCommand)
+	checks := commands || len(addressNames(due)) > 0
 	missing := ""
 	if cleans || checks && commands { // no sign-in reaches an address
 		missing = strings.Join(plugin.CommandsMiss(auth, spec.WorkerEnv(r.Spec, r.Cell, auth)), ", ")
@@ -69,9 +105,12 @@ func (r *Run) variableGone(stages []string) error {
 		if cleans && r.marksLost() && r.otherValues() != "" {
 			return nil // valuesProblem says it: the lost key is needed for more
 		}
-		if !checks && !goesOn {
+		if goesOn {
+			due = util.Maps(r.Spec["verify"])
+		} else if !checks {
 			due = nil
 		}
+		due = slices.DeleteFunc(slices.Clone(due), func(check M) bool { return !canReach(check) })
 		if why = r.askShell(cleans || goesOn && len(util.List(r.Spec["teardown"])) > 0, due); why == "" {
 			why = r.askDocker()
 		}

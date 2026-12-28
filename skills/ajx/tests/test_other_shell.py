@@ -112,6 +112,38 @@ class OtherShellTest(unittest.TestCase):
         self.assertRegex(said, r"^ZZ is not set, and was when this attempt began\. These differ too: SHOP_DATABASE, A0, A1, A2, A3 and 5 more\. So ")
         self.assertNotIn("v-secret", said + json.dumps(run.state))
 
+    def test_without_a_folder_for_the_key_it_asks_and_never_goes_on_unasked(self):
+        run = self.attempt({}, (), "make reset")
+        folder = Path(run.spec["path"]).parent / ".ajx-console"
+        folder.write_text("a file has the name")
+        run.run_dir, run.log, run.save = Path(run.spec["path"]).parent / "p", self.fail, lambda: None
+        self.assertIn(f"ajx cannot write and read {folder}, so", other_shell.no_marks(run.spec))
+        with mock.patch.dict(os.environ, {"SHOP_DB": "v-secret", "GONE": "v-secret"}, clear=True):
+            other_shell.record(run)
+            for _ in range(2):   # the same shell asks too, for nobody can tell; a yes holds for one call
+                said = other_shell.asks(run, True, ())
+                self.assertRegex(said, r"^SHOP_DB cannot be compared .*\. ajx could not write and read `\.ajx-console` when this attempt began, .*That holds for one call")
+                self.assertNotIn("v-secret", said + json.dumps(run.state))
+                yes = Path(said.split("first type `touch ")[1].split("`")[0])
+                self.assertEqual(yes.parent, run.run_dir)
+                yes.touch()
+                self.assertEqual(other_shell.asks(run, True, ()), "")
+                other_shell.accept(run)
+                self.assertFalse(yes.exists())
+        folder.unlink()   # mended: one more question, and from then on there are marks
+        with mock.patch.dict(os.environ, {"SHOP_DB": "own", "NEW": "1"}, clear=True):
+            said = other_shell.asks(run, True, ())
+            self.assertRegex(said, "^NEW is set, and was not|^GONE is not set, and was")
+            yes = Path(said.split("first type `touch ")[1].split("`")[0])
+            self.assertEqual(yes.parent, folder)
+            yes.touch()
+            self.assertEqual(other_shell.asks(run, True, ()), "")
+            run.said_right = True
+            other_shell.accept(run)
+            self.assertEqual((other_shell.asks(run, True, ()), other_shell.no_marks(run.spec)), ("", ""))
+        with mock.patch.dict(os.environ, {"SHOP_DB": "third", "NEW": "1"}, clear=True):
+            self.assertIn("SHOP_DB has another value", other_shell.asks(run, True, ()))
+
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):
         first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_X")}
         self.assertEqual(self.asks({}, first, {}, teardown="drop $SET_HERE $TAKEN_DB"), ([], []))
@@ -142,10 +174,6 @@ class OtherShellTest(unittest.TestCase):
             run.spec["verify"] = [check]
             with self.subTest(check), mock.patch.dict(os.environ, {"COLOUR": "red", "SHOP_ID": "1"}, clear=True):
                 other_shell.record(run)
-                self.assertEqual("shell_values" in run.state, other_shell.can_reach(check))
-                run.spec["teardown"] = [{"run": "make reset"}]
-                other_shell.record(run)
-                run.spec["teardown"] = []
                 with mock.patch.dict(os.environ, {"COLOUR": "blue", "SHOP_ID": "2"}, clear=True):
                     self.assertEqual(set(other_shell.others(run, False, [check])[0]), found)
                     self.assertEqual(other_shell.address_changed(run), changed)   # the sign-in says nothing of an address

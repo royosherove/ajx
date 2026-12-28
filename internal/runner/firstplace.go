@@ -57,13 +57,20 @@ func (r *Run) inProject() string { return r.around().Project() }
 // asksCommand: a check of these runs a command of the trial (or a plugin, which can).
 // first: the recorded checks, where one with a verdict is not asked again.
 func (r *Run) asksCommand(first []M) bool {
+	return slices.ContainsFunc(r.stillAsked(first), r.startsCommand)
+}
+
+func (r *Run) startsCommand(check M) bool {
+	return check["type"] != "file_exists" && check["type"] != "http" && !r.needsReleased(check)
+}
+
+func (r *Run) stillAsked(first []M) (checks []M) {
 	for i, check := range util.Maps(r.Spec["verify"]) {
-		if kind := util.S(check["type"]); kind != "file_exists" && kind != "http" && !r.needsReleased(check) &&
-			(len(first) == 0 || noVerdict(first[i]) || util.Truthy(first[i]["left_running"])) {
-			return true
+		if len(first) == 0 || noVerdict(first[i]) || util.Truthy(first[i]["left_running"]) {
+			checks = append(checks, check)
 		}
 	}
-	return false
+	return checks
 }
 
 // confirmed: the cleanup is confirmed, the trial has no command that this attempt never ran, and

@@ -53,7 +53,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `given` | A keyed mark of each secret value that the attempt was given, with its variable's name, never the value or its length. While one is not found in a later terminal, the output of checks and cleanup reads `not kept: ...`. Missing: an older ajx made the attempt |
-| `state.json` | `shell_values` | A keyed digest of each variable of the shell that began the attempt, by its name (`values`), never the value, and when (`at`). Owed checks and cleanups wait while one differs that no terminal sets anew |
+| `state.json` | `shell_values` | A keyed digest of each variable of the shell that began the attempt, by its name (`values`), never the value, and when (`at`). Owed checks and cleanups wait while one differs that no terminal sets anew. Without `.ajx-console/settings.key` there is no digest (`key` is empty, each value `unknown`), and they wait in every later call |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `teardown.not_run` | The `[[teardown]]` commands that had not ended well when a person confirmed the cleanup (`--cleaned-by-hand`): they were not run again. In `run.json` their number |
 | `state.json` | `teardown.ended_well`, `teardown.each_ended_well` | The `[[teardown]]` commands that ended well at some run of a cleanup that is not confirmed yet, and whether each one did: a removal that is repeated can fail because it had worked |
@@ -632,7 +632,7 @@ and it is emptied: the run still ends well. ajx cannot see which database, serve
 NOTE These commands run as you: [[teardown]] `npm run db:drop`; [[verify]] `npm test`. Which database, server or account they use, ajx cannot see. Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network.
 ```
 
-- `validate`, `doctor`, `run`, its dry run, `ci`, the page's Start card and its Restart box say it. It asks nothing and stops nothing. `run` says it once for each call, not for each attempt, and names what that call can still run.
+- `validate`, `doctor`, `run`, its dry run, `ci`, the page's Start card and its Restart box say it. It asks nothing and stops nothing. `run` says it once for each call, not for each attempt, and names what that call can still run: also a check that was cut and a cleanup that was held back, with the text that they have today, whatever stages you type.
 - Not named are commands that only read (`test -f out.csv`, `grep`), that only change files in the workspace (`git init`, `mkdir`, `cp a b`, `rm -rf out`), that can only reach the
   attempt's own things (`dropdb shop_$AJX_RUN_TOKEN`), and those in a container of ajx with `network = "none"`. A trial with nothing else gets no line.
   Only a few plain programs count so. `find`, `awk`, a script and `git commit` (it runs the project's hooks) are named: ajx cannot tell what they do.

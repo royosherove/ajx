@@ -59,6 +59,7 @@ def _mark(key, name, value=None):
 
 
 KEY_LOST = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+NO_KEY = "ajx could not write and read `.ajx-console` when this attempt began, so it cannot tell what "
 
 
 def marks_lost(run):
@@ -67,13 +68,26 @@ def marks_lost(run):
     return isinstance(saved, dict) and isinstance(saved.get("values"), dict) and saved.get("key") != inputfiles.keyed_digest(_key(run, False), "key")
 
 
+def no_marks(spec):
+    """What a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can."""
+    path = Path(spec["path"]).resolve()
+    if not any(can_reach(check) for check in (*spec["teardown"], *spec["verify"])) or inputfiles.settings_key(path, True):
+        return ""
+    folder = path.parent / ".ajx-console"
+    return (f"ajx cannot write and read {folder}, so it cannot tell later whether a shell is this one. What this call leaves owed (checks, a cleanup) then waits and asks first. "
+            f'Make that a folder which you can read and write; if `sudo ajx` or a container made it: `sudo chown -R "$(id -u)" {shlex.quote(str(folder))}`')
+
+
+def yes_file(run, name):
+    """The file of ajx's own folder with which the person says yes, or that of the attempt when ajx cannot use its own."""
+    return Path(run.spec["path"]).resolve().parent / ".ajx-console" / name if _key(run, True) else run.run_dir / name
+
+
 def record(run):
     """Before the first command of an attempt."""
-    if not any(can_reach(check) for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
-        run.state.pop("shell_values", None)
-        return
-    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True,
-                                 "values": {name: _mark(key, name, os.environ[name]) for name in sorted(os.environ) if not _kept_out(run, name)}}
+    key = _key(run, True)   # without one a mark would give a short value away
+    run.state["shell_values"] = {"key": key and inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True,
+                                 "values": {name: _mark(key, name, os.environ[name]) if key else "unknown" for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
 def others(run, cleans, checks):
@@ -121,17 +135,22 @@ def asks(run, cleans, checks):
     run.shell_told = _tells(run, run.spec["teardown"] if cleans else checks, cleans, sorted(told) if found is not None else None)
     if not asked:
         return ""
-    path, lost = Path(run.spec["path"]).resolve(), marks_lost(run)
-    yes = path.parent / ".ajx-console" / ("right-" + _mark(_key(run, lost), path.name, "\n".join([where(run)] * lost + [f"{name} {found[name]} {os.environ.get(name, '')}" for name in asked])))   # with a lost key that yes is for the files, too
+    lost, never = marks_lost(run), run.state["shell_values"].get("key") == ""
+    key = _key(run, lost)   # without one the file's name would give the values away
+    yes = yes_file(run, "right-" + _mark(key, Path(run.spec["path"]).resolve().name, "\n".join([where(run)] * lost + [f"{name} {found[name]} {os.environ.get(name, '') if key else ''}" for name in asked])))   # with a lost key that yes is for the files, too
     if yes.exists() and int(yes.stat().st_mtime) >= run.state["shell_values"].get("at", 0):
-        run.said_right, run.said_lost = True, lost
+        run.said_right, run.said_lost, run.said_once = True, lost and not never, None if key else yes
         return ""
     due = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks])
     asked.sort(key=lambda name: (found[name].startswith("cannot"), name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
     rest = ", ".join(asked[1:_NAMED]) + (f" and {len(asked) - _NAMED} more" if len(asked) > _NAMED else "")
+    once = "" if key else ". That holds for one call, while ajx cannot use its folder"
+    if never:
+        return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too, or cannot be compared: {rest}'}. {NO_KEY}differs in this shell. So the commands could reach another database, server or account. The attempt "
+                f"stays as it is. Look where this shell leads them. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`{once}")
     if lost:
         return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too, or cannot be compared: {rest}'}. {KEY_LOST}differs in this shell and in the files of {where(run)}. So the commands could reach another database, server or "
-                f"account. The attempt stays as it is. Put that file back, or look where both lead. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
+                f"account. The attempt stays as it is. Put that file back, or look where both lead. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`{once}")
     return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
             f"was then. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
 
@@ -156,6 +175,8 @@ def accept(run):
         run.log(said)
     if getattr(run, "said_right", False):
         record(run)
+        if run.said_once:   # it has no mark of a value, so it holds for this call alone
+            run.said_once.unlink(missing_ok=True)
         if run.said_lost:
             run.state["files_right"] = True
         run.save()

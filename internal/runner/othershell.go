@@ -74,20 +74,41 @@ func shellMark(key, name string, value ...string) string {
 
 // recordShell comes before the first command of an attempt.
 func (r *Run) recordShell() {
-	delete(r.State, "shell_values")
-	commands := slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), canReach)
-	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), commands)
-	if key == "" || !commands {
-		return
+	key, sign := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), true), ""
+	if key != "" {
+		sign = spec.KeyedDigest(key, "key")
 	}
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
 	values := M{}
 	for name, value := range util.Environ() {
 		if !r.notAsked(auth, name) {
-			values[name] = shellMark(key, name, value)
+			values[name] = "unknown" // without a key a mark would give a short value away
+			if key != "" {
+				values[name] = shellMark(key, name, value)
+			}
 		}
 	}
-	r.State["shell_values"] = M{"key": spec.KeyedDigest(key, "key"), "at": time.Now().Unix(), "addresses": true, "values": values}
+	r.State["shell_values"] = M{"key": sign, "at": time.Now().Unix(), "addresses": true, "values": values}
+}
+
+// noMarks is what a person must know before an attempt begins whose shell cannot be told from another one later; "" when it can.
+func noMarks(sp M) string {
+	path := spec.Resolve(util.S(sp["path"]))
+	if !slices.ContainsFunc(append(util.Maps(sp["verify"]), util.Maps(sp["teardown"])...), canReach) || spec.SettingsKey(path, true) != "" {
+		return ""
+	}
+	folder := filepath.Join(filepath.Dir(path), ".ajx-console")
+	return fmt.Sprintf("ajx cannot write and read %s, so it cannot tell later whether a shell is this one. What this call leaves owed (checks, a cleanup) then waits and asks first. "+
+		"Make that a folder which you can read and write; if `sudo ajx` or a container made it: `sudo chown -R \"$(id -u)\" %s`", folder, util.ShellQuote(folder))
+}
+
+// yesFile is the file of ajx's own folder with which the person says yes, or that of the attempt when ajx cannot use its own.
+func (r *Run) yesFile(name string) string {
+	path := spec.Resolve(util.S(r.Spec["path"]))
+	if spec.SettingsKey(path, true) == "" {
+		return filepath.Join(r.RunDir, name)
+	}
+	return filepath.Join(filepath.Dir(path), ".ajx-console", name)
 }
 
 // otherShell: how each variable differs for what is due now, those that the due commands name, and which are told and not asked. known: false for
@@ -146,7 +167,10 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 	return found, due, told, true
 }
 
-const keyLost = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+const (
+	keyLost = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+	noKey   = "ajx could not write and read `.ajx-console` when this attempt began, so it cannot tell what "
+)
 
 // marksLost: the attempt has marks of the shell, and the key that they were made with is not there.
 func (r *Run) marksLost() bool {
@@ -174,17 +198,25 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	if len(asked) == 0 {
 		return ""
 	}
-	path, today, lost := spec.Resolve(util.S(r.Spec["path"])), []string{}, r.marksLost()
+	path, today, lost, never := spec.Resolve(util.S(r.Spec["path"])), []string{}, r.marksLost(), util.Get(r.State, "shell_values", "key") == ""
+	key := spec.SettingsKey(path, lost)
 	if lost {
 		today = append(today, r.workspaceNow()) // that yes is for its files, too
 	}
 	for _, name := range asked {
-		today = append(today, name+" "+found[name]+" "+os.Getenv(name))
+		value := os.Getenv(name)
+		if key == "" { // the file's name would give it away
+			value = ""
+		}
+		today = append(today, name+" "+found[name]+" "+value)
 	}
-	yes := filepath.Join(filepath.Dir(path), ".ajx-console", "right-"+shellMark(spec.SettingsKey(path, lost), filepath.Base(path), strings.Join(today, "\n")))
+	yes := r.yesFile("right-" + shellMark(key, filepath.Base(path), strings.Join(today, "\n")))
 	st, err := os.Stat(yes)
 	if r.saidRight = err == nil && st.ModTime().Unix() >= int64(util.Int(util.MapOr(r.State["shell_values"])["at"], 0)); r.saidRight {
-		r.saidLost = lost
+		r.saidLost = lost && !never
+		if r.saidOnce = ""; key == "" {
+			r.saidOnce = yes
+		}
 		return ""
 	}
 	later := func(name string) int { // what is likely to lead somewhere comes first
@@ -198,9 +230,14 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	if rest != "" {
 		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost] + rest
 	}
+	once := map[bool]string{true: ". That holds for one call, while ajx cannot use its folder"}[key == ""]
+	if never {
+		return fmt.Sprintf("%s%s. %sdiffers in this shell. So the commands could reach another database, server or account. The attempt stays as it is. "+
+			"Look where this shell leads them. If it is right as it is today, first type `touch %s`%s", asked[0]+" "+found[asked[0]], rest, noKey, util.ShellQuote(yes), once)
+	}
 	if lost {
 		return fmt.Sprintf("%s%s. %sdiffers in this shell and in the files of %s. So the commands could reach another database, server or account. The attempt stays as it is. "+
-			"Put that file back, or look where both lead. If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, keyLost, r.workspaceNow(), util.ShellQuote(yes))
+			"Put that file back, or look where both lead. If it is right as it is today, first type `touch %s`%s", asked[0]+" "+found[asked[0]], rest, keyLost, r.workspaceNow(), util.ShellQuote(yes), once)
 	}
 	return fmt.Sprintf("%s%s. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "+
 		"If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, util.ShellQuote(yes))
@@ -215,6 +252,9 @@ func (r *Run) acceptShell() error {
 		return nil
 	}
 	r.recordShell()
+	if r.saidOnce != "" { // it has no mark of a value, so it holds for this call alone
+		_ = os.Remove(r.saidOnce)
+	}
 	if r.saidLost {
 		r.State["files_right"] = true
 	}

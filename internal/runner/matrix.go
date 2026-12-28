@@ -932,20 +932,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 	}
 	if !o.DryRun {
-		left := maps.Clone(sp) // the commands that this call can still run
-		owed := func(stage string) bool {
-			return slices.ContainsFunc(runs, func(run *Run) bool { return !isTerminal(run.Status(stage)) })
-		}
-		if len(o.Stages) > 0 && !slices.ContainsFunc([]string{"prepare", "execute"}, func(stage string) bool { return util.Contains(o.Stages, stage) }) || !owed("execute") {
-			left["setup"], left["preflight"] = nil, nil
-			for _, key := range []string{"verify", "teardown"} { // what is owed runs with other stages too
-				if !util.Contains(o.Stages, key) && !owed(key) {
-					left[key] = nil
-				}
-			}
-		}
-		for _, n := range spec.OwnNotes(left, plan) {
+		for _, n := range spec.OwnNotes(namedNow(sp, plan, runs, o.Stages)) {
 			log("NOTE " + n)
+		}
+		if slices.ContainsFunc(runs, func(r *Run) bool { return r.canStart(o.Stages) && !r.done("prepare") }) {
+			if why := noMarks(sp); why != "" {
+				log("WARNING " + why)
+			}
 		}
 	}
 	if !recovery {
