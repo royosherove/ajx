@@ -2602,6 +2602,7 @@ func (r *Run) stageTeardown() error {
 	if unrun != "" {
 		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown
 	}
+	r.keepOutput(false) // else a cleanup that deleted the file leaves one with only these versions
 	env, err := r.readMap("environment.json")
 	if err != nil {
 		return err
