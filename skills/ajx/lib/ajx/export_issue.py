@@ -35,8 +35,8 @@ WRAP = 100              # prose is wrapped to this width inside its block
 MAX_PART = 10000        # characters read at each end of a longer text
 MAX_EVENTS = 5          # evidence events shown in full
 MAX_LISTED = 20         # further event ids named
-READ_FIRST = """> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.
-> A password, a token or a key may still stand below. Take it out by hand, then delete this note.
+READ_FIRST = """> **Read this whole text once before you post it.** AJX cannot know every secret: a password, a token or a key
+> may still stand below. Take it out by hand, then delete this note.
 """
 FOLLOW_UP = "ajx ci trial.toml --output <new-folder>"
 
@@ -767,6 +767,9 @@ def mask(text, counts=None, found=None, named=False, known=()):
             found += _values(text, *span)
     for value in known:   # before any rule: a rule can hide a part of a value, and then the rest is no longer known
         text = text.replace(value, _HIDDEN_BARE)
+    spans, runs = issue_names.phrases(text)
+    found += runs
+    text = _hide(text, spans, [], None)   # a piece of a phrase is no value of its own
     text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
@@ -973,6 +976,8 @@ def _known(found):
     and what they are when they are base64."""
     known = set()
     for value in found:
+        if value[0] == issue_names.PLAIN:
+            continue
         known.update(_written(value))
         try:
             plain = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("ascii")
@@ -1076,12 +1081,13 @@ def ask_issue(run_dir, ask_id, *, home=None):
     # Twice: a value that the first pass takes for a secret beside its name is hidden everywhere in the second.
     w = _Writer(rules)
     _write_ask(w, ask_id, ask, run_dir.name, run, state, events)
-    w = _Writer(rules, _known(w.found))
+    hidden = w.found
+    w = _Writer(rules, _known(hidden))
     _write_ask(w, ask_id, ask, run_dir.name, run, state, events)
     masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
     text = "\n".join(w.parts)
     return text, {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
-                  "could_be_secret": issue_left.words_left(text), "warnings": warnings}
+                  "could_be_secret": issue_left.words_left(text, hidden), "warnings": warnings}
 
 
 def _write_ask(w, ask_id, ask, name, run, state, events):

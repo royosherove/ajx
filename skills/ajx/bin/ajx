@@ -2030,9 +2030,8 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     left = summary["could_be_secret"]
     print(issuemod.issue_left.told(left, name), file=sys.stderr)
-    print(f"Read {name} before you paste it anywhere: AJX masks by pattern only (private keys, tokens and "
-          "passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of "
-          "the command output stays as recorded.", file=sys.stderr)
+    print(f"Read {name} once, from top to bottom, before you post it: AJX cannot know every secret, and one can stand there "
+          "that no line above names.", file=sys.stderr)
     print(f"{summary['dest']}/{name}")
     counts = summary["replacements"]
     print("replacements: " + (", ".join(f"{n} x {label}" for label, n in counts.items()) or "none"))

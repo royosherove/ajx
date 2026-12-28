@@ -3,20 +3,23 @@ end of forms, so what no rule hides is named to the person who posts it. interna
 
 The question is turned round: each word of six signs or more with letters and digits, odd signs or changing case is
 named, but for one that its look explains: a version, a date, a number with a unit, an option, a variable, a file, a
-package, an ordinary word or name, a digest or an id with its name in front. A password that looks like one of these is
-not seen. First come the words that look like a password and those that somebody typed (not a program's output); last
+package, a call, an ordinary word or name, a digest or an id with its name in front. A password that looks like one of
+these is not seen, but where it was hidden beside a name and stands again. First come the words that look like a password and those that somebody typed (not a program's output); last
 the words that stand in a crowd: many of one kind in lines that are alike, as in the log of an install."""
 
 import re
 
-from .issue_names import _MARKER, _runs, lower
+from .issue_names import _MARKER, NO_CALL, PLAIN, _runs, lower
 
 _WORD = re.compile("[^ \t\u2502\u2551\u2192]+")
 _STRING = re.compile("[^\"'`]+")
 _STRING_OR_WORD, _SIGNED = re.compile("[^ \t\n\"'`]+"), re.compile("=|:-?")
 # A word is read in ever smaller parts: Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
 _PARTS = tuple(re.compile("[^(){}<>|=\\[\\]\\\\/&?" + more + "]*[^(){}<>|=\\[\\]\\\\/&?@" + more + "]") for more in ("", ",;", ",;:@"))
-_JOINED = re.compile("[,;(){}<>|=\\[\\]\\\\/:&?]")
+# The signs that part it can be its own: silver&river, Tiger(moon)45. In a=1&b=2 they are not.
+_QUERY, _UNPARTED = re.compile("[?&][A-Za-z0-9_.-]*=|&[a-z]+;"), re.compile("[^<>|=\\\\/,;:]+")
+_AND = re.compile("[A-Za-z0-9][&?][A-Za-z0-9]|^[A-Za-z]+[&?@]\\Z")
+_JOINED = re.compile("[,;(){}<>|=\\[\\]\\\\/:]")
 _OPEN, _CLOSE = "([{<\"'`_", ",;:.)]}>\"'`_"
 _ODD = "!@#$%^&*~?+"
 _ID = "(?:[0-9a-f]{7,}|[0-9A-F]{7,}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"
@@ -26,7 +29,7 @@ _ID_IN = re.compile("(?:" + _ID_NAME + ")" + _ID)
 _NAMED_ID = re.compile("(?:[a-z_./@-]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
 _PLAIN = "(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)"
 _NAMED = re.compile(
-    "[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
+    "map\\[[A-Za-z]+\\][A-Za-z.*]*|(?:ctrl|alt|shift|cmd)[+][a-z+]+|[a-z0-9_./-]+@(?:latest|next|beta|canary|localhost)|[a-z0-9./-]+[+](?:xml|json|zip)|(?:feat|fix|chore|refactor|docs|build|ci|perf|test)[(][a-z-]+[)]!|[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
     "|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}"
     "|" + _PLAIN + "(?:[-_./]" + _PLAIN + ")*")
 _PRODUCT = re.compile("[*]?u?int[0-9]+s?|float[0-9]+|(?:id_)?(?:linux|win|arm|amd|node|python|base|rsa|aes|oauth|fips|edwards|curve|macos|(?:ssh-)?ed|x|sha)[-_]?[0-9]+(?:[.][0-9]+)?(?:-(?:arm|x|amd)[0-9]+|[-_]64|-(?:cbc|ctr|gcm))?|ask-[0-9]{3}|#[0-9a-f]{6}", re.I)
@@ -42,8 +45,10 @@ _MARKED = re.compile(_MARKER.pattern + "|^removed>")   # one that was broken ove
 _BOLD = ("**", "~~")
 # Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
 _BY_HAND = re.compile("[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}")
+_LETTER = re.compile("[A-Za-z0-9]")
+_SIGN_FIRST = re.compile("[!#%^&~*][A-Za-z0-9]|[A-Za-z0-9_.-]+[@?+*]\\Z")   # '!letmein', 'letmein?'
 _WITH_SIGN = re.compile("[A-Z][a-z]{3,}[:;,][0-9]{2,4}")   # Welcome:123
-_SIGN_IN = re.compile("[A-Za-z0-9][!#$%^&*~?+]+[A-Za-z0-9]")
+_SIGN_IN = re.compile("[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\\Z|^![a-z]{5,}\\Z")   # silver#river, letmein!
 _CODE = re.compile("[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+")
 _CODE_BEFORE = re.compile("(?:^|[^a-z])(?:pin|otp|passcode|(?:one-time|verification|recovery|backup|security|2fa|mfa|login|your) codes?)[^a-z0-9]{1,4}(?:(?:is|was|of)[^a-z0-9]{1,3})?\\Z")
 
@@ -67,6 +72,8 @@ def _made(word, before):
         return 3
     if low and up and (mixed or size >= 12 or size >= 8 and size * 10 <= runs * 16) and size * 10 <= runs * 23:
         return 4 if size * 10 <= runs * 18 else 3
+    if NO_CALL.fullmatch(word):
+        return 2
     if _FILE.fullmatch(word) or _CALL.match(word):
         return 0
     if mixed and size > 3 and any(c in _ODD for c in word[1:]):
@@ -79,7 +86,7 @@ def _made(word, before):
         return 0
     if mixed and runs > 2 and (size >= 10 and size <= runs * 4 or size >= 8 and size * 10 <= runs * 27 or runs > 3 and size == len(word)):
         return 2
-    return int(mixed or low and up and bool(_SIGN_IN.search(word)))
+    return int(mixed or bool(_SIGN_IN.search(word)) or before[-1:] in tuple("\"'`/=") and bool(_SIGN_FIRST.match(word)))
 
 
 def made_in(value):
@@ -103,9 +110,10 @@ def _looks(line):
     return _ALIKE.sub(lambda m: "0" if _DIGIT_IN.search(m.group()) else m.group(), line), [m.start() for m in _ALIKE.finditer(line) if _DIGIT_IN.search(m.group())]
 
 
-def words_left(text):
-    """[{"lines": [N, ...], "word": W}] for the text, the most likely first; "crowd": K for the words of one crowd."""
-    found, crowds, fence, block, last = {}, {}, "", 0, ""
+def words_left(text, hidden=()):
+    """[{"lines": [N, ...], "word": W}] for the text, the most likely first; "crowd": K for the words of one crowd.
+    `hidden`: what was hidden somewhere; a plain word of these (PLAIN) that stands elsewhere is named."""
+    found, crowds, fence, block, last, whole_text = {}, {}, "", 0, "", text
     typed = {0: 0}   # the lines of each block that is no output
     for number, line in enumerate(text.split("\n"), 1):
         if fence:
@@ -157,8 +165,22 @@ def words_left(text):
             for string in _STRING.finditer(line, *word.span()):
                 if len(string.group()) > _MOST_SHOWN or not look(*string.span(), least):
                     parts(*string.span())
+            for part in () if _QUERY.search(text) else _UNPARTED.finditer(line, *word.span()):
+                if len(part.group()) <= _MOST_SHOWN and (_AND.search(part.group()) or NO_CALL.fullmatch(part.group().strip(_OPEN + _CLOSE))):
+                    look(*part.span())
             if sum(len(item[1]) for item in found.values()) == count and _QUOTED_IN.search(text) and not _ID_IN.search(lower(text)):
                 look(*word.span(), 3)
+    line = _MARKED.sub(lambda m: " " * len(m.group()), whole_text)
+    for word in dict.fromkeys(" ".join(value[1:].split()) for value in hidden if value[0] == PLAIN):
+        def named(row):
+            word, word_in = " ".join(row), re.compile("[ \t\n]+".join(map(re.escape, row)))
+            at = [m.start() for m in word_in.finditer(line, max(0, line.find("\n\n# "))) if not _LETTER.match(line, m.start() - 1) and not _LETTER.match(line, m.end())]   # behind the words of our own
+            if at and word not in found:
+                found[word] = [9, list(dict.fromkeys(whole_text.count("\n", 0, start) + 1 for start in at)), {(-1, word, 0, False, False, False)}]
+            return at
+        row = word.split(" ")
+        pieces = [row[i:i + 4] for i in range(len(row) - 3)] if len(row) > 8 else []   # a long one can be cut in the text: what stands first and last of it
+        named(row) or any(map(named, pieces)) and any(map(named, reversed(pieces)))
     big = [crowd for crowd, words in crowds.items() if len(words) >= _CROWD]
     out, stems = [], {}   # web11, web12, dragon22: the one that is unlike the others of its crowd comes first
     for word, (score, at, kinds) in found.items():
@@ -181,7 +203,7 @@ def _short(word):
 def told(left, name):
     """The list for the terminal."""
     if not left:
-        return f"AJX names no other word in {name}. That is no proof: it misses a password that looks like an ordinary word or name."
+        return f"AJX names no word in {name}. That proves nothing."
     if len(left) <= MOST_TOLD:
         return "\n".join([f"Still in {name}, and AJX cannot tell what they are. Most are harmless; take out what is a secret before you post:",
                           *("  " + _line(item) + _short(item["word"]) for item in left)])
