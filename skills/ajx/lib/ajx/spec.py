@@ -1840,16 +1840,17 @@ def _special(path):
 
 
 def left_out_notes(spec):
-    """One line for the starting files that no copy can hold."""
+    """For what the workspace has not as the project has it: the starting files that no copy can hold, and outside_links.hook_notes."""
+    from .outside_links import hook_notes   # it imports this module
     found = []
     try:
         fixture_filter(spec, special=found)
     except SpecError:
         return []   # said elsewhere, and nothing is copied
     if not found:
-        return []
+        return hook_notes(spec)
     from .inputfiles import listing   # it imports this module
-    return [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {listing(found)}"]
+    return [f"the workspace gets a copy of files and folders only, so these of your starting files are not in it: {listing(found)}", *hook_notes(spec)]
 
 
 def fixture_filter(spec, dst=None, special=None):

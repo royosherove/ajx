@@ -164,9 +164,6 @@ class _OwnCopy:
             there = os.path.dirname(path) + "/" + text
             if not os.path.isabs(text) and os.path.exists(path) and os.path.exists(there) and os.path.samefile(path, there):
                 self.replace_by_link(path, text)
-        for source, top in self.repos if self.links else ():
-            if os.path.isfile(f"{source}/.git"):
-                self.linked_hooks(source, top)
         if self.rest:
             for source, top in self.repos:
                 self.tracked_caches(source, top)
@@ -354,31 +351,6 @@ class _OwnCopy:
         with suppress(FileNotFoundError):
             os.remove(origin + ".lock")   # of a git that was at work in the starting files
         ask_git(dst, time.monotonic() + 20, "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
-
-    def linked_hooks(self, src, top):
-        """For a worktree or submodule src whose repository, elsewhere, has its hooks folder or a hook as a link to a folder that
-        the repository has its files in (.git/hooks -> ../.githooks). In top, its copy, the link leads to the workspace's own: a hook
-        finds its scripts from there. Only where both are the same: else other hooks would run than for the person. So a branch with
-        other hooks, and what is elsewhere, stays a copy. walk has done this for a repository inside the starting files."""
-        from .outside_links import differ  # it imports this module
-        gitdir, copied = git_dir_of(src), git_dir_of(top)
-        if not gitdir or not copied or _inside(_git_common(gitdir), self.fixture) or not _inside(_git_common(copied), self.workspace):
-            return
-        theirs, ours = f"{_git_common(gitdir)}/hooks", f"{_git_common(copied)}/hooks"
-        if os.path.islink(ours) or not os.path.isdir(ours):
-            return   # what prepared a named environment can have made it a link: nothing is written through it
-        for name in ("", *(f"/{os.path.basename(path)}" for path in paths_in(theirs))):
-            source, path = theirs + name, ours + name
-            if not os.path.islink(source) or not os.path.lexists(path):
-                continue
-            what, rel = hooks_in(os.path.realpath(source), gitdir, self.fixture)
-            folder = {"fixture": self.workspace, "checkout": top}.get(what)
-            own = f"{folder}{rel}"
-            if not folder or differ("/", [(os.path.realpath(source), own)], 0) or not _inside(os.path.realpath(own), self.workspace):
-                continue
-            self.replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
-            if not name:
-                return
 
     def settle_git(self, src, dst, worktree, moved):
         """Makes the settings of dst, the copy of the repository src, describe the copy: its files are

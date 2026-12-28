@@ -537,6 +537,128 @@
    "note": "",
    "outcome": "succeeded",
    "first": "true || jj new"
+  },
+  {
+   "name": "linked hooks of a worktree: a hook looks for its real place",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "failed",
+   "hooks": "`git config core.hooksPath .githooks` in your project"
+  },
+  {
+   "name": "linked hooks of a worktree: the way out is taken",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w && cd ../proj && git config core.hooksPath .githooks",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: the way out is taken, on a branch without the folder",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w && cd ../proj && git rm -rq .githooks && git commit -qm none --no-verify && git config core.hooksPath .githooks",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && test -z \"$(git status --porcelain)\"",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: no hook looks for its place",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nexec sh scripts/lint\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: the hook is not executable",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && chmod -x .githooks/pre-commit && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: only a program beside the hooks looks for its place",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nexec sh scripts/lint\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && printf '#!/bin/sh\\nreadlink x\\n' > .githooks/lint && chmod +x .githooks/lint && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: the hooks are no link",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && cp -R .githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "failed"
+  },
+  {
+   "name": "linked hooks of a worktree: the link leads out of the project",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && cp -R .githooks scripts .. && mkdir ../far && mv ../.githooks ../scripts ../far && rm -rf .git/hooks && ln -s ../../far/.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "failed"
+  },
+  {
+   "name": "linked hooks of a worktree: a normal clone",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && cd .. && mv main proj",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: a worktree in a folder of the project",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nhere=$(cd \"$(dirname \"$0\")\" && pwd -P)\\nexec sh \"$here/../scripts/lint\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && mkdir ../proj && git worktree add -q '../proj/a b' -b w",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded",
+   "hooks": "`git -C 'a b' config core.hooksPath .githooks`"
+  },
+  {
+   "name": "linked hooks of a worktree: a tool installs a hook in the copy",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nexec sh scripts/lint\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "echo two > app.txt; git commit -qam two; echo '#!/bin/sh' > .git/hooks/post-commit",
+   "check": "test -z \"$(git status --porcelain)\" && test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "linked hooks of a worktree: the worker takes a branch without the folder",
+   "make": "mkdir -p main/.githooks main/scripts && cd main && git init -q && echo one > app.txt && printf '! grep -q bad app.txt\\n' > scripts/lint && printf '#!/bin/sh\\nexec sh scripts/lint\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && git add . && git commit -qm one && git checkout -q -b old && git rm -rq .githooks && git commit -qm none && git checkout -q - && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && git worktree add -q ../proj -b w",
+   "setup": "true",
+   "worker": "git checkout -q -b fix old; echo two > app.txt; git commit -qam two",
+   "check": "test \"$(git log -1 --format=%s)\" = two && echo bad > app.txt && ! git commit -qam bad",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
   }
  ]
 }

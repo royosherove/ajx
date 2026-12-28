@@ -263,13 +263,15 @@ func special(path string) string {
 	return "a device"
 }
 
-// LeftOutNotes is one line for the starting files that no copy can hold.
+// LeftOutNotes are for what the workspace has not as the project has it: the starting files that no copy can hold, and hookNotes.
 func LeftOutNotes(sp M) []string {
 	var found []string
-	if _, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) }); err != nil || len(found) == 0 {
+	if _, err := fixtureFilter(sp, "", func(name string) { found = append(found, name) }); err != nil {
 		return nil // said elsewhere, and nothing is copied
+	} else if len(found) == 0 {
+		return hookNotes(sp)
 	}
-	return []string{"the workspace gets a copy of files and folders only, so these of your starting files are not in it: " + InputList(found)}
+	return append([]string{"the workspace gets a copy of files and folders only, so these of your starting files are not in it: " + InputList(found)}, hookNotes(sp)...)
 }
 
 // fixtureFilter gives note the names of what is no file and no folder.
