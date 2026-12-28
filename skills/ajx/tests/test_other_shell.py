@@ -3,6 +3,7 @@ values are made up; the environment is replaced for each look."""
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -67,7 +68,8 @@ class OtherShellTest(unittest.TestCase):
 
     def test_any_other_variable_asks_whatever_its_name(self):
         for name in ("ConnectionStrings__Default", "SHOP_DB_NAME", "APP__DATABASE__NAME", "shop.db.name", "NODE_CONFIG_ENV", "DOTENV_CONFIG_PATH", "HELM_NAMESPACE", "RAILS_ENV", "PGHOST",
-                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "npm_package_config_db", "_SHOP_DB", "KRB5CCNAME", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
+                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "npm_package_config_db", "_SHOP_DB", "KRB5CCNAME", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME",
+                     "AJX_SHOP_DB", "AJX_X", "AJX_AWS_REGION", "AJX_RUN_TOKEN_DB", "KIRO_HOME", "ATUIN_DB_PATH", "KITTY_DATABASE_URL", "CI_JOB_DB"):
             for first, later in (({name: "test"}, {}), ({}, {name: "own"}), ({name: "test"}, {name: "own"})):
                 with self.subTest(name, first=first):
                     self.assertEqual(self.asks({}, first, later), ([name], []))
@@ -78,8 +80,32 @@ class OtherShellTest(unittest.TestCase):
             for later in ({}, {name: "78"}):   # no job of a CI: a script of the cleanup can read it
                 self.assertEqual(self.asks({}, {name: "77"}, later), ([name] if "_" in name else [], []))
             self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
-        for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_X", "GIT_DIR"):   # as in the commands of the console
+        for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_RUN_TOKEN", "GIT_DIR"):   # as in the commands of the console
             self.assertEqual(self.asks({}, {}, {name: "1"}, teardown=f"echo ${name}"), ([], []))
+
+    def test_a_persons_own_name_that_begins_with_ajx(self):
+        for teardown in ("make reset", 'DB="${AJX_SHOP_DB:-own}" make reset'):
+            self.assertEqual(self.asks({}, {"AJX_SHOP_DB": "test"}, {}, teardown=teardown), (["AJX_SHOP_DB"], []))
+            self.assertEqual(self.asks({}, {"AJX_SHOP_DB": "test"}, {"AJX_SHOP_DB": "test"}, teardown=teardown), ([], []))
+        run = self.attempt({}, (), "make reset")
+        with mock.patch.dict(os.environ, {"SHOP_DB": "1"}, clear=True):
+            other_shell.record(run)
+        del run.state["shell_values"]["ajx_names"]   # an older ajx kept no mark of these: it is not said that the name is new
+        with mock.patch.dict(os.environ, {"SHOP_DB": "1", "AJX_SHOP_DB": "own"}, clear=True):
+            self.assertEqual(other_shell.others(run, True, ())[0], {"AJX_SHOP_DB": "cannot be compared with how it was when this attempt began"})
+        with mock.patch.dict(os.environ, {"SHOP_DB": "2", "AJX_NOTE": "1"}, clear=True):
+            self.assertIn("SHOP_DB has another value than when this attempt began. These differ too, or cannot be compared: AJX_NOTE. So", other_shell.asks(run, True, ()))
+
+    def test_the_list_has_each_name_of_ajx_itself_and_no_other(self):
+        """A name of ajx's own that is missing would make everyday runs ask; one too many can cost a person's database."""
+        repo, found = HERE.parents[2], set()
+        for top, ends in ((repo / "cmd", (".go",)), (repo / "internal", (".go",)), (HERE.parent / "lib", (".py",)), (HERE.parent / "bin", ("ajx",)), (HERE.parent / "assets", (".sh", ".js")), (HERE.parent / "examples", (".py",))):
+            for file in top.rglob("*"):
+                if file.name.endswith(ends) and not file.name.endswith("_test.go") and file.parent.name not in ("testenv", "paritytest"):   # helpers of the tests
+                    found |= set(re.findall(r"(?<![A-Z_])AJX_[A-Z][A-Z_]*[A-Z]", file.read_text(encoding="utf-8")))
+        self.assertGreater(len(found), 5)
+        self.assertEqual({name for name in other_shell._NEVER if name.startswith("AJX_")}, found, "assets/another-terminal.json, never")
+        self.assertFalse([name for name in other_shell._NEVER if "*" in name])
 
     def test_what_a_sign_in_hands_to_the_agent_alone(self):
         def asks(teardown):
@@ -113,7 +139,7 @@ class OtherShellTest(unittest.TestCase):
         self.assertNotIn("v-secret", said + json.dumps(run.state))
 
     def test_what_the_trial_sets_or_takes_away_is_not_asked(self):
-        first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_X")}
+        first = {name: "postgres://h/1" for name in ("SET_HERE", "TAKEN_DB", "OPENAI_API_KEY", "AJX_TRIAL_DIR")}
         self.assertEqual(self.asks({}, first, {}, teardown="drop $SET_HERE $TAKEN_DB"), ([], []))
 
     def test_a_token_that_is_new_each_day(self):

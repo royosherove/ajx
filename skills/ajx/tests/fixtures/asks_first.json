@@ -105,6 +105,8 @@
   "the workspace gets a copy of files and folders only": "a note: right work can fail without such a file",
   "Which database, server or account they use, ajx cannot see": "a note before each start: it names the commands that can do more than read, for the person to judge; ajx does not know that anything of theirs is reached",
   "Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network": "the end of that note",
+  "Look that each leads to a server of the trial's own": "the end of that note, when it names only addresses",
+  "The trial file has what [...] leaves out": "the end of that note, when a command in it is cut",
   "ajx cannot see whether each command uses it": "the end of that note when the trial has the run token",
   " No [[setup]] has $AJX_RUN_TOKEN in it: when the worker undoes its change, the cleanup can reach your own data": "a part of the line that asks about the project's own settings",
   "A copy lies in another place, and from there that can lead nowhere": "right work can fail",
