@@ -49,5 +49,8 @@
 {"text": "I typed `letmein!` and '!tiger' and silver&river, then `Tiger(moon)45`", "want": ["letmein!", "!tiger", "silver&river", "Tiger(moon)45"]},
 {"text": "sed 's/a/Tiger(moon)45/;s/b/tiger&moon/' x", "want": ["Tiger(moon)45", "tiger&moon"]},
 {"text": "map[string]any ctrl+c run(name) run(name). /login?next=/home&tab=billing password? *.conf %s", "want": []},
-{"text": "psql -U postgres on postgres:16, not mypostgres; and correct horse battery", "hidden": ["postgres", "correct horse battery"], "want": ["postgres", "correct horse battery"]}
+{"text": "psql -U postgres on postgres:16, not mypostgres; and correct horse battery", "hidden": ["postgres", "correct horse battery"], "want": ["postgres", "correct horse battery"]},
+{"text": "bob:Tiger(moon)45 app:Zq7mFi9x 'letmein?' '#letmein' s/letmein@/letmein&/", "want": ["app:Zq7mFi9x", "Tiger(moon)45", "letmein?", "#letmein", "letmein@", "letmein&"]},
+{"text": "npm i react@latest as root@localhost, image/svg+xml, feat(api)!", "want": []},
+{"text": "no 1. abandon 2. ability 3. absent 4. absorb 5. [... 9 lines cut by ajx ...]", "hidden": ["abandon 2. ability 3. absent 4. absorb 5. abstract 6. absurd"], "want": ["abandon 2. ability 3. absent 4. absorb 5."]}
 ]

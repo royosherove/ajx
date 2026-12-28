@@ -960,13 +960,17 @@ func TestWhatNoRuleHidesIsNamed(t *testing.T) {
 // A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase.
 func TestAWordHiddenAtOnePlaceIsNamedAtTheOther(t *testing.T) {
 	packages := "curl make wget nano tree gawk grep patch sudo zip unzip rsync"
-	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001", "E-002")}, []util.M{
-		tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", true), tool("E-002", "apt-get install -y "+packages+" && psql -U postgres", "", true)}, nil)
+	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001", "E-002", "E-003")}, []util.M{
+		tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", true), tool("E-002", "apt-get install -y "+packages+" && psql -U postgres", "", true),
+		tool("E-003", "DB_PASSWORD=butterfly ./app; echo '<password>tigermoon</password>'", "no butterfly, no tigermoon", true)}, nil)
 	text, summary := issueText(t, runDir, l, "ASK-001")
 	mustContain(t, text, "apt-get install -y "+packages+" && psql -U postgres", "issue text")
-	left := util.List(summary["could_be_secret"])
-	if len(left) != 2 || util.Map(left[0])["word"] != "postgres" || util.Map(left[1])["word"] != packages {
-		t.Errorf("named: %v", left)
+	named := ""
+	for _, item := range util.List(summary["could_be_secret"]) {
+		named += util.Str(util.Map(item)["word"]) + "|"
+	}
+	if named != "postgres|"+packages+"|tigermoon|butterfly|" {
+		t.Errorf("named: %s", named)
 	}
 }
 

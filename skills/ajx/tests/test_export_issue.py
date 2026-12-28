@@ -503,11 +503,12 @@ class AskIssueTest(unittest.TestCase):
         """A plain word is not hidden everywhere: postgres is also the name of the image. A list of words is not taken for a phrase."""
         packages = "curl make wget nano tree gawk grep patch sudo zip unzip rsync"
         with tempfile.TemporaryDirectory() as tmp:
-            run_dir, lay = _issue_run(tmp, [_ask("ASK-001", "Login fails", "E-001", "E-002")], [
-                _tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", True), _tool("E-002", f"apt-get install -y {packages} && psql -U postgres", "", True)])
+            run_dir, lay = _issue_run(tmp, [_ask("ASK-001", "Login fails", "E-001", "E-002", "E-003")], [
+                _tool("E-001", "docker run -e POSTGRES_PASSWORD=postgres db", "", True), _tool("E-002", f"apt-get install -y {packages} && psql -U postgres", "", True),
+                _tool("E-003", "DB_PASSWORD=butterfly ./app; echo '<password>tigermoon</password>'", "no butterfly, no tigermoon", True)])
             text, summary = export_issue.ask_issue(run_dir, "ASK-001", home=lay["home"])
         self.assertIn(f"apt-get install -y {packages} && psql -U postgres", text)
-        self.assertEqual([item["word"] for item in summary["could_be_secret"]], ["postgres", packages])
+        self.assertEqual([item["word"] for item in summary["could_be_secret"]], ["postgres", packages, "tigermoon", "butterfly"])
 
     def test_the_log_of_an_install_pushes_no_word_out(self):
         """The list is shared with the Go CLI's TestTheLogOfAnInstallPushesNoWordOut."""

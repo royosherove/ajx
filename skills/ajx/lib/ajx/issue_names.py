@@ -87,13 +87,15 @@ _COMMA = re.compile(",")
 _WIDE = re.compile("[ \t]{2,}|\t")
 _RULE, _RULED = re.compile("[-=+| \t:\u2500-\u257f]+"), re.compile("[-=\u2500-\u257f]{2}")
 
-_ORDINARY = re.compile(
-    "[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager"
+_EACH_DAY = (
+    "(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager"
     "|error|errors|failure|invalid|valid|wrong|incorrect|empty|again|limit|limits|usage|count|counts|refresh|auth|login|user|users|username|found|only|here|below|above"
     "|true|false|null|none|string|bytes|text|data|list|create|update|show|help|rotate|then|before|after|policy|server|service|request|response|header|headers|cookie"
     "|token|tokens|secret|secrets|password|passwords|passphrase|provider|input|output|prompt|hash|hashes|scope|scopes|expiry|exists|mismatch|should|because|which|your"
     "|into|over|size|parser|stream|bucket|first|last|next|also|keys|side|where|would|could|cannot|flag|flags|option|options|argument|instead|without|good|fine|from"
     "|pass|fail|success|done|okay|opaque|page|form|link|reset|change|strength|length|hidden|blank|there|have|were|been|than|more|same|both|every|some|config|client|code|codes)")
+_ORDINARY = re.compile("[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|" + _EACH_DAY)
+_EACH_DAY = re.compile(_EACH_DAY)
 _NAME_ALONE = re.compile("[ \t\"'`*]*[^ \t\"'`*$<>:=,|\u2502\u2551]{1,40}(?: [^ \t\"'`*$<>:=,|\u2502\u2551]{1,20}){0,3}[ \t\"'`*:=]*")
 _NAME_LAST = re.compile(_STRONG + "|^(?:keys?|value|hash|string|id|" + _SHORT + "|[0-9]+|data)" + _END)
 _HEADING = re.compile("[ \t\"]*[a-z][a-z0-9_ -]{0,30}[ \t\"]*")
@@ -146,12 +148,12 @@ _SIGN_WITHIN = re.compile("[A-Za-z0-9_.-]*[A-Za-z0-9][!@#$%^&*~+?]+[A-Za-z0-9][A
 PLAIN = "\ue001"   # in front of a hidden value that is a plain word: it is not hidden elsewhere, but named
 # Twelve or more small words in a row, and none that every sentence has: the words that open a wallet.
 _SMALL = "(?:^|[^a-z0-9_])([a-z]{3,8}(?:%s[a-z]{3,8}){11,})(?:$|[^a-z0-9_])"
-_PHRASE, _WORD_LIST = re.compile(_SMALL % " "), re.compile(_SMALL % "(?:[ \t\n,;.()\"'`|\u2502\u2551\\[\\]\\\\#0-9-]|[0-9]:){1,12}")
+_PHRASE, _LISTED, _WORD_LIST = re.compile(_SMALL % " "), re.compile(_SMALL % "[ \t\n,.)\"'\u2502\u25510-9-]{1,60}"), re.compile(_SMALL % "(?:[ \t\n,;.()\"'`|\u2502\u2551\\[\\]\\\\#0-9-]|[0-9]:){1,60}")
+_QUOTE = ("'", '"', "`")
 _SMALL_WORD = re.compile("[a-z]+")
 _COMMON = set("the and for from are was not with has its but were been had his her our than".split())
-_PHRASE_NAME = re.compile("mnemonic|phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
-_LISTED = re.compile("[A-Za-z0-9 \t\n,.:)\"'\u2502\u2551-]+")
-_ALONE_FROM, _ALONE_TO = re.compile("(?:^|[\n\"'`=]|: *|  )\\Z"), re.compile("[.]?(?:[\n\"'`]|  |\\Z)")
+_PHRASE_NAME = re.compile("mnemonic|(?:^|[^s])phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
+_WALLET = (12, 15, 18, 21, 24, 25)   # so many words has such a phrase
 _SPLIT = re.compile("[^/:]+")
 _EVERYDAY = re.compile(
     "[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}"
@@ -536,8 +538,8 @@ class _Reader:
 
 def phrases(text):
     """(spans of the word lists that open a wallet, what looks like one with no name in front or in the middle of something else)"""
-    low, spans, runs = lower(_WRITTEN.sub(_as_blanks, text)), [], []
-    for pattern in (_PHRASE, _WORD_LIST):   # on one line, and in any other form behind its name
+    low, spans, runs, taken = lower(_WRITTEN.sub(_as_blanks, text)), [], [], []
+    for pattern in (_PHRASE, _WORD_LIST, _LISTED):   # on one line; in any other form behind its name; a list of words
         for match in pattern.finditer(low):
             rows = [[]]
             for word in _SMALL_WORD.finditer(low, *match.span(1)):
@@ -546,16 +548,18 @@ def phrases(text):
                 else:
                     rows[-1].append(word)
             for row in rows:
-                if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in spans):
+                if len(row) < 12 or any(a < row[-1].end() and row[0].start() < b for a, b in taken):
                     continue
                 start, end = row[0].start(), row[-1].end()
                 named = [m.end() for m in _PHRASE_NAME.finditer(low, max(0, start - 200), row[3].end())]
                 if named:   # the name can be a part of the row
-                    spans.append((next((word.start() for word in row[:-11] if word.start() >= named[-1]), start), end))
-                else:
-                    if pattern is _PHRASE and text[start:end] == low[start:end] and _ALONE_FROM.search(low, max(0, start - 20), start) and _ALONE_TO.match(low, end):
+                    start = next((word.start() for word in row[:-11] if word.start() >= named[-1]), start)
+                hide = named or pattern is _PHRASE and text[start:end] == low[start:end] and len(row) in _WALLET and low[max(0, start - 1):start] in _QUOTE and low[end:end + 1] in _QUOTE
+                if hide or pattern is not _WORD_LIST:
+                    taken.append((start, end))
+                    if hide:
                         spans.append((start, end))
-                    elif _LISTED.fullmatch(text, start, end):
+                    else:
                         runs.append(PLAIN + text[start:end])
     return spans, runs
 
@@ -822,10 +826,12 @@ def whole_values(text, start, end):
                     if form not in out and stands_alone(form, quoted):
                         out.append(form)
             word = _unescaped(word)
-    first = next((word if quoted else word.strip(_EDGES) for word, quoted in reads if word), "")
+    first, quoted = next(((word, quoted) for word, quoted in reads if word), ("", True))
+    if not quoted:   # <password>V</password>: what the rule took ends where V does
+        first = (piece if piece and first.startswith(piece) else first).strip(_EDGES)
     user = _USER_PART.match(first)
     first = first[user.end():] if user else first
-    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _ORDINARY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and _NAME.search(lower(first))):
+    if 4 <= len(first) <= _MOST and first not in out and first[0] not in "$-/." and _LETTER.search(first) and not _PLAIN.fullmatch(lower(first)) and not _EACH_DAY.fullmatch(lower(first)) and not _ANY_MARK.search(first) and not ("_" in first and _NAME.search(lower(first))):
         out.append(PLAIN + first)
     return out
 

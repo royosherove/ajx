@@ -57,6 +57,8 @@ func smallWords(between string) *regexp.Regexp {
 	return regexp.MustCompile("(?:^|[^a-z0-9_])([a-z]{3,8}(?:" + between + "[a-z]{3,8}){11,})(?:$|[^a-z0-9_])")
 }
 
+func ordinary(word string) bool { return endingRe.MatchString(word) || eachDayRe.MatchString(word) }
+
 func ownWord(words string) string { return `(?:^|[^a-z])(?:` + words + `)` + notLetter }
 
 func whole(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)\z`) }
@@ -128,12 +130,13 @@ var (
 	ruleRe  = whole(`[-=+| \t:\x03\x04]+`)
 	ruledRe = regexp.MustCompile(`[-=\x03\x04]{2}`)
 
-	ordinaryRe = whole(`[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager` +
+	eachDayRe = whole(`(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager` +
 		`|error|errors|failure|invalid|valid|wrong|incorrect|empty|again|limit|limits|usage|count|counts|refresh|auth|login|user|users|username|found|only|here|below|above` +
 		`|true|false|null|none|string|bytes|text|data|list|create|update|show|help|rotate|then|before|after|policy|server|service|request|response|header|headers|cookie` +
 		`|token|tokens|secret|secrets|password|passwords|passphrase|provider|input|output|prompt|hash|hashes|scope|scopes|expiry|exists|mismatch|should|because|which|your` +
 		`|into|over|size|parser|stream|bucket|first|last|next|also|keys|side|where|would|could|cannot|flag|flags|option|options|argument|instead|without|good|fine|from` +
 		`|pass|fail|success|done|okay|opaque|page|form|link|reset|change|strength|length|hidden|blank|there|have|were|been|than|more|same|both|every|some|config|client|code|codes)`)
+	endingRe    = whole(`[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}`)
 	nameAloneRe = whole(`[ \t"'\x60*]*[^ \t"'\x60*$<>:=,|\x03]{1,40}(?: [^ \t"'\x60*$<>:=,|\x03]{1,20}){0,3}[ \t"'\x60*:=]*`)
 	nameLastRe  = regexp.MustCompile(strongNames + `|^(?:keys?|value|hash|string|id|` + shortNames + `|[0-9]+|data)\z`)
 	headingRe   = whole(`[ \t"]*[a-z][a-z0-9_ -]{0,30}[ \t"]*`)
@@ -183,13 +186,11 @@ var (
 	signWithinRe = whole(`[A-Za-z0-9_.-]*[A-Za-z0-9][!@#$%^&*~+?]+[A-Za-z0-9][A-Za-z0-9_.-]*`)                // p@ssword
 	// Twelve or more small words in a row, and none that every sentence has: the words that open a wallet.
 	phraseRe     = smallWords(" ")
-	wordListRe   = smallWords("(?:[ \t\n,;.()\"'`|\x03\\[\\]\\\\#0-9-]|[0-9]:){1,12}")
+	wordListRe   = smallWords("(?:[ \t\n,;.()\"'`|\x03\\[\\]\\\\#0-9-]|[0-9]:){1,60}")
 	smallWordRe  = regexp.MustCompile("[a-z]+")
 	commonWords  = strings.Fields("the and for from are was not with has its but were been had his her our than")
-	phraseNameRe = regexp.MustCompile("mnemonic|phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
-	listedRe     = whole("[A-Za-z0-9 \t\n,.:)\"'\x03-]+")
-	aloneFromRe  = regexp.MustCompile("(?:^|[\n\"'`=]|: *|  )\\z")
-	aloneToRe    = atStart("[.]?(?:[\n\"'`]|  |\\z)")
+	phraseNameRe = regexp.MustCompile("mnemonic|(?:^|[^s])phrase|bip-?39|(?:seed|recovery|secret|12|24)[ _-]?words")
+	listedRe     = smallWords("[ \t\n,.)\"'\x030-9-]{1,60}")
 	splitRe      = regexp.MustCompile(`[^/:]+`)
 	everydayRe   = whole(`[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}` +
 		`|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[a-z0-9-]+-[a-z0-9]{8,10}-[a-z0-9]{5}|[A-Za-z0-9_.@-]*[.][a-z]{1,5}[0-9]?` +
@@ -524,7 +525,7 @@ func (r *nameReader) secretKind() {
 func (r *nameReader) elements() {
 	for _, m := range elementRe.FindAllStringSubmatchIndex(r.low, -1) {
 		tag, content := r.low[m[2]:m[3]], r.low[m[4]:m[5]]
-		if nameRe.MatchString(tag) && !ordinaryRe.MatchString(content) && (!strings.Contains(strings.Trim(content, " \t\n"), " ") || !strings.Contains(tag, "=")) {
+		if nameRe.MatchString(tag) && !ordinary(content) && (!strings.Contains(strings.Trim(content, " \t\n"), " ") || !strings.Contains(tag, "=")) {
 			r.add(m[4], m[5])
 		} else if onlyName(content) || camelKeyRe.MatchString(r.view[m[4]:m[5]]) {
 			if next := nextElementRe.FindStringSubmatchIndex(r.low[m[5]:]); next != nil {
@@ -611,7 +612,7 @@ func (r *nameReader) cell(i int, c [2]int, name string) {
 	if (strings.Contains(name, "token") && countRe.MatchString(text)) || sentenceRe.MatchString(r.view[at+c[0]:at+c[1]]) {
 		return // how many tokens a call used, or what a name means
 	}
-	if !dateRe.MatchString(text) && !plainRe.MatchString(text) && !ordinaryRe.MatchString(text) {
+	if !dateRe.MatchString(text) && !plainRe.MatchString(text) && !ordinary(text) {
 		r.add(r.lines[i][0]+c[0], r.lines[i][0]+c[1])
 	}
 }
@@ -636,7 +637,7 @@ func (r *nameReader) nextLines() {
 			continue
 		}
 		word := strings.Trim(r.line(j), " \t")
-		if word == "" || strings.ContainsAny(word, " \t") || ordinaryRe.MatchString(word) || strings.Trim(word, "`*-_=.#>~") != word ||
+		if word == "" || strings.ContainsAny(word, " \t") || ordinary(word) || strings.Trim(word, "`*-_=.#>~") != word ||
 			endsWithAny(word, ":{[(,") || !(opens || oddWord(word) || oneOf(word, 0, `"'`)) {
 			continue
 		}
@@ -650,7 +651,7 @@ func (r *nameReader) nextLines() {
 
 func (r *nameReader) signed() {
 	noValue := func(bare string) bool {
-		return bare == "" || oneOf(bare, 0, "-$") || plainRe.MatchString(bare) || ordinaryRe.MatchString(bare)
+		return bare == "" || oneOf(bare, 0, "-$") || plainRe.MatchString(bare) || ordinary(bare)
 	}
 	otherKey := func(from, to int) bool { return otherKeyRe.MatchString(r.low[max(0, from-12):to]) }
 	for _, m := range signedRe.FindAllStringSubmatchIndex(r.low, -1) {
@@ -775,7 +776,8 @@ func (r *nameReader) places() {
 func phrases(text string) (spans [][2]int, runs []string) {
 	plain, starts := asciiCopy(text)
 	low := lowerASCII(writtenRe.ReplaceAllStringFunc(plain, asBlanks))
-	for _, re := range []*regexp.Regexp{phraseRe, wordListRe} { // on one line, and in any other form behind its name
+	var taken [][2]int
+	for _, re := range []*regexp.Regexp{phraseRe, wordListRe, listedRe} { // on one line; in any other form behind its name; a list of words
 		for _, m := range re.FindAllStringSubmatchIndex(low, -1) {
 			rows := [][][]int{nil}
 			for _, word := range smallWordRe.FindAllStringIndex(low[m[2]:m[3]], -1) {
@@ -790,25 +792,31 @@ func phrases(text string) (spans [][2]int, runs []string) {
 					continue
 				}
 				start, end := row[0][0], row[len(row)-1][1]
-				if slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] < end && start < s[1] }) {
+				if slices.ContainsFunc(taken, func(s [2]int) bool { return s[0] < end && start < s[1] }) {
 					continue
 				}
-				from := max(0, start-200)
+				from, hide := max(0, start-200), false
 				if names := phraseNameRe.FindAllStringIndex(low[from:row[3][1]], -1); names != nil { // the name can be a part of the row
 					if k := slices.IndexFunc(row[:len(row)-11], func(word []int) bool { return word[0] >= from+names[len(names)-1][1] }); k > 0 {
 						start = row[k][0]
 					}
-					spans = append(spans, [2]int{start, end})
-				} else if re == phraseRe && plain[start:end] == low[start:end] && aloneFromRe.MatchString(low[max(0, start-20):start]) && aloneToRe.MatchString(low[end:]) {
-					spans = append(spans, [2]int{start, end})
-				} else if listedRe.MatchString(plain[start:end]) {
-					at := inText([][2]int{{start, end}}, starts)[0]
+					hide = true
+				} else if re == phraseRe && plain[start:end] == low[start:end] && slices.Contains([]int{12, 15, 18, 21, 24, 25}, len(row)) && oneOf(low, start-1, "\"'`") && oneOf(low, end, "\"'`") { // so many words has such a phrase
+					hide = true
+				} else if re == wordListRe {
+					continue
+				}
+				taken = append(taken, [2]int{start, end})
+				at := inText([][2]int{{start, end}}, starts)[0]
+				if hide {
+					spans = append(spans, at)
+				} else {
 					runs = append(runs, plainMark+text[at[0]:at[1]])
 				}
 			}
 		}
 	}
-	return inText(spans, starts), runs
+	return spans, runs
 }
 
 // structures are the spans of the values that the layout ties to a name.
@@ -875,7 +883,7 @@ func nearby(text string, named bool) [][2]int {
 		// The first line, when it is one word: what `cat token.txt` or `echo $DB_PASSWORD` prints, whatever it looks like.
 		start := len(text) - len(strings.TrimLeft(text, " \t\n"))
 		alone := strings.Trim(text[start:lineEnd(text, start)], " \t")
-		if len(alone) > 3 && !strings.ContainsAny(alone, " \t") && !ordinaryRe.MatchString(lowerASCII(alone)) && !noAnswerRe.MatchString(alone) {
+		if len(alone) > 3 && !strings.ContainsAny(alone, " \t") && !ordinary(lowerASCII(alone)) && !noAnswerRe.MatchString(alone) {
 			spans = append(spans, [2]int{start, start + len(alone)})
 		}
 	} else {
@@ -923,7 +931,7 @@ func nearby(text string, named bool) [][2]int {
 		passes := hasAnyPrefix(strings.TrimLeft(low[m[0]:m[1]], "\n \t\"'(,"), "passw", "passphrase", "requirepass", "masterauth")
 		begin := strings.LastIndexByte(low[:start], '\n') + 1
 		rest := strings.Trim(low[m[1]:max(m[1], lineEnd(low, start))], " \t.!;\"'")
-		if bare == "" || (oneOf(bare, 0, "-$") && !(value[0] == '\'' && standsAlone(text[start+1:m[1]-1], true))) || plainRe.MatchString(bare) || ordinaryRe.MatchString(bare) || dateRe.MatchString(bare) ||
+		if bare == "" || (oneOf(bare, 0, "-$") && !(value[0] == '\'' && standsAlone(text[start+1:m[1]-1], true))) || plainRe.MatchString(bare) || ordinary(bare) || dateRe.MatchString(bare) ||
 			(strings.Contains(low[m[0]:m[1]], "tokens") && countRe.MatchString(bare)) ||
 			beforeWordRe.MatchString(low[min(m[0], max(begin, m[0]-30)):m[0]]) {
 			continue
@@ -1223,12 +1231,15 @@ func wholeValues(text string, start, end int) (out []string) {
 	}
 	if k := slices.IndexFunc(reads, func(r reading) bool { return r.word != "" }); k >= 0 {
 		first := reads[k].word
-		if !reads[k].quoted {
+		if !reads[k].quoted { // <password>V</password>: what the rule took ends where V does
+			if piece != "" && strings.HasPrefix(first, piece) {
+				first = piece
+			}
 			first = strings.Trim(first, edgeSigns)
 		}
 		first = first[len(userPartRe.FindString(first)):]
 		low := lowerASCII(first)
-		if n := utf8.RuneCountInString(first); 4 <= n && n <= mostLetters && !slices.Contains(out, first) && !oneOf(first, 0, "$-/.") && smallWordRe.MatchString(low) && !plainRe.MatchString(low) && !ordinaryRe.MatchString(low) &&
+		if n := utf8.RuneCountInString(first); 4 <= n && n <= mostLetters && !slices.Contains(out, first) && !oneOf(first, 0, "$-/.") && smallWordRe.MatchString(low) && !plainRe.MatchString(low) && !eachDayRe.MatchString(low) &&
 			!anyMarkRe.MatchString(first) && !(strings.Contains(first, "_") && nameRe.MatchString(low)) {
 			out = append(out, plainMark+first)
 		}

@@ -14,10 +14,11 @@ from .issue_names import _MARKER, NO_CALL, PLAIN, _runs, lower
 _WORD = re.compile("[^ \t\u2502\u2551\u2192]+")
 _STRING = re.compile("[^\"'`]+")
 _STRING_OR_WORD, _SIGNED = re.compile("[^ \t\n\"'`]+"), re.compile("=|:-?")
-# A word is read in ever smaller parts: Tiger(moon)45, Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
-_QUERY = re.compile("[?&][A-Za-z0-9_.-]*=|&[a-z]+;")   # there a & parts
-_AND = re.compile("[A-Za-z0-9][&?][A-Za-z0-9]")
-_PARTS = (re.compile("[^<>|=\\\\/,;]+"),) + tuple(re.compile("[^(){}<>|=\\[\\]\\\\/&?" + more + "]*[^(){}<>|=\\[\\]\\\\/&?@" + more + "]") for more in ("", ",;", ",;:@"))
+# A word is read in ever smaller parts: Welcome@123, Welcome:123 and Welcome,123 are whole in one of them.
+_PARTS = tuple(re.compile("[^(){}<>|=\\[\\]\\\\/&?" + more + "]*[^(){}<>|=\\[\\]\\\\/&?@" + more + "]") for more in ("", ",;", ",;:@"))
+# The signs that part it can be its own: silver&river, Tiger(moon)45. In a=1&b=2 they are not.
+_QUERY, _UNPARTED = re.compile("[?&][A-Za-z0-9_.-]*=|&[a-z]+;"), re.compile("[^<>|=\\\\/,;:]+")
+_AND = re.compile("[A-Za-z0-9][&?][A-Za-z0-9]|^[A-Za-z]+[&?@]\\Z")
 _JOINED = re.compile("[,;(){}<>|=\\[\\]\\\\/:]")
 _OPEN, _CLOSE = "([{<\"'`_", ",;:.)]}>\"'`_"
 _ODD = "!@#$%^&*~?+"
@@ -28,7 +29,7 @@ _ID_IN = re.compile("(?:" + _ID_NAME + ")" + _ID)
 _NAMED_ID = re.compile("(?:[a-z_./@-]*(?:" + _ID_NAME + "))" + _ID + "|(?:sha[0-9]+[:-]|h1:)[a-z0-9+/=]+")
 _PLAIN = "(?:[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*[0-9]?|[A-Z]{2,}[0-9]?|[A-Za-z]?[0-9]?)"
 _NAMED = re.compile(
-    "map\\[[A-Za-z]+\\][A-Za-z.*]*|(?:ctrl|alt|shift|cmd)[+][a-z+]+|[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
+    "map\\[[A-Za-z]+\\][A-Za-z.*]*|(?:ctrl|alt|shift|cmd)[+][a-z+]+|[a-z0-9_./-]+@(?:latest|next|beta|canary|localhost)|[a-z0-9./-]+[+](?:xml|json|zip)|(?:feat|fix|chore|refactor|docs|build|ci|perf|test)[(][a-z-]+[)]!|[$][{(]*[A-Za-z_][A-Za-z_.]*[0-9]?[A-Za-z_.]*[)}]*|%[A-Za-z_]+%?|--?[A-Za-z][A-Za-z-]*(?:=.*)?|[A-Z]?[a-z]{1,3}:[0-9]+|[<>=~^v]*(?:[0-9]:)?[0-9]+(?:[.][0-9]+)+(?:[-+.~][A-Za-z0-9.+~-]*|[a-z]{0,5}[0-9]*)|[0-9]{4}-[0-9]{2}(?:-[0-9TZ:._+-]*)?|[0-9.,:+-]+[A-Za-z%]{0,4}|[+]?0[xXob][0-9A-Fa-f]{1,16}"
     "|@?[A-Za-z][A-Za-z0-9_./-]*@[~^v]*[0-9]+(?:[.][0-9]+)+.*|@?[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*@v?[0-9]{1,2}|[a-z-]+@v[0-9]{1,2}|(?:[a-z0-9]+-)+[a-z0-9]{8,10}-[a-z0-9]{5}"
     "|" + _PLAIN + "(?:[-_./]" + _PLAIN + ")*")
 _PRODUCT = re.compile("[*]?u?int[0-9]+s?|float[0-9]+|(?:id_)?(?:linux|win|arm|amd|node|python|base|rsa|aes|oauth|fips|edwards|curve|macos|(?:ssh-)?ed|x|sha)[-_]?[0-9]+(?:[.][0-9]+)?(?:-(?:arm|x|amd)[0-9]+|[-_]64|-(?:cbc|ctr|gcm))?|ask-[0-9]{3}|#[0-9a-f]{6}", re.I)
@@ -45,7 +46,7 @@ _BOLD = ("**", "~~")
 # Words with a number, as people make them: Welcome1, Summer-2024, 2024Silver, winter21monkey, P@ssword.
 _BY_HAND = re.compile("[A-Z][a-z]{3,}[0-9]|[a-z]{6,}[0-9]|[a-z]{4,}[0-9][a-z]{4,}|[A-Z][a-z]+(?:[-_.][A-Z][a-z]+)+[-_.]?[0-9]|(?:[A-Za-z]{2,}[-_.])*[A-Za-z]{4,}(?:[-_.][A-Za-z]{2,})*[-_.]?[0-9]{2,}(?:[A-Za-z]{3,})?(?:[-_.][A-Za-z]{3,})*|[A-Z][a-z]{2}[0-9]{4}|[0-9]{2,}[A-Za-z]{4,}|[0-9]{4}[-_.][A-Za-z]{4,}|[A-Z][a-z]?[@$!][A-Za-z$]{3,}")
 _LETTER = re.compile("[A-Za-z0-9]")
-_SIGN_FIRST = re.compile("[!#%^&~*][A-Za-z0-9]")   # '!letmein'
+_SIGN_FIRST = re.compile("[!#%^&~*][A-Za-z0-9]|[A-Za-z0-9_.-]+[@?+*]\\Z")   # '!letmein', 'letmein?'
 _WITH_SIGN = re.compile("[A-Z][a-z]{3,}[:;,][0-9]{2,4}")   # Welcome:123
 _SIGN_IN = re.compile("[A-Za-z0-9][!@#$%^&*~?+]+[A-Za-z0-9]|[A-Za-z0-9][!#$%^&~]+\\Z|^![a-z]{5,}\\Z")   # silver#river, letmein!
 _CODE = re.compile("[0-9]{4,8}|[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6})+")
@@ -150,9 +151,9 @@ def words_left(text, hidden=()):
                 crowds.setdefault(crowd, {})[word] = 1
             return score >= least
 
-        def parts(start, end, size):
+        def parts(start, end, size=0):
             for part in _PARTS[size].finditer(line, start, end):
-                if (size < 3 and len(part.group()) > _MOST_SHOWN or not (size or _AND.search(part.group()) or NO_CALL.fullmatch(part.group())) or not look(*part.span())) and size < 3:
+                if (size < 2 and len(part.group()) > _MOST_SHOWN or not look(*part.span())) and size < 2:
                     parts(*part.span(), size + 1)
         for word in _WORD.finditer(line):
             text, count = word.group(), sum(len(item[1]) for item in found.values())
@@ -161,18 +162,24 @@ def words_left(text, hidden=()):
                 continue
             if _NAMED_ID.fullmatch(lower(text.strip(_OPEN + _CLOSE))):
                 continue
-            size = int(bool(_QUERY.search(text)))
             for string in _STRING.finditer(line, *word.span()):
                 if len(string.group()) > _MOST_SHOWN or not look(*string.span(), least):
-                    parts(*string.span(), size)
+                    parts(*string.span())
+            for part in () if _QUERY.search(text) else _UNPARTED.finditer(line, *word.span()):
+                if len(part.group()) <= _MOST_SHOWN and (_AND.search(part.group()) or NO_CALL.fullmatch(part.group().strip(_OPEN + _CLOSE))):
+                    look(*part.span())
             if sum(len(item[1]) for item in found.values()) == count and _QUOTED_IN.search(text) and not _ID_IN.search(lower(text)):
                 look(*word.span(), 3)
     line = _MARKED.sub(lambda m: " " * len(m.group()), whole_text)
     for word in dict.fromkeys(" ".join(value[1:].split()) for value in hidden if value[0] == PLAIN):
-        word_in = re.compile("[ \t\n]+".join(map(re.escape, word.split(" "))))
-        at = [m.start() for m in word_in.finditer(line, max(0, line.find("\n\n# "))) if not _LETTER.match(line, m.start() - 1) and not _LETTER.match(line, m.end())]   # behind the words of our own
-        if at and word not in found:
-            found[word] = [9, list(dict.fromkeys(whole_text.count("\n", 0, start) + 1 for start in at)), {(-1, word, 0, False, False, False)}]
+        row = word.split(" ")
+        for word in (word, " ".join(row[:8]), " ".join(row[-8:])) if len(row) > 8 else (word,):   # a long one can be cut in the text
+            word_in = re.compile("[ \t\n]+".join(map(re.escape, word.split(" "))))
+            at = [m.start() for m in word_in.finditer(line, max(0, line.find("\n\n# "))) if not _LETTER.match(line, m.start() - 1) and not _LETTER.match(line, m.end())]   # behind the words of our own
+            if at and word not in found:
+                found[word] = [9, list(dict.fromkeys(whole_text.count("\n", 0, start) + 1 for start in at)), {(-1, word, 0, False, False, False)}]
+            if at:
+                break
     big = [crowd for crowd, words in crowds.items() if len(words) >= _CROWD]
     out, stems = [], {}   # web11, web12, dragon22: the one that is unlike the others of its crowd comes first
     for word, (score, at, kinds) in found.items():
