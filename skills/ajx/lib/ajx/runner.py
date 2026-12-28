@@ -2316,6 +2316,8 @@ class Run(held_sign_in.Holder):
         drop = (*unset, *self.harness.strip_env)
         owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker", drop)
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
+        if config_dir and hasattr(self.auth, "sign_in_source"):   # ajx's copy, which a stopped run can have left
+            known_values.sign_in(os.path.join(config_dir, "auth.json"))
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
             "config_dir": config_dir, "cache_dir": paths.get("cache_dir", ""),
@@ -4394,6 +4396,8 @@ class Run(held_sign_in.Holder):
             try:
                 if "config_dir" in roots:
                     self._note_renewal(roots["config_dir"][0])
+                    if isinstance(self.state.get("given"), dict):   # the last look at the copy: a renewal is known to a later ajx
+                        given.add(self)
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:

@@ -379,6 +379,9 @@ func WithheldFrom(ctx *Ctx, env map[string]string) []string {
 // AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a
 // command can print it.
 func AuthEnv(auth Auth) map[string]string {
+	if copier, ok := auth.(SignInCopier); ok { // ajx copies it for the agent: util.Hide reads it
+		util.SignInFile(copier.SignInSource())
+	}
 	env, b := auth.Env(), auth.Base()
 	for name, value := range env {
 		util.Give(name, value, util.LongSecret)

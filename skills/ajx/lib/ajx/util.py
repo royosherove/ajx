@@ -1236,6 +1236,7 @@ def copy_sign_in(src, dst):
             shutil.copyfileobj(own, copy)
             os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode))
     os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+    known_values.sign_in(dst)
 
 
 # A copy of the person's sign-in is made only where nothing takes it along: not in the output folder, which people

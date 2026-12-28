@@ -14,12 +14,14 @@ import itertools
 import json
 import os
 import re
+import stat
 import subprocess
 import threading
 import traceback
 import urllib.parse
 
 REDACTED = "<redacted>"   # stands in a record for a value ajx resolved
+UNREAD = "<redacted: ajx failed as it looked for secrets in this text>"
 
 # Values are printed only for names that are routinely non-secret; anything else shows as hidden.
 SHOWN_SUFFIXES = ("_PROFILE", "_REGION", "_LOCATION", "_PROJECT", "_PROJECT_ID", "_SUBSCRIPTION_ID", "_ACCOUNT_ID")
@@ -107,6 +109,54 @@ def note(name, value, least=1):
         if not seen <= _values:
             _values.update(seen)
             _ready = None
+
+
+_sign_ins, _signed_in = {}, set()   # the sign-in files that ajx copies and its copies, each with what the disk said when it was last read; the secrets that were in them
+_IN_JSON = re.compile(r'"((?:[^"\\]|\\.)*)"\s*:\s*"((?:[^"\\]|\\.)*)"', re.S)
+# A date, a mail address and a number are no secret, whatever they stand beside.
+_NEVER_SECRET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:.,]+ ?(Z|[+-][0-9:]+)?)?|[^\s@:/]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+|[0-9.]+")
+_UUID = re.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def sign_in(file):
+    """From now on the secrets in this sign-in file are hidden, also those that a renewal writes into it."""
+    _sign_ins.setdefault(str(file), None)
+
+
+def signed_in():
+    """The secrets of the files that sign_in named, old and new. A file is read again when it changed: Codex renews its tokens as it runs."""
+    for file, was in list(_sign_ins.items()):
+        try:
+            info = os.stat(file)
+            now = info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+            if now == was or not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+                continue
+            with open(os.open(file, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8", errors="replace") as source:   # an agent can put a pipe there
+                text = source.read(1 << 20)
+        except OSError:   # not there, or a container's own user wrote it
+            continue
+        for name, value in _IN_JSON.findall(text):   # no json.loads: it can be read while it is written
+            name, value = re.sub("([a-z])([A-Z])", r"\1_\2", _unquoted(name)), _unquoted(value).strip()
+            up = name.upper()
+            if _OTHER_NAME.search(up) or _PUBLIC_NAME.search(up) or _NEVER_SECRET.fullmatch(value) or len(value) < 12 and _WORD.fullmatch(value) \
+                    or not typed_secret(name) and (_UUID.fullmatch(value) or all(map(_names, value.split()))):
+                continue
+            note(name, value, LONG)
+            if value in _values:
+                _signed_in.add(value)
+        _sign_ins[file] = now
+    return list(_signed_in)
+
+
+def _never_raises(look):
+    """A fault while ajx looks for secrets costs the text, never the attempt. And the text is not shown as it came."""
+    @functools.wraps(look)
+    def looked(*args, **kwargs):
+        try:
+            return look(*args, **kwargs)
+        except Exception:  # noqa: BLE001
+            return UNREAD
+    return looked
 
 
 def forms(value):
@@ -338,7 +388,7 @@ def _secret_places(value, parts, known_parts, sure):
     all_secret = (sure or value in parts and value != value.lower()) and not (_BEFORE_SECRET.match(value) or "://" in value or value.startswith("arn:"))
     for bare, signs in {needle[0]: len(needle[1]) - len(needle[0]) for needle in _needles({value}, 4) if not needle[6]}.items():
         at, address, behind = _public(value, parts)
-        at, end = min(at, len(bare)), len(bare) - (len(_bare(value[value.rfind("@"):])) if address else behind)
+        at, end = min(at, len(bare)), max(len(bare) - (len(_bare(value[value.rfind("@"):])) if address else behind), 0)   # a code read is shorter than it
         known = [(m, m + len(part)) for part in {_bare(part) for part in known_parts} if part for m in _places(bare, part)] + [(at, end)] * address
         counts = []
         for spans in [(at, end)], [(0, len(bare))] if all_secret else known:
@@ -920,17 +970,20 @@ def _said_in(text, start=False):
     return found + [(a, b) for a, b in _said(text, start) if all(b <= c or d <= a for c, d in found)]
 
 
+@_never_raises
 def without_said(text):
     """`text`, which the worker printed, without the lines of env files that docker or compose repeats in it."""
     return _without(text, _said_in(text))
 
 
+@_never_raises
 def hide(text, start=False, end=False, line=False, broken=False):
     """`text` without the noted values and without what _said finds. `start`, `end`: it can begin, or end, inside a value: that part goes too. `line`: it can be one
     line of a value that has several."""
     if not isinstance(text, str) or not text:
         return text
     start, end, text = 4 if start else 0, end and 4, without_said(text)
+    signed_in()
     if not _values:
         return text
     found, short, tiny, short_quoted, lines, probes, plain_short, keys, plain, quoted, _ = _compiled()
@@ -1016,6 +1069,7 @@ def _cut_end(told, needles, least, whole):
 _PLAIN_BYTES = re.compile(b"[A-Za-z]?[a-z]{1,15}[0-9]{0,4}|[A-Z]{1,10}[0-9]{0,4}|[0-9]{1,7}")
 
 
+@_never_raises
 def hide_tail(text, keep):
     """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
     was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped. A command
@@ -1100,6 +1154,7 @@ def _without_arguments(exc):
     return lambda text: plugin_text(_without(text := pattern.sub(lambda m: swaps[m.group()], text) if pattern else text, _spelled_in(text, said)))
 
 
+@_never_raises
 def message(exc):
     """str(exc) for a record."""
     return _without_arguments(exc)(str(exc))
@@ -1110,6 +1165,7 @@ def error(exc):
     return f"{type(exc).__name__}: {message(exc)}"
 
 
+@_never_raises
 def trace(exc):
     """The traceback, for a record."""
     return _without_arguments(exc)("".join(traceback.format_exception(exc)))

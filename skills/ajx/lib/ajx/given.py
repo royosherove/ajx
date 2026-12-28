@@ -28,6 +28,11 @@ def note(name, value, least=1):
         _values.setdefault(value, name)
 
 
+def _take_sign_ins():
+    for value in known_values.signed_in():
+        _values.setdefault(value, "auth.json")
+
+
 def _marks(run, create):
     """(how a value is marked, a sign of the key)"""
     salt, sign = run._salt(create)
@@ -45,6 +50,7 @@ def add(run):
             run.log(f"[{run.run_id}] WARNING an older ajx began this attempt and did not note which keys and passwords it was given. If one of them is not "
                     "in this terminal, ajx cannot hide it in what the checks and the cleanup print: look at verify.json and teardown.json before you share "
                     "them. This is so for each attempt that an older ajx began")
+    _take_sign_ins()
     if not _values:
         return
     mark, sign = _marks(run, True)
@@ -62,6 +68,7 @@ def gone(run):
     given = run.state.get("given")
     if not given or not isinstance(given, dict):
         return []
+    _take_sign_ins()
     mark, sign = _marks(run, False)
     mine = given.get(sign) or {}
     for value in list(os.environ.values()):

@@ -16,7 +16,9 @@ var given struct {
 
 // Give is NoteSecret, and the value is one that the attempts of this process are
 // given (runner/given.go).
-func Give(name, value string, least int) {
+func Give(name, value string, least int) { giveFrom(name, name, value, least) }
+
+func giveFrom(told, name, value string, least int) {
 	NoteSecret(name, value, least)
 	known.Lock()
 	hidden := known.values[value]
@@ -30,7 +32,7 @@ func Give(name, value string, least int) {
 		given.values = map[string]string{}
 	}
 	if _, there := given.values[value]; !there {
-		given.values[value] = name
+		given.values[value] = told
 	}
 }
 
@@ -42,6 +44,7 @@ func GiveURL(name, value string) {
 
 // Given is a copy of the values, each with its variable.
 func Given() map[string]string {
+	noteSignIns()
 	given.Lock()
 	defer given.Unlock()
 	return maps.Clone(given.values)

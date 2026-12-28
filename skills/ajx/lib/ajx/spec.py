@@ -566,6 +566,8 @@ def auth_env(auth):
     env = auth.env()
     for name, value in env.items():
         given.note(name, value, known_values.LONG)
+    if hasattr(auth, "sign_in_source") and (file := auth.sign_in_source()):   # ajx copies it for the agent: known_values reads it
+        known_values.sign_in(file)
     typed = _note_named(auth)
     if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
         try:
