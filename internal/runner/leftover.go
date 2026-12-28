@@ -82,10 +82,15 @@ func cleanupLeft(runDir string, state M) string {
 	if CopiedAttempt(runDir, state) != "" || left == nil && !leftAlone(out, runDir, state) {
 		return ""
 	}
+	return notCleaned(runDir, state, left)
+}
+
+// notCleaned is that by what is on record alone, whoever works on the attempt.
+func notCleaned(runDir string, state M, left *Abandoned) string {
 	if older := util.OlderWorker(state, runDir); older != "" {
 		return older
 	}
-	if util.OlderSetupBegan(state, util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"]), runDir) {
+	if util.OlderSetupBegan(state, util.MapOr(util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(runDir)), "matrix-plan.json"))["task_inputs"]), runDir) {
 		state["setup_started"] = true
 	}
 	var said []string
