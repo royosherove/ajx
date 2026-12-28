@@ -412,7 +412,7 @@ in `warnings[]` with `--json`.
 | Line | When | Way out |
 |---|---|---|
 | `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
-| `NOTE The cleanup ... works with your project's own settings` | a `[[teardown]]` can reach more than the attempt's own things, no file with an address can be named, no `[[setup]]` has the run token, and `[env]` has no address | a [`[[setup]]` that sets the trial apart](../skills/ajx/references/artifacts.md#each-attempt-has-its-own-docker-compose-project), or nothing: it is only to know |
+| `NOTE These commands run as you: ...` | a `[[setup]]`, `[[preflight]]`, `[[verify]]` or `[[teardown]]` command can do more than read or make files in the workspace | [give each its own database, server or account](../skills/ajx/references/artifacts.md#what-the-trials-commands-can-reach), or nothing: it is only to know |
 | `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an address of this machine | `parallel = 1` |
 | `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
 | `WARNING the worker in image ... works as user ..., who cannot write in ...` (`doctor` and the run; also beside a failed verdict) | the same, and the user of the image or of `args` has no right to write in the starting folder or a file in it: another number than yours, no group of yours. Rootless Docker: any user but root | the same; `"--user", "0:0"` with rootless Docker |
@@ -1391,17 +1391,14 @@ or recorded. Put the values back and repeat it, or clean up by hand as above. aj
 only keyed digests of the values, never the values.
 
 What your shell sets counts too: `DATABASE_URL=.../shop_test ajx run trial.toml` works on the test database, and the cleanup typed
-later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet (exit 2, `WAITS` in `ajx status`)
-when a variable that can lead to a database or an account is gone, has another value, or is set and was not. ajx looks at the
-variables that the commands and the sign-in table name, those whose name stands as a word in any text file of your project or right beside the
-trial file, in any language (`SHOP_DB`, also as `shop_db`, or `SHOP_` alone as a prefix), those whose value is an address (`postgres://...`, not
-`https://`), and a few that tools read by themselves (`RAILS_ENV`, `NODE_ENV`, `PG...`, `DOCKER_HOST`, `KUBECONFIG`, `TF_...`). What each terminal
-and each step of a CI job has of its own (`TMPDIR`, `SSH_TTY`, `VIRTUAL_ENV`, `GITHUB_OUTPUT`) does not count. Repeat the command where the variable is as it was. If it is right as it is today, type the
-`touch` that the line prints: its date is made from today's values, so that yes holds for them alone. Temporary AWS keys (a table that names
-`AWS_SESSION_TOKEN`) are other ones each day, so for those ajx warns and goes on, as it does when an older ajx began the attempt or
-`.ajx-console/settings.key` is gone. Linked folders are looked into as well. When a folder or
-file there is closed to you, or there is too much to look at (50,000 files), each variable counts as named. A script that sets its own address, a
-file outside your project, `vendor` and lock files are not seen.
+later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait, and so does a worker that did not start yet, when the trial has a `[[teardown]]` or a check that can write (exit 2, `WAITS` in `ajx status`)
+when a variable of your shell is gone, has another value, or is set and was not. Every variable counts, whatever its name: frameworks join
+names (`ConnectionStrings__Default`, `SHOP_DB_NAME` for `db.name`), so no search in your project could find them all. Only what a terminal, a login, an editor, a CI job or a
+tool of the system sets anew by itself does not ([the list](../skills/ajx/assets/another-terminal.json): `TMPDIR`, `SSH_TTY`, `TMUX`, `VIRTUAL_ENV`, and in CI a new `GITHUB_RUN_ID`), unless a command of the trial names it (`rm -rf "$TMPDIR/shop"`). Repeat the command where
+the variable is as it was. If it is right as it is today, type the `touch` that the line prints: the file's name is made from today's values, so that yes
+holds for them alone, and for every attempt of the trial that began before it and differs in the same way. Many variables are one question; it names six at most. One that is new with every command would ask each time: take it away with `env -u NAME ajx run ...`. Temporary AWS keys (with
+`AWS_SESSION_TOKEN`) are other ones each day, and so is a `GITHUB_TOKEN` in each job of GitHub Actions: for those ajx warns and goes on, as it does when an older ajx began the attempt or
+`.ajx-console/settings.key` is gone. Not seen: another folder or file behind the same value (an `.env`, `~/.aws/config`).
 
 A check that failed while the agent's own key was missing, and the attempt had begun with that key, is recorded as "could not
 check". Without a `[[teardown]]` it is asked again once the key is back; a cleanup does not wait for that key, and after it the check

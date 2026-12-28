@@ -174,6 +174,13 @@ def table_names(auth):
     return {ref for name in names if (name, agent_of(auth)) not in _PAYS_ONLY.items() for ref in (refs(own[name]) if name in own else [name])}
 
 
+def agents_own(spec):
+    """The variables of the shell that the sign-in tables hand to an agent alone: all of codex_home, or of its own key. Not one in a longer text or in args:
+    a stage or a database can stand there."""
+    return {ref for conf in (spec.get("auth") or {}).values() for own in [conf.get("env") if isinstance(conf.get("env"), dict) else {}]
+            for text in (conf.get("codex_home"), *(own[name] for name in AGENT_KEYS & {*own})) for ref in refs(text) if text == "${%s}" % ref}
+
+
 def commands_miss(auth, env):
     """The variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home reach the agent
     alone, and _PAYS_ONLY pays it alone."""
