@@ -88,14 +88,15 @@ func (r *Run) recordShell() {
 }
 
 // otherShell: how each variable differs for what is due now, those that the due commands name, and which are told and not asked. known: false for
-// an older ajx's attempt, or a lost key.
+// an older ajx's attempt. With a lost key each one counts: nobody can compare it.
 func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due, told []string, known bool) {
 	saved := util.MapOr(r.State["shell_values"])
 	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), false)
 	was, listed := saved["values"].(M)
-	if !listed || key == "" || saved["key"] != spec.KeyedDigest(key, "key") {
+	if !listed {
 		return nil, nil, nil, false
 	}
+	lost := r.marksLost()
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
 	reaches := r.EnvironmentProfile == nil && (cleans || slices.ContainsFunc(checks, func(check M) bool { return spec.CheckReaches(r.Spec, r.Cell, r.workspaceNow(), check) }))
 	if cleans {
@@ -118,6 +119,8 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 			continue
 		} else if !set {
 			found[name] = "is not set, and was when this attempt began"
+		} else if then != "" && lost {
+			found[name] = "cannot be compared with how it was when this attempt began"
 		} else if then != "" {
 			found[name] = "has another value than when this attempt began"
 		} else {
@@ -134,7 +137,18 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 			told = append(told, name)
 		}
 	}
+	if lost {
+		told = nil
+	}
 	return found, due, told, true
+}
+
+const keyLost = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+
+// marksLost: the attempt has marks of the shell, and the key that they were made with is not there.
+func (r *Run) marksLost() bool {
+	saved := util.MapOr(r.State["shell_values"])
+	return saved["values"] != nil && saved["key"] != spec.KeyedDigest(spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), false), "key")
 }
 
 func (r *Run) workspaceNow() string {
@@ -154,17 +168,21 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	if len(asked) == 0 {
 		return ""
 	}
-	path, today := spec.Resolve(util.S(r.Spec["path"])), []string{}
+	path, today, lost := spec.Resolve(util.S(r.Spec["path"])), []string{}, r.marksLost()
+	if lost {
+		today = append(today, r.workspaceNow()) // that yes is for its files, too
+	}
 	for _, name := range asked {
 		today = append(today, name+" "+found[name]+" "+os.Getenv(name))
 	}
-	yes := filepath.Join(filepath.Dir(path), ".ajx-console", "right-"+shellMark(spec.SettingsKey(path, false), filepath.Base(path), strings.Join(today, "\n")))
+	yes := filepath.Join(filepath.Dir(path), ".ajx-console", "right-"+shellMark(spec.SettingsKey(path, lost), filepath.Base(path), strings.Join(today, "\n")))
 	st, err := os.Stat(yes)
 	if r.saidRight = err == nil && st.ModTime().Unix() >= int64(util.Int(util.MapOr(r.State["shell_values"])["at"], 0)); r.saidRight {
+		r.saidLost = lost
 		return ""
 	}
 	later := func(name string) int { // what is likely to lead somewhere comes first
-		return map[bool]int{true: 0, false: 2}[slices.Contains(due, name)] + map[bool]int{true: 0, false: 1}[likelyLeads.MatchString(name)]
+		return map[bool]int{true: 0, false: 2}[slices.Contains(due, name)] + map[bool]int{true: 4, false: 0}[strings.HasPrefix(found[name], "cannot")] + map[bool]int{true: 0, false: 1}[likelyLeads.MatchString(name)]
 	}
 	slices.SortStableFunc(asked, func(a, b string) int { return later(a) - later(b) })
 	rest := strings.Join(asked[1:min(len(asked), namedInQuestion)], ", ")
@@ -172,7 +190,11 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 		rest += fmt.Sprintf(" and %d more", len(asked)-namedInQuestion)
 	}
 	if rest != "" {
-		rest = ". These differ too: " + rest
+		rest = map[bool]string{true: ". These differ too, or cannot be compared: ", false: ". These differ too: "}[lost] + rest
+	}
+	if lost {
+		return fmt.Sprintf("%s%s. %sdiffers in this shell and in the files of %s. So the commands could reach another database, server or account. The attempt stays as it is. "+
+			"Put that file back, or look where both lead. If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, keyLost, r.workspaceNow(), util.ShellQuote(yes))
 	}
 	return fmt.Sprintf("%s%s. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "+
 		"If it is right as it is today, first type `touch %s`", asked[0]+" "+found[asked[0]], rest, util.ShellQuote(yes))
@@ -187,6 +209,9 @@ func (r *Run) acceptShell() error {
 		return nil
 	}
 	r.recordShell()
+	if r.saidLost {
+		r.State["files_right"] = true
+	}
 	return r.save()
 }
 
@@ -199,7 +224,7 @@ func (r *Run) tellShell(cleans bool, names []string, known bool) string {
 		}
 		auth, _ := spec.AuthFor(r.Spec, r.Cell, "")
 		names = r.namedVariables(auth, util.Maps(r.Spec["teardown"]))
-		what = "variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it, or its key is gone from .ajx-console)"
+		what = "variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it)"
 	}
 	if len(names) == 0 {
 		return ""

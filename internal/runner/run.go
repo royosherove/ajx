@@ -106,6 +106,7 @@ type Run struct {
 	pages           func()             // makes the report pages again, offline
 	shellTold       string             // how the shell differs where askShell does not ask
 	saidRight       bool               // the file that askShell named was made
+	saidLost        bool               // the same, where the marks could not be compared: it is for the files, too
 	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
 	retold          bool               // this call wrote a journey
@@ -2140,6 +2141,7 @@ func (r *Run) nothingStarted() bool {
 // asksAgain: what runs in the workspace now ends what the person said of it (see protect).
 func (r *Run) asksAgain(workspace string) {
 	delete(r.State, "teardown_may_run")
+	delete(r.State, "files_right")
 	spec.AsksAgain(workspace)
 }
 
@@ -2205,6 +2207,8 @@ func (r *Run) protect(ctx *plugin.Ctx) string {
 		}
 	case len(setups) > 0 && of == 0 && r.Status("execute") == "": // it ended before the worker
 		return ""
+	case r.State["files_right"] == true: // the notes cannot be compared, and the person looked
+		return ""
 	default:
 		r.heldBack = M{"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
 	}
@@ -2252,8 +2256,18 @@ func (r *Run) checksWait(ctx *plugin.Ctx) string {
 	}
 	left := r.notesLeft()
 	salt, key := r.salt(false)
-	if r.State["teardown_may_run"] == true || !spec.HasNotes(left) || left["key"] != key {
+	if r.State["teardown_may_run"] == true || !spec.HasNotes(left) || left["key"] != key && (r.State["files_right"] == true || !util.Truthy(left["key"])) {
 		return ""
+	}
+	stages := "verify,render"
+	if len(util.Maps(r.Spec["teardown"])) > 0 {
+		stages = cleanupStages(M{"checks_wait": true, "environment": r.State["environment"]})
+	}
+	again := fmt.Sprintf(", then `ajx run <trial> --runs %s --stages %s`", r.RunID, stages)
+	if left["key"] != key {
+		r.State["checks_wait"] = keyLost + "changed in " + ctx.Workspace + ", so this check could reach your own databases or servers. Look where it leads. If that is only the attempt's own, type `" +
+			spec.Stays + " " + util.ShellQuote(ctx.Workspace) + "`" + again
+		return util.S(r.State["checks_wait"])
 	}
 	told, err := util.While(r.goctx, func() []string {
 		return spec.Changed(left, ctx.Workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), ctx.RunToken, salt)
@@ -2261,13 +2275,8 @@ func (r *Run) checksWait(ctx *plugin.Ctx) string {
 	if err != nil || len(told) == 0 {
 		return ""
 	}
-	stages := "verify,render"
-	if len(util.Maps(r.Spec["teardown"])) > 0 {
-		stages = cleanupStages(M{"checks_wait": true, "environment": r.State["environment"]})
-	}
 	since, step := r.sinceSetup(told, ctx)
-	said := fmt.Sprintf("%s, so this check could reach your own databases or servers. %s, then `ajx run <trial> --runs %s --stages %s`",
-		since, r.lookFirst(step, ctx), r.RunID, stages)
+	said := since + ", so this check could reach your own databases or servers. " + r.lookFirst(step, ctx) + again
 	r.State["checks_wait"] = said
 	return said
 }

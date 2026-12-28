@@ -3669,6 +3669,7 @@ class Run(held_sign_in.Holder):
     def _asks_again(self, workspace):
         """What runs in the workspace now ends what the person said of it (see _protect)."""
         self.state.pop("teardown_may_run", None)
+        self.state.pop("files_right", None)
         unrun_setup.asks_again(workspace)
 
     def _salt(self, create):
@@ -3713,6 +3714,8 @@ class Run(held_sign_in.Holder):
                 "why": f"{since}, so the workspace can lead to your own databases or servers now", "step": step, "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
+        elif self.state.get("files_right"):   # the notes cannot be compared, and the person looked
+            return ""
         else:
             self.held_back = {"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
@@ -3750,12 +3753,16 @@ class Run(held_sign_in.Holder):
         workspace = str(ctx["workspace"])
         if unrun_setup.stays(workspace):
             self.state["teardown_may_run"] = True
-        told = [] if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx.get("run_token") or "")[0]
-        if not told:
+        told, left = ([], None) if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx.get("run_token") or "")
+        lost = told is None and unrun_setup.has_notes(left) and left.get("key") and left["key"] != self._salt(False)[1] and not self.state.get("files_right")
+        if not told and not lost:
             return ""
-        since, step = self._since_setup(told, workspace)
+        since, step = self._since_setup(told or [], workspace)
         stages = first_place.cleanup_stages({**self.state, "checks_wait": True}) if self.spec["teardown"] else "verify,render"
-        self.state["checks_wait"] = (f"{since}, so this check could reach your own databases or servers. {self._look_first(step, workspace)}, "
+        if lost:
+            since = f"{other_shell.KEY_LOST}changed in {workspace}"
+        look = f"Look where it leads. If that is only the attempt's own, type `{unrun_setup.STAYS} {shlex.quote(workspace)}`" if lost else self._look_first(step, workspace)
+        self.state["checks_wait"] = (f"{since}, so this check could reach your own databases or servers. {look}, "
                                      f"then `ajx run <trial> --runs {self.run_id} --stages {stages}`")
         return self.state["checks_wait"]
 
