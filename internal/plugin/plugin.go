@@ -61,6 +61,7 @@ type Ctx struct {
 	Stray                     func(util.Stray)     // given what is left of a host command that was stopped; may be nil
 	EndsAll                   func()               // called before everything in the attempt's container is ended; may be nil
 	Log                       func(string)         // tells the person watching the run; may be nil
+	DockerGuard               GuardFunc            // asked right before each command that starts on this machine; may be nil
 	Extra                     M                    // anything else a plugin needs to stash
 }
 
@@ -74,6 +75,9 @@ func (c *Ctx) Context() context.Context {
 
 // Clone returns a shallow copy (Python {**ctx, ...}).
 func (c *Ctx) Clone() *Ctx {
+	if c == nil {
+		return &Ctx{}
+	}
 	cp := *c
 	return &cp
 }
@@ -257,6 +261,29 @@ func AuthArgs(ctx *Ctx) []string {
 	return ctx.Auth.ExtraArgs()
 }
 
+// GuardFunc gives the folder of the script that stands before docker, for a command with this whole environment; "" for none.
+type GuardFunc func(env map[string]string) string
+
+// Guarded is env, the whole environment of a command that starts on this machine now, with ajx's script before the docker that it would find
+// (runner.guardDocker). It stands here, behind all that makes an environment or a PATH: a profile, [env], a sign-in.
+func (c *Ctx) Guarded(env map[string]string) map[string]string {
+	if c == nil || c.DockerGuard == nil {
+		return env
+	}
+	path, set := env["PATH"]
+	if !set {
+		path = util.ShellPath
+	}
+	if util.WhichIn("docker", map[string]string{"PATH": path}) == "" {
+		return env
+	}
+	folder := c.DockerGuard(util.MergeEnv(env, map[string]string{"PATH": path}))
+	if folder == "" {
+		return env
+	}
+	return util.MergeEnv(env, map[string]string{"PATH": folder + string(os.PathListSeparator) + path})
+}
+
 // ContextShell runs a trusted lifecycle/check command at its declared
 // location ("host" or "environment"). Host verification is independent of the
 // worker's process and container; legacy runners keep host-side behavior.
@@ -342,7 +369,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 			return nil, err
 		}
 	}
-	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning, Stray: ctx.Stray, Raw: ctx.Raw})
+	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: ctx.Guarded(env), Watch: ctx.WatchStdout, Left: ctx.LeftRunning, Stray: ctx.Stray, Raw: ctx.Raw})
 	res["location"] = "host"
 	return res, nil
 }
