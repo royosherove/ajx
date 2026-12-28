@@ -469,8 +469,14 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 		if want != "" && (plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), want)) {
 			t.Errorf("%s: want a reason with %q, got %v", name, want, plan)
 		}
+		// The page's Start card reads the blocker: without it the card offers a start that ajx run refuses.
+		blocker := util.S(util.Get(goSince, "output", "blocker"))
+		if strings.Contains(want, "lock file") && (!strings.Contains(blocker, want) || strings.Count(util.PyJSON(plan["not_ready"]), want) != 1) {
+			t.Errorf("%s: want one reason, also as the blocker, got %q and %v", name, blocker, plan)
+		}
 		var diffs []string
-		diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+		diffJSON("since", []any{goSince["plan"], blocker}, python(t, `s = console.since(data["trial"], 0, touch=False)
+print(json.dumps([s["plan"], s["output"]["blocker"] or ""]))`, M{"trial": d.trial}), &diffs)
 		if len(diffs) > 0 {
 			t.Errorf("%s:\n  %s", name, strings.Join(diffs, "\n  "))
 		}
@@ -479,14 +485,14 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		check("lock "+text, "lock file that cannot be read")
+		check("lock "+text, "lock file that cannot be used")
 	}
 	host, _ := os.Hostname()
 	for _, text := range []string{`{"host":"zz","x":-Infinity}`, `{"host":"` + host + `","x":NaN}`} { // no JSON: both must say so
 		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		check("lock "+text, "lock file that cannot be read")
+		check("lock "+text, "lock file that cannot be used")
 	}
 	if err := os.WriteFile(lock, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -497,7 +503,11 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 	if err := os.Chmod(lock, 0o444); err != nil {
 		t.Fatal(err)
 	}
-	check("empty lock, read only", "lock file that cannot be read")
+	check("empty lock, read only", "lock file that cannot be used")
+	if err := os.Chmod(lock, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	check("empty lock, write only", "lock file that cannot be used")
 	os.Remove(lock)
 	empty := filepath.Join(d.out(), "empty")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
@@ -506,13 +516,33 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 	if err := os.Symlink("empty", lock); err != nil {
 		t.Fatal(err)
 	}
-	check("lock is a link to an empty file", "lock file that cannot be read")
+	check("lock is a link to an empty file", "lock file that cannot be used")
 	os.Remove(lock)
 	os.Remove(empty)
 	if err := os.Mkdir(lock, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	check("lock is a folder", "lock file that cannot be read")
+	check("lock is a folder", "lock file that cannot be used")
+	os.Remove(lock)
+	// The record of a run on this machine that ended: ajx run takes such a lock over, but only a
+	// file that it can write, and not by way of a link.
+	stale := filepath.Join(d.out(), "stale")
+	writeJSONFile(t, stale, M{"pid": 99999999, "host": host, "at": "2026-01-02T10:00:00.000Z"})
+	if err := os.Symlink("stale", lock); err != nil {
+		t.Fatal(err)
+	}
+	check("lock is a link to a stale record", "lock file that cannot be used")
+	if err := os.Rename(stale, lock); err != nil {
+		t.Fatal(err)
+	}
+	check("a stale record", "no longer active")
+	if out := util.MapOr(d.snap()["output"]); out["blocker"] != nil {
+		t.Errorf("a stale record blocks a start: %v", out["blocker"])
+	}
+	if err := os.Chmod(lock, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	check("a stale record, read only", "lock file that cannot be used")
 	os.Remove(lock)
 	check("no lock", "")
 
