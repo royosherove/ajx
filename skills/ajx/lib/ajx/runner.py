@@ -2546,6 +2546,8 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
+        if self.spec["setup"]:   # it can have brought the project
+            other_shell.record(self, ctx["workspace"])
         if left:
             self._note_left(left)
             if said := unrun_setup.own_settings_left(self.spec, self.cell, left, str(ctx["workspace"]), fixture):

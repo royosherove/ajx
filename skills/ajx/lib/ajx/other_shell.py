@@ -1,26 +1,29 @@
 """Owed checks and cleanups in another shell: a variable that leads to a database or an account can be gone there, have another value, or be set
-where it was not. Then the same command works on something else. The attempt keeps a keyed mark of each such variable of the shell that began it.
-Which ones: those that the text of the commands and the sign-in table name; those that a settings file of the project sets, for the shell's value
-stands before the file's; those whose value is an address; and a few that tools read by themselves. internal/runner/othershell.go is the same code."""
+where it was not. Then the same command works on something else. The attempt keeps a keyed mark of each such variable of the shell that began it:
+those that the text of the commands and the sign-in table name, that the project gives or reads, whose value is an address, and a few that tools
+read by themselves. internal/runner/othershell.go is the same code."""
 
 import os
 import shlex
+import time
 from pathlib import Path
 
 from . import given, inputfiles, payers, unrun_setup
 from .util import env_name_matches
 
-RIGHT = "touch -t 0203040506"   # what the person types when today's values are right: another date than unrun_setup.STAYS, one yes is not two
-RIGHT_AT = 1015218360
-_KEPT_OUT = payers.AGENT_KEYS | {"HOME", "USER", "TERM", "PATH", "PWD", "OLDPWD", "SHLVL", "_"}
+# What another terminal, or the next step of a CI job, has of its own.
+_KEPT_OUT = ("HOME", "USER", "LOGNAME", "HOSTNAME", "SHELL", "TERM*", "PATH", "PWD", "OLDPWD", "SHLVL", "_", "TMPDIR", "TMP", "TEMP", "EDITOR", "VISUAL", "PAGER", "LANG", "LC_*", "COLUMNS", "LINES",
+             "DISPLAY", "SSH_*", "XDG_*", "CI", "DEBUG", "NO_COLOR", "FORCE_COLOR", "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "all_proxy", "http_proxy", "https_proxy", "no_proxy", "RUNNER_*",
+             "GITHUB_ACTION*", "GITHUB_ENV", "GITHUB_JOB", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_RUN_*", "GITHUB_STEP_SUMMARY", "AJX_*", *payers.AGENT_KEYS)
 _EACH_DAY = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}   # told, not asked, beside _DAY: a new token each day
 _DAY = "AWS_SESSION_TOKEN"
-_TOOLS = {"AWS_PROFILE", "DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG", "MYSQL_HOST", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE"}
+_TOOLS = ("AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_REGION", "DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG", "MYSQL_HOST", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE", "TF_*")
+_RIGHT = 1015218360   # 2002-03-04: the touch that says that today's values are right is a minute from here on. unrun_setup.STAYS is in 2001: one yes is not two
 
 
 def named(run, commands):
     """The variables of the shell that these commands and the sign-in table name. What the trial sets itself is compared by refuse_values."""
-    return ({name for name in run._shell_names(commands) if not _set_here(run, name)} | payers.table_names(run.auth)) - _KEPT_OUT
+    return {name for name in {name for name in run._shell_names(commands) if not _set_here(run, name)} | payers.table_names(run.auth) if not env_name_matches(name, _KEPT_OUT)}
 
 
 def _set_here(run, name):
@@ -33,8 +36,9 @@ def _leading(run, names=()):
     """These, and the others of the shell that lead somewhere though nothing of the trial names them."""
     if run.environment_profile:
         return set()
-    names = {*names, *_TOOLS, *(name for name, value in os.environ.items() if unrun_setup._ADDRESS.match(value) and not value.startswith("unix:"))}
-    return {name for name in names - _KEPT_OUT if not name.startswith("AJX_") and not _set_here(run, name)}
+    names = {*names, *(name for name in _TOOLS if name[-1] != "*"), *(name for name, value in os.environ.items() if name.endswith("_ENV") or env_name_matches(name, _TOOLS)
+                                                                     or unrun_setup._ADDRESS.match(value) and "unix:" not in value)}
+    return {name for name in names if not env_name_matches(name, _KEPT_OUT) and not _set_here(run, name)}
 
 
 def _key(run, create):
@@ -45,14 +49,14 @@ def _mark(key, name, value=None):
     return inputfiles.keyed_digest(key, name if value is None else name + "\0" + value)[:16]
 
 
-def record(run):
-    """Before the first command of an attempt."""
+def record(run, workspace=None):
+    """Before the first command of an attempt, and after its [[setup]] commands."""
     commands = [*run.spec["teardown"], *(check for check in run.spec["verify"] if check.get("run"))]
     if not commands or not (key := _key(run, True)):
         run.state.pop("shell_values", None)
         return
-    fixture = run.spec["task"].get("fixture_dir")
-    names = named(run, commands) | _leading(run, unrun_setup.settings_names(fixture) if fixture else ())
+    folders = [folder for folder in (run.spec["task"].get("fixture_dir"), workspace) if folder and not run.environment_profile]
+    names = named(run, commands) | _leading(run, {name for folder in folders for name in unrun_setup.env_names(folder)})
     # The names of those that were not set are marks too: a .env can have many, and the reports are shared.
     run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "values": {name: _mark(key, name, os.environ[name]) for name in sorted(names) if name in os.environ},
                                  "unset": sorted(_mark(key, name) for name in names if name not in os.environ)}
@@ -84,20 +88,26 @@ def where(run):
 
 
 def asks(run, cleans, checks):
-    """Why what is due waits for the person, "" when it does not. Without its folder no command runs."""
+    """Why what is due waits for the person, "" when it does not. Without its folder no command runs. The date in the printed touch is made from today's
+    values: typed for one value, it says nothing of another."""
     found, told = others(run, cleans, checks)
-    said = [f"{name} {how}" for name, how in sorted((found or {}).items()) if name not in told]
-    if not said or not os.path.isdir(where(run)) or unrun_setup.touched(where(run), RIGHT_AT):
+    asked = sorted(set(found or ()) - told)
+    if not asked or not os.path.isdir(where(run)):
         return ""
-    return (f"{'; '.join(said)}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "
-            f"If it is right as it is today, first type `{RIGHT} {shlex.quote(where(run))}`")
+    key, date = _key(run, False), lambda seconds: time.strftime("%y%m%d%H%M", time.localtime(seconds))
+    today = date(_RIGHT + 60 * (int(inputfiles.keyed_digest(key, "\n".join(_mark(key, name, os.environ.get(name)) for name in asked))[:8], 16) % 400_000))
+    if date(os.stat(where(run)).st_mtime) == today:
+        run.said_right = True
+        return ""
+    return (f"{'; '.join(f'{name} {found[name]}' for name in asked)}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
+            f"was then. If it is right as it is today, first type `touch -t {today} {shlex.quote(where(run))}`")
 
 
 def accept(run):
-    """What the person said holds for these values alone."""
-    if unrun_setup.touched(where(run), RIGHT_AT):
+    """What the person said is used up, and today's values are those of the attempt."""
+    if getattr(run, "said_right", False):
         os.utime(where(run))
-        record(run)
+        record(run, where(run))
         run.save()
 
 
@@ -108,5 +118,5 @@ def keys_missing(run, ctx, check):
     workspace = str(ctx["workspace"])
     if not names or not unrun_setup.check_reaches(run.spec, run.cell, workspace, check):
         return []
-    own = unrun_setup.settings_names(workspace)
+    own = unrun_setup.own_keys(workspace)
     return [name for name in names if name not in own]

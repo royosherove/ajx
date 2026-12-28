@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,15 +16,14 @@ import (
 
 // Owed checks and cleanups in another shell: a variable that leads to a database or an account can be gone there, have another value, or be
 // set where it was not. The attempt keeps a keyed mark of each such variable of the shell that began it: those that the commands and the
-// sign-in table name, that a settings file of the project sets, whose value is an address, and a few that tools read. other_shell.py is the twin.
-
-const rightTouch = "touch -t 0203040506" // typed when today's values are right: another date than spec.Stays, one yes is not two
+// sign-in table name, that the project gives or reads, whose value is an address, and a few that tools read. other_shell.py is the twin.
 
 var (
-	rightAt  = time.Unix(1015218360, 0)
+	// keptOut is what another terminal, or the next step of a CI job, has of its own.
+	keptOut = strings.Fields("HOME USER LOGNAME HOSTNAME SHELL TERM* PATH PWD OLDPWD SHLVL _ TMPDIR TMP TEMP EDITOR VISUAL PAGER LANG LC_* COLUMNS LINES DISPLAY SSH_* XDG_* CI DEBUG NO_COLOR FORCE_COLOR " +
+		"ALL_PROXY HTTP_PROXY HTTPS_PROXY NO_PROXY all_proxy http_proxy https_proxy no_proxy RUNNER_* GITHUB_ACTION* GITHUB_ENV GITHUB_JOB GITHUB_OUTPUT GITHUB_PATH GITHUB_RUN_* GITHUB_STEP_SUMMARY AJX_*")
 	eachDay  = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} // told, not asked: a new token each day
-	keptOut  = []string{"HOME", "USER", "TERM", "PATH", "PWD", "OLDPWD", "SHLVL", "_"}
-	toolsOwn = []string{"AWS_PROFILE", "DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG", "MYSQL_HOST", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE"}
+	toolsOwn = []string{"AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_REGION", "DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG", "MYSQL_HOST", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE", "TF_WORKSPACE"}
 )
 
 // setHere: the trial sets the variable itself; valuesProblem compares that.
@@ -35,7 +35,7 @@ func (r *Run) setHere(auth plugin.Auth, name string) bool {
 // namedVariables are those of the shell that these commands and the sign-in table name.
 func (r *Run) namedVariables(auth plugin.Auth, commands []M) []string {
 	names := slices.DeleteFunc(r.shellNames(commands), func(name string) bool { return r.setHere(auth, name) })
-	names = slices.DeleteFunc(append(names, plugin.TableNames(auth)...), func(name string) bool { return slices.Contains(keptOut, name) || plugin.AgentKey(name) })
+	names = slices.DeleteFunc(append(names, plugin.TableNames(auth)...), func(name string) bool { return cloudauth.Matches(name, keptOut) || plugin.AgentKey(name) })
 	slices.Sort(names)
 	return slices.Compact(names)
 }
@@ -47,12 +47,12 @@ func (r *Run) leading(auth plugin.Auth, names []string) []string {
 	}
 	names = append(names, toolsOwn...)
 	for name, value := range util.Environ() {
-		if spec.IsAddress(value) && !strings.HasPrefix(value, "unix:") {
+		if strings.HasSuffix(name, "_ENV") || strings.HasPrefix(name, "TF_") || spec.IsAddress(value) && !strings.Contains(value, "unix:") {
 			names = append(names, name)
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
-		return strings.HasPrefix(name, "AJX_") || slices.Contains(keptOut, name) || plugin.AgentKey(name) || r.setHere(auth, name)
+		return cloudauth.Matches(name, keptOut) || plugin.AgentKey(name) || r.setHere(auth, name)
 	})
 }
 
@@ -60,8 +60,8 @@ func shellMark(key, name string, value ...string) string {
 	return spec.KeyedDigest(key, strings.Join(append([]string{name}, value...), "\x00"))[:16]
 }
 
-// recordShell comes before the first command of an attempt.
-func (r *Run) recordShell() {
+// recordShell comes before the first command of an attempt, and after its [[setup]] commands.
+func (r *Run) recordShell(workspace string) {
 	delete(r.State, "shell_values")
 	commands := slices.DeleteFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool { return util.S(cmd["run"]) == "" })
 	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), len(commands) > 0)
@@ -70,8 +70,10 @@ func (r *Run) recordShell() {
 	}
 	auth, _ := spec.AuthFor(r.Spec, r.Cell, "") // an attempt that is only looked at has none
 	var files []string
-	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" {
-		files = spec.SettingsNames(fixture)
+	for _, folder := range []string{util.S(util.Get(r.Spec, "task", "fixture_dir")), workspace} {
+		if folder != "" && r.EnvironmentProfile == nil {
+			files = append(files, spec.EnvNames(folder)...)
+		}
 	}
 	// The names of those that were not set are marks too: a .env can have many, and the reports are shared.
 	values, unset, env := M{}, []string{}, util.Environ()
@@ -125,29 +127,40 @@ func (r *Run) workspaceNow() string {
 	return util.OrStr(util.S(r.archived()["workspace"]), util.OrStr(util.S(r.paths()["workspace"]), "/nowhere"))
 }
 
-// acceptShell: what the person said with the touch holds for today's values alone.
-func (r *Run) acceptShell() error {
-	at := r.workspaceNow()
-	if !spec.Touched(at, rightAt) {
-		return nil
-	}
-	_ = os.Chtimes(at, time.Now(), time.Now())
-	r.recordShell()
-	return r.save()
-}
-
-// askShell is why what is due waits for the person, "" when it does not. Without its folder no command runs.
+// askShell is why what is due waits for the person, "" when it does not. Without its folder no command runs. The date in the printed touch (from
+// 2002-03-04 on; spec.Stays is in 2001) is made from today's values: typed for one value, it says nothing of another.
 func (r *Run) askShell(cleans bool, checks []M) string {
 	found, told, _ := r.otherShell(cleans, checks)
-	said := slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return slices.Contains(told, name) })
-	for i, name := range said {
-		said[i] = name + " " + found[name]
+	asked := slices.DeleteFunc(util.SortedKeys(found), func(name string) bool { return slices.Contains(told, name) })
+	st, err := os.Stat(r.workspaceNow())
+	if len(asked) == 0 || err != nil {
+		return ""
 	}
-	if len(said) == 0 || !exists(r.workspaceNow()) || spec.Touched(r.workspaceNow(), rightAt) {
+	key, said, marks := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), false), []string{}, []string{}
+	for _, name := range asked {
+		mark := shellMark(key, name)
+		if value, set := os.LookupEnv(name); set {
+			mark = shellMark(key, name, value)
+		}
+		said, marks = append(said, name+" "+found[name]), append(marks, mark)
+	}
+	n, _ := strconv.ParseInt(spec.KeyedDigest(key, strings.Join(marks, "\n"))[:8], 16, 64)
+	today := time.Unix(1015218360+60*(n%400_000), 0).Format("0601021504")
+	if r.saidRight = st.ModTime().Format("0601021504") == today; r.saidRight {
 		return ""
 	}
 	return fmt.Sprintf("%s. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it was then. "+
-		"If it is right as it is today, first type `%s %s`", strings.Join(said, "; "), rightTouch, util.ShellQuote(r.workspaceNow()))
+		"If it is right as it is today, first type `touch -t %s %s`", strings.Join(said, "; "), today, util.ShellQuote(r.workspaceNow()))
+}
+
+// acceptShell: what the person said is used up, and today's values are those of the attempt.
+func (r *Run) acceptShell() error {
+	if !r.saidRight {
+		return nil
+	}
+	_ = os.Chtimes(r.workspaceNow(), time.Now(), time.Now())
+	r.recordShell(r.workspaceNow())
+	return r.save()
 }
 
 // tellOtherShell names what differs where variableGone did not ask: a session token is another one each day; or nobody can tell.
@@ -173,6 +186,6 @@ func (r *Run) keysMissing(ctx *plugin.Ctx, check M) []string {
 	if len(names) == 0 || !spec.CheckReaches(r.Spec, r.Cell, ctx.Workspace, check) {
 		return nil
 	}
-	own := spec.SettingsNames(ctx.Workspace)
+	own := spec.OwnKeys(ctx.Workspace)
 	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(own, name) })
 }

@@ -33,7 +33,7 @@ var (
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
-	settingName   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=`)
+	envName       = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*:?=|(?:\$\{?|(?:env|ENV|environ|[gG]etenv)[^\w\n]{1,4}(?:(?:get|fetch|var)[^\w\n]{1,3})?)([A-Z][A-Z0-9_]{2,})\b`)
 	anyValue      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?["']?([\w.-]+)["']?[ \t]*(?::=|=|:)[ \t]*["']?([^"'\s]+)`)
 	addressValue  = regexp.MustCompile(`^([\w.+-]+:)(?:[\w.+-]+:)*//\S`)
 	pathValue     = regexp.MustCompile(`^(?:file:)?~?/\S*\w`)
@@ -750,31 +750,40 @@ func without(a, b any) []any {
 }
 
 // StaysAsItIs: the person says that a [[teardown]] may use the workspace as it is.
-func StaysAsItIs(workspace string) bool { return Touched(workspace, stays) }
-
-func Touched(workspace string, date time.Time) bool {
+func StaysAsItIs(workspace string) bool {
 	st, err := os.Stat(workspace)
-	return err == nil && st.ModTime().Sub(date).Abs() < 24*time.Hour // in any time zone
+	return err == nil && st.ModTime().Sub(stays).Abs() < 24*time.Hour // in any time zone
 }
 
 // IsAddress: the value is an address, and no web page's.
 func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
 
-// SettingsNames are those that a project's settings files set: each .env, a sample too (a [[setup]] can copy it), .envrc, and what settingsOf has.
-func SettingsNames(root string) (names []string) {
+// EnvNames are those that a project gives or reads: what a .env (a sample too: a [[setup]] can copy it), .envrc and the files of settingsOf set, and
+// what any small file takes from the environment, as `${DB_NAME:-shop}`, `ENV["DB_NAME"]` or `process.env.DB_NAME`.
+func EnvNames(root string) (names []string) {
 	root = Resolve(root)
-	files := settingsOf(root, root, "")
+	sets := settingsOf(root, root, "")
 	for rel := range smallFiles(root) {
-		if realThings().Dotenv.MatchString(rel) || filepath.Base(rel) == ".envrc" {
-			files = append(files, rel)
-		}
-	}
-	for _, rel := range files {
-		for _, found := range settingName.FindAllStringSubmatch(textOf(root, rel), -1) {
-			names = append(names, found[1])
+		given := slices.Contains(sets, rel) || realThings().Dotenv.MatchString(rel) || filepath.Base(rel) == ".envrc"
+		for _, found := range envName.FindAllStringSubmatch(textOf(root, rel), -1) {
+			if given || found[2] != "" {
+				names = append(names, found[1]+found[2])
+			}
 		}
 	}
 	return util.Uniq(names)
+}
+
+// OwnKeys are the names that a .env of the project gives a value as long as a key.
+func OwnKeys(root string) (names []string) {
+	for rel := range smallFiles(root) {
+		for _, found := range givenValue.FindAllStringSubmatch(textOf(root, rel), -1) {
+			if realThings().Dotenv.MatchString(rel) && !isSample(rel) && len(found[2]) >= 16 && strings.ContainsAny(found[2], "0123456789") {
+				names = append(names, found[1])
+			}
+		}
+	}
+	return names
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.

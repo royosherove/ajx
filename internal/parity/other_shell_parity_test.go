@@ -26,6 +26,9 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 		"an empty line in .env":     {"SHOP_DB=", "", "SHOP_DB=test", "", "SHOP_DB is not set, and was when this attempt began"},
 		"an address and no file":    {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
 		"no address and no file":    {"", "", "COLOUR=red", "COLOUR=blue", ""},
+		"a name that a file reads":  {"", "", "SHOP_NAME=test", "", "SHOP_NAME is not set, and was when this attempt began"},
+		"a mode that tools read":    {"", "", "RAILS_ENV=test", "", "RAILS_ENV is not set, and was when this attempt began"},
+		"a terminal's own":          {"", "", "TMPDIR=/var/tmp", "TMPDIR=/usr/tmp", ""},
 		"an account in the table":   {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
 	} {
 		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
@@ -34,7 +37,7 @@ func TestParityOwedCleanupInAnotherShell(t *testing.T) {
 				at := func(file string) string { return filepath.Join(dir, file) }
 				os.Mkdir(at("p"), 0o755)
 				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
-				os.WriteFile(at("p/a"), []byte("x\n"), 0o644)
+				os.WriteFile(at("p/compose.yml"), []byte("services: {db: {environment: {NAME: \"${SHOP_NAME:-shop}\"}}}\n"), 0o644)
 				if c.file != "" {
 					os.WriteFile(at("p/.env"), []byte(c.file+"\n"), 0o644)
 				}

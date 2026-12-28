@@ -102,6 +102,7 @@ type Run struct {
 	unsaved         error              // why state.json is older than State; nil when it is not
 	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()             // makes the report pages again, offline
+	saidRight       bool               // the touch that askShell printed was typed
 	toldGone        bool               // the line of keepBack was said
 	extracted       bool               // this call got asks from the reporter
 	retold          bool               // this call wrote a journey
@@ -1101,7 +1102,7 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
-	r.recordShell()
+	r.recordShell("")
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	defer r.guardDocker(ctx, "prepare")()
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
@@ -1222,6 +1223,9 @@ func (r *Run) stagePrepare() error {
 	}
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
+	}
+	if len(util.List(r.Spec["setup"])) > 0 { // it can have brought the project
+		r.recordShell(ctx.Workspace)
 	}
 	if left != nil {
 		if err := r.noteLeft(left); err != nil {

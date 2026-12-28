@@ -351,21 +351,29 @@ def _repository(folder):
 
 def stays(workspace):
     """The person says that a [[teardown]] may use it as it is."""
-    return touched(workspace, 981173100)
-
-
-def touched(workspace, date):
     try:
-        return abs(os.stat(workspace).st_mtime - date) < 86400   # in any time zone
+        return abs(os.stat(workspace).st_mtime - 981173100) < 86400   # in any time zone
     except OSError:
         return False
 
 
-def settings_names(root):
-    """The names that the settings files of a project set: those of each .env, a sample too (a [[setup]] can copy it), .envrc, and what _settings_of has."""
+_ENV_NAMES = re.compile(r"""^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*:?=|(?:\$\{?|(?:env|ENV|environ|[gG]etenv)[^\w\n]{1,4}(?:(?:get|fetch|var)[^\w\n]{1,3})?)([A-Z][A-Z0-9_]{2,})\b""", re.A | re.M)
+
+
+def env_names(root):
+    """The names that a project gives or reads: what a .env (a sample too: a [[setup]] can copy it), .envrc and the files of _settings_of set, and
+    what any small file takes from the environment, as `${DB_NAME:-shop}`, `ENV["DB_NAME"]` or `process.env.DB_NAME`."""
     root = os.path.realpath(root)
-    files = {rel for rel in _dates(root) if _has(LIST["dotenv"], rel) or os.path.basename(rel) == ".envrc"}
-    return {name for rel in files | set(_settings_of(root, root)) for name in re.findall(r"^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=", _text(root, rel), re.A | re.M)}
+    sets, out = set(_settings_of(root, root)), set()
+    for rel in _dates(root):
+        given = rel in sets or _has(LIST["dotenv"], rel) or os.path.basename(rel) == ".envrc"
+        out |= {name or read for name, read in _ENV_NAMES.findall(_text(root, rel)) if given or read}
+    return out
+
+
+def own_keys(root):
+    """The names that a .env of the project gives a value as long as a key."""
+    return {name for rel in _dates(root) if _has(LIST["dotenv"], rel) and not _sample(rel) for name, value in _GIVEN.findall(_text(root, rel)) if len(value) >= 16 and re.search("[0-9]", value)}
 
 
 def asks_again(workspace):
