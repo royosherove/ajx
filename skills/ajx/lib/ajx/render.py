@@ -22,7 +22,7 @@ from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
 from .util import (SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
-                   write_page)
+                   write_page, write_text)
 
 page = report_ui.page
 
@@ -168,7 +168,7 @@ def declare(run, run_dir, tel):
         return
     run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
-    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8")
+    write_text(Path(run_dir) / FINAL_MESSAGE_FILE, whole + "\n" if whole else "")
     if shown != whole or before:
         run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
                                 "earlier_lines": before}
@@ -830,7 +830,7 @@ def run_report(run_dir, changed_since=""):
     fresh = evidence.with_verification(digest, verify, state)
     if fresh != digest and not run.get("example"):
         digest = fresh
-        digest_path.write_text(digest, encoding="utf-8")
+        write_text(digest_path, digest)
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
     product = run.get("product") or {}

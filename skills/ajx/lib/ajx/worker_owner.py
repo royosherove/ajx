@@ -134,6 +134,10 @@ def _write_synced(path, value):
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
+        if __package__:   # not as a script
+            from .util import outputs_at, wrote
+            wrote(path)
+            outputs_at(folder)   # of a launch record: the worker can only be ended with it
     except BaseException:
         try:
             os.unlink(tmp)

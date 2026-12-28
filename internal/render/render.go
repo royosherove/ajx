@@ -623,7 +623,7 @@ func declare(run M, runDir string, tel M) error {
 	if text != "" {
 		text += "\n"
 	}
-	if err := os.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
+	if err := util.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
 		return err
 	}
 	if file != nil || before > 0 {
@@ -1536,7 +1536,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	}
 	if fresh := evidence.WithVerification(digest, verify, state); fresh != digest && !util.Truthy(run["example"]) {
 		digest = fresh
-		if err := os.WriteFile(filepath.Join(runDir, "digest.md"), []byte(digest), 0o644); err != nil {
+		if err := util.WriteFile(filepath.Join(runDir, "digest.md"), []byte(digest), 0o644); err != nil {
 			return err
 		}
 	}
