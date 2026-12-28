@@ -333,7 +333,7 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 		return refuse("each has its verdict from before the cleanup")
 	case possible == 0:
 		return refuse("they run inside the attempt's environment, and that is released")
-	case byHand && r.asksCommand(first): // a file is what it was
+	case byHand && (r.asksCommand(first) || r.addressChanged()): // a file is what it was
 		return refuse("you cleaned up by hand")
 	}
 	return first, ""

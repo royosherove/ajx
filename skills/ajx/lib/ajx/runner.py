@@ -1843,6 +1843,8 @@ class Run(held_sign_in.Holder):
     _older_owes = False  # an older ajx left the mark `preflight_made` to this one
     remade = False  # this call did narrate or extract again
 
+    _settings_key = ""   # of the marks that this process made
+
     def __init__(self, spec, cell, rep, log, read_only=False):
         """`read_only` checks what is recorded and writes nothing."""
         said = never_raising(log)
@@ -2025,8 +2027,13 @@ class Run(held_sign_in.Holder):
     def _teardown_runs(self, stages):
         """These stages (none: a plain run) start the [[teardown]] commands of this attempt, named or owed."""
         return ("teardown" in (stages or ())
-                or self.status("execute") in TERMINAL and self.status("teardown") not in ("done", "interrupted")
+                or (self.status("execute") in TERMINAL or "execute" not in (stages or ())) and self._adds_teardown(stages or ()) and self.status("teardown") != "interrupted"
                 or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
+
+    def _checks_run(self, stages):
+        """These stages (none: a plain run) ask the checks of an attempt whose worker ended, named or before the cleanup (_in_order)."""
+        return "verify" in (stages or ()) or self.status("execute") in TERMINAL and not self._skip("verify") and (
+            not stages or "teardown" in stages or self._adds_teardown(stages))
 
     def _other_values(self):
         why = inputfiles.values_change(self.spec, self.cell, self.state.get("command_values"), self.run_dir)
@@ -2039,18 +2046,24 @@ class Run(held_sign_in.Holder):
         shell is not as it was when the attempt began (other_shell): they could act on something else. Nothing of the attempt changes, so the same command goes on when it is back."""
         if self.cleaned_by_hand or not self.done("prepare") and not self.state.get("setup_started"):
             return
+        if self.done("prepare") and self.status("execute") in TERMINAL and {"prepare", "execute"} & set(stages or ()):
+            return   # such stages pass over an attempt that ran
         cleans = self._teardown_runs(stages) and first_place.cleans_with_command(self)
         first, refusal = self._check_again()   # refused: no variable brings these checks back
-        checks = (not refusal and self.status("execute") in TERMINAL and ("verify" in (stages or ()) or (not stages or cleans) and not self._skip("verify"))
-                  and first_place.asks_command(self, first))
+        due = [check for i, check in enumerate(self.spec["verify"]) if (not first or _no_verdict(first[i]) or first[i].get("left_running")) and other_shell.can_reach(check)]   # those still to ask that can reach another place in another shell
+        checks = (not refusal and self.status("execute") in TERMINAL and self._checks_run(stages)
+                  and ((commands := first_place.asks_command(self, first)) or bool(other_shell.address_names(due))))
+        if checks and cleanup_only(stages) and changed_since(self.spec):
+            checks = False   # the cleanup goes on without them
         if not cleans and not checks and (not self.done("prepare") or self.status("execute") in TERMINAL or stages and "execute" not in stages):
             return
-        if (cleans or checks) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
+        if (cleans or checks and commands) and (missing := ", ".join(payers.commands_miss(self.auth, specmod.worker_env(self.spec, self.cell, self.auth)))):
             why = f"auth {self.auth.profile} has no value for {missing}, so the commands could act in another account. The attempt stays as it is. Set {missing} and repeat this command"
+        elif cleans and other_shell.marks_lost(self) and self._other_values():
+            return   # refuse_values says it: the lost key is needed for more
         else:
             goes_on = not cleans and not checks   # to the worker, and then to all of them
-            why = other_shell.asks(self, cleans or goes_on and bool(self.spec["teardown"]), [check for i, check in enumerate(self.spec["verify"]) if check["type"] == "shell" and (
-                goes_on or checks and (not first or _no_verdict(first[i])))]) or docker_guard.asks(self)
+            why = other_shell.asks(self, cleans or goes_on and bool(self.spec["teardown"]), due if checks or goes_on else []) or docker_guard.asks(self)
             if not why:
                 return
         what = "checks and its cleanup were" if cleans and checks else "cleanup was" if cleans else "checks were" if checks else "worker was"
@@ -3454,7 +3467,7 @@ class Run(held_sign_in.Holder):
             return refuse("each has its verdict from before the cleanup")
         if all(map(self._needs_released, still)):
             return refuse("they run inside the attempt's environment, and that is released")
-        if by_hand and first_place.asks_command(self, first):   # a file is what it was
+        if by_hand and (first_place.asks_command(self, first) or other_shell.address_changed(self)):   # a file is what it was
             return refuse("you cleaned up by hand")
         return first or None, ""
 
@@ -3620,8 +3633,8 @@ class Run(held_sign_in.Holder):
     def _shell_names(self, commands):
         """The variables that the text of these commands names and does not set. An environment profile says
         itself which ones they get. shortcut: a name that only a script behind the command reads is not seen."""
-        names = set()
-        for cmd in () if self.environment_profile else commands:
+        names = set(other_shell.address_names(commands))
+        for cmd in () if self.environment_profile else [cmd for cmd in commands if cmd.get("run")]:
             used = re.compile(r"\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)")
             sets = set()
             for name, value, *others in re.findall(
@@ -3659,25 +3672,17 @@ class Run(held_sign_in.Holder):
                 "look whether what it made is gone, then repeat this with --cleaned-by-hand")
         return left, answered
 
-    def _tell_other_shell(self):
-        """Name the variables that the cleanup gets otherwise than the attempt did, where _refuse_missing did not ask: a session token is another
-        one each day; or nobody can tell."""
-        found, _ = other_shell.others(self, True, ())
-        names = found or () if found is not None else sorted(other_shell.named(self, self.spec["teardown"]))
-        if names:
-            what = "the cleanup uses variables that had another value when this attempt was made" if found is not None else (
-                "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it, or its key is gone from .ajx-console)")
-            self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
-                     "also when the cleanup ends well: look for it, and remove it yourself")
-
     def _asks_again(self, workspace):
         """What runs in the workspace now ends what the person said of it (see _protect)."""
         self.state.pop("teardown_may_run", None)
+        self.state.pop("files_right", None)
         unrun_setup.asks_again(workspace)
 
     def _salt(self, create):
         """What the marks of setup-left.json are made with, and a sign of the key: the folder is shared, and a weak password could be guessed from a mark."""
-        key, token = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
+        key, token = self._settings_key or inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
+        if create:   # the marks of this process are read with their key, also when its file goes meanwhile
+            self._settings_key = key
         return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
 
     def _note_left(self, left):
@@ -3717,6 +3722,8 @@ class Run(held_sign_in.Holder):
                 "why": f"{since}, so the workspace can lead to your own databases or servers now", "step": step, "or": f"If the change is right and the cleanup may use the workspace as it is, type {touch} in place of the first step"}
         elif setups and not setups["of"] and not self.status("execute"):   # it ended before the worker
             return ""
+        elif self.state.get("files_right"):   # the notes cannot be compared, and the person looked
+            return ""
         else:
             self.held_back = {"why": "ajx has no notes of how the [[setup]] commands left the workspace (an older ajx made this attempt, or they are lost), so it can lead to your own databases or servers", "step": look}
         return f"ajx did not run this command: {self.held_back['why']}. {self.held_back['step']}"
@@ -3754,12 +3761,16 @@ class Run(held_sign_in.Holder):
         workspace = str(ctx["workspace"])
         if unrun_setup.stays(workspace):
             self.state["teardown_may_run"] = True
-        told = [] if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx.get("run_token") or "")[0]
-        if not told:
+        told, left = ([], None) if self.state.get("teardown_may_run") else self._told_changed(workspace, ctx.get("run_token") or "")
+        lost = told is None and unrun_setup.has_notes(left) and left.get("key") and left["key"] != self._salt(False)[1] and not self.state.get("files_right")
+        if not told and not lost:
             return ""
-        since, step = self._since_setup(told, workspace)
+        since, step = self._since_setup(told or [], workspace)
         stages = first_place.cleanup_stages({**self.state, "checks_wait": True}) if self.spec["teardown"] else "verify,render"
-        self.state["checks_wait"] = (f"{since}, so this check could reach your own databases or servers. {self._look_first(step, workspace)}, "
+        if lost:
+            since = f"{other_shell.KEY_LOST}changed in {workspace}"
+        look = f"Look where it leads. If that is only the attempt's own, type `{unrun_setup.STAYS} {shlex.quote(workspace)}`" if lost else self._look_first(step, workspace)
+        self.state["checks_wait"] = (f"{since}, so this check could reach your own databases or servers. {look}, "
                                      f"then `ajx run <trial> --runs {self.run_id} --stages {stages}`")
         return self.state["checks_wait"]
 
@@ -3802,7 +3813,6 @@ class Run(held_sign_in.Holder):
         if ran:
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
-            self._tell_other_shell()
             stays = self._protect(ctx) or self._others_stack(ctx)
             if not stays:
                 docker_guard.stands(self, ctx, "teardown")
@@ -5383,13 +5393,9 @@ class Run(held_sign_in.Holder):
     def _in_order(self, wanted):
         """Add to the wanted stages those that must come before them: the checks before anything that takes away what
         they look at, and the teardown before the environment it runs in goes."""
-        ended = self.status("execute") in TERMINAL
-        if ended and not self.done("teardown") and "teardown" not in wanted:
-            wanted = [*wanted, "teardown"]  # a crash between execute and teardown must still tear down
-        if ("release" in wanted and self.status("teardown") not in TERMINAL and "teardown" not in wanted
-                and ("execute" in wanted or self.environment_profile and self.done("prepare"))):
+        if "teardown" not in wanted and self._adds_teardown(wanted):
             wanted = [*wanted, "teardown"]
-        if not ended and "execute" not in wanted:
+        if self.status("execute") not in TERMINAL and "execute" not in wanted:
             return wanted
         if "teardown" not in wanted or "verify" in wanted or self._skip("verify") or self._checks_refused():
             return wanted
@@ -5398,6 +5404,11 @@ class Run(held_sign_in.Holder):
             return wanted
         self.log(f"[{self.run_id}] the checks come first: the cleanup takes away what they look at")
         return [*wanted, "verify"]
+
+    def _adds_teardown(self, stages):
+        """These stages, which do not name it, bring the teardown with them. A crash between execute and teardown must still tear down."""
+        return self.status("execute") in TERMINAL and not self.done("teardown") or "release" in stages and self.status("teardown") not in TERMINAL and (
+            "execute" in stages or bool(self.environment_profile) and self.done("prepare"))
 
     def _answer_stop(self, stop, stage, keep_workspace):
         """A stop came during `stage`: record it and clean up. The caller raises `stop`."""
@@ -5843,6 +5854,17 @@ def refuse_output(spec, plan=None, stages=None):
     return inputs
 
 
+def changed_since(spec, note=False):
+    """Why the checks of a recorded attempt cannot judge it any more; "" when they can."""
+    since = inputs_since(spec, skills=False)
+    if note:   # a look writes nothing
+        since.note_start(spec)
+    changed = inputfiles.listing(since.refused())
+    if not changed or since.only_starting() and not since.starting_read_by(spec, "verify"):   # the checks look at the copy
+        return ""
+    return f"these changed since the attempt was made: {changed}"
+
+
 def refuse_in_reports(runs, stages):
     """No command of a trial runs in the reports. All at once, so that one look and one paste do. (A plain run does the rest
     and says it.)"""
@@ -5996,22 +6018,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        since = inputs_since(spec, skills=False) if recovery else None
-        changed = inputfiles.listing(since.refused()) if recovery else ""
-        if since:
-            since.note_start(spec)
-        if changed and since.only_starting() and not since.starting_read_by(spec, "verify"):
-            changed = ""   # the checks look at the copy
-        if changed:
-            changed = f"these changed since the attempt was made: {changed}"
+        changed = changed_since(spec, note=True) if recovery else ""
         for run in runs:
             run._pages, run._changed = pages, changed
             if recovery and not changed and run.cell_gone:   # no change above, but the values of its env are on no record
                 run._changed = run._other_values()
             if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
-            elif recovery and not run._changed and (missing := payers.commands_miss(run.auth, specmod.worker_env(run.spec, run.cell, run.auth))):
-                run._changed = f"its sign-in has no value here for {', '.join(missing)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             with util.say_when_slow():

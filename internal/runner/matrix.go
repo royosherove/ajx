@@ -573,6 +573,19 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
 }
 
+// changedSince is why the checks of a recorded attempt cannot judge it any more; "" when they can.
+func changedSince(sp M, note bool) string {
+	since := InputsSinceFor(sp, false)
+	if note { // a look writes nothing
+		since.NoteStart(sp)
+	}
+	changed := spec.InputList(since.Refused())
+	if changed == "" || since.OnlyStarting() && !since.StartingReadBy(sp, "verify") { // the checks look at the copy
+		return ""
+	}
+	return "these changed since the attempt was made: " + changed
+}
+
 // leftBeside names the attempts of the plan whose worker still runs without an ajx, and the command that ends it.
 func leftBeside(sp M, plan []spec.PlanItem) string {
 	var ids []string
@@ -738,14 +751,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			since := InputsSinceFor(sp, false)
-			since.NoteStart(sp)
-			if changed = spec.InputList(since.Refused()); changed != "" && since.OnlyStarting() && !since.StartingReadBy(sp, "verify") {
-				changed = "" // the checks look at the copy
-			}
-			if changed != "" {
-				changed = "these changed since the attempt was made: " + changed
-			}
+			changed = changedSince(sp, true)
 		}
 		for _, run := range runs {
 			run.changed = changed
@@ -755,8 +761,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			if recovery && run.changed == "" && run.Auth != nil {
 				if problems := run.Auth.Problems(nil); len(problems) > 0 {
 					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
-				} else if missing := plugin.CommandsMiss(run.Auth, spec.WorkerEnv(run.Spec, run.Cell, run.Auth)); len(missing) > 0 {
-					run.changed = "its sign-in has no value here for " + strings.Join(missing, ", ")
 				}
 			}
 			run.pages = func() {

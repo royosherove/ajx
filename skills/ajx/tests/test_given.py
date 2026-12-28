@@ -110,6 +110,9 @@ class GivenTest(unittest.TestCase):
 
     def later_without_cleanup(self):
         said = self.ajx("verify", OPENAI_API_KEY=self.key)
+        if yes := re.search("settings.key` is gone.*`touch ([^`]+)`", said):   # nothing can be compared then
+            Path(yes[1]).touch()
+            said = self.ajx("verify", OPENAI_API_KEY=self.key)
         text = (self.run_dir / "verify.json").read_text()
         return said, text, {"verify.json"} if self.key in text else set()
 

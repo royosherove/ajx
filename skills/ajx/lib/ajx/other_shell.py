@@ -11,23 +11,39 @@ import time
 from pathlib import Path
 
 from . import given, inputfiles, payers, unrun_setup
+from .base import env_refs
 from .util import SKILL_ROOT, env_name_matches
 
 _LIST = json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))
 _ANEW, _JOB, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["job"].split(), _LIST["never"].split()
 # Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
-_DAY = "AWS_SESSION_TOKEN"
-_EACH_DAY = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
+_DAY = {"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+_EACH_DAY = {"AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 _EACH_JOB = {"GITHUB_TOKEN", "GH_TOKEN"}
 _NAMED = 6   # so many variables are named in a question
 
 
+def address_names(checks):
+    """The variables in the addresses of these checks. ajx itself fills them in, always from the shell."""
+    return [name for check in checks if check.get("type") == "http" for name in env_refs(check["url"])]
+
+
+def can_reach(check):
+    """It can reach another place in another shell: a command, a plugin's check, an address with a variable in it."""
+    return check.get("type") not in ("file_exists", "http") or bool(address_names([check]))
+
+
 def named(run, commands):
     """The variables of the shell that these commands and the sign-in table name. What the trial sets itself is compared by refuse_values."""
-    return {name for name in {*run._shell_names(commands), *payers.table_names(run.auth)} if not _kept_out(run, name)}
+    table = payers.table_names(run.auth) if any(cmd.get("type") != "http" for cmd in commands) else ()   # no sign-in reaches an address
+    return {name for name in {*run._shell_names(commands), *table} if not _kept_out(run, name)}
 
 
 def _kept_out(run, name):
+    return _set_here(run, name) and name not in address_names(run.spec["verify"])   # no table reaches an address
+
+
+def _set_here(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
     return not name.isprintable() or env_name_matches(name, _NEVER) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
@@ -42,66 +58,109 @@ def _mark(key, name, value=None):
     return inputfiles.keyed_digest(key, name if value is None else name + "\0" + value)[:16]
 
 
+KEY_LOST = "`.ajx-console/settings.key` is gone or another one, so ajx cannot tell what "
+
+
+def marks_lost(run):
+    """The attempt has marks of the shell, and the key that they were made with is not there."""
+    saved = run.state.get("shell_values")
+    return isinstance(saved, dict) and isinstance(saved.get("values"), dict) and saved.get("key") != inputfiles.keyed_digest(_key(run, False), "key")
+
+
 def record(run):
     """Before the first command of an attempt."""
-    if not any(check.get("run") for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
+    if not any(can_reach(check) for check in (*run.spec["teardown"], *run.spec["verify"])) or not (key := _key(run, True)):
         run.state.pop("shell_values", None)
         return
-    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()),
+    run.state["shell_values"] = {"key": inputfiles.keyed_digest(key, "key"), "at": int(time.time()), "addresses": True,
                                  "values": {name: _mark(key, name, os.environ[name]) for name in sorted(os.environ) if not _kept_out(run, name)}}
 
 
 def others(run, cleans, checks):
     """({name: how it differs}, those of them that are told and not asked) for what is due now; None in place of the first when nobody can tell: an older
-    ajx began the attempt, or the key is gone. checks: the shell checks that are due."""
+    ajx began the attempt. With a lost key each one counts: nobody can compare it. checks: the shell checks that are due."""
     saved, key = run.state.get("shell_values"), _key(run, False)
-    if not isinstance(saved, dict) or not isinstance(saved.get("values"), dict) or not key or saved.get("key") != inputfiles.keyed_digest(key, "key"):
+    if not isinstance(saved, dict) or not isinstance(saved.get("values"), dict):
         return None, set()
-    reaches = not run.environment_profile and (cleans or any(unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
+    lost = marks_lost(run)
+    reaches = not run.environment_profile and (cleans or any(check["type"] not in ("shell", "http") or unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
-        if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):
+        if _set_here(run, name) and (name not in address_names(checks) or not was and "addresses" not in saved):
+            continue
+        if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
         anew = env_name_matches(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
-        if was != now and (name in due or not anew) and not _kept_out(run, name):
-            out[name] = "is not set, and was when this attempt began" if not now else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
-    told = {_DAY, *_EACH_DAY} if _DAY in {*saved["values"], *out} else set()
+        if was != now and (name in due or not anew):
+            out[name] = "is not set, and was when this attempt began" if not now else "cannot be compared with how it was when this attempt began" if was and lost else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
+    told = _DAY | _EACH_DAY if all(os.environ.get(name) and saved["values"].get(name) not in (None, _mark(key, name, "")) for name in _DAY) else set()   # temporary ones then and now
     if os.environ.get("GITHUB_ACTIONS") and "GITHUB_ACTIONS" not in out:
         told |= {name for name in _EACH_JOB if out.get(name, "").startswith("has")}
-    return out, told & set(out)
+    return out, set() if lost else told & set(out)
+
+
+def address_changed(run):
+    """A check would ask another server than when the attempt began."""
+    web = [check for check in run.spec["verify"] if check["type"] == "http"]
+    return bool(others(run, False, web)[0])
 
 
 def where(run):
-    return str((run.state.get("archived") or {}).get("workspace") or (run.state.get("paths") or {}).get("workspace") or "/nowhere")
+    saved = (run.state.get("archived") or {}).get("workspace")   # when it is not there, the person may have put it back at its first place
+    return str(saved if saved and os.path.isdir(saved) else (run.state.get("paths") or {}).get("workspace") or "/nowhere")
 
 
 def asks(run, cleans, checks):
     """Why what is due waits for the person, "" when it does not. Without its folder no command runs. The name of the file that says yes is made from
     today's values: made for one value, it says nothing of another. It holds for each attempt of the trial that differs in the same way and began before it."""
     found, told = others(run, cleans, checks)
-    asked = sorted(set(found or ()) - told)
-    if not asked or not os.path.isdir(where(run)):
+    if not os.path.isdir(where(run)):
         return ""
-    path = Path(run.spec["path"]).resolve()
-    yes = path.parent / ".ajx-console" / ("right-" + _mark(_key(run, False), path.name, "\n".join(f"{name} {found[name]} {os.environ.get(name, '')}" for name in asked)))
+    asked = sorted(set(found or ()) - told)
+    run.shell_told = _tells(run, run.spec["teardown"] if cleans else checks, cleans, sorted(told) if found is not None else None)
+    if not asked:
+        return ""
+    path, lost = Path(run.spec["path"]).resolve(), marks_lost(run)
+    yes = path.parent / ".ajx-console" / ("right-" + _mark(_key(run, lost), path.name, "\n".join([where(run)] * lost + [f"{name} {found[name]} {os.environ.get(name, '')}" for name in asked])))   # with a lost key that yes is for the files, too
     if yes.exists() and int(yes.stat().st_mtime) >= run.state["shell_values"].get("at", 0):
-        run.said_right = True
-        run.said_docker = any(name in found for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"))   # that is the same question
+        run.said_right, run.said_lost = True, lost
+        run.said_docker = not lost and any(name in found for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"))   # that is the same question
         return ""
     due = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks])
-    asked.sort(key=lambda name: (name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
+    asked.sort(key=lambda name: (found[name].startswith("cannot"), name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
     rest = ", ".join(asked[1:_NAMED]) + (f" and {len(asked) - _NAMED} more" if len(asked) > _NAMED else "")
+    if lost:
+        return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too, or cannot be compared: {rest}'}. {KEY_LOST}differs in this shell and in the files of {where(run)}. So the commands could reach another database, server or "
+                f"account. The attempt stays as it is. Put that file back, or look where both lead. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
     return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
             f"was then. If it is right as it is today, first type `touch {shlex.quote(str(yes))}`")
 
 
+def _tells(run, commands, cleans, names):
+    """What differs where asks() does not ask: temporary keys are other ones each day; or nobody can tell (names is None)."""
+    what = "variables that had another value when this attempt was made"
+    if names is None:
+        names = sorted(named(run, commands))
+        what = "variables, and ajx cannot tell whether they had the same value when this attempt was made (an older ajx made it)"
+    if not names:
+        return ""
+    if not cleans:
+        return f"[{run.run_id}] WARNING the checks use {what}: {', '.join(names)}. If one leads to another server or account now, the checks look there"
+    return (f"[{run.run_id}] WARNING the cleanup uses {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
+            "also when the cleanup ends well: look for it, and remove it yourself")
+
+
 def accept(run):
     """Today's values are those of the attempt from now on."""
+    if said := getattr(run, "shell_told", ""):
+        run.log(said)
     if getattr(run, "said_right", False):
         if run.said_docker:
             run.state["docker_right"] = True
         record(run)
+        if run.said_lost:
+            run.state["files_right"] = True
         run.save()
 
 
