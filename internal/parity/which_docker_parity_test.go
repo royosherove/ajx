@@ -3,10 +3,12 @@ package parity
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestParityAnotherServer: docker leads to another server than when the attempt began. The cleanup waits and names both, the attempt's own things and
@@ -115,5 +117,54 @@ func TestParityAnotherServer(t *testing.T) {
 			}
 		}
 		diff(t, c.name, said[0], said[1])
+	}
+}
+
+// The same question after a kill, with one attempt that has not begun and two at once: it comes before the new worker, and where docker leads back all go on.
+func TestParityAnotherServerBeforeANewAttempt(t *testing.T) {
+	var table struct{ Docker string }
+	data, _ := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "docker_guard.json"))
+	if err := json.Unmarshal(data, &table); err != nil {
+		t.Fatal(err)
+	}
+	for _, which := range []string{"py", "go"} {
+		t.Run(which, func(t *testing.T) {
+			dir := printedTrial(t, "echo $$ >> HERE/began; test ! -e HERE/slow || exec sleep 60", "true", "docker rm -f x-$AJX_RUN_TOKEN", "[[setup]]\nrun = \"docker run -d --name x-$AJX_RUN_TOKEN i\"\n")
+			trial := readFile(dir + "trial.toml")
+			put(t, dir+"trial.toml", strings.Replace(trial, "[trial]\n", "[trial]\nrepetitions = 3\nparallel = 2\n", 1))
+			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))
+			if err := os.Chmod(dir+"bin/docker", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range map[string]string{"slow": "", "d/c": "", "d/v": "", "d/id": "AAAA:1111:x\n", "d2/c": "", "d2/v": "", "d2/id": "BBBB-2222-x\n"} {
+				put(t, dir+name, text)
+			}
+			began := func() int { return strings.Count(readFile(dir+"began"), "\n") }
+			path := "export PATH=" + dir + "bin:$PATH; "
+			argv := []string{goBin}
+			if which == "py" {
+				argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+			}
+			first := exec.Command(argv[0], append(argv[1:], "run", "trial.toml", "--no-synthesis")...)
+			first.Dir, first.Env = dir, append(env(), "PATH="+dir+"bin:"+os.Getenv("PATH"))
+			if err := first.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 600 && began() < 2; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			first.Process.Kill()
+			first.Wait()
+			if began() != 2 {
+				t.Fatalf("%d workers began", began())
+			}
+			os.Remove(dir + "slow")
+			if out := typed(t, which, dir, path+"docker context use 2; ajx run trial.toml --no-synthesis"); !strings.Contains(out, "docker led to another server than when this attempt began") || began() != 2 {
+				t.Errorf("%d workers more\n%s", began()-2, out)
+			}
+			if out := typed(t, which, dir, path+"docker context use ''; ajx run trial.toml --no-synthesis"); began() != 3 || strings.Contains(out, "another server") || strings.Count(out, "stage teardown: done") != 3 {
+				t.Errorf("back: %d workers in all\n%s", began(), out)
+			}
+		})
 	}
 }
