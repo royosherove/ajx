@@ -181,12 +181,25 @@ func hostname() string {
 
 // ownJob: false for a command that the journal of another folder recorded: this
 // folder is a copy of that one. (A renamed folder keeps its inode.) And for one of another trial file that is
-// in this folder: they share the journal. One that is not there was renamed, maybe to this one.
+// in this folder: they share the journal. One that is not there was renamed, maybe to this one, but not when this one
+// was there too as the command began ("beside").
 func ownJob(trial string, e M) bool {
 	_, ino := util.FileID(StateDir(trial))
 	file := util.S(e["trial_file"])
 	return (e["journal_ino"] == nil || pstr(e["journal_ino"]) == ino) &&
-		(file == "" || file == filepath.Base(trial) || !isFile(filepath.Join(filepath.Dir(trial), filepath.Base(file))))
+		(file == "" || file == filepath.Base(trial) || !slices.Contains(util.Strings(e["beside"]), filepath.Base(trial)) &&
+			!isFile(filepath.Join(filepath.Dir(trial), filepath.Base(file))))
+}
+
+// besideFiles are the other files that can be a trial in its folder.
+func besideFiles(trial string) []any {
+	names := []any{}
+	for _, name := range globAll(filepath.Dir(trial)) {
+		if strings.HasSuffix(name, ".toml") && name != filepath.Base(trial) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func jobAlive(e M) bool {
@@ -427,10 +440,13 @@ func liveInfo(info M) M {
 // agent launched, or an `ajx run` started elsewhere that holds the output lock.
 func activeJob(trial string, entries []M, out string) M {
 	started, finished := jobs(entries)
-	for i := len(started) - 1; i >= 0; i-- {
-		e := started[i]
-		if !finished[entryN(e)] && ownJob(trial, e) && jobAlive(e) {
-			return e
+	for _, renamed := range []bool{false, true} { // first a command that names this file
+		for i := len(started) - 1; i >= 0; i-- {
+			e := started[i]
+			if other := e["trial_file"] != nil && e["trial_file"] != filepath.Base(trial); other == renamed &&
+				!finished[entryN(e)] && ownJob(trial, e) && jobAlive(e) {
+				return e
+			}
 		}
 	}
 	if lock := lockInfo(out, lockName(trial)); lock != nil && util.Truthy(lock["alive"]) {
@@ -479,7 +495,7 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	}
 	since, _ := util.ProcessStart(cmd.Process.Pid)
 	_, ino := util.FileID(StateDir(trial))
-	all := M{"journal_ino": ino, "trial_file": filepath.Base(trial), "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
+	all := M{"journal_ino": ino, "trial_file": filepath.Base(trial), "beside": besideFiles(trial), "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
 		"log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v

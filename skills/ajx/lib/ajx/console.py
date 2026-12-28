@@ -689,10 +689,11 @@ def _jobs(entries):
 def _own_job(trial, e):
     """False for a command that the journal of another folder recorded: this folder is a copy of that one. (A
     renamed folder keeps its inode.) And for one of another trial file that is in this folder: they share the journal.
-    One that is not there was renamed, maybe to this one."""
+    One that is not there was renamed, maybe to this one, but not when this one was there too as the command began
+    ("beside")."""
     file, trial = Path(str(e.get("trial_file") or "")).name, Path(trial)
     return (e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]) \
-        and (file in ("", trial.name) or not (trial.parent / file).is_file())
+        and (file in ("", trial.name) or trial.name not in (e.get("beside") or []) and not (trial.parent / file).is_file())
 
 
 def _job_alive(e):
@@ -874,7 +875,8 @@ def active_job(trial, entries, out):
     """The command still running for this trial: one the console or an agent launched, or an
     `ajx run` started elsewhere that holds the output directory's lock."""
     started, finished = _jobs(entries)
-    for e in reversed(started):
+    names_it = lambda e: e.get("trial_file") in (None, Path(trial).name)  # noqa: E731
+    for e in sorted(reversed(started), key=names_it, reverse=True):   # first a command that names this file
         if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
     lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
@@ -904,7 +906,8 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], trial_file=Path(trial).name, job=job, pid=proc.pid,
+    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], trial_file=Path(trial).name,
+                   beside=sorted(p.name for p in Path(trial).parent.glob("*.toml") if p.name != Path(trial).name), job=job, pid=proc.pid,
                    started=worker_owner.process_start(proc.pid)[0], host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry

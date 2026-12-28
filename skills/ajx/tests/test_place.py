@@ -326,6 +326,7 @@ class PlaceTest(unittest.TestCase):
         self.trial()
         first, second, job = self.first / "trial.toml", self.first / "trial-2.toml", {"trial_file": "trial-2.toml"}
         self.assertTrue(console._own_job(first, job), "trial-2.toml is not there: it was renamed to this one")
+        self.assertFalse(console._own_job(first, {**job, "beside": ["trial.toml"]}), "this file was there beside it")
         second.touch()
         self.assertEqual([console._own_job(first, job), console._own_job(second, job), console._own_job(first, {})], [False, True, True])
 

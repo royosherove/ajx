@@ -180,6 +180,9 @@ func TestTwoTrialFilesInOneFolderKeepTheirOwnRuns(t *testing.T) {
 	if !ownJob(d.trial, job) {
 		t.Fatal("trial-2.toml is not there: it was renamed to this one")
 	}
+	if ownJob(d.trial, M{"trial_file": "trial-2.toml", "beside": []any{filepath.Base(d.trial)}}) {
+		t.Fatal("this file was there beside it, so it is not the renamed one")
+	}
 	if err := os.WriteFile(second, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
