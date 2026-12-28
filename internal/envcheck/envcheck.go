@@ -280,8 +280,8 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 }
 
 // CopyTree is shutil.copytree(src, dst, dirs_exist_ok=True, ignore=...):
-// symlinks are followed, file modes and modification times are kept. A folder
-// or link that leaveOut names is not copied.
+// symlinks are followed, file modes and modification times are kept. A folder,
+// a link or a device that leaveOut names is not copied.
 func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 	info, err := os.Stat(src)
 	if err != nil {
@@ -300,7 +300,7 @@ func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 		if spec.GitLock(s) {
 			continue
 		}
-		if (e.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
+		if !e.Type().IsRegular() && leaveOut(s) {
 			continue
 		}
 		st, err := os.Stat(s)

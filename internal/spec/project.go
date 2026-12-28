@@ -101,7 +101,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 		case mode.IsRegular():
 			p.marks[name] = fileState(info)
 			if base == ".git" {
-				if repo := repositoryNamed(path); isDir(repo) && !inside(repo, p.Folder) { // a worktree, or a submodule: ajx keeps no copy of that
+				if repo := repositoryNamed(path); isRepo(repo) && !inside(repo, p.Folder) { // a worktree, or a submodule: ajx keeps no copy of that
 					p.repos[name] = map[string]string{repo: noCopy}
 				}
 			}
@@ -186,6 +186,12 @@ func (p *ProjectFiles) leaves(path, name string, leaveOut func(string) bool) boo
 		return nil
 	})
 	for _, state := range states {
+		if !isFile(state) {
+			continue
+		} else if p.repos[name] == nil {
+			p.repos[name] = map[string]string{}
+		}
+		p.repos[name][filepath.Dir(filepath.Dir(filepath.Dir(state)))] = noCopy // its reports: a tool can remove them, and ajx has no copy
 		for _, at := range util.MapOr(util.ReadMap(state)["paths"]) {
 			if rel, err := filepath.Rel(p.Folder, util.S(at)); util.S(at) != "" && err == nil && rel != "." && !strings.HasPrefix(rel, "../") {
 				p.own = append(p.own, rel, filepath.Join(filepath.Dir(rel), ".gitignore")) // ajx writes that beside them
