@@ -73,21 +73,19 @@ func fileHas(path, id string, content func() string) bool {
 	return err == nil && (blobID(data, id) == id || blobID([]byte(text), id) == id || strings.Contains(content(), fmt.Sprintf("oid sha256:%x\n", sha256.Sum256(data))))
 }
 
-// stands: the content of a lostRef that was only staged is in an index, in the file, or in a commit that something leads to.
-func (one lostRef) stands(copied string) bool {
+// stands: the content of a lostRef that was only staged is in an index, in the file, or in a commit that something leads to. where: the
+// repository, for git; else the folder of the files tells.
+func (one lostRef) stands(copied string, where ...string) bool {
 	top, path, _ := strings.Cut(one.text, "\n")
 	content := func() string { said, _ := askNow(top, "cat-file", "blob", one.id); return said }
 	if said, _ := askNow(top, "ls-files", "-s", "-z"); strings.Contains(said, " "+one.id+" ") || fileHas(top+"/"+path, one.id, content) || copied != "" && fileHas(copied, one.id, content) {
 		return true
 	}
-	said, _ := askNow(top, "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")
+	if len(where) == 0 {
+		where = []string{top}
+	}
+	said, _ := askNow(where[0], append(where[1:], "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")...)
 	return strings.Contains("\n"+said, "\n"+one.id)
-}
-
-// leadsTo: a branch, a tag or a log of the repository leads to it.
-func leadsTo(repo, id string) bool {
-	said, _ := askNow(repo, "--git-dir=.", "--work-tree=.", "rev-list", "--objects", "--all", "--reflog")
-	return strings.Contains("\n"+said, "\n"+id)
 }
 
 var headLog = regexp.MustCompile(`(?m)> \d+ [+-]\d+\t(?:(commit)|(reset: moving to HEAD$))`)

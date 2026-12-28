@@ -1637,7 +1637,7 @@ func headOf(path string) string {
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" && isStaged(u.ref) {
-		return isRepo(u.repo) && (lostRef{id: u.kept, text: u.text}.stands("") || leadsTo(u.repo, u.kept)) // its folder can be another one now
+		return isRepo(u.repo) && lostRef{id: u.kept, text: u.text}.stands("", u.repo, "--git-dir=.", "--work-tree=.") // its folder can be another one now
 	} else if u.kind == "c" {
 		return isRepo(u.repo) && len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
 	}

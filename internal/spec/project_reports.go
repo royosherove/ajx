@@ -55,8 +55,8 @@ func (p *ProjectFiles) among(sp M, dir, name string, keep bool, visit func(path,
 			if keep && real != output {
 				p.report(dir+"/"+base, name+"/"+base, true)
 			}
-		case (base == "auth.json" || holdsSignIns.MatchString("/"+base)) && slices.ContainsFunc(ownFiles, func(file string) bool { return lexistsThere(dir + "/" + file) }):
-			if keep { // an attempt can have lost its state, and a sign-in lie there: no copy of that
+		case (base == "auth.json" || holdsSignIns.MatchString("/"+base)) && filepath.Base(filepath.Dir(dir)) == "runs" && (isFile(dir+"/execute.process.json") || isFile(dir+"/setup-left.json")):
+			if keep { // an attempt that lost its state: a sign-in can lie there, so no copy of that
 				p.reports[name+"/"+base] = noCopy
 			}
 		case passing.MatchString(base), real == workspaces && e.IsDir() && workspaceID.MatchString(base):

@@ -1061,7 +1061,7 @@ class _Unit:
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
         if self.kind == "c" and self.ref.startswith(STAGED):
-            return is_repo(self.repo) and (_staged_stands(self.kept, self.text) or _leads_to(self.repo, self.kept))   # its folder can be another one now
+            return is_repo(self.repo) and _staged_stands(self.kept, self.text, "", self.repo)   # its folder can be another one now
         if self.kind == "c":
             return is_repo(self.repo) and not _loose(self.repo, [(self.ref, self.kept, self.text and os.path.dirname(self.repo))])
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
@@ -1252,21 +1252,16 @@ def _file_has(path, ident, content):
     return ident in (_blob_id(data, ident), _blob_id(data.replace(b"\r\n", b"\n"), ident)) or f"oid sha256:{hashlib.sha256(data).hexdigest()}\n" in content()
 
 
-def _leads_to(repo, ident):
-    """A branch, a tag or a log of the repository leads to it."""
-    from .owncopy import ask_git   # it imports this module
-    return f"\n{ident}" in "\n" + ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "rev-list", "--objects", "--all", "--reflog")[0]
-
-
-def _staged_stands(ident, text, copied=""):
-    """The content that was only staged is in an index, in the file, or in a commit that something leads to."""
+def _staged_stands(ident, text, copied="", repo=""):
+    """The content that was only staged is in an index, in the file, or in a commit that something leads to. Without repo the folder of
+    the files tells it."""
     from .owncopy import ask_git   # it imports this module
     top, _, path = text.partition("\n")
 
     def content():
         return ask_git(top, None, "", "cat-file", "blob", ident)[0]
     return f" {ident} " in ask_git(top, None, "", "ls-files", "-s", "-z")[0] or _file_has(f"{top}/{path}", ident, content) or bool(copied) and _file_has(copied, ident, content) \
-        or f"\n{ident}" in "\n" + ask_git(top, None, "", "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")[0]
+        or f"\n{ident}" in "\n" + ask_git(repo or top, None, "", *("--git-dir=.", "--work-tree=.") * bool(repo), "rev-list", "--objects", "--all", "--reflog", "--indexed-objects")[0]
 
 
 def _staged_now(top, path):
