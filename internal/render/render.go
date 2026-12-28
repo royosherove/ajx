@@ -871,7 +871,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": nil,
 		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
-		"verification_scope":    verificationScope(verify, state),
+		"verification_scope":    util.OrStr(checksGone(sp, verify, state), verificationScope(verify, state)),
 		"journey_provenance":    state["journey_provenance"],
 		"narration_failure":     state["narration_failure"],
 		"reporter":              reporterRec,
@@ -1006,6 +1006,16 @@ func checksWithoutProgram(verify, state M) []any {
 		return nil
 	}
 	return util.List(verify["checks_without_program"])
+}
+
+// checksGone: the trial has checks and there is no verify.json, so nothing here knows how they ended.
+func checksGone(sp, verify, state M) string {
+	if len(verify) > 0 || len(util.List(sp["verify"])) == 0 || envcheck.NoVerdict(state) != "" {
+		return ""
+	} else if util.Get(state, "stages", "verify", "status") == "done" {
+		return "the results of its checks are gone: something deleted them"
+	}
+	return "its checks were not asked yet"
 }
 
 // verificationScope is what the outcome of a run rests on, with every doubt

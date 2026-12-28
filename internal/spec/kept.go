@@ -1584,7 +1584,7 @@ func headOf(path string) string {
 // the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest.
 func (u keptUnit) isBack(place string, strict bool) bool {
 	if u.kind == "c" {
-		return !isRepo(u.repo) || len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept}})) == 0
+		return !isRepo(u.repo) || len(looseRefs(u.repo, []lostRef{{ref: u.ref, id: u.kept, text: u.text}})) == 0
 	}
 	if dir := filepath.Dir(place); Resolve(dir) != dir { // it is seen through a link that came since: another folder's
 		return false
@@ -1800,7 +1800,8 @@ func PutBack(folder string) (said string, err error) {
 		said = strings.Join(append([]string{fmt.Sprintf("Brought back %d of %d:", len(back), len(back)+len(failed))}, back...), "\n  ")
 	}
 	all := []string{real}
-	if project, ok := storedPath(keptHead(real), 3); ok { // what came back can have the damage of an earlier attempt
+	project, ok := storedPath(keptHead(real), 3)
+	if ok { // what came back can have the damage of an earlier attempt
 		if all, _ = KeptOf(project); !slices.Contains(all, real) { // the project was moved, or the store does not say what it is for
 			all = append(all, real)
 		}
@@ -1811,7 +1812,10 @@ func PutBack(folder string) (said string, err error) {
 		unsure = ""
 	}
 	if len(now.Left) == 0 || now.onlyNever { // the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
-		what := "All is back."
+		what := "All that ajx named is back."
+		if ok { // no more than this folder was looked at
+			what = "All that ajx named is back in `" + project + "`."
+		}
 		if away == nil {
 			what = "What lies there is back."
 		} else if len(now.Left) > 0 {

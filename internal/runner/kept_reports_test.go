@@ -288,3 +288,21 @@ func TestAnUnfinishedAttemptThatAKilledRunStillHas(t *testing.T) {
 		t.Fatal(k.gone(out))
 	}
 }
+
+func TestACleanupThatDeletesTheReportsOfItsOwnAttempt(t *testing.T) {
+	for more, want := range map[string]string{"": "1/1 ajx checks passed; c", "state": "the results of its checks are gone: something deleted them"} { // state: ajx's own copies too
+		k := newKeptTrial(t)
+		out := k.root + "/trial/ajx-reports/p/t"
+		path := k.trial("true", 1)
+		if err := util.WriteFileAtomic(path, []byte(k.sh("cat trial/trial.toml")+fmt.Sprintf("\n[[teardown]]\nrun = \"cd '%s' && rm -rf '%s/runs' %s\"\n", k.root, out, more)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		k.run(path, false, "prepare", "execute", "verify", "teardown", "normalize", "measure", "render")
+		if said := util.ReadMap(out + "/runs/a-r1/run.json")["verification_scope"]; said != want || (k.gone(out) == "") != (more == "") {
+			t.Error(said, k.gone(out))
+		}
+		if has := util.ReadMap(out + "/runs/a-r1/environment.json")["harness"] != nil; has != (more == "") {
+			t.Error("environment.json has the harness:", has)
+		}
+	}
+}

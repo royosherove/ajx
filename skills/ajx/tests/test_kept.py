@@ -129,6 +129,11 @@ class KeptTests(unittest.TestCase):
                 self.assertFalse([path for store in self.stores() for path in [store, *store.glob("runs")] if path.stat().st_mode & 0o77])
 
 
+    def test_what_a_stash_changed_stands_in_a_file(self):
+        for *texts, stands in SHARED["stash_lines"]:
+            with self.subTest(texts):
+                self.assertIs(kept._brings_nothing(*(text.encode() for text in texts)), stands)
+
     def test_the_store_is_in_no_workspace_and_in_no_copy_of_itself(self):
         for project in ("p", "."):   # the state folder in the project; the project is what holds everything
             with self.subTest(project):
@@ -291,7 +296,7 @@ class KeptTests(unittest.TestCase):
         folder = re.search("lies under the same names in `([^`]*)/0`", said)[1]
         self.sh("mv p moved; ln -s moved p")
         said = kept.put_back(folder)[0]
-        self.assertNotIn("All is back", said)
+        self.assertNotIn("named is back", said)
         self.assertIn("for you to decide: a", said)
 
     def test_a_missing_neighbour_takes_no_steps_from_a_database(self):
@@ -313,7 +318,7 @@ class KeptTests(unittest.TestCase):
         self.assertRegex(said, r"open a\.db again: .*?, move a\.db away, then copy back from `\S+/a-r1-\w+/0`: a\.db\.")
         self.assertRegex(said, r"open b\.db again: .*?, move b\.db away, then copy back from `\S+/a-r2-\w+/0`: b\.db\.")
         said = kept.put_back(re.search("ajx put-back ([^`]*)", said)[1])[0]   # that a has the damage of the first attempt
-        self.assertNotIn("All is back", said)
+        self.assertNotIn("named is back", said)
         self.assertRegex(said, r"for you to decide: a, a\.db, b\.db\. ")
 
     def test_a_folder_of_an_older_ajx_has_no_list(self):
@@ -691,6 +696,19 @@ class KeptTests(unittest.TestCase):
         self.reports_trial("rm -rf @/runs state", 1)
         self.run_reports()
         self.assertTrue(self.gone().startswith(f"a-r1: what its worker printed is gone from `{self.out}/runs/a-r1`"), self.gone())
+
+    def test_a_cleanup_that_deletes_the_reports_of_its_own_attempt(self):
+        for more, want in (("", "1/1 ajx checks passed; c"), ("state", "the results of its checks are gone: something deleted them")):   # state: ajx's own copies too
+            with self.subTest(more):
+                self.begin()
+                self.reports_trial("true", 1)
+                path = self.root / "trial/trial.toml"
+                path.write_text(path.read_text() + f"\n[[teardown]]\nrun = \"cd '{self.root}' && rm -rf '{self.out}/runs' {more}\"\n")
+                self.spec = specmod.load(str(path))
+                self.run_all(["prepare", "execute", "verify", "teardown", "normalize", "measure", "render"])
+                self.assertEqual(json.loads((self.out / "runs/a-r1/run.json").read_text())["verification_scope"], want)
+                self.assertEqual("harness" in json.loads((self.out / "runs/a-r1/environment.json").read_text()), not more)
+                self.assertEqual(self.gone() == "", not more)
 
     def test_an_unfinished_attempt_that_a_killed_run_still_has(self):
         self.reports_trial("echo x >> starts", 1)

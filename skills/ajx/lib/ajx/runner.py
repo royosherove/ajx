@@ -4135,6 +4135,7 @@ class Run(held_sign_in.Holder):
                      + render.teardown_owed(self.state))
         if cut:
             raise cut
+        self.keep_output()   # else a cleanup that deleted the file leaves one with only these versions
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
