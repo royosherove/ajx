@@ -2936,7 +2936,11 @@
   const leftWords = (runs) => runs.every((r) => r.abandoned.worker === "unknown") ? "a worker that may still run"
     : onlyServers(runs) ? "a program that its worker started and that still runs" : "a worker that still runs";
 
+  // A run is at work and the page cannot read what its attempts do: the trial's folder was renamed or deleted.
+  const unseen = (s) => ["running", "stopping"].includes(s.process.state) && Boolean(s.trial && s.trial.error) && !s.runs.length;
+
   function liveCounts(s) {
+    if (unseen(s)) return "AJX cannot see how far this run is.";
     const out = s.output;
     const running = s.runs.filter((r) => liveStage(s, r)).length;
     const ready = s.runs.filter((r) => r.complete && r.links.report).length;
@@ -3621,7 +3625,7 @@
     const gone = leftRunning(s), left = gone.length ? [`${gone.map((r) => r.id).join(", ")}: an ajx that was killed before left ${leftWords(gone)}. Stop ends the run that is on now, not that. This page then shows how to end it: with \u201cStop it and clean up\u201d, or by hand when an older ajx started it. If the run is over before your yes, Stop ends what was left.`] : [];
     const ask = (...lines) => [...lines, ...left, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
-    if (!waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
+    if (!unseen(s) && !waiting.some((id) => !s.process.runs || s.process.runs.includes(id)) && !cut.length && !at("execute").length) {
       return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
     }
     return { label: "Stop", cleaning, cut, ask: ask("Stop the run?", `AJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the attempt"}, runs cleanup and keeps the evidence captured so far. ` +
@@ -3665,7 +3669,7 @@
       worker ? h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: worker }) : null,
       h("div", { class: "row spread" },
         h("div", {}, h("h2", { text: text }),
-          p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
+          p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${unseen(s) ? "" : `${byText(p.by)} `}at ${clock(p.since)}.` }) : null),
         (p.state === "running" || p.state === "stopping")
           ? h("div", { class: "row" },
               p.state === "running" && p.job === "run" && !broken
