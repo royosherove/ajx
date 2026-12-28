@@ -27,7 +27,7 @@ EVERYDAY = {
     "direnv, nvm, mise": {"DIRENV_DIR": "-/x", "DIRENV_DIFF": "z", "NVM_BIN": "/n", "NVM_DIR": "/d", "MISE_SHELL": "bash", "__MISE_DIFF": "x"},
     "conda, venv, pyenv": {"CONDA_PREFIX": "/c", "CONDA_SHLVL": "1", "_CE_M": "", "_P9K_TTY": "/x", "ATUIN_SESSION": "s", "STARSHIP_SESSION_KEY": "k", "MOTD_SHOWN": "pam", "VIRTUAL_ENV": "/v", "VIRTUAL_ENV_PROMPT": "v", "PS1": "$", "PYENV_VERSION": "3"},
     "an agent": {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "GIT_EDITOR": "true", "CODEX_THREAD_ID": "t", "NO_COLOR": "1", "GH_PAGER": "cat"},
-    "npm run, make": {"npm_lifecycle_event": "x", "npm_package_name": "shop", "NODE": "/n", "INIT_CWD": "/x", "MAKEFLAGS": "", "MAKELEVEL": "1"},
+    "npm run, make": {"npm_lifecycle_event": "x", "npm_package_name": "shop", "NODE": "/n", "INIT_CWD": "/x", "COLOR": "1", "MAKEFLAGS": "", "MAKELEVEL": "1"},
     "a desktop": {"DESKTOP_SESSION": "gnome", "XDG_SESSION_ID": "3", "SESSION_MANAGER": "l", "INVOCATION_ID": "e", "WAYLAND_DISPLAY": "w"},
 }
 
@@ -74,8 +74,9 @@ class OtherShellTest(unittest.TestCase):
 
     def test_one_of_a_terminal_asks_when_a_command_names_it(self):
         for name in ("CI_JOB_ID", "BUILD_NUMBER", "TMPDIR", "USER"):
-            self.assertEqual(self.asks({}, {name: "77"}, {}), ([], []))
-            self.assertEqual(self.asks({}, {name: "77"}, {}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
+            self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}), ([], []))
+            self.assertEqual(self.asks({}, {name: "77"}, {}), ([name] if "_" in name else [], []))   # no job of a CI: a script of the cleanup can read it
+            self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
         for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_X", "GIT_DIR"):   # as in the commands of the console
             self.assertEqual(self.asks({}, {}, {name: "1"}, teardown=f"echo ${name}"), ([], []))
 
@@ -85,7 +86,7 @@ class OtherShellTest(unittest.TestCase):
             other_shell.record(run)
             key, saved = other_shell._key(run, False), run.state["shell_values"]
             saved["others"] = {other_shell._mark(key, name): saved["values"].pop(name) for name in ("COLOUR", "GONE")}
-        with mock.patch.dict(os.environ, {"SHOP_DB": "1", "COLOUR": "red"}, clear=True):
+        with mock.patch.dict(os.environ, {"SHOP_DB": "1", "COLOUR": "red", "HOME": "/h", "CI": "1"}, clear=True):
             self.assertEqual(other_shell.others(run, True, ()), ({}, set()))
         with mock.patch.dict(os.environ, {"COLOUR": "blue"}, clear=True):
             self.assertEqual(set(other_shell.others(run, True, ())[0]), {"SHOP_DB", "COLOUR"})

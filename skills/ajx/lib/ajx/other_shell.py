@@ -14,7 +14,8 @@ from . import given, inputfiles, payers, unrun_setup
 from .util import SKILL_ROOT, env_name_matches
 
 _LIST = json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))
-_ANEW, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["never"].split()
+_ANEW, _JOB, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["job"].split(), _LIST["never"].split()
+_ONE_DAY = ("HOME", "CI", "DEBUG", "BASH_ENV", "XDG_*", "TERM*", "RUNNER_*", "GITHUB_ACTION*", *_ANEW, *_JOB)   # the ajx of 2026-12-28 kept no mark of these
 # Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 _DAY = "AWS_SESSION_TOKEN"
 _EACH_DAY = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
@@ -58,10 +59,13 @@ def others(run, cleans, checks):
     if not isinstance(saved, dict) or not isinstance(saved.get("values"), dict) or not key or saved.get("key") != inputfiles.keyed_digest(key, "key"):
         return None, set()
     reaches = not run.environment_profile and (cleans or any(unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
-    due, out = named(run, [*(run.spec["teardown"] if cleans else ()), *checks]), {}
+    due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
-        was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: for one day ajx kept some so
-        if was != now and (name in due or not env_name_matches(name, _ANEW)) and not _kept_out(run, name):
+        was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
+        if not was and "others" in saved and env_name_matches(name, _ONE_DAY):
+            continue
+        anew = env_name_matches(name, _ANEW) or was and now and env_name_matches(name, _JOB)
+        if was != now and (name in due or not anew) and not _kept_out(run, name):
             out[name] = "is not set, and was when this attempt began" if not now else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = {_DAY, *_EACH_DAY} if _DAY in {*saved["values"], *out} else set()
     if "GITHUB_ACTIONS" in os.environ and "GITHUB_ACTIONS" not in out:
@@ -85,7 +89,7 @@ def asks(run, cleans, checks):
     if yes.exists() and int(yes.stat().st_mtime) >= run.state["shell_values"].get("at", 0):
         run.said_right = True
         return ""
-    due = named(run, [*(run.spec["teardown"] if cleans else ()), *checks])
+    due = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks])
     asked.sort(key=lambda name: (name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
     rest = ", ".join(asked[1:_NAMED]) + (f" and {len(asked) - _NAMED} more" if len(asked) > _NAMED else "")
     return (f"{asked[0]} {found[asked[0]]}{rest and f'. These differ too: {rest}'}. So the commands could reach another database, server or account. The attempt stays as it is. Repeat this command where it is as it "
