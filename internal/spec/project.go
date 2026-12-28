@@ -38,6 +38,9 @@ type ProjectFiles struct {
 	Lacks     []string                      // the repositories that miss commits
 	missing   []string                      // folders that could not be read
 	own       []string                      // folders of ajx's own, of this trial or of another one in the project
+	outs      []string                      // and those that hold the person's files too: what comes there says nothing
+	reports   map[string]string             // what ajx wrote for other trials and runs, to be kept; only that it is gone is said
+	more      int                           // of these, how many are no reports: a workspace
 }
 
 // quietFiles are written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
@@ -52,7 +55,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 	if fixture == "" {
 		return nil, nil
 	}
-	p := &ProjectFiles{Folder: Resolve(fixture), At: util.Now(), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{}}
+	p := &ProjectFiles{Folder: Resolve(fixture), At: util.Now(), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{}, reports: map[string]string{}}
 	if !isDir(p.Folder) {
 		return nil, Errorf("%s is not there", p.Folder)
 	}
@@ -60,11 +63,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 	gitdirs := map[string]string{} // of files here, for repositories that lie elsewhere
 	var visit func(path, name string, all bool)
 	walk := func(dir, rel string, all bool) {
-		entries, err := os.ReadDir(dir)
-		if err != nil && !os.IsNotExist(err) {
-			p.missing = append(p.missing, util.OrStr(strings.TrimSuffix(rel, "/"), "."))
-		}
-		for _, e := range entries {
+		for _, e := range p.list(dir, rel) {
 			visit(filepath.Join(dir, e.Name()), rel+e.Name(), all)
 		}
 	}
@@ -124,7 +123,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 			if base == ".git" {
 				git(real, name)
 				gitdirs[real] = filepath.Dir(path)
-			} else if st.IsDir() && !seen[real] && (all || !p.leaves(path, name, leaveOut)) {
+			} else if st.IsDir() && !seen[real] && (all || !p.leaves(sp, path, name, repos, leaveOut, visit)) {
 				seen[real] = true
 				walk(path, name+"/", all)
 			}
@@ -156,7 +155,7 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 				}
 				return nil
 			})
-		case !all && p.leaves(path, name, leaveOut):
+		case !all && p.leaves(sp, path, name, repos, leaveOut, visit):
 		default:
 			p.marks[name] = fileState(info)
 			walk(path, name+"/", all)
@@ -194,37 +193,15 @@ func LookAtProject(sp M, repos bool) (*ProjectFiles, error) {
 }
 
 // leaves: the copy takes no folder of ajx's own. What another trial in the project has in its workspaces is known by its reports.
-func (p *ProjectFiles) leaves(path, name string, leaveOut func(string) bool) bool {
+func (p *ProjectFiles) leaves(sp M, path, name string, keep bool, leaveOut func(string) bool, visit func(path, name string, all bool)) bool {
 	if !leaveOut(path) {
 		return false
 	}
-	p.own = append(p.own, name)
-	var states []string
-	_ = filepath.WalkDir(path, func(at string, d os.DirEntry, err error) error {
-		deep := strings.Count(at[len(path):], "/")
-		if err == nil && d.IsDir() && d.Name() == "runs" && (deep == 1 || deep == 3) { // of one trial, or of all that lie beside it
-			runs, _ := os.ReadDir(at)
-			for _, e := range runs {
-				states = append(states, filepath.Join(at, e.Name(), "state.json"))
-			}
-		}
-		if err != nil || d.IsDir() && (d.Name() == "runs" || deep > 2) {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	for _, state := range states {
-		if !isFile(state) {
-			continue
-		} else if p.repos[name] == nil {
-			p.repos[name] = map[string]string{}
-		}
-		p.repos[name][filepath.Dir(filepath.Dir(filepath.Dir(state)))] = noCopy // its reports: a tool can remove them, and ajx has no copy
-		for _, at := range util.MapOr(util.ReadMap(state)["paths"]) {
-			if rel, err := filepath.Rel(p.Folder, util.S(at)); util.S(at) != "" && err == nil && rel != "." && !strings.HasPrefix(rel, "../") {
-				p.own = append(p.own, rel, filepath.Join(filepath.Dir(rel), ".gitignore")) // ajx writes that beside them
-			}
-		}
+	output, reports, _, workspaces, temp := ownFolders(sp)
+	if real := Resolve(path); real != temp && (real == output || real == reports || real == workspaces || outputOfTrialIn(real, p.Folder)) {
+		p.among(sp, path, name, keep, visit)
+	} else {
+		p.own = append(p.own, name)
 	}
 	return true
 }
@@ -273,7 +250,7 @@ func linkedOnly(was, is string) bool {
 	return len(a) == 6 && len(b) == 6 && slices.Equal(a[:4], b[:4]) && (a[5] != "1" || b[5] != "1")
 }
 
-// Save writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones. 3: with branches.
+// Save writes the look down. 2: with the files of the repositories, which an older ajx would take for new ones. 3: with branches. 4: with reports.
 func (p *ProjectFiles) Save(path string) error {
 	version, pairs := 1, make([][2]string, 0, len(p.marks))
 	for name, mark := range p.marks {
@@ -295,6 +272,9 @@ func (p *ProjectFiles) Save(path string) error {
 			}
 			version, pairs = 3, append(pairs, [2]string{repo, "c " + string(text)})
 		}
+	}
+	for name, state := range p.reports {
+		version, pairs = 4, append(pairs, [2]string{name, "k " + state})
 	}
 	return writeRecords(path, []any{version, []byte(p.Folder), p.At, len(pairs)}, pairs)
 }
@@ -343,16 +323,18 @@ func ReadProjectFiles(path string) (*ProjectFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(head) != 4 || head[0] != any(1.0) && head[0] != any(2.0) && head[0] != any(3.0) {
+	if len(head) != 4 || head[0] != any(1.0) && head[0] != any(2.0) && head[0] != any(3.0) && head[0] != any(4.0) {
 		return nil, Errorf("what ajx wrote down of it before is damaged")
 	}
 	var folder []byte
 	_ = json.Unmarshal([]byte(`"`+util.S(head[1])+`"`), &folder)
 	files := map[string]string{}
-	p := &ProjectFiles{Folder: string(folder), At: util.S(head[2]), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{"": files}, refs: map[string]map[string]lostRef{}}
+	p := &ProjectFiles{Folder: string(folder), At: util.S(head[2]), marks: map[string]string{}, real: map[string]string{}, repos: map[string]map[string]string{"": files}, reports: map[string]string{}, refs: map[string]map[string]lostRef{}}
 	for _, pair := range pairs {
 		if state, ok := strings.CutPrefix(pair[1], "r "); ok {
 			files[pair[0]] = state
+		} else if state, ok := strings.CutPrefix(pair[1], "k "); ok {
+			p.reports[pair[0]] = state
 		} else if text, ok := strings.CutPrefix(pair[1], "c "); ok {
 			var one []string
 			if json.Unmarshal([]byte(text), &one) != nil || len(one) != 4 {
@@ -394,10 +376,11 @@ func ProjectName(name string) string {
 // many more there are that say nothing. unread: folders that hold more, maybe.
 func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, unread []string) {
 	unread = util.Uniq(append(slices.Clone(before.missing), p.missing...))
-	own := append(slices.Clone(before.own), p.own...)
+	own, outs := append(slices.Clone(before.own), p.own...), append(slices.Clone(before.outs), p.outs...)
 	hidden := func(name string) bool { // or ajx's own
 		return slices.ContainsFunc(unread, func(dir string) bool { return dir == "." || inside(name, dir) && name != dir }) ||
-			slices.ContainsFunc(own, func(dir string) bool { return inside(name, dir) || inside(dir, name) })
+			slices.ContainsFunc(own, func(dir string) bool { return inside(name, dir) || inside(dir, name) }) ||
+			slices.ContainsFunc(outs, func(dir string) bool { return inside(dir, name) || inside(name, dir) && passing.MatchString(filepath.Base(name)) })
 	}
 	say := func(name, what string) {
 		if name == "." {
@@ -450,7 +433,7 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 		for dir := filepath.Dir(name); !skip && dir != "." && dir != "/"; dir = filepath.Dir(dir) {
 			skip = links[dir] // a new link is one new thing
 		}
-		if skip || hidden(name) {
+		if skip || hidden(name) || slices.ContainsFunc(outs, func(dir string) bool { return inside(name, dir) }) {
 			continue
 		}
 		if strings.HasPrefix(is, "d ") {
