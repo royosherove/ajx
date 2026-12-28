@@ -229,8 +229,12 @@ func broughtFrom(sp M, root string) map[string]bool {
 	said, _ := askGit("/", soon(), "", "-C", root, "ls-files", "-z")
 	output, _, _, _, _ := ownFolders(sp)
 	if root == output && len(util.GlobIn(root, "runs/*/state.json")) > 0 {
-		at := map[string]string{"fixture": Resolve(fixture), "trial": Resolve(filepath.Dir(util.S(sp["path"])))}
-		for label, names := range util.MapOr(readInputs(root)["files"]) {
+		at := map[string]string{"fixture": inputKey(Resolve(fixture)), "trial": inputKey(Resolve(filepath.Dir(util.S(sp["path"]))))}
+		all := util.MapOr(readInputs(root)["files"])
+		if part := map[bool]string{true: "trial", false: "fixture"}[inside(inputKey(root), at["trial"])]; all[part] == nil { // too many to be written down: which came later is not known
+			all = nil
+		}
+		for label, names := range all {
 			for name := range util.MapOr(names) {
 				for path := at[label] + "/" + name; !first[path]; path = filepath.Dir(path) { // a link to a folder is known by what is in it
 					first[path] = true
@@ -239,7 +243,8 @@ func broughtFrom(sp M, root string) map[string]bool {
 		}
 	}
 	for _, name := range strings.Split(strings.TrimSuffix(said, "\x00"), "\x00") {
-		late := len(first) > 0 && !first[inputKey(root+"/"+name)] && !slices.ContainsFunc(strings.Split(name, "/"), neverInput)
+		late := len(first) > 0 && !first[inputKey(root+"/"+name)] && !strings.HasSuffix(name, ".toml") && // a trial file is not written down there
+			!slices.ContainsFunc(strings.Split(name, "/"), neverInput)
 		if _, err := os.Lstat(root + "/" + name); err != nil || name == "" || !moved && !theirs[name] || late {
 			continue
 		}
@@ -272,8 +277,12 @@ func notByAjx(sp M, root string) map[string]bool {
 		return is
 	}
 	p := &ProjectFiles{Folder: root, marks: map[string]string{}}
+	exported, base := []string{}, filepath.Dir(util.S(util.ReadMap(root + "/matrix-plan.json")["trial_file"]))
+	for _, file := range util.Strings(readInputs(root)["ajx_files"]) {
+		exported = append(exported, Resolve(filepath.Join(base, file)))
+	}
 	p.among(sp, root, "", false, func(_, name string, _ bool) {
-		if !ofAttempt(filepath.Dir(name[1:])) {
+		if !ofAttempt(filepath.Dir(name[1:])) && !slices.ContainsFunc(exported, func(own string) bool { return inside(root+name, own) }) {
 			files[name[1:]] = true
 		}
 	})

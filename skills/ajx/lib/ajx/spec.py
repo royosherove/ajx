@@ -1822,13 +1822,17 @@ def _brought_from(spec, root):
         return files
     if root == _own_folders(spec)[0] and next(Path(root).glob("runs/*/state.json"), None):
         at = {"fixture": fixture, "trial": Path(spec.get("path") or ".").parent}
-        for label, keys in inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files")).items():
-            for path in (f"{os.path.realpath(at.get(label, '/'))}/{key}" for key in inputfiles._dict(keys)):
+        at = {label: os.path.realpath(folder) for label, folder in at.items()}
+        listed = inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files"))
+        if not isinstance(listed.get("trial" if _inside(root, at["trial"]) else "fixture"), dict):   # too many to be written down: which came later is not known
+            listed = {}
+        for label, keys in listed.items():
+            for path in (f"{inputfiles._key(at.get(label, '/'))}/{key}" for key in inputfiles._dict(keys)):
                 while path not in first:   # a link to a folder is known by what is in it
                     first.add(path)
                     path = os.path.dirname(path)
     for name in filter(None, ask_git("/", None, "", "-C", root, "ls-files", "-z")[0].split("\0")):
-        late = first and inputfiles._key(f"{root}/{name}") not in first and not any(map(inputfiles._never_input, name.split("/")))
+        late = first and inputfiles._key(f"{root}/{name}") not in first and not name.endswith(".toml") and not any(map(inputfiles._never_input, name.split("/")))
         if (moved or name in theirs) and os.path.lexists(f"{root}/{name}") and not late:
             while (at := os.path.join(root, name).rstrip("/")) not in files:
                 files.add(at)
@@ -1839,13 +1843,16 @@ def _brought_from(spec, root):
 def _not_by_ajx(spec, root):
     """The files in root, a folder that ajx writes to, that ajx did not write. An attempt that was put aside there
     (runs-first/a-r1), or committed in part, is known by the files in it."""
-    from . import kept_reports, project_files   # they import this module
+    from . import inputfiles, kept_reports, project_files   # they import this module
+    base = os.path.dirname(_plan_in(root).get("trial_file", ""))
+    exported = [os.path.realpath(os.path.join(base, file)) for file in inputfiles._texts(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("ajx_files"))]
 
     @functools.cache
     def of_attempt(folder):
         own = sum(os.path.isfile(f"{root}/{folder}/{file}") for file in kept_reports.OWN_FILES)
         return bool(folder) and (own > 2 or own > 0 and re.search(r"-r[0-9]+\Z", folder) is not None or of_attempt(os.path.dirname(folder)))
-    return {name for name in project_files.not_by_ajx(spec, root) if not of_attempt(os.path.dirname(name))}
+    return {name for name in project_files.not_by_ajx(spec, root)
+            if not of_attempt(os.path.dirname(name)) and not any(_inside(f"{root}/{name}", own) for own in exported)}
 
 
 def _plan_in(root):
