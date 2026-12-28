@@ -55,6 +55,78 @@ func TestOtherReportsInThePlaceOfTheLastAreMovedAside(t *testing.T) {
 	k.sh("grep -q succeeded " + out + "/runs/a-r1/verify.json && ! grep -q succeeded " + out + "/replaced/a-r1-*/verify.json && test ! -e state/ajx/kept/*/reports")
 }
 
+// The same while an attempt is at work, in each stage: what it reads and what stays is its own.
+func TestOtherReportsInThePlaceOfAnAttemptAtWork(t *testing.T) {
+	for _, stage := range []string{"worker", "check", "cleanup"} {
+		k := newKeptTrial(t)
+		out := k.root + "/trial/ajx-reports/p/t"
+		comes := func(of string) string { // as git does it: new files, the old ones go
+			return "[ ! -e '" + k.root + "/old' ] || [ '" + of + "' != " + stage + " ] || tar -C '" + k.root + "/old' -cf - . | tar -C '" + out + "/runs' -xUf -"
+		}
+		path := k.trial("echo from worker $(cat '"+k.root+"/n'); "+comes("worker"), 2)
+		text := strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, `run = "`+comes("check")+`; [ $(cat '`+k.root+`/n') = 1 ]"`, 1) + "\n[[teardown]]\nrun = \"" + comes("cleanup") + "\"\n"
+		if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		k.sh("echo 1 > n")
+		k.run(path, false, "prepare", "execute", "verify", "teardown", "normalize", "render", "archive")
+		k.sh("sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/*/state.json && rm " + out + "/runs/*/*.b && mv " + out + "/runs old && rm -rf trial/ajx-reports && echo 2 > n")
+		k.said = nil
+		k.run(path, false, "prepare", "execute", "verify", "teardown", "normalize", "render", "archive")
+		said := strings.Join(k.said, "\n")
+		if n := strings.Count(said, "NOTE other files stood in the place of those of a-r"); n != 2 || strings.Count(said, "NOTE a folder of a-r2 came back before that attempt began") != 1 {
+			t.Error(stage, said)
+		}
+		for _, id := range []string{"a-r1", "a-r2"} {
+			if v := util.S(util.ReadMap(out + "/runs/" + id + "/verify.json")["outcome"]); v != "failed" {
+				t.Error(stage, id, v)
+			}
+			k.sh("grep -q 'from worker 2' " + out + "/runs/" + id + "/execute.raw.jsonl && ! grep -q 'from worker 1' " + out + "/runs/" + id + "/events.jsonl " + out + "/runs/" + id + "/digest.md && grep -q 'from worker 1' " + out + "/replaced/" + id + "-*/execute.raw.jsonl")
+		}
+		k.sh("test ! -e state/ajx/kept/*/reports")
+	}
+}
+
+// `cp -r` of a backup writes into the files that are there.
+func TestOtherReportsWrittenIntoThoseOfAnAttemptAtWork(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 1)
+	text := strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, `run = "[ ! -e '`+k.root+`/old' ]"`, 1) + "\n[[teardown]]\nrun = \"[ ! -e '" + k.root + "/old' ] || cp -R '" + k.root + "/old/.' '" + out + "/runs/'\"\n"
+	if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, withArchive...)
+	k.sh("mv " + out + "/runs old")
+	k.said = nil
+	k.run(path, false, withArchive...)
+	said := strings.Join(k.said, "\n")
+	if v := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]); v != "failed" || strings.Count(said, "NOTE other files stood in the place of those of a-r1") != 1 {
+		t.Fatal(v, said)
+	}
+	k.sh("grep -q '\"succeeded\"' " + out + "/replaced/a-r1-*/verify.json")
+}
+
+// After `kill -9` in the attempt the next ajx tells them apart too.
+func TestOtherReportsInThePlaceOfAnAttemptThatAKillCut(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("echo x >> starts", 1)
+	k.run(path, false, withArchive...)
+	k.sh("sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/a-r1/state.json; mv " + out + "/runs old")
+	k.run(path, false, "prepare", "execute")
+	r, _ := spec.ReportsOf(out, func(string) {})
+	r.Begin()
+	spec.KeptFor(out).Finish()
+	k.sh("tar -C old -cf - . | tar -C " + out + "/runs -xUf - ; echo made-up > " + out + "/runs/a-r1/auth.json")
+	k.said = nil
+	k.run(path, false, withArchive[2:]...)
+	k.sh("grep -c x starts | grep -x 2 && ! grep -q 2009- " + out + "/runs/a-r1/state.json && grep -q 2009- " + out + "/replaced/a-r1-*/state.json && test ! -e " + out + "/replaced/a-r1-*/auth.json")
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE other files stood in the place of those of a-r1") != 1 || strings.Contains(said, "were gone") {
+		t.Fatal(said)
+	}
+}
+
 func TestReportsWithoutACopyAreToldAsLost(t *testing.T) {
 	k := newKeptTrial(t)
 	out := k.root + "/trial/ajx-reports/p/t"
@@ -281,6 +353,31 @@ func TestReportsThatComeBackStayOutOfGit(t *testing.T) {
 	k.sh("rm -rf " + out + " seen state; mkdir " + out + "; touch state") // nobody can write there, so there are no second names
 	k.run(path, false, withArchive...)
 	k.sh("head -1 seen | grep -Fx .gitignore && test -e " + out + "/runs/a-r2/.gitignore")
+}
+
+// `git checkout` puts older reports back, with the .gitignore that a person changed: that one is nobody's to move, and what is moved stays out of git.
+func TestAGitignoreIsNeverTakenForAnotherReport(t *testing.T) {
+	for _, store := range []string{"", "; rm -rf state; touch state"} { // or nobody can write there, so there are no second names
+		k := newKeptTrial(t)
+		out := k.root + "/trial/reports"
+		path := k.trial("true", 3)
+		text := strings.Replace(k.sh("git init -q trial; mkdir trial/reports; cat trial/trial.toml"), "[trial]\n", "[trial]\noutput_dir = \"reports\"\n", 1) +
+			fmt.Sprintf("\n[[teardown]]\nrun = \"[ ! -e '%s/old' ] || tar -C '%s/old' -cf - . | tar -C '%s/runs' -xUf -; rm -rf '%s/old'\"\n", k.root, k.root, out, k.root)
+		if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		k.run(path, false, withArchive...)
+		k.sh("for i in 1 2 3; do echo '# theirs' >> " + out + "/runs/a-r$i/.gitignore; done; sed -i.b s/20[2-9][0-9]-/2009-/g " + out + "/runs/*/state.json; rm " + out + "/runs/*/*.b; mv " + out + "/runs old; rm -rf old/a-r3/[a-z]*; rm -rf " + out + "; mkdir " + out + store)
+		k.said = nil
+		k.run(path, false, withArchive...)
+		k.sh("grep -c theirs " + out + "/runs/*/.gitignore | grep -c ':1$' | grep -Fx 3 && test -e " + out + "/replaced/.gitignore && test -e " + out + "/replaced/a-r1-*/state.json && ! ls -d " + out + "/replaced/a-r1-*/.gitignore")
+		if left := k.sh("git -C trial add -An . | grep reports/r || true"); left != "" {
+			t.Error(left)
+		}
+		if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE a folder of a-r2 came back") != 1 || strings.Contains(said, "a folder of a-r3") {
+			t.Error(said)
+		}
+	}
 }
 
 // After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.

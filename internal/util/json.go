@@ -243,6 +243,8 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
+	} else {
+		Wrote(path, false)
 	}
 	return err
 }
