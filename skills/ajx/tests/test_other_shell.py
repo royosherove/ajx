@@ -119,8 +119,52 @@ class OtherShellTest(unittest.TestCase):
     def test_a_token_that_is_new_each_day(self):
         first, later = ({"SHOP_TOKEN": f"t{day}", "SHOP_ID": f"i{day}"} for day in (1, 2))
         self.assertEqual(self.asks({}, first, later, table=first), (["SHOP_ID", "SHOP_TOKEN"], []))
-        with mock.patch.object(other_shell, "_EACH_DAY", {"SHOP_ID"}), mock.patch.object(other_shell, "_DAY", "SHOP_TOKEN"):   # one that ajx knows as such
+        with mock.patch.object(other_shell, "_DAY", {"SHOP_ID", "SHOP_TOKEN"}):   # those that ajx knows as such
             self.assertEqual(self.asks({}, first, later, table=first), ([], ["SHOP_ID", "SHOP_TOKEN"]))
+            for then, now, names in ((first, {}, ["SHOP_ID", "SHOP_TOKEN"]), (first, {"SHOP_ID": "own"}, ["SHOP_ID", "SHOP_TOKEN"]), (first, {**later, "SHOP_ID": ""}, ["SHOP_ID", "SHOP_TOKEN"]),
+                                     ({"SHOP_ID": "own"}, later, ["SHOP_ID", "SHOP_TOKEN"]), ({}, later, ["SHOP_ID", "SHOP_TOKEN"]), ({"SHOP_ID": "own", "SHOP_TOKEN": ""}, later, ["SHOP_ID", "SHOP_TOKEN"])):
+                with self.subTest(then=then, now=now):   # gone, or lasting ones: another account
+                    self.assertEqual(self.asks({}, then, now), (names, []))
+
+    def test_files_that_were_moved_back_from_the_reports(self):
+        run = self.attempt({}, (), "make reset")
+        run.state["archived"] = {"workspace": "/nowhere/saved"}
+        with mock.patch.dict(os.environ, {"SHOP_DB": "test"}, clear=True):
+            other_shell.record(run)
+        with mock.patch.dict(os.environ, {"SHOP_DB": "own"}, clear=True):
+            self.assertIn("SHOP_DB has another value", other_shell.asks(run, True, ()))
+
+    def test_which_checks_reach_another_place(self):
+        run = self.attempt({}, ("SHOP_ID",), "make reset")
+        run.spec["teardown"] = []
+        for check, found, changed in (({"type": "a plugin's"}, {"COLOUR", "SHOP_ID"}, False), ({"type": "http", "url": "http://h:80/"}, set(), False),
+                                      ({"type": "http", "url": "http://h:${COLOUR}/"}, {"COLOUR"}, True)):
+            run.spec["verify"] = [check]
+            with self.subTest(check), mock.patch.dict(os.environ, {"COLOUR": "red", "SHOP_ID": "1"}, clear=True):
+                other_shell.record(run)
+                self.assertEqual("shell_values" in run.state, other_shell.can_reach(check))
+                run.spec["teardown"] = [{"run": "make reset"}]
+                other_shell.record(run)
+                run.spec["teardown"] = []
+                with mock.patch.dict(os.environ, {"COLOUR": "blue", "SHOP_ID": "2"}, clear=True):
+                    self.assertEqual(set(other_shell.others(run, False, [check])[0]), found)
+                    self.assertEqual(other_shell.address_changed(run), changed)   # the sign-in says nothing of an address
+
+    def test_the_address_of_an_http_check(self):
+        for profile in (None, {"backend": "container"}):   # ajx fills it in on this machine, past [env] and a profile
+            run = self.attempt({}, (), "make reset")
+            run.environment_profile, run.spec["teardown"] = profile, []
+            run.spec["verify"] = [{"type": "http", "url": "http://h:${SET_HERE}/${PAGE}", "location": "host"}]
+            with mock.patch.dict(os.environ, {"SET_HERE": "1", "PAGE": "a", "COLOUR": "red"}, clear=True):
+                other_shell.record(run)
+                self.assertEqual(other_shell.asks(run, False, run.spec["verify"]), "")
+            with mock.patch.dict(os.environ, {"SET_HERE": "2", "PAGE": "a"}, clear=True):
+                self.assertEqual(other_shell.others(run, False, run.spec["verify"]), ({"SET_HERE": "has another value than when this attempt began"}, set()))
+                self.assertNotIn("SET_HERE", other_shell.others(run, True, ())[0])   # the cleanup gets that of [env]
+                del run.state["shell_values"]["values"]["SET_HERE"]
+                self.assertEqual(other_shell.others(run, False, run.spec["verify"])[0], {"SET_HERE": "is set, and was not when this attempt began"})
+                del run.state["shell_values"]["addresses"]   # an older ajx kept no mark of it
+                self.assertEqual(other_shell.others(run, False, run.spec["verify"])[0], {})
 
 
 if __name__ == "__main__":
