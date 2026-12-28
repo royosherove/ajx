@@ -692,6 +692,34 @@ class KeptTests(unittest.TestCase):
         self.run_all(["prepare", "execute", "verify", "teardown"])
         self.assertEqual(json.loads((self.root / "seen").read_text())["teardown"]["status"], "unfinished")
 
+    def test_second_names_of_an_attempt_that_is_not_finished(self):
+        """A look alone lets nothing go that the next run needs, and what comes back never says more than the checks did."""
+        self.reports_trial("true", 1)
+        path = self.root / "trial/trial.toml"
+        path.write_text(path.read_text().replace('run = "true"', f"run = \"[ ! -e '{self.root}/bad' ]\"", 1)
+                        + f"\n[[teardown]]\nrun = \"rm -rf '{self.root}/seen'; cp -r '{self.root}'/state/ajx/kept/*/reports '{self.root}/seen'\"\n")
+        self.spec = specmod.load(str(path))
+        self.sh("touch bad")
+        self.run_all(["prepare", "execute", "verify", "teardown"])
+        self.assertEqual(json.loads((self.root / "seen/runs/a-r1/verify.json").read_text())["outcome"], "failed")
+        self.sh(f"test -s seen/matrix-plan.json && test -s seen/input-files.json && test -s seen/task-prompt.md && test -s seen/runs/a-r1/project-files "
+                f"&& test ! -e {self.out}/runs/a-r1/project-files && test ! -e state/ajx/kept/*/reports")
+        kept_reports.Reports(self.out, self.said.append).begin()
+        kept.store(self.out).finish()
+        project_files.sees_reports(self.out)   # its archive stage is not done
+        self.sh(f"test -e state/ajx/kept/*/reports/runs/a-r1/state.json && rm {self.out}/matrix-plan.json")
+        kept_reports.Reports(self.out, self.said.append)
+        self.sh(f"test -s {self.out}/matrix-plan.json && test -e state/ajx/kept/*/reports")
+
+    def test_second_names_stay_while_a_planned_attempt_is_not_finished(self):
+        self.reports_trial("true", 2)
+        self.run_reports()
+        self.sh(f"rm -rf {self.out}/runs/a-r2")   # as if ajx was killed before it began
+        kept_reports.Reports(self.out, self.said.append).begin()
+        kept.store(self.out).finish()
+        project_files.sees_reports(self.out)
+        self.sh("test -e state/ajx/kept/*/reports/runs/a-r1/state.json")
+
     def test_output_without_a_copy_is_told(self):
         self.reports_trial("rm -rf @/runs state", 1)
         self.run_reports()

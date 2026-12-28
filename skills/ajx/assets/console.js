@@ -1054,6 +1054,18 @@
       h("p", { class: "cmd", text: `runs: ajx run ${t.short}` }));
   }
 
+  function warnLines(text) {  // one long line of doctor output, as short lines a person can read
+    const out = [];
+    for (const part of String(text).split(/;\s+|\.\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean)) {
+      if (out.length && /\b(?:e\.g|i\.e|etc|vs)$/i.test(out[out.length - 1])) out[out.length - 1] += ". " + part;  // an abbreviation, not an end
+      else out.push(part);
+    }
+    return out.map((x) => x + (/[.!?:]$/.test(x) ? "" : "."));
+  }
+
+  // The commands of the trial that run as the person: which database or account they use, AJX cannot see.
+  const runsAsYouBox = (text) => h("div", { class: "notebox", "data-key": "runs-as-you", style: "overflow-wrap:anywhere;margin:0 0 8px" }, warnLines(text).map((line) => h("div", { text: line })));
+
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
@@ -2463,14 +2475,6 @@
     const GLOSS = [[/omits the task's --profile acts as .+ not as the task identity/i,
       "In short: if the worker runs a cloud command and leaves out the task's profile, that command acts in the account that pays for the model, not in the task's account, and cleanup would not look there. This matters only if the task uses cloud commands."]];
     const gloss = (text) => (GLOSS.find(([re]) => re.test(String(text))) || [])[1] || null;
-    function warnLines(text) {  // one long line of doctor output, as short lines a person can read
-      const out = [];
-      for (const part of String(text).split(/;\s+|\.\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean)) {
-        if (out.length && /\b(?:e\.g|i\.e|etc|vs)$/i.test(out[out.length - 1])) out[out.length - 1] += ". " + part;  // an abbreviation, not an end
-        else out.push(part);
-      }
-      return out.map((x) => x + (/[.!?:]$/.test(x) ? "" : "."));
-    }
     // What the Start card does with the setup check's warnings. "ask": read them and tick the box. "notes": the same
     // words with nothing to tick, as while a run is on: that run was started past them already.
     const warnKind = (r, running) => !(r.current && (r.warnings || []).length) ? "" : r.needs_ack && !running ? "ask" : "notes";
@@ -2504,7 +2508,7 @@
               h("span", { text: "I accept these warnings for this run" })))
         : h("div", { class: "notebox" }, h("b", { text: r.needs_ack ? "Warnings from the setup check: " : "Notes from the setup check: " }), list,
             r.needs_ack ? h("div", {}, "Not sure? ", ask, ".") : null);
-      const reach = s.trial.runs_as_you, runsAsYou = !reach || running || warns.includes(reach) ? null : h("div", { class: "notebox", style: "overflow-wrap:anywhere" }, warnLines(reach).map((line) => h("div", { text: line })));
+      const reach = s.trial.runs_as_you, runsAsYou = !reach || warns.includes(reach) ? null : runsAsYouBox(reach);
       const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
       const budget = String(m.run.budget ?? "").trim();
       const facts = h("ul", { class: "cp-facts" },
@@ -3580,7 +3584,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left, r.cleanup_left])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.readiness.current, s.readiness.status, restartPlan(s), s.trial.runs_as_you, restartFailed(s), s.output.run_again, s.runs.map((r) => [r.current, r.started, r.after_stop, !!r.container_left, r.cleanup_left])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3699,6 +3703,7 @@
         s.readiness.current && s.readiness.status === "ready" ? null : h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-unchecked", text: (s.readiness.current && s.readiness.status === "not_ready" ? "The last setup check of this plan did not pass." : "The setup was not checked here for this plan.") + " It is checked after the stop: if that fails, or has warnings for you to accept, nothing new starts." }),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
+        s.trial && s.trial.runs_as_you ? runsAsYouBox(s.trial.runs_as_you) : null,  // one can have been added since this run began
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),

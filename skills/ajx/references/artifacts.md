@@ -368,7 +368,8 @@ The console shows it first in the attempt's card on Live and Results and at the 
 folder gets your project as it is then, so `run`, `status`, `results` and the console go on saying it there,
 until all is back or you delete the folder with the copies that they name.
 `ajx put-back` leaves the copies there and says so: delete them before you go on with your work, else it counts as a change.
-When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first.
+When ajx is killed before it could look, the next `ajx run` of a trial on that project looks first, also when the reports are gone or
+the trial has a new output folder. In a new one ajx also names each cleanup that the killed run still owes, with its command.
 
 ### Reports that a later attempt deletes
 
@@ -384,12 +385,12 @@ of the finished attempts has a second name in the store.
 
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
   rewrites a report, both change. ajx does not see that.
-- The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run`,
-  or an `ajx status` that finds all reports there. When the output folder is gone, they go after 90 days.
+- The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
+  or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
 - Of an attempt whose archive stage is not done, as with `--keep-workspace` or when you run stage by stage, only the files that ajx itself writes have second names: `state.json`,
-  the raw output of its paid calls, the checks, the cleanup, the setup and the report. Its folder can still hold a
+  the raw output of its paid calls, the checks, the cleanup, the setup, the report and the list of what stood in your project (`project-files`). Its folder can still hold a
   sign-in, so nothing else in it is kept. The worker's output has its second name from the first line on, so it comes back also when the worker or a check of
   the same attempt deletes it. Without a copy `run`, `ci`, `status` and the console name the attempt (`output_gone` in `state.json`), and the exit code is not 0.
 - When ajx was killed while a worker ran, and the attempt's folder was deleted, nobody knows who did it. The next `ajx run` puts back what it has, starts no
@@ -613,7 +614,7 @@ and it is emptied: the run still ends well. ajx cannot see which database, serve
 NOTE These commands run as you: [[teardown]] `npm run db:drop`; [[verify]] `npm test`. Which database, server or account they use, ajx cannot see. Give each its own with $AJX_RUN_TOKEN in the name, or use a container without a network.
 ```
 
-- `validate`, `doctor`, `run`, its dry run, `ci` and the page's Start card say it. It asks nothing and stops nothing. `run` says it once for each call, not for each attempt, and names what that call can still run.
+- `validate`, `doctor`, `run`, its dry run, `ci`, the page's Start card and its Restart box say it. It asks nothing and stops nothing. `run` says it once for each call, not for each attempt, and names what that call can still run.
 - Not named are commands that only read (`test -f out.csv`, `grep`), that only change files in the workspace (`git init`, `mkdir`, `cp a b`, `rm -rf out`), that can only reach the
   attempt's own things (`dropdb shop_$AJX_RUN_TOKEN`), and those in a container of ajx with `network = "none"`. A trial with nothing else gets no line.
   Only a few plain programs count so. `find`, `awk`, a script and `git commit` (it runs the project's hooks) are named: ajx cannot tell what they do.

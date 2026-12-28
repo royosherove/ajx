@@ -2151,7 +2151,7 @@ class Run(held_sign_in.Holder):
         write_record(self.state_path, self.state)
         self._unsaved = False
         if self.reports and self.status("archive") != "done":
-            self.reports.keep_state(self.run_id)   # before the next command: an old state would do a stage again
+            self.reports.keep_output(self.run_id, True)   # before the next command: an old state would do a stage again
         if not self._git_asked:   # after the state: a folder with another file and no state is a damaged attempt
             self._git_asked = True
             util.own_folder(self.run_dir, ours=True, top=self.out_dir, siblings=True)
@@ -3530,7 +3530,8 @@ class Run(held_sign_in.Holder):
         if not self.copied and not util.worker_settled(self.state):  # a copy's records lead to another folder's worker
             ex = self.state.get("execute") or {}
             if ex.get("process_record") and not worker_owner.launched(self.process_record):
-                self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
+                self._worker_stopped(False, "its launch record went with the reports, and its other copy names no worker that still runs; no signal sent"
+                                            if self.state.get("came_back") is True else "there is no launch record, and ajx writes it before it starts a worker; "
                                             "no signal sent")
             elif ex.get("process_record"):
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
@@ -5597,6 +5598,31 @@ class _Crowd:
             self._tasks.pop(run, None)
 
 
+def _reports_of(out, log):
+    reports = kept_reports.Reports(out, log)
+    if reports.back:
+        log(f"NOTE reports of {inputfiles.listing(reports.back)} were gone, and an ajx before this one was killed or could not put them back. "
+            "ajx did it now. For new attempts, use a new output_dir.")
+    from . import left_worker
+    for one in left_worker.look(out):   # its launch record came after the last second name: with it the worker can be ended
+        path = Path(out) / "runs" / one["run"] / f"{one['stage']}.process.json"
+        if one["run"] in reports.back and not os.path.lexists(path):
+            with suppress(OSError, ValueError):
+                write_record(path, read_json(one["path"]))
+    return reports
+
+
+def bring_reports(out, log):
+    """For a command that names the attempts in out: they can be gone, and ajx still has them."""
+    if str(out or "") and kept_reports.left(out):
+        os.makedirs(out, exist_ok=True)
+        lock = acquire_lock(Path(out))
+        try:
+            _reports_of(out, log)
+        finally:
+            release_lock(lock)
+
+
 def _goes(run, stages, keep_workspace):
     """run.go, and keeps the reports then: a command of a later attempt can delete them."""
     try:
@@ -5756,7 +5782,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None, dry_run=Fal
 
 def _how_back(spec, out):
     """Points at the way back when ajx kept files of the person that are not as before."""
-    states = [state for path in sorted((out / "runs").glob("*/state.json")) if isinstance(state := read_json(path, {}), dict)]
+    states = [older.read(path) for path in sorted((out / "runs").glob("*/state.json"))]   # {} for a damaged one
     if not any(part["kept"] for part in project_files.not_back(spec, [("", state, False) for state in states])):
         return ""
     return f". ajx kept files of yours that a command of the trial may have changed: `ajx status {shlex.quote(str(out))}` says how to bring them back"
@@ -5819,7 +5845,7 @@ def refuse_output(spec, plan=None, stages=None):
     if any((out / "runs").glob("*/state.json")):
         # Old evidence must not answer for other checks, commands or task conditions.
         if changed := changed_conditions(spec, read_json(out / "matrix-plan.json", {}) or {}, out):
-            raise specmod.SpecError(changed[0][1])
+            raise specmod.SpecError(changed[0][1] + _how_back(spec, out))
     inputs = inputfiles.check(spec)
     plan = specmod.run_plan(spec) if plan is None else plan
     finished = finishes(spec, inputs, plan, stages)
@@ -5931,6 +5957,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
     out = Path(spec["trial"]["output_dir"])
     if recovery and not out.is_dir():
+        bring_reports(out, log)
+    if recovery and not out.is_dir():
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
@@ -5968,11 +5996,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.note_secrets(spec)
         left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         if not dry_run:
+            reports = _reports_of(out, log)
             project_files.looks_again(spec, out, log)
-            reports = kept_reports.Reports(out, log)
-            if reports.back:
-                log(f"NOTE reports of {inputfiles.listing(reports.back)} were gone, and an ajx before this one was killed or could not put them back. "
-                    "ajx did it now. For new attempts, use a new output_dir.")
             left = {name: place for name, place in project_files.kept_reports_of(out).items() if not (out / "runs" / name / "state.json").exists()}
             if left and not cleanup_only(stages):   # it would be paid again
                 raise specmod.SpecError(f"the reports of {inputfiles.listing(sorted(left, key=os.fsencode))} are gone from the output folder. ajx has them in `{left[min(left, key=os.fsencode)]}` and cannot "

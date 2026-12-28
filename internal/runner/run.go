@@ -425,7 +425,7 @@ func (r *Run) save() error {
 	}
 	r.unsaved = util.WriteRecord(r.StatePath, r.State)
 	if r.unsaved == nil && r.reports != nil && !r.done("archive") {
-		r.reports.KeepState(r.RunID) // before the next command: an old state would do a stage again
+		r.reports.KeepOutput(r.RunID, true) // before the next command: an old state would do a stage again
 	}
 	if r.unsaved != nil || r.gitAsked {
 		return r.unsaved

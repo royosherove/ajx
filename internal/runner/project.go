@@ -203,8 +203,8 @@ func (r *Run) projectCloses() {
 			}
 		}
 		if !left {
-			_ = os.Remove(path)
 			store.Closes(r.RunID)
+			_ = os.Remove(path)
 		} else if before != nil && !exists(path) {
 			_ = before.Save(path) // a command of the trial removed it
 		}
@@ -273,11 +273,13 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	if sp != nil {
 		parts = append(parts, GoneReports(util.S(util.Get(sp, "trial", "output_dir")))...)
 	}
-	project := util.S(util.Get(sp, "task", "fixture_dir"))
+	project, here, told := util.S(util.Get(sp, "task", "fixture_dir")), spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
+	if sp != nil {
+		parts = append(parts, owedElsewhere(util.S(sp["path"]), here)...)
+	}
 	if project == "" {
 		return parts
 	}
-	here, told := spec.Resolve(util.S(util.Get(sp, "trial", "output_dir"))), []string{}
 	for _, state := range states {
 		told = append(told, util.Strings(util.Get(state, "project_folder", "kept"))...)
 	}
@@ -290,9 +292,10 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 		}
 		parts = append(parts, partOf(earlierAttempts(names), "", now, nil, false, true))
 	}
-	for _, path := range spec.LooksOwed(project) {
-		out := filepath.Dir(filepath.Dir(filepath.Dir(path)))
-		if out == here || LockError(out) != nil {
+	owed := spec.LooksOwed(project)
+	for _, path := range util.SortedKeys(owed) {
+		out := owed[path]
+		if out == here || LockError(out) != nil || !strings.HasPrefix(path, out+"/") && !isDir(out+"/runs") { // the last is an orphan, below
 			continue
 		}
 		record := util.ReadMap(filepath.Join(filepath.Dir(path), "state.json"))["project_folder"]
@@ -302,12 +305,64 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	}
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
-			reports := ""
+			reports, done := "", spec.Now{Left: []string{one.Store}}
 			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
+				done.Left = nil // nobody may delete these, and that run names what is gone
 				reports = " The reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
 			}
 			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
-				spec.Now{Left: []string{one.Store}}, nil, true, true))
+				done, nil, true, true))
+		}
+	}
+	return parts
+}
+
+// KilledElsewhere are the other output folders of this trial in which an ajx was killed: nobody may go back to them.
+func KilledElsewhere(trial, here string) []string {
+	return slices.DeleteFunc(spec.KilledIn(), func(out string) bool {
+		plan := util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")
+		return out == here || trial == "" || util.S(plan["trial_file"]) != trial || LockError(out) != nil
+	})
+}
+
+// AttemptsOf are the attempts in out, also those whose reports are gone and that ajx still has.
+func AttemptsOf(out string) (ids []string) {
+	for _, path := range append(util.GlobIn(out, "runs/*/"), util.GlobIn(spec.KeptFor(out).Reports(), "runs/*/")...) {
+		ids = append(ids, filepath.Base(path))
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// CleanupLeftIn is LeftCleanup for one of them.
+func CleanupLeftIn(out, id string) (why, again string) {
+	path := StateOf(out, id)
+	state := util.ReadMap(path)
+	if filepath.Dir(path) != filepath.Join(out, "runs", id) {
+		delete(state, "place") // it is no copy that a person made
+	}
+	return LeftCleanup(state, filepath.Dir(path))
+}
+
+// cleanupOwed says what the cleanup of one of them owes, with the command; "" for nothing.
+func cleanupOwed(trial, out, id string) string {
+	why, again := CleanupLeftIn(out, id)
+	if why == "" {
+		return ""
+	} else if again != "" {
+		why += ". This goes on with it: `" + again + "`"
+	}
+	text := spec.NameOutput(M{"trial": M{"output_dir": out}, "_own_output_dir": "?"}, why)
+	return "its cleanup is not confirmed: " + strings.ReplaceAll(text, "<trial>", util.ShellQuote(trial)) + "."
+}
+
+// owedElsewhere are parts of NotBack for the cleanups that they owe.
+func owedElsewhere(trial, here string) (parts []M) {
+	for _, out := range KilledElsewhere(trial, here) {
+		for _, id := range AttemptsOf(out) {
+			if owed := cleanupOwed(trial, out, id); owed != "" {
+				parts = append(parts, partOf(earlierAttempts([]string{id + " in " + out}), owed, spec.Now{}, nil, false, true))
+			}
 		}
 	}
 	return parts
@@ -381,7 +436,8 @@ func GoneReports(out string) (parts []M) {
 
 // SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
 func SeesReports(out string) {
-	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil { // the lock would make a folder in the place of one that was moved
+	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil || // the lock would make a folder in the place of one that was moved
+		len(allLeftWorkers(out, true, false)) > 0 { // it can still delete them
 		return
 	}
 	if lock, err := AcquireMatrixLock(out); err == nil {
@@ -507,10 +563,15 @@ func attemptParts(ids []string, states []M, live bool, asked *spec.Asked) (parts
 // the lock of out.
 func looksAgain(sp M, out string, log func(string)) {
 	locked := map[string]bool{spec.Resolve(out): true}
-	for _, path := range spec.LooksOwed(util.S(util.Get(sp, "task", "fixture_dir"))) {
-		dir := filepath.Dir(path)
-		of := filepath.Dir(filepath.Dir(dir))
-		if !locked[of] {
+	owed := spec.LooksOwed(util.S(util.Get(sp, "task", "fixture_dir")))
+	for _, path := range util.SortedKeys(owed) {
+		dir, of := filepath.Dir(path), owed[path]
+		stored := !strings.HasPrefix(dir, of+"/") // the reports are gone, and the look is made with what ajx has of them
+		if stored && !isDir(of) {
+			if LockError(of) != nil { // the lock itself would make the folder again
+				continue
+			}
+		} else if !locked[of] {
 			lock, err := AcquireMatrixLock(of)
 			if err != nil {
 				continue // an ajx is at work there
@@ -519,18 +580,33 @@ func looksAgain(sp M, out string, log func(string)) {
 			locked[of] = true
 		}
 		state := util.ReadMap(filepath.Join(dir, "state.json"))
+		place := state["place"]
+		if stored {
+			delete(state, "place") // it is no copy that a person made
+		}
 		record := util.Map(state["project_folder"])
 		if left := AbandonedAttempt(dir, state); record == nil || left != nil && left.MayRun() || LeftRunning(state, dir) != "" || CopiedAttempt(dir, state) != "" {
 			continue // its worker may be at work
 		}
-		if record["not_looked"] == stoppedBefore {
+		if state["place"] = place; record["not_looked"] == stoppedBefore {
 			record["paused"] = true
 		}
 		sp := util.Copy(sp)
 		sp["trial"] = util.Copy(util.MapOr(sp["trial"]))
 		util.Map(sp["trial"])["output_dir"] = of
-		run := &Run{Spec: sp, RunID: filepath.Base(dir), OutDir: of, RunDir: dir, StatePath: filepath.Join(dir, "state.json"), State: state, Log: log, projectOpen: true}
+		run := &Run{Spec: sp, RunID: filepath.Base(dir), OutDir: of, RunDir: dir, StatePath: filepath.Join(dir, "state.json"), State: state, Log: log, projectOpen: true, copied: stored, gitAsked: stored}
+		if !stored {
+			run.reports = spec.ReportsHeld(of, run.RunID) // else the state from before this look could come back
+		}
 		run.projectCloses()
+		spec.KeptFor(of).Finish() // the copy of all has done its work, unless another one still has to look
+	}
+	for _, path := range util.GlobIn(out, "runs/*/state.json") {
+		state := util.ReadMap(path)
+		if record := util.Map(state["project_folder"]); util.Get(record, "not_looked") == stoppedBefore && !exists(filepath.Join(filepath.Dir(path), projectFile)) {
+			record["not_looked"] = "it was stopped before it looked again, and what it had written down of the folder is gone"
+			_ = util.WriteRecord(path, state)
+		}
 	}
 }
 
