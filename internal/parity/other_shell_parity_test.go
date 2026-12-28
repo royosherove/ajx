@@ -1,0 +1,156 @@
+package parity
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The cleanup of an attempt is typed again in another shell, also in the other
+// CLI. The own database stands in .env; the shell that began had the test one.
+// It waits when the variable is gone, is another one, or was not set and is now,
+// and not when nothing changed or the shell only says what .env says.
+func TestParityOwedCleanupInAnotherShell(t *testing.T) {
+	const own, test = "SHOP_DB=postgres://me@h/shop", "SHOP_DB=postgres://me@h/test"
+	account := "[auth.k]\ntype = \"inherit\"\nrequired_env = [\"SHOP_ACCOUNT\"]\n"
+	for name, c := range map[string]struct{ file, table, begins, later, says string }{
+		"nothing changed":            {own, "", test, test, ""},
+		"the prefix is gone":         {own, "", test, "", "SHOP_DB is not set, and was when this attempt began"},
+		"another value":              {own, "", test, "SHOP_DB=x", "SHOP_DB has another value than when this attempt began"},
+		"set later":                  {own, "", "", test, "SHOP_DB is set, and was not when this attempt began"},
+		"direnv: what the file says": {own, "", own, "", ""},
+		"direnv came later":          {own, "", "", own, ""},
+		"an address and no file":     {"", "", test, "", "SHOP_DB is not set, and was when this attempt began"},
+		"no address and no file":     {"", "", "COLOUR=red", "COLOUR=blue", ""},
+		"an account in the table":    {"", account, "SHOP_ACCOUNT=staging", "SHOP_ACCOUNT=prod", "SHOP_ACCOUNT has another value than when this attempt began"},
+	} {
+		for _, order := range [][2]string{{"go", "py"}, {"py", "go"}, {"go", "go"}} {
+			t.Run(order[0]+" then "+order[1]+" "+name, func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				at := func(file string) string { return filepath.Join(dir, file) }
+				os.Mkdir(at("p"), 0o755)
+				os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+				os.WriteFile(at("p/a"), []byte("x\n"), 0o644)
+				if c.file != "" {
+					os.WriteFile(at("p/.env"), []byte(c.file+"\n"), 0o644)
+				}
+				auth := ""
+				if c.table != "" {
+					auth = "auth = \"k\"\n"
+				}
+				os.WriteFile(at("trial.toml"), []byte(fmt.Sprintf(`[trial]
+id = "t"
+product = "p"
+workspace_root = "%[1]s/ws"
+[task]
+prompt_file = "task-prompt.md"
+fixture_dir = "p"
+[adapters.w]
+execute = ["/bin/sh", "-c", "true"]
+%[2]s[[cells]]
+id = "s"
+harness = "w"
+%[3]s[[teardown]]
+run = "echo ran >> %[1]s/ran; test -e %[1]s/ready"
+location = "host"
+`, dir, c.table, auth)), 0o644)
+				call := func(which, stages, shell string) (string, int) {
+					args := []string{"run", "trial.toml", "--runs", "s-r1", "--stages", stages}
+					cmd := exec.Command(goBin, args...)
+					if which == "py" {
+						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+					}
+					cmd.Dir, cmd.Env = dir, env()
+					if shell != "" {
+						cmd.Env = append(cmd.Env, shell)
+					}
+					out, _ := cmd.CombinedOutput()
+					return string(out), cmd.ProcessState.ExitCode()
+				}
+				call(order[0], "prepare,execute,teardown", c.begins)
+				os.WriteFile(at("ready"), nil, 0o644)
+				said, code := call(order[1], "teardown", c.later)
+				ran, _ := os.ReadFile(at("ran"))
+				if waits := c.says != ""; (code == 2) != waits || (string(ran) == "ran\n") != waits || waits && !strings.Contains(said, c.says) || strings.Contains(said, "WARNING the cleanup uses") {
+					t.Errorf("exit %d, ran %q\n%s", code, ran, said)
+				}
+				state, _ := os.ReadFile(at("ajx-reports/p/t/runs/s-r1/state.json"))
+				if strings.Contains(string(state), "me@h") || c.begins == "" && strings.Contains(string(state), "SHOP_DB") {
+					t.Error("state.json holds a value, or a name of .env that the shell did not set")
+				}
+			})
+		}
+	}
+}
+
+// A check that failed without the agent's own key, which the attempt began with,
+// is no verdict on the work. With no [[teardown]] it is asked again.
+func TestParityCheckWithoutItsKey(t *testing.T) {
+	for _, order := range [][2]string{{"go", "py"}, {"py", "go"}} {
+		for _, down := range []string{"", "[[teardown]]\nrun = \"true\"\n"} {
+			t.Run(order[0]+" "+down, func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+				os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(fmt.Sprintf(`[trial]
+id = "t"
+product = "p"
+workspace_root = "%s/ws"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.w]
+execute = ["/bin/sh", "-c", "echo 'test -n \"$OPENAI_API_KEY\"' > shop.sh"]
+[auth.k]
+type = "openai-api"
+[[verify]]
+name = "product"
+run = "sh shop.sh"
+[[verify]]
+name = "file"
+run = "test -f nothing"
+[[cells]]
+id = "s"
+harness = "w"
+auth = "k"
+%s`, dir, down)), 0o644)
+				call := func(which, key string, stages ...string) string {
+					args := append([]string{"run", "trial.toml", "--runs", "s-r1"}, stages...)
+					cmd := exec.Command(goBin, args...)
+					if which == "py" {
+						cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+					}
+					cmd.Dir, cmd.Env = dir, env()
+					if key != "" {
+						cmd.Env = append(cmd.Env, "OPENAI_API_KEY="+key)
+					}
+					out, _ := cmd.CombinedOutput()
+					return string(out)
+				}
+				checks := func() (product, file map[string]any) {
+					list, _ := readJSON(filepath.Join(dir, "ajx-reports/p/t/runs/s-r1/verify.json"))["checks"].([]any)
+					if len(list) != 2 {
+						t.Fatal("no checks")
+					}
+					return list[0].(map[string]any), list[1].(map[string]any)
+				}
+				call(order[0], "made-up-1", "--stages", "prepare,execute")
+				said := call(order[1], "", "--stages", "verify,teardown")
+				product, file := checks()
+				if detail := fmt.Sprint(product["detail"]); product["not_made"] != true || !strings.HasPrefix(detail, "could not check: the attempt began with OPENAI_API_KEY, and it was missing") || strings.Contains(detail, "make a new attempt") != (down != "") {
+					t.Errorf("%v\n%s", product, said)
+				}
+				if file["passed"] != false || file["not_made"] == true {
+					t.Errorf("a check that only reads: %v", file)
+				}
+				if down == "" {
+					call(order[0], "made-up-1", "--stages", "verify")
+					if product, _ = checks(); product["passed"] != true {
+						t.Errorf("with the key again: %v", product)
+					}
+				}
+			})
+		}
+	}
+}

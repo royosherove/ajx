@@ -208,6 +208,29 @@ var paysOnly = map[string]string{"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_
 	"CODEX_API_KEY": "codex", "CODEX_ACCESS_TOKEN": "codex", "OPENAI_API_KEY": "codex", "COPILOT_GITHUB_TOKEN": "copilot-cli",
 	"CURSOR_API_KEY": "cursor-agent", "GEMINI_API_KEY": "gemini-cli", "KIRO_API_KEY": "kiro-cli"}
 
+// AgentKey: nothing but an agent signs in with it.
+func AgentKey(name string) bool { return paysOnly[name] != "" }
+
+// TableNames are the variables of the shell that a sign-in table names for the checks and the cleanup.
+func TableNames(auth Auth) (names []string) {
+	if auth == nil {
+		return nil
+	}
+	conf := auth.Base().Conf
+	own, agent := util.Map(conf["env"]), AgentOf(auth)
+	for _, name := range append(util.SortedKeys(own), util.Strings(conf["required_env"])...) {
+		if agent != "" && paysOnly[name] == agent {
+			continue
+		}
+		refs := EnvRefs(util.S(own[name]))
+		if _, given := own[name]; !given {
+			refs = []string{name}
+		}
+		names = append(names, refs...)
+	}
+	return names
+}
+
 // CommandsMiss are the variables without a value that the checks and the cleanup would get by this sign-in. args and codex_home
 // reach the agent alone, and paysOnly pays it alone.
 func CommandsMiss(auth Auth, env map[string]string) (missing []string) {

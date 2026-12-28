@@ -749,9 +749,31 @@ func without(a, b any) []any {
 }
 
 // StaysAsItIs: the person says that a [[teardown]] may use the workspace as it is.
-func StaysAsItIs(workspace string) bool {
+func StaysAsItIs(workspace string) bool { return Touched(workspace, stays) }
+
+func Touched(workspace string, date time.Time) bool {
 	st, err := os.Stat(workspace)
-	return err == nil && st.ModTime().Sub(stays).Abs() < 24*time.Hour // in any time zone
+	return err == nil && st.ModTime().Sub(date).Abs() < 24*time.Hour // in any time zone
+}
+
+// IsAddress: the value is an address, and no web page's.
+func IsAddress(value string) bool { return addressValue.MatchString(value) && noPage(value) }
+
+// SettingsValues is what the settings files of a project set, the values by name: each .env, and the files that settingsOf has.
+func SettingsValues(root string) map[string][]string {
+	root, out := Resolve(root), map[string][]string{}
+	files := settingsOf(root, root, "")
+	for rel := range smallFiles(root) {
+		if realThings().Dotenv.MatchString(rel) && !quietFile(rel) && !realThings().Skip.MatchString(rel) && !isSample(rel) {
+			files = append(files, rel)
+		}
+	}
+	for _, rel := range files {
+		for _, found := range givenValue.FindAllStringSubmatch(textOf(root, rel), -1) {
+			out[found[1]] = util.Uniq(append(out[found[1]], found[2]))
+		}
+	}
+	return out
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.

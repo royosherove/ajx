@@ -351,10 +351,25 @@ def _repository(folder):
 
 def stays(workspace):
     """The person says that a [[teardown]] may use it as it is."""
+    return touched(workspace, 981173100)
+
+
+def touched(workspace, date):
     try:
-        return abs(os.stat(workspace).st_mtime - 981173100) < 86400   # in any time zone
+        return abs(os.stat(workspace).st_mtime - date) < 86400   # in any time zone
     except OSError:
         return False
+
+
+def settings_values(root):
+    """What the settings files of a project set, {name: its values}: each .env, and the files that _settings_of has."""
+    root = os.path.realpath(root)
+    files = {rel for rel in _dates(root) if _has(LIST["dotenv"], rel) and not _quiet(rel) and not _has(LIST["skip"], rel) and not _sample(rel)}
+    out = {}
+    for rel in files | set(_settings_of(root, root)):
+        for name, value in _GIVEN.findall(_text(root, rel)):
+            out.setdefault(name, set()).add(value)
+    return out
 
 
 def asks_again(workspace):

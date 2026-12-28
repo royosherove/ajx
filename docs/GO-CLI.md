@@ -1379,8 +1379,20 @@ An owed cleanup runs with the `[env]` and `[auth]` values that the attempt ran w
 not at all: with another value the same command could remove another resource. When one
 changed since, or ajx cannot tell, the command is refused (exit 2) and nothing is removed
 or recorded. Put the values back and repeat it, or clean up by hand as above. ajx keeps
-only keyed digests of the values, never the values, and does not know what your
-shell itself sets.
+only keyed digests of the values, never the values.
+
+What your shell sets counts too: `DATABASE_URL=.../shop_test ajx run trial.toml` works on the test database, and the cleanup typed
+later without that prefix would work on the one in your `.env`. So owed checks and an owed cleanup wait (exit 2, `WAITS` in `ajx status`)
+when a variable that can lead to a database or an account is gone, has another value, or is set and was not. ajx looks at the
+variables that the commands and the sign-in table name, those that a settings file of your project sets, and those whose value is an
+address (`postgres://...`, not `https://`). Repeat the command where the variable is as it was. If it is right as it is today, type the
+`touch -t 0203040506 <workspace>` that the line prints: that yes holds for today's values alone. Temporary AWS keys (a table that names
+`AWS_SESSION_TOKEN`) are other ones each day, so for those ajx warns and goes on, as it does when an older ajx began the attempt or
+`.ajx-console/settings.key` is gone. A script that sets its own address, or a file outside your project, is not seen.
+
+A check that failed while the agent's own key was missing, and the attempt had begun with that key, is recorded as "could not
+check". Without a `[[teardown]]` it is asked again once the key is back; a cleanup does not wait for that key, and after it the check
+stays without a verdict.
 
 Checks that a stopped ajx did not get to are asked by the next run. When what the worker
 left is gone by then (ajx ended it at the end of `--timeout-grace`, or the machine or the
