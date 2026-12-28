@@ -27,9 +27,9 @@ import (
 
 var (
 	terminals = sync.OnceValue(func() (list struct {
-		Never, Job string
-		Names      map[string]string
-		anew       []string
+		Never, Job, Before string
+		Names              map[string]string
+		anew               []string
 	}) {
 		if err := json.Unmarshal([]byte(res.MustText("assets/another-terminal.json")), &list); err != nil {
 			panic("invalid bundled list of a terminal's variables: " + err.Error())
@@ -39,7 +39,6 @@ var (
 		}
 		return list
 	})
-	oneDay = strings.Fields("HOME CI DEBUG BASH_ENV XDG_* TERM* RUNNER_* GITHUB_ACTION*") // the ajx of 2026-12-28 kept no mark of these and of all in the list
 	// Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 	eachDay     = []string{"AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
 	eachJob     = []string{"GITHUB_TOKEN", "GH_TOKEN"}
@@ -52,7 +51,7 @@ const namedInQuestion = 6
 func (r *Run) notAsked(auth plugin.Auth, name string) bool {
 	in := func(table any) bool { _, set := util.MapOr(table)[name]; return set }
 	return !utf8.ValidString(name) || strings.ContainsFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) || cloudauth.Matches(name, strings.Fields(terminals().Never)) || plugin.AgentKey(name) ||
-		!slices.Contains(plugin.TableNames(auth), name) && (slices.Contains(plugin.AgentsOwn(r.Spec), name) || in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
+		!slices.Contains(plugin.TableNames(auth), name) && (in(r.Spec["env"]) || in(r.Cell["env"]) || auth != nil && (in(auth.Base().Conf["env"]) || cloudauth.Matches(name, auth.Unset())))
 }
 
 // namedVariables are those of the shell that these commands and the sign-in table name.
@@ -104,14 +103,14 @@ func (r *Run) otherShell(cleans bool, checks []M) (found map[string]string, due,
 		names = slices.Concat(util.SortedKeys(was), due, util.SortedKeys(env))
 	}
 	found = map[string]string{}
-	anew, job := terminals().anew, strings.Fields(terminals().Job)
+	anew, job := slices.Concat(terminals().anew, plugin.AgentsOwn(r.Spec)), strings.Fields(terminals().Job)
 	for _, name := range names {
 		value, set := env[name]
 		then := util.OrStr(util.S(was[name]), util.S(others[shellMark(key, name)]))
 		if set && then == shellMark(key, name, value) || !set && then == "" || r.notAsked(auth, name) {
 			continue
 		} else if itsOwn := cloudauth.Matches(name, anew); !slices.Contains(due, name) && (itsOwn || set && then != "" && env["CI"] != "" && cloudauth.Matches(name, job)) ||
-			then == "" && saved["others"] != nil && (itsOwn || cloudauth.Matches(name, slices.Concat(oneDay, job))) {
+			then == "" && saved["others"] != nil && cloudauth.Matches(name, strings.Fields(terminals().Before)) {
 			continue
 		} else if !set {
 			found[name] = "is not set, and was when this attempt began"

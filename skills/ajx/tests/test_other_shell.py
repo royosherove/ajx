@@ -13,10 +13,10 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-import _guard  # noqa: F401, E402  (no test starts a real agent program)
+import _guard  # noqa: E402  (no test starts a real agent program)
 from ajx import other_shell, runner  # noqa: E402
 
-DESK = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "PATH": "/bin", "USER": "me", "LANG": "C", "TERM": "xterm", "EDITOR": "vi", "DISPLAY": ":0", "http_proxy": "http://proxy:3128"}
+DESK = {"HOME": "/h", "PWD": "/h/p", "SHLVL": "1", "PATH": _guard.system_path(), "USER": "me", "LANG": "C", "TERM": "xterm", "EDITOR": "vi", "DISPLAY": ":0", "http_proxy": "http://proxy:3128"}
 # Everyday changes of a terminal where nothing is wrong.
 EVERYDAY = {
     "ssh from another place": {"PWD": "/h", "OLDPWD": "/h/p", "SHLVL": "3", "SSH_CONNECTION": "192.0.2.7 6011 192.0.2.9 22", "SSH_TTY": "/dev/pts/5", "DISPLAY": "localhost:12.0", "http_proxy": "http://other:3128"},
@@ -67,7 +67,7 @@ class OtherShellTest(unittest.TestCase):
 
     def test_any_other_variable_asks_whatever_its_name(self):
         for name in ("ConnectionStrings__Default", "SHOP_DB_NAME", "APP__DATABASE__NAME", "shop.db.name", "NODE_CONFIG_ENV", "DOTENV_CONFIG_PATH", "HELM_NAMESPACE", "RAILS_ENV", "PGHOST",
-                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
+                     "HOME", "CI", "DEBUG", "XDG_CONFIG_HOME", "GITHUB_OWNER", "npm_config_db", "npm_package_config_db", "RUNNER_DB", "WARP_DB", "CURSOR_DB", "CODEX_HOME"):
             for first, later in (({name: "test"}, {}), ({}, {name: "own"}), ({name: "test"}, {name: "own"})):
                 with self.subTest(name, first=first):
                     self.assertEqual(self.asks({}, first, later), ([name], []))
@@ -80,6 +80,17 @@ class OtherShellTest(unittest.TestCase):
             self.assertEqual(self.asks({}, {name: "77"}, {name: "78"}, teardown="rm -f db/shop_${%s:-dev}" % name), ([name], []))
         for name in ("COMPOSE_PROJECT_NAME", "PYTHONUNBUFFERED", "AJX_X", "GIT_DIR"):   # as in the commands of the console
             self.assertEqual(self.asks({}, {}, {name: "1"}, teardown=f"echo ${name}"), ([], []))
+
+    def test_what_a_sign_in_hands_to_the_agent_alone(self):
+        def asks(teardown):
+            run = self.attempt({}, (), teardown)
+            run.spec["auth"] = {"k": {"codex_home": "${WORK_CODEX}", "env": {"OPENAI_API_KEY": "${MY_KEY}"}, "args": ["--db", "${SHOP_DB}"]}}
+            with mock.patch.dict(os.environ, {"WORK_CODEX": "/a", "MY_KEY": "k", "SHOP_DB": "77"}, clear=True):
+                other_shell.record(run)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                return sorted(other_shell.others(run, True, ())[0])
+        self.assertEqual(asks("sh clean.sh"), ["SHOP_DB"])
+        self.assertEqual(asks("drop $MY_KEY"), ["MY_KEY", "SHOP_DB"])   # a command that names it uses it
 
     def test_an_attempt_that_kept_the_names_of_some_as_marks(self):   # so for one day
         run = self.attempt({}, (), "make reset")

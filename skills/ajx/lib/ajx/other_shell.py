@@ -15,7 +15,6 @@ from .util import SKILL_ROOT, env_name_matches
 
 _LIST = json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))
 _ANEW, _JOB, _NEVER = " ".join(_LIST["names"].values()).split(), _LIST["job"].split(), _LIST["never"].split()
-_ONE_DAY = ("HOME", "CI", "DEBUG", "BASH_ENV", "XDG_*", "TERM*", "RUNNER_*", "GITHUB_ACTION*", *_ANEW, *_JOB)   # the ajx of 2026-12-28 kept no mark of these
 # Told, not asked: temporary AWS keys and the token of a GitHub job are new each time.
 _DAY = "AWS_SESSION_TOKEN"
 _EACH_DAY = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_SESSION_EXPIRATION"}
@@ -32,7 +31,7 @@ def _kept_out(run, name):
     own = getattr(run.auth, "conf", None)
     own = own.get("env") if isinstance(own, dict) else None
     return not name.isprintable() or env_name_matches(name, _NEVER) or name in payers.AGENT_KEYS or name not in payers.table_names(run.auth) and (
-        name in payers.agents_own(run.spec) or any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
+        any(name in (table or {}) for table in (run.spec.get("env"), run.cell.get("env"), own)) or env_name_matches(name, run.auth.unset()))
 
 
 def _key(run, create):
@@ -62,9 +61,9 @@ def others(run, cleans, checks):
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
-        if not was and "others" in saved and env_name_matches(name, _ONE_DAY):
+        if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):
             continue
-        anew = env_name_matches(name, _ANEW) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
+        anew = env_name_matches(name, _ANEW) or name in payers.agents_own(run.spec) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
         if was != now and (name in due or not anew) and not _kept_out(run, name):
             out[name] = "is not set, and was when this attempt began" if not now else "has another value than when this attempt began" if was else "is set, and was not when this attempt began"
     told = {_DAY, *_EACH_DAY} if _DAY in {*saved["values"], *out} else set()
