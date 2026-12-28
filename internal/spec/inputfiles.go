@@ -86,6 +86,7 @@ type InputCheck struct {
 	Started bool         // the output folder holds attempts
 	now     M
 	ended   M // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
+	differ  M // the same for each file that a check can read: see TrialFiles
 }
 
 type inputFile struct {
@@ -1009,6 +1010,32 @@ func (c *InputCheck) StartedFrom(sp M) M {
 	return other
 }
 
+const maxMadeFiles = 200
+
+// TrialFiles is how the files of the trial folder differ now from the record of the output folder, for an attempt whose commands
+// read them now: a file and [what it is today (nil: gone), "changed", or "unsure" when a command may have written it, for a new file
+// beside the trial and for a log that grew]. Empty: they are as recorded. nil: that cannot be known. shortcut: of new files that
+// commands wrote the first 200 are noted; note a digest of the rest when a trial compares with more.
+func (c *InputCheck) TrialFiles() M {
+	_, had := util.MapOr(util.MapOr(c.Record)["files"])["trial"].(M)
+	if _, now := util.MapOr(c.now["files"])["trial"].(M); !had || !now || c.Record["adopted_at"] != nil {
+		return nil
+	}
+	differ, made, was := M{}, 0, util.MapOr(util.MapOr(c.Record["files"])["trial"])
+	for _, key := range util.SortedKeys(c.differ) {
+		name, here := strings.CutPrefix(key, "trial/")
+		now := c.differ[key].([]any)
+		if _, then := was[name]; here && !then && now[1] == "unsure" {
+			made++
+			here = made <= maxMadeFiles
+		}
+		if here {
+			differ[key] = now
+		}
+	}
+	return differ
+}
+
 const olderAttempts = "an older ajx made the attempts in this output folder and recorded none of their files, [env] values or worker commands; to be sure, run in a new output folder"
 
 // adopted: the attempts are older than their record, which was made by the first
@@ -1134,6 +1161,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 	}
 	said := util.Strings(c.Record["doctor_said"])
+	if c.differ == nil {
+		c.differ = M{}
+	}
 	for _, key := range keys {
 		markV, there := r.now[key]
 		oldV, then := was[key]
@@ -1178,6 +1208,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 		if there && strings.HasPrefix(old, "keyed") {
 			if key256 == "" || old == "keyed" {
+				c.differ[r.label+"/"+key] = []any{"keyed", "unsure"}
 				c.Unsure = append(c.Unsure, show(key)+" (its key is gone from "+consoleState+")")
 				continue
 			}
@@ -1224,18 +1255,26 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				endMark = sealMark(key256, key, mark)
 			}
 		}
+		today := any(endMark)
+		if !there {
+			today = nil
+		}
 		note := func(kind string) {
 			if c.ended == nil {
 				c.ended = M{}
 			}
-			if there {
-				c.ended[r.label+"/"+key] = []any{endMark, kind}
-			} else {
-				c.ended[r.label+"/"+key] = []any{nil, kind}
-			}
+			c.ended[r.label+"/"+key] = []any{today, kind}
 		}
 		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (!there && ended[0] == nil || there && (ended[0] == any(endMark) ||
 			strings.HasPrefix(util.S(ended[0]), "keyed") && (key256 == "" || ended[0] == "keyed"))) // cannot be compared
+		placed := then || only || !log && inHeldFolder(key, held)
+		switch byHand := !byCommand && !asItEnded; {
+		case !there && (opened[key] || saved[key]), isNew && there && !only && justMade(f.info):
+		case placed && byHand && !(then && there && log && grown(old, f.path)):
+			c.differ[r.label+"/"+key] = []any{today, "changed"}
+		default:
+			c.differ[r.label+"/"+key] = []any{today, "unsure"}
+		}
 		switch {
 		case !there && (opened[key] || saved[key]):
 			c.Unsure = append(c.Unsure, show(key)+what)
@@ -1248,7 +1287,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
 		case isNew && there && !only && justMade(f.info): // made for `| tee logs/run.txt`, or by the person just now
 			c.Unsure = append(c.Unsure, show(key)+what)
-		case then || only || !log && inHeldFolder(key, held):
+		case placed:
 			note("changed")
 			if starting {
 				what = strings.TrimSuffix(what, ")") + c.whoBegan(r.label+"/"+key, util.List(c.ended[r.label+"/"+key])[0]) + ")"

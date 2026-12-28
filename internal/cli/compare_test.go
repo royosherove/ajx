@@ -787,6 +787,27 @@ func began(t *testing.T, dir string, files util.M) string {
 	return dir
 }
 
+// read notes in attempt r1 how the files of the trial folder differed from the record before and after its checks, and, when
+// one more is given, before its setup; nil: not known.
+func read(t *testing.T, dir string, before, after util.M, setup ...util.M) string {
+	t.Helper()
+	path := filepath.Join(dir, "runs", "r1", "state.json")
+	state, notes := util.ReadMap(path), util.M{}
+	for when, files := range map[string]util.M{"before_checks": before, "after_checks": after} {
+		if files != nil {
+			notes[when] = files
+		}
+	}
+	for _, files := range setup {
+		notes["before_setup"] = files
+	}
+	state["trial_files"] = notes
+	if err := util.WriteJSON(path, state); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // The files the attempts were made with are compared from the records in the
 // two output folders: a check whose file is another one is not the same check.
 func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
@@ -811,8 +832,9 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return began(t, dir, util.M{})
+		return read(t, began(t, dir, util.M{}), util.M{}, util.M{})
 	}
+	now := func(name, mark, how string) util.M { return util.M{"trial/" + name: []any{util.Or(mark, nil), how}} }
 	const check, start = "files in the trial folder", "starting files"
 	base := util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3"}
 	b := side(before, "fixture", base, nil, nil)
@@ -820,27 +842,37 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		after              string
 		differ, notChecked string
 	}{
-		"the same":                    {side(after, "fixture", base, nil, nil), "", ""},
-		"the check's file":            {side(after, "fixture", util.M{"expected.csv": "ccc 3", "fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
-		"it is gone":                  {side(after, "fixture", util.M{"fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
-		"it can be executed":          {side(after, "fixture", util.M{"expected.csv": "aaa 3 x", "fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
-		"a starting file":             {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "ccc 3"}, nil, nil), start, ""},
-		"a new starting file":         {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "fixture/run.log": "x 1"}, nil, nil), start, ""},
-		"the same files moved":        {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3"}, nil), "", ""},
-		"other files elsewhere":       {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "zzz 3"}, nil), start, ""},
-		"the trial is in them":        {side(after, "..", util.M{"expected.csv": "ccc 3"}, util.M{"in.txt": "bbb 3"}, nil), check + "+" + start, ""},
-		"a saved output":              {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "logs/run.txt": "o 1"}, nil, nil, "trial/logs/run.txt"), "", check},
-		"a log":                       {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), check, ""},
-		"changed in the run":          {side(after, "fixture", base, nil, util.M{"trial/expected.csv": []any{"ddd 3", "changed"}}), "", check},
-		"came in the run":             {side(after, "fixture", base, nil, util.M{"trial/cases/b": []any{"ddd 3", "changed"}}), "", check},
-		"a file of one name in both":  {began(t, side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3", "trial/b": "x 1"}, nil), util.M{"fixture/trial/b": nil}), "", ""},
-		"it began after a change":     {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": "ccc 3"}), start, ""},
-		"a file had gone as it began": {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": nil}), start, ""},
-		"it did not note its files":   {began(t, side(after, "fixture", base, nil, nil), nil), "", start},
-		"the key of a file was lost":  {side(after, "fixture", base, nil, util.M{"trial/fixture/in.txt": []any{"", "key lost"}}), "", start},
-		"changed after it began":      {side(after, "fixture", base, nil, util.M{"trial/fixture/in.txt": []any{"ccc 3", "changed"}}), "", ""},
-		"too many files":              {side(after, "fixture", nil, nil, nil), "", check + "+" + start},
-		"an older ajx":                {filepath.Join(out, "runs", "revised-codex-r1"), "", check + "+" + start},
+		"the same":                      {side(after, "fixture", base, nil, nil), "", ""},
+		"the check's file":              {side(after, "fixture", util.M{"expected.csv": "ccc 3", "fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
+		"it is gone":                    {side(after, "fixture", util.M{"fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
+		"it can be executed":            {side(after, "fixture", util.M{"expected.csv": "aaa 3 x", "fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
+		"a starting file":               {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "ccc 3"}, nil, nil), start, ""},
+		"a new starting file":           {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "fixture/run.log": "x 1"}, nil, nil), start, ""},
+		"the same files moved":          {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3"}, nil), "", ""},
+		"other files elsewhere":         {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "zzz 3"}, nil), start, ""},
+		"the trial is in them":          {side(after, "..", util.M{"expected.csv": "ccc 3"}, util.M{"in.txt": "bbb 3"}, nil), check + "+" + start, ""},
+		"a saved output":                {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "logs/run.txt": "o 1"}, nil, nil, "trial/logs/run.txt"), "", check},
+		"a log":                         {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), check, ""},
+		"changed in the run":            {side(after, "fixture", base, nil, util.M{"trial/expected.csv": []any{"ddd 3", "changed"}}), "", ""},
+		"came in the run":               {side(after, "fixture", base, nil, util.M{"trial/cases/b": []any{"ddd 3", "changed"}}), "", ""},
+		"its checks read another file":  {read(t, side(after, "fixture", base, nil, nil), now("expected.csv", "ddd 3", "changed"), now("expected.csv", "ddd 3", "changed")), check, ""},
+		"it was gone for its checks":    {read(t, side(after, "fixture", base, nil, nil), now("expected.csv", "", "changed"), now("expected.csv", "", "changed")), check, ""},
+		"its checks had one more file":  {read(t, side(after, "fixture", base, nil, nil), now("cases/b", "ddd 3", "changed"), now("cases/b", "ddd 3", "changed")), check, ""},
+		"changed while its checks ran":  {read(t, side(after, "fixture", base, nil, nil), util.M{}, now("expected.csv", "ddd 3", "changed")), "", check},
+		"a command may have changed it": {read(t, side(after, "fixture", base, nil, nil), now("expected.csv", "ddd 3", "unsure"), now("expected.csv", "ddd 3", "unsure")), "", check},
+		"its setup read another file":   {read(t, side(after, "fixture", base, nil, nil), util.M{}, util.M{}, now("expected.csv", "ddd 3", "changed")), "", check},
+		"a starting file changed later": {read(t, side(after, "fixture", base, nil, nil), now("fixture/in.txt", "ddd 3", "changed"), now("fixture/in.txt", "ddd 3", "changed")), "", check},
+		"a command made a file":         {read(t, side(after, "fixture", base, nil, nil), util.M{}, now("junit.xml", "ddd 3", "changed")), "", "came: junit.xml"},
+		"a command's file was there":    {read(t, side(after, "fixture", base, nil, nil), now("a.snap", "ddd 3", "unsure"), now("a.snap", "ddd 3", "unsure")), "", "came: a.snap"},
+		"it noted nothing":              {read(t, began(t, side(after, "fixture", base, nil, nil), nil), nil, util.M{}), "", check + "+" + start},
+		"a file of one name in both":    {began(t, side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3", "trial/b": "x 1"}, nil), util.M{"fixture/trial/b": nil}), "", ""},
+		"it began after a change":       {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": "ccc 3"}), start, ""},
+		"a file had gone as it began":   {began(t, side(after, "fixture", base, nil, nil), util.M{"trial/fixture/in.txt": nil}), start, ""},
+		"it did not note its files":     {began(t, side(after, "fixture", base, nil, nil), nil), "", start},
+		"the key of a file was lost":    {side(after, "fixture", base, nil, util.M{"trial/fixture/in.txt": []any{"", "key lost"}}), "", start},
+		"changed after it began":        {side(after, "fixture", base, nil, util.M{"trial/fixture/in.txt": []any{"ccc 3", "changed"}}), "", ""},
+		"too many files":                {side(after, "fixture", nil, nil, nil), "", check + "+" + start},
+		"an older ajx":                  {filepath.Join(out, "runs", "revised-codex-r1"), "", check + "+" + start},
 	} {
 		doc := compareJSON(t, 0, b, c.after)
 		var differ, notChecked []string
@@ -855,6 +887,13 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		_, text, _ := run(t, "compare", b, c.after)
 		_, same, _ := strings.Cut(text, "Same on both sides: ")
 		same, _, _ = strings.Cut(same, ".")
+		if name, came := strings.CutPrefix(c.notChecked, "came: "); came { // named, and it holds nothing up
+			if c.notChecked = ""; !strings.HasPrefix(text, "Fair only as far as") && doc["fair"] == true || !strings.Contains(text, "while the attempts ran ("+name+").") || !strings.Contains(same, "the other "+check) {
+				t.Errorf("%s:\n%s", name, text)
+			}
+		} else if strings.Contains(text, "the other "+check) {
+			t.Errorf("%s:\n%s", name, text)
+		}
 		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) ||
 			strings.Contains(same, check) != !strings.Contains(c.differ+c.notChecked, check) ||
 			strings.Contains(same, start) != !strings.Contains(c.differ+c.notChecked, start) ||
@@ -897,7 +936,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		})
 		folders := util.MapOr(util.Or(record["test_folders"], util.M{"c-r1": util.M{"~/.kiro/skills": "one"}}))
 		for id, marks := range folders {
-			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "execute": util.M{"attempts_at_once": 1}, "agent_folders": marks,
+			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "execute": util.M{"attempts_at_once": 1}, "agent_folders": marks, "trial_files": util.M{"before_checks": util.M{}, "after_checks": util.M{}},
 				"cell_contract": record["test_contract"]}); err != nil {
 				t.Fatal(err)
 			}
