@@ -212,6 +212,8 @@
   "test `cat a` = 3"
  ],
  "not_harmless": [
+  "n=$(grep -c \")\" a.py); npm test; echo \"$n\"",
+  "# note \\\nnpm test",
   "cd; echo \"$(rm -rf data)\"",
   "wc -l <out.csv; npm run db:reset",
   "cat <package.json|npm test",
@@ -253,6 +255,7 @@
   "cat a | sh"
  ],
  "secrets": [
+  ["rails tokens:delete_all", "rails tokens:delete_all"],
   ["http -d '{\"password\":\"hunter2\"}' a.b", "http -d '{\"password\":***}' a.b"],
   ["mongosh -u root -p hunter2 shop", "mongosh -u root -p *** shop"],
   ["docker login -u me -p hunter2 a.b", "docker login -u me -p *** a.b"],

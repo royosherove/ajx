@@ -18,7 +18,7 @@ STAYS = "touch -t 0102030405"   # what the person types for a workspace that a t
 _BIG = 1 << 20
 _QUIET = r"[ \t]*(?:\|\|[ \t]*(?:true|:)|\d?>+[ \t]*/dev/null|2>&1)"
 _SECRET_URL = re.compile(r"""(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@""", re.A)
-_SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*["']?(?:=|: ?)(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)""", re.A)
+_SECRET = re.compile(r"""((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)""", re.A)
 _QUOTED_PART = re.compile(r"""((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'""", re.A)
 _COMMAND_IN = re.compile(r"[$<>]\(([^()`]*)\)|`([^`]*)`", re.A)
 _PLAIN_WORD = re.compile(r"[\w.@=:,%+/~$-]+\Z", re.A)
@@ -199,7 +199,8 @@ def own_notes(spec, plan):
             for cell, _ in plan:
                 box = specmod.environment_for(spec, cell) or {}
                 inside = box.get("backend") == "container" and cmd.get("location") != "host"
-                unseen = (folder == "/nowhere" or {**(spec.get("env") or {}), **(cell.get("env") or {})}.get("COMPOSE_FILE")) and "compose" in run and _has(r" (?:-v|--volumes)\b", run)
+                env = {**(spec.get("env") or {}), **(cell.get("env") or {})}
+                unseen = "compose" in run and (env.get(compose_name.NAME) or (folder == "/nowhere" or env.get("COMPOSE_FILE")) and _has(r" (?:-v|--volumes)\b", run))
                 if not only_its_own({**spec, "teardown": [{"run": run, "location": cmd.get("location")}]}, cell, folder) or unseen and not (inside and box.get("network") == "none"):
                     me = me or not inside
                     named.setdefault(kind, {})[run] = True
@@ -214,11 +215,12 @@ def own_notes(spec, plan):
 
 def _harmless(run):
     """Each program of the command only reads, or makes files in the workspace. What this does not surely know is not harmless."""
-    if len(run) > 20_000 or "$'" in run:
+    if len(run) > 20_000 or "$'" in run or re.search(r"#[^\n]*\\\n", run):   # a comment does not go on in the next line
         return False
     makes = False
     while part := _COMMAND_IN.search(run):
-        if not _harmless((part[1] or "") + (part[2] or "")):
+        inside = (part[1] or "") + (part[2] or "")
+        if inside.count('"') % 2 or inside.count("'") % 2 or not _harmless(inside):   # a bracket in quotes
             return False
         run, makes = run.replace(part[0], "\x02", 1), True   # it can make files too
     if "`" in run or "$(" in run or "<<" in run:

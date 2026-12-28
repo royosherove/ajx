@@ -48,9 +48,10 @@ var (
 	withVolumes = regexp.MustCompile(` (?:-v|--volumes)\b`)
 	namedVolume = regexp.MustCompile(`(?ms)^["']?volumes["']?:.*?\bname["']?[ \t]*:|^["']?include["']?:`)
 	secretURL   = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
-	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*["']?(?:=|: ?)(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
+	secretIn    = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
 	quotedPart  = regexp.MustCompile(`((?:^|\s)#[^\n]*)|\\.|"((?:\\.|[^"\\])*)"|'([^']*)'`)
 	commandIn   = regexp.MustCompile("[$<>]\\(([^()`]*)\\)|`([^`]*)`")
+	longComment = regexp.MustCompile(`#[^\n]*\\\n`) // to a shell the next line is none
 	plainWord   = regexp.MustCompile(`^[\w.@=:,%+/~$-]+$`)
 	quietOutput = regexp.MustCompile(`\d?>&\d|&>[ \t]*/dev/null|\d?>+[ \t]*/dev/null|<[ \t]*[^\s<>(;&|]+`)
 	commandCut  = regexp.MustCompile(`&&|\|\||[;|&\n(){}]`)
@@ -426,7 +427,7 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 			for _, item := range plan {
 				env, one := trialEnv(sp, item.Cell), maps.Clone(sp)
 				one["teardown"] = []any{M{"run": run, "location": cmd["location"]}}
-				unseen := (folder == "/nowhere" || env["COMPOSE_FILE"] != "") && strings.Contains(run, "compose") && withVolumes.MatchString(run)
+				unseen := strings.Contains(run, "compose") && (env[ComposeName] != "" || (folder == "/nowhere" || env["COMPOSE_FILE"] != "") && withVolumes.MatchString(run))
 				box := EnvironmentFor(sp, item.Cell)
 				inside := box["backend"] == "container" && cmd["location"] != "host"
 				if !OnlyItsOwn(one, item.Cell, folder) || unseen && !(inside && box["network"] == "none") {
@@ -467,12 +468,12 @@ func OwnNotes(sp M, plan []PlanItem) []string {
 
 // harmless: each program of the command only reads, or makes files in the workspace. What this does not surely know is not harmless.
 func harmless(run string) bool {
-	if len(run) > 20_000 || strings.Contains(run, "$'") {
+	if len(run) > 20_000 || strings.Contains(run, "$'") || longComment.MatchString(run) {
 		return false
 	}
 	makes := false
 	for part := commandIn.FindStringSubmatch(run); part != nil; part = commandIn.FindStringSubmatch(run) {
-		if !harmless(part[1] + part[2]) {
+		if in := part[1] + part[2]; strings.Count(in, `"`)%2 > 0 || strings.Count(in, "'")%2 > 0 || !harmless(in) { // a bracket in quotes
 			return false
 		}
 		run, makes = strings.Replace(run, part[0], "\x02", 1), true // it can make files too
