@@ -29,6 +29,9 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 	}
 	laidOut(t, repo, map[string]string{"a.txt": "a", "reports/template.html": "t", "reports/css/a.css": "c", "reports/note.md": "n", "reports/run.log": "l",
 		"reports/matrix-plan.json": plan("t/trial.toml", "reports"), "reports/matrix.md": "ajx", "reports/runs/a-r1/state.json": "{}", "reports/runs/a-r1/report.html": "ajx", "reports/runs/b-r1/report.html": "ajx",
+		"reports/input-files.json": `{"recorded_at": "2026-12-28T00:00:00Z", "ajx_files": [], "files": {"fixture": {"reports/template.html": "x", "reports/css/a.css": "x"}}}`, "reports/late.md": "a note on the first attempt",
+		"reports/aside/a-r1-old/state.json": "{}", "reports/aside/a-r1-old/report.html": "ajx", "reports/aside/a-r1-old/run.json": "{}", "reports/aside/a-r1-old/workspace/x": "ajx",
+		"t4/trial.toml": "[trial]\noutput_dir = \"../results\"\n", "results/own.txt": "o", "results/matrix-plan.json": plan("t4/trial.toml", "before"), "results/runs/a-r1/state.json": "{}",
 		"t/trial.toml": "", "t/ajx-reports/p/old/matrix-plan.json": plan("t/trial.toml", "t/ajx-reports/p/old"), "t/ajx-reports/mine.txt": "m",
 		"shared/data.csv": "d", "shared/matrix-plan.json": plan("t2/trial.toml", "shared"), "shared/runs/a-r1/state.json": "{}",
 		"docs/moved/matrix-plan.json": plan("gone/trial.toml", "gone/ajx-reports/p/x"), "docs/moved/runs/a-r1/state.json": "{}",
@@ -51,7 +54,7 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 		want bool
 	}{
 		{"a.txt", false}, {"page.html", false}, {"last.html", true}, {"reports", false}, {"reports/template.html", false}, {"reports/css", false}, {"reports/css/a.css", false},
-		{"reports/note.md", true}, {"reports/matrix-plan.json", true}, {"reports/matrix.md", true}, {"reports/runs", true}, {"reports/runs/a-r1/state.json", true}, {"reports/runs/b-r1", true}, // also when they are committed
+		{"reports/note.md", true}, {"reports/matrix-plan.json", true}, {"reports/matrix.md", true}, {"reports/runs", true}, {"reports/runs/a-r1/state.json", true}, {"reports/runs/b-r1", true}, {"reports/late.md", true}, {"reports/aside", true}, {"results", false}, {"results/own.txt", false}, {"results/runs", true}, // also when they are committed
 		{"t/ajx-reports", true}, {"t/ajx-reports/mine.txt", true}, // the default folder: as before
 		{"shared", false}, {"shared/data.csv", false}, {"shared/matrix-plan.json", true}, {"shared/runs", true},
 		{"docs/moved", false}, {"docs/moved/runs/a-r1/state.json", false}, {"docs/loose", true}, {"t3/ajx-reports/p/x", true},
@@ -60,8 +63,8 @@ func TestTheFilesOfAFolderThatAjxWritesTo(t *testing.T) {
 			t.Errorf("%s: left out %v, want %v", one.path, got, one.want)
 		}
 	}
-	want := "where ajx writes or wrote reports, the workspace gets only those of your files that git tracks. Not in it: docs/loose/, reports/note.md. " +
-		"If the task or a check needs one, type `git add -f` for it, or put it into another folder"
+	want := "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: docs/loose/, reports/late.md, reports/note.md. " +
+		"If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it"
 	if got := LeftOutNotes(sp); len(got) != 1 || got[0] != want {
 		t.Errorf("%q", got)
 	}

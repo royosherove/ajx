@@ -213,51 +213,65 @@ func fixtureRule(sp M, fixture, dst string) (leftOut func(real string, link bool
 }
 
 // broughtFrom is what the copy takes from root, a folder that ajx writes to: each file that git tracks and ajx did not
-// write, and the folders on the way to it. An untracked file can be what ajx printed, so none comes by itself. Whole
-// reports that the person moved and committed are files of the project now, and git would call them deleted. The default
-// folder was ajx's from the start: notes there are about the attempts.
+// write, and the folders on the way to it. An untracked file can be what ajx printed, so none comes by itself. What came
+// after the first attempt is mostly about the attempts (a note, a saved log), and the next one would start from other files:
+// no. Whole reports that the person moved and committed are files of the project now, and git would call them deleted. The
+// default folder was ajx's from the start.
 func broughtFrom(sp M, root string) map[string]bool {
-	if defaultFolder(sp, root) {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" || !inside(root, Resolve(fixture)) || defaultFolder(sp, root) { // else no workspace has it, and the trial folder is as before
+		return nil
+	}
+	files, moved, theirs, first := map[string]bool{}, movedReports(sp, root), notByAjx(sp, root), map[string]bool{}
+	if !moved && len(theirs) == 0 { // the usual output folder
 		return nil
 	}
 	said, _ := askGit("/", soon(), "", "-C", root, "ls-files", "-z")
-	if said == "" {
-		return nil
+	output, _, _, _, _ := ownFolders(sp)
+	if root == output && len(util.GlobIn(root, "runs/*/state.json")) > 0 {
+		at := map[string]string{"fixture": Resolve(fixture), "trial": Resolve(filepath.Dir(util.S(sp["path"])))}
+		for label, names := range util.MapOr(readInputs(root)["files"]) {
+			for name := range util.MapOr(names) {
+				first[at[label]+"/"+name] = true
+			}
+		}
 	}
-	files, moved := map[string]bool{}, movedReports(sp, root)
-	bring := func(name string) {
-		if _, err := os.Lstat(root + "/" + name); err != nil {
-			return
+	for _, name := range strings.Split(strings.TrimSuffix(said, "\x00"), "\x00") {
+		late := len(first) > 0 && !first[inputKey(root+"/"+name)] && !slices.ContainsFunc(strings.Split(name, "/"), neverInput)
+		if _, err := os.Lstat(root + "/" + name); err != nil || name == "" || !moved && !theirs[name] || late {
+			continue
 		}
 		for ; !files[filepath.Join(root, name)]; name = filepath.Dir(name) {
 			files[filepath.Join(root, name)] = true
 		}
 	}
-	names := strings.Split(strings.TrimSuffix(said, "\x00"), "\x00")
-	if moved {
-		for _, name := range names {
-			bring(name)
-		}
-		return files
-	}
-	theirs := notByAjx(sp, root)
-	for _, name := range names {
-		if theirs[name] {
-			bring(name)
-		}
-	}
 	return files
 }
 
-var ofAttempt = regexp.MustCompile(`^(?:.*/)?runs/[^/]+-r[0-9]+/`)
+var repeatName = regexp.MustCompile(`-r[0-9]+$`)
 
-// notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among).
+// notByAjx are the files in root, a folder that ajx writes to, that ajx did not write (ProjectFiles.among). An attempt that was put
+// aside there (runs-first/a-r1), or committed in part, is known by the files in it.
 func notByAjx(sp M, root string) map[string]bool {
-	files := map[string]bool{}
+	files, attempts := map[string]bool{}, map[string]bool{".": false}
+	var ofAttempt func(dir string) bool
+	ofAttempt = func(dir string) bool {
+		is, known := attempts[dir]
+		if !known {
+			own := 0
+			for _, file := range ownFiles {
+				if isFile(root + "/" + dir + "/" + file) {
+					own++
+				}
+			}
+			is = own > 2 || own > 0 && repeatName.MatchString(dir) || ofAttempt(filepath.Dir(dir))
+			attempts[dir] = is
+		}
+		return is
+	}
 	p := &ProjectFiles{Folder: root, marks: map[string]string{}}
 	p.among(sp, root, "", false, func(_, name string, _ bool) {
-		at := ofAttempt.FindString(name[1:]) // reports of which only some were committed: a clone has no state.json
-		if at == "" || !slices.ContainsFunc(ownFiles, func(file string) bool { return isFile(root + "/" + at + file) }) {
+		if !ofAttempt(filepath.Dir(name[1:])) {
 			files[name[1:]] = true
 		}
 	})
@@ -280,8 +294,14 @@ func defaultFolder(sp M, root string) bool {
 func movedReports(sp M, root string) bool {
 	plan := util.ReadMap(root + "/matrix-plan.json")
 	output, _, _, _, _ := ownFolders(sp)
-	made := util.S(plan["output_dir"])
-	return made != "" && root != output && Resolve(made) != root
+	made, trial := util.S(plan["output_dir"]), util.S(plan["trial_file"])
+	if made == "" || root == output || Resolve(made) == root {
+		return false
+	}
+	settings := M{} // the folder has another name now, and the trial names it
+	_, _ = util.DecodeTOMLFile(trial, &settings)
+	return Resolve(filepath.Join(filepath.Dir(trial), util.S(util.Get(settings, "trial", "output_dir")))) != root &&
+		Resolve(util.S(util.Get(settings, "trial", "output_dir"))) != root
 }
 
 // millOutput: Mill builds the project beside dir in it. One that git tracks stays.
@@ -387,8 +407,8 @@ func LeftOutNotes(sp M) (notes []string) {
 	}
 	if len(own) > 0 {
 		slices.Sort(own)
-		notes = append(notes, "where ajx writes or wrote reports, the workspace gets only those of your files that git tracks. Not in it: "+InputList(slices.Compact(own))+
-			". If the task or a check needs one, type `git add -f` for it, or put it into another folder")
+		notes = append(notes, "where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "+InputList(slices.Compact(own))+
+			". If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
 	}
 	return notes
 }

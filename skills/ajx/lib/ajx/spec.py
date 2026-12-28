@@ -1808,16 +1808,25 @@ def _fixture_rule(spec, fixture, dst=None):
 
 def _brought_from(spec, root):
     """What the copy takes from root, a folder that ajx writes to: each file that git tracks and ajx did not write, and the
-    folders on the way to it. An untracked file can be what ajx printed, so none comes by itself. Whole reports that the
-    person moved and committed are files of the project now, and git would call them deleted. The default folder was ajx's from
-    the start: notes there are about the attempts."""
-    if _default_folder(spec, root):
+    folders on the way to it. An untracked file can be what ajx printed, so none comes by itself. What came after the first
+    attempt is mostly about the attempts (a note, a saved log), and the next one would start from other files: no. Whole
+    reports that the person moved and committed are files of the project now, and git would call them deleted. The default
+    folder was ajx's from the start."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture or not _inside(root, os.path.realpath(fixture)) or _default_folder(spec, root):   # else no workspace has it, and the trial folder is as before
         return set()
-    from .owncopy import ask_git   # it imports this module
-    names, files = [name for name in ask_git("/", None, "", "-C", root, "ls-files", "-z")[0].split("\0") if name], set()
-    theirs = set(names) if not names or _moved_reports(spec, root) else _not_by_ajx(spec, root)
-    for name in names:
-        if name in theirs and os.path.lexists(f"{root}/{name}"):
+    from . import inputfiles   # they import this module
+    from .owncopy import ask_git
+    moved, theirs, files, first = _moved_reports(spec, root), _not_by_ajx(spec, root), set(), set()
+    if not moved and not theirs:   # the usual output folder
+        return files
+    if root == _own_folders(spec)[0] and next(Path(root).glob("runs/*/state.json"), None):
+        at = {"fixture": fixture, "trial": Path(spec.get("path") or ".").parent}
+        for label, keys in inputfiles._dict(inputfiles._read(Path(root) / inputfiles.INPUTS_FILE).get("files")).items():
+            first |= {f"{os.path.realpath(at.get(label, '/'))}/{key}" for key in inputfiles._dict(keys)}
+    for name in filter(None, ask_git("/", None, "", "-C", root, "ls-files", "-z")[0].split("\0")):
+        late = first and inputfiles._key(f"{root}/{name}") not in first and not any(map(inputfiles._never_input, name.split("/")))
+        if (moved or name in theirs) and os.path.lexists(f"{root}/{name}") and not late:
             while (at := os.path.join(root, name).rstrip("/")) not in files:
                 files.add(at)
                 name = os.path.dirname(name)
@@ -1825,13 +1834,15 @@ def _brought_from(spec, root):
 
 
 def _not_by_ajx(spec, root):
-    """The files in root, a folder that ajx writes to, that ajx did not write."""
+    """The files in root, a folder that ajx writes to, that ajx did not write. An attempt that was put aside there
+    (runs-first/a-r1), or committed in part, is known by the files in it."""
     from . import kept_reports, project_files   # they import this module
 
-    def attempt(name):   # reports of which only some were committed: a clone has no state.json
-        at = re.match(r"(?:.*/)?runs/[^/]+-r[0-9]+/", name, re.S)
-        return at and any(os.path.isfile(f"{root}/{at[0]}{file}") for file in kept_reports.OWN_FILES)
-    return {name for name in project_files.not_by_ajx(spec, root) if not attempt(name)}
+    @functools.cache
+    def of_attempt(folder):
+        own = sum(os.path.isfile(f"{root}/{folder}/{file}") for file in kept_reports.OWN_FILES)
+        return bool(folder) and (own > 2 or own > 0 and re.search(r"-r[0-9]+\Z", folder) is not None or of_attempt(os.path.dirname(folder)))
+    return {name for name in project_files.not_by_ajx(spec, root) if not of_attempt(os.path.dirname(name))}
 
 
 def _plan_in(root):
@@ -1851,8 +1862,14 @@ def _default_folder(spec, root):
 
 def _moved_reports(spec, root):
     """Whether root holds reports of a trial that no trial writes to there any more."""
-    made = _plan_in(root).get("output_dir")
-    return bool(made) and root != _own_folders(spec)[0] and os.path.realpath(made) != root
+    made, trial = _plan_in(root).get("output_dir"), _plan_in(root).get("trial_file", "")
+    if not made or root == _own_folders(spec)[0] or os.path.realpath(made) == root:
+        return False
+    try:   # the folder has another name now, and the trial names it
+        with open(trial, "rb") as handle:
+            return os.path.realpath(os.path.join(os.path.dirname(trial), tomllib.load(handle)["trial"]["output_dir"])) != root
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return True
 
 
 def mill_output(folder):
@@ -1935,8 +1952,8 @@ def left_out_notes(spec):
             if f"{root}/{name}" not in brought and not inputfiles._never_input(base) and not inputfiles._log_file(base) and not project_files.QUIET.search(rel):
                 own.add(rel)
     if own:
-        notes.append("where ajx writes or wrote reports, the workspace gets only those of your files that git tracks. Not in it: "
-                     f"{inputfiles.listing(sorted(own, key=os.fsencode))}. If the task or a check needs one, type `git add -f` for it, or put it into another folder")
+        notes.append("where ajx writes or wrote reports, the workspace gets only those of your files that git tracked before the first attempt. Not in it: "
+                     f"{inputfiles.listing(sorted(own, key=os.fsencode))}. If the task or a check needs one, put it into another folder, or before the first attempt type `git add -f` for it")
     return notes
 
 

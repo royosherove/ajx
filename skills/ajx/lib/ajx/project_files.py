@@ -76,10 +76,10 @@ def not_by_ajx(spec, root):
 def look(spec, repos=False, only=""):
     """What the copy of the starting files takes, and what can make git start a command. repos: also
     all files of the repositories in it."""
-    folder = os.path.realpath(spec["task"]["fixture_dir"])
+    folder = only or os.path.realpath(spec["task"]["fixture_dir"])
     if not os.path.isdir(folder):
         raise ValueError(f"{folder} is not there")
-    leave_out, seen, found = specmod.fixture_leaves_out(spec), {folder}, Look(folder, now(), {})
+    leave_out, seen, found = only or specmod.fixture_leaves_out(spec), {folder}, Look(folder, now(), {})
     gitdirs = {}   # of files here, for repositories that lie elsewhere
     marks = found.marks
 
