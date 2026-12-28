@@ -5902,7 +5902,7 @@ def _refuse_recovery(spec, plan, stages, cleaned_by_hand, log):
     refuse_in_reports(runs, stages)
 
 
-def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks):
+def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, reports):
     """End what a killed ajx left at work in these attempts, and look at all again. Until then nobody can ask about their checks and their
     cleanup, and a worker that does not end refuses the call: both come before anything of the call starts."""
     cut = [run for run in (Run(spec, c, r, log) for c, r in plan) if run.worker_left()]
@@ -5918,6 +5918,8 @@ def _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks):
             for run in cut:
                 run._leave_no_sign_in()
                 run._sign_ins_checked()
+        reports.end()   # the killed ajx's copy has done its work: who deletes the reports now begins anew
+        kept.store(Path(spec["trial"]["output_dir"])).finish()
         project_files.stopped_says(spec, cut, log)
         raise
 
@@ -6063,13 +6065,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if not plan:
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             looks()
+            log("Recovering original attempts with cleanup and offline rendering only.")
         if not dry_run:
-            inputs = _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks) or inputs
+            inputs = _end_cut(spec, plan, stages, keep_workspace, cleaned_by_hand, log, looks, reports) or inputs
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         for run in runs:
             run.cleaned_by_hand = cleaned_by_hand
-        if recovery:
-            log("Recovering original attempts with cleanup and offline rendering only.")
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
             replay = any(s in NOT_REDOABLE and run.status(s) in TERMINAL for s in stages)  # passes over this attempt
             refusal = "" if replay else run._check_again()[1]

@@ -827,6 +827,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			for _, run := range cut {
 				run.signInEnds(o.Stages, false, err)
 			}
+			if len(cut) > 0 { // the killed ajx's copy has done its work: who deletes the reports now begins anew
+				reports.End()
+				spec.KeptFor(out).Finish()
+			}
 			stoppedSays(sp, cut, log)
 			return nil, err
 		}
