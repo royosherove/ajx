@@ -624,6 +624,13 @@
     "far"
    ],
    "work": "at() { @PYTHON@ -c 'import json,sys; k=json.load(open(sys.argv[1])); print(k[\"argv\"][0], k.get(\"env\", {}).get(\"PYTHONPATH\"), ascii(k.get(\"display_name\")))' $1; }; test \"$(at .venv/share/jupyter/kernels/k/kernel.json)\" = \"$PWD/.venv/bin/python $PWD/src:/other 'caf\\xe9 <1>'\" && test \"$(at linked/share/jupyter/kernels/k/kernel.json)\" = \"$PWD/linked/bin/python3 None None\" && grep -q /usr/bin/python3 .jup/kernels/o/kernel.json && git diff --quiet"
+  },
+  {
+   "name": "times and links as a plain copy has them",
+   "make": "mkdir -p proj/.githooks proj/node_modules/.bin proj/packages/lib proj/dist proj/deps far && cd proj && git init -q && @PYTHON@ -m venv --without-pip .venv && echo x > packages/lib/cli && ln -s ../../packages/lib/cli node_modules/.bin/lib && ln -s ../packages/lib node_modules/lib && ln -s \"$PWD/packages/lib\" node_modules/full && echo 1 > dist/a.1 && ln -s a.1 dist/a && echo \"a.o: $PWD/a.h\" > deps/a.d && echo far > ../far/f && ln -s ../far out && printf '.venv\\ndeps\\nfull\\nout\\n' > .gitignore && printf '#!/bin/sh\\nexit 1\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && echo t > packages/t && ln -s t packages/link && mkdir packages/__pycache__ && echo c > packages/__pycache__/c.pyc && git add -f packages/__pycache__ && git add . && git commit -qm one && rm -rf .git/hooks && ln -s ../.githooks .git/hooks && ln -s ../../packages/t .git/info/t && find . -exec touch -h -d 2020-01-02T03:04:05 {} + && touch packages/t",
+   "fixture": "proj",
+   "persons": ["proj"],
+   "work": "readlink .git/hooks | grep -x ../.githooks\ngit diff-files --exit-code\n@PYTHON@ -B - <<'X'\nimport os\ndef tree(top):\n    out = {}\n    for folder, dirs, files in os.walk(top):\n        for name in [\".\", *dirs, *files]:\n            path = os.path.join(folder, name)\n            link = os.path.islink(path) and os.path.exists(path) and not name.startswith(\"python\") and os.readlink(path)\n            out[os.path.relpath(path, top)] = os.lstat(path).st_mtime_ns, link\n    return out\nmine, theirs = tree(\".\"), tree(\"@R@/proj\")\nfor tree in mine, theirs:   # one is in full, and one leads out of the project\n    for path in \"node_modules/full\", \"out\":\n        tree[path] = 0\ndel mine[\"out/f\"]\nassert mine == theirs, sorted(set(mine.items()) ^ set(theirs.items()))\nX\nif git commit -q --allow-empty -m two; then exit 1; fi"
   }
  ]
 }
