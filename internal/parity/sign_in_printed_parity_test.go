@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/royosherove/ajx/internal/testenv"
 )
 
 // Commands of the trial print the sign-in file that ajx copied for Codex, and Codex
@@ -81,7 +83,7 @@ config = "clean"
 						if which == "py" {
 							cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
 						}
-						cmd.Dir, cmd.Env = dir, env("PATH="+filepath.Join(dir, "bin")+":/usr/local/bin:/usr/bin:/bin")
+						cmd.Dir, cmd.Env = dir, env("PATH=" + filepath.Join(dir, "bin") + ":" + testenv.SystemPath())
 						out, _ := cmd.CombinedOutput()
 						return string(out)
 					}
