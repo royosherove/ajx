@@ -1516,7 +1516,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
-                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out), CLI))}
+                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out, rid), CLI))}
         if left["may_run"] and not may_run:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
@@ -1596,26 +1596,26 @@ def _run_view(spec, out, rid, planned, feed_limit):
 _REFUSED = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last question only
 
 
-def _refused(spec, out):
-    """What changed since the attempts in out, so that `ajx run` would refuse to go on: "The trial", "The docker image", or
+def _refused(spec, out, rid):
+    """What changed since the attempts in out, so that `ajx run` would refuse to go on with this one: "The trial", "The docker image", or
     "" for nothing. Asked as seldom as _inputs_since."""
     if not spec:
         return ""
     key = (str(out), spec["sha256"])
     known = _REFUSED.get(key)
     if known and time.monotonic() - known[0] < 5 * known[1]:
-        return known[2]
-    start, answer = time.monotonic(), ""
+        return "" if known[3] and runner.finishes_attempt(spec, known[3], rid) else known[2]
+    start, answer, since = time.monotonic(), "", None
     try:
         runner.refuse_output(spec)
         answer = "The docker image" if runner.image_refused(spec) else ""
     except (runner.ProcessRecoveryError, runner.WaitsForVariable):
         pass   # the trial did not change: an attempt waits for a person to look for its worker
     except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
-        answer = "The trial"
+        answer, since = "The trial", runner.inputs_since(spec)
     _REFUSED.clear()
-    _REFUSED[key] = (time.monotonic(), time.monotonic() - start, answer)
-    return answer
+    _REFUSED[key] = (time.monotonic(), time.monotonic() - start, answer, since)
+    return "" if since and runner.finishes_attempt(spec, since, rid) else answer
 
 
 def _trial_path(spec, out):
@@ -1686,10 +1686,11 @@ def _output(spec, out, runs):
     started = [r for r in runs if r["started"]]
     planned = [r for r in runs if r["planned"]]
     done = [r for r in planned if r["complete"]]
-    blocker, kind, since = None, None, None
+    blocker, kind, since, unsure = None, None, None, []
     # The runner refuses a changed task or profile as soon as any attempt has a state file.
     if spec and any(r["has_state"] for r in runs):
-        since = _inputs_since(spec, out)
+        since, plan = _inputs_since(spec, out), specmod.run_plan(spec)
+        unsure = since.unsure_lines()
         current_profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                             "agent_configurations": spec.get("agent_configurations", {})}
         elsewhere = runner.place_problem(spec)
@@ -1722,10 +1723,12 @@ def _output(spec, out, runs):
         elif may_run := [f"{r['id']}: {r['worker_may_run']}" for r in runs if r["worker_may_run"]]:
             kind = "worker"
             blocker = "Worker cleanup is not confirmed. " + "\n".join(may_run)
+        elif len(done) < len(planned) and runner.finishes(spec, since, plan):
+            unsure = [runner.finished_as_begun(since), *unsure]
         elif since.refused():
             kind = "changed"
             blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.refused())}. The worker or a "
-                       "check may depend on it, so the recorded results are not today's. " + FRESH_OR_UNDO)
+                       "check may depend on it, so the recorded results are not today's. " + FRESH_OR_UNDO + runner.can_finish(spec, since, plan).removeprefix("."))
         elif planned and len(done) == len(planned):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
@@ -1745,7 +1748,7 @@ def _output(spec, out, runs):
             "attempts_exist": any(r["has_state"] for r in runs),
             "index": "index.html" if (Path(out) / "index.html").is_file() else None,
             "kept_pages": kept_pages(out),
-            "unsure": since.unsure_lines() if since else []}
+            "unsure": unsure}
 
 
 def _start_calls(spec, runs):
@@ -2272,7 +2275,7 @@ def since(trial, cursor=0, touch=True):
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call",
                                                    "index", "pending_reports", "unstarted", "to_start", "start_calls",
-                                                   "run_again")},
+                                                   "run_again", "unsure")},
         "left_cleanups": snap["left_cleanups"], "own_files": own,
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),

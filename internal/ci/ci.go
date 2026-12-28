@@ -503,6 +503,7 @@ func (s *Session) run(ctx context.Context) int {
 			s.o.Say("ci: WARNING " + line)
 		}
 	}
+	before := runner.InputsSince(sp).Refused()
 	_, runErr := s.h.Run(ctx, sp, matrixOpts, s.lock)
 	var extra []util.M
 	exitOverride := -1
@@ -520,6 +521,10 @@ func (s *Session) run(ctx context.Context) int {
 		default:
 			extra = append(extra, reason("run_error", SevInconclusive, runErr.Error(), nil))
 		}
+	}
+	if len(before) > 0 { // finished, but the gate asks about today's files
+		extra = append(extra, reason("inputs_changed", SevInconclusive, "the attempts were finished with the starting files that they began with, and these changed since: "+
+			spec.InputList(before)+". Their verdict is not about today's files; use a new output directory", nil))
 	}
 	since := runner.InputsSince(sp)
 	if len(since.Changed) > 0 {
@@ -549,7 +554,7 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range hidden {
 		reasons = append(reasons, reason("check_errors_hidden", SevWarning, line, nil))
 	}
-	if len(since.Changed) > 0 {
+	if len(since.Changed) > 0 && len(before) == 0 {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
 	}
