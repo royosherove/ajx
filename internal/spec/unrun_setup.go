@@ -48,9 +48,10 @@ var (
 	isUp         = regexp.MustCompile(`^https?://[^/?#\s$]+(?:\$\{\w+\})?(?:/|/(?:api/)?(?:health|healthz|healthcheck|ready|readyz|live|livez|ping|status|up)/?)?$`)
 	heredocWord  = regexp.MustCompile(`^<<-?[ \t]*["']?(\w+)`)
 	inBraces     = regexp.MustCompile(`\$\{[^}]*\}`)
-	shownProgram = regexp.MustCompile(`^(?:[\w./][\w./+-]{0,29})?[A-Za-z][\w./+-]{0,9}$`)
 	inAddress    = regexp.MustCompile(`([?&;][^=&;\s]*=)[^&;#\s]+`)
-	userInURL    = regexp.MustCompile(`(://)[^\s/@]+@`)
+	userInURL    = regexp.MustCompile(`(://)[^\s/?#]+@`)
+	quotedValue  = regexp.MustCompile(`=\$?(?:"(?:\\.|[^"\\])*"|'[^']*')`)
+	beforeSecret = regexp.MustCompile(`^(?:-[aPpkw]|--[\w-]*(?:pass|pw|token|key|secret|auth)[\w-]*)$`)
 	longInPath   = regexp.MustCompile(`/[^\s/?#]{20,}`)
 	secretURL    = regexp.MustCompile(`(://)[^\s:/@]{16,}@|(://[^\s:/@]*:)[^\s"']*@`)
 	secretIn     = regexp.MustCompile(`((?i:[\w-]*(?:pass|pwd|secret|token|key|authorization)[\w-]*(?:["']?=|["']: ?|: )(?:(?:bearer|basic|token) )?|--[\w-]*(?:pass|pwd|secret|token|key)[\w-]* )|\b(?:mysql|mariadb)\w*(?: [^|;&]*)? -p|\b(?:sshpass|mongo\w*|docker login)(?: [^|;&]*)? -p ?|\bredis-cli(?: [^|;&]*)? -a | (?:-u|--user) ?["']?[^\s:"']+:)(?:"[^"]*"|'[^']*'|[^\s"'$][^\s"']*)`)
@@ -560,8 +561,8 @@ func inShort(run string, room int) string {
 	return strings.TrimSpace(string(short[:min(room, len(short))]) + cutMark + lastCommand(run, room/2))
 }
 
-// lastCommand shows the last command that can do more than read: its program, its script and the words of a short list (plain_word). All
-// else is ***: a password can stand in any place. "" when it cannot tell which one is the last.
+// lastCommand shows the last command with a program of a short list (plain_program): of its words those of another (plain_word), all else is
+// ***, for a password can stand in any place. A mark behind it says that more follows. "" when there is none, or it cannot tell.
 func lastCommand(run string, room int) string {
 	if i := strings.LastIndex(run, "<<"); i >= 0 { // a text for a command: go on behind it
 		word := heredocWord.FindStringSubmatch(run[i:])
@@ -574,7 +575,13 @@ func lastCommand(run string, room int) string {
 	if len(run) > 20_000 || strings.HasPrefix(run, "GET ") {
 		return ""
 	}
-	run = quotedPart.ReplaceAllStringFunc(commandIn.ReplaceAllString(strings.ReplaceAll(run, "\\\n", " "), "$$"), func(text string) string {
+	more := false
+	run = commandIn.ReplaceAllStringFunc(run, func(text string) string {
+		m := commandIn.FindStringSubmatch(text)
+		more = more || !harmless(m[1]+m[2])
+		return "$"
+	})
+	run = quotedPart.ReplaceAllStringFunc(quotedValue.ReplaceAllString(run, "=?"), func(text string) string {
 		if m := quotedPart.FindStringSubmatch(text); m[1] != "" {
 			return " "
 		} else if text[0] == '\\' {
@@ -586,25 +593,30 @@ func lastCommand(run string, room int) string {
 	if strings.ContainsAny(run, "\"'`") {
 		return ""
 	}
-	parts := commandCut.Split(quietOutput.ReplaceAllString(inBraces.ReplaceAllString(run, "$$"), " "), -1)
-	for _, part := range slices.Backward(parts) {
+	run = quietOutput.ReplaceAllString(inBraces.ReplaceAllString(strings.ReplaceAll(run, "\\\n", " "), "$$"), " ")
+	for _, part := range slices.Backward(commandCut.Split(run, -1)) {
 		words := strings.Fields(beforeWord.ReplaceAllString(strings.Join(strings.Fields(part), " ")+" ", ""))
-		if len(words) == 0 || harmless(strings.Join(words, " ")) {
+		if len(words) == 0 {
 			continue
 		}
-		if !shownProgram.MatchString(words[0]) {
-			return ""
+		if !realThings().PlainProgram.MatchString(words[0]) {
+			more = more || !harmless(strings.Join(words, " "))
+			continue
 		}
 		said := words[0]
-		for _, word := range words[1:] {
-			if !realThings().PlainWord.MatchString(word) {
+		for i, word := range words[1:] {
+			if !realThings().PlainWord.MatchString(word) || beforeSecret.MatchString(words[i]) {
 				word = "***"
 			}
 			if len(said)+len(word) >= room {
-				return said + " ***"
+				said += " ***"
+				break
 			} else if word != "***" || !strings.HasSuffix(said, "***") {
 				said += " " + word
 			}
+		}
+		if more {
+			said += cutMark
 		}
 		return said
 	}

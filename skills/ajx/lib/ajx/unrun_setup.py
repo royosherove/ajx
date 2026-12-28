@@ -230,7 +230,7 @@ def _away_from_here(check):
         return ""
     if kind != "http":
         return kind
-    url = re.sub(r"([?&;][^=&;\s]*=)[^&;#\s]+", r"\1***", re.sub(r"(://)[^\s/@]+@", r"\1***@", check.get("url") or "", flags=re.A), flags=re.A)
+    url = re.sub(r"([?&;][^=&;\s]*=)[^&;#\s]+", r"\1***", re.sub(r"(://)[^\s/?#]+@", r"\1***@", check.get("url") or "", flags=re.A), flags=re.A)
     return "GET " + re.sub(r"/[^\s/?#]{20,}", lambda m: "/***" if re.search("[0-9]", m[0]) else m[0], url, flags=re.A)   # the values of a query can be anything, and a long part with a digit can be a webhook's secret
 
 
@@ -277,8 +277,8 @@ def _in_short(run, room=80):
 
 
 def _last_command(run, room):
-    """The last command that can do more than read: its program, its script and the words of a short list (plain_word). All else is ***: a
-    password can stand in any place. "" when it cannot tell which one is the last."""
+    """The last command with a program of a short list (plain_program): of its words those of another (plain_word), all else is ***, for a
+    password can stand in any place. A mark behind it says that more follows. "" when there is none, or it cannot tell."""
     if "<<" in run:   # a text for a command: go on behind it
         run = run[run.rindex("<<"):]
         if not (word := re.match(r"""<<-?[ \t]*["']?(\w+)""", run, re.A)):
@@ -286,24 +286,30 @@ def _last_command(run, room):
         run = f"\n{run.partition(chr(10))[2]}\n".partition(f"\n{word[1]}\n")[2]
     if len(run.encode()) > 20_000 or run.startswith("GET "):
         return ""
-    run = _COMMAND_IN.sub("$", run.replace("\\\n", " "))
+    more = any(not _harmless((m[1] or "") + (m[2] or "")) for m in _COMMAND_IN.finditer(run))
+    run = re.sub(r"""=\$?(?:"(?:\\.|[^"\\])*"|'[^']*')""", "=?", _COMMAND_IN.sub("$", run))
     run = _QUOTED_PART.sub(lambda m: " " if m[1] else "?" if m[0][0] == "\\" else _COMMAND_CUT.sub(" ? ", (m[2] or "") + (m[3] or "")), run)
     if re.search("[\"'`]", run):
         return ""
-    for part in reversed(_COMMAND_CUT.split(_QUIET_OUTPUT.sub(" ", re.sub(r"\$\{[^}]*\}", "$", run)))):
-        words = _BEFORE_WORD.sub("", " ".join(part.split()) + " ", count=1).split() if _BEFORE_WORD.match(" ".join(part.split()) + " ") else part.split()
-        if not words or _harmless(" ".join(words)):
+    run = _QUIET_OUTPUT.sub(" ", re.sub(r"\$\{[^}]*\}", "$", run.replace("\\\n", " ")))
+    for part in reversed(_COMMAND_CUT.split(run)):
+        part = " ".join(part.split()) + " "
+        words = part[before.end() if (before := _BEFORE_WORD.match(part)) else 0:].split()
+        if not words:
             continue
-        if not re.fullmatch(r"(?:[\w./][\w./+-]{0,29})?[A-Za-z][\w./+-]{0,9}", words[0], re.A):
-            return ""
+        if not re.search(LIST["plain_program"], words[0], re.A):
+            more = more or not _harmless(" ".join(words))
+            continue
         said = words[0]
-        for word in words[1:]:
-            word = word if re.search(LIST["plain_word"], word, re.A) and not word.endswith("\n") else "***"
+        for before, word in zip(words, words[1:]):
+            if not re.search(LIST["plain_word"], word, re.A) or re.match(r"(?:-[aPpkw]|--[\w-]*(?:pass|pw|token|key|secret|auth)[\w-]*)$", before, re.A):
+                word = "***"
             if len(said) + len(word) >= room:
-                return said + " ***"
+                said += " ***"
+                break
             if word != "***" or not said.endswith("***"):
                 said += " " + word
-        return said
+        return said + _CUT * more
     return ""
 
 

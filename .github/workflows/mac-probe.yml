@@ -19,7 +19,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: The Python files that this touches
-        run: for t in unrun_setup other_shell asks_first shell_timeout; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
+        run: for t in unrun_setup other_shell asks_first real_things shell_timeout; do python -I -m unittest discover -s skills/ajx/tests -p "test_$t.py" || exit 1; done
       - name: The whole Go suite
         if: ${{ !cancelled() }}
         env:
