@@ -1455,9 +1455,11 @@ def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     if args.end_left_worker:
         return _end_left_worker(args)
+    log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
+        runner.bring_reports(args.output, log)
         if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
                                     "`ajx ci --output` was given")
@@ -1479,7 +1481,6 @@ def _run(args):
     if plan and plan["sha"] != expected:
         raise specmod.SpecError("the trial changed after it was approved (trial.toml, the task prompt, the starting "
                                 "files or the trial's plugins); review it and approve it again")
-    log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
     if not args.dry_run and not runner.cleanup_only(stages):
         planned = specmod.run_plan(spec, _cells(args))
         for warning in specmod.cell_warnings(spec, planned) + (

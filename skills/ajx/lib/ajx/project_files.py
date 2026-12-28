@@ -447,7 +447,7 @@ def not_back(spec, attempts, asked=None):
     from . import runner   # it imports this module
     attempts, asked = list(attempts), asked or kept.Asked()
     said, places = _parts_of(attempts, asked)
-    said += gone_reports(spec["trial"]["output_dir"]) if spec else []
+    said += gone_reports(spec["trial"]["output_dir"]) + _owed_elsewhere(spec) if spec else []
     project = ((spec or {}).get("task") or {}).get("fixture_dir")
     if not project:
         return said
@@ -456,9 +456,8 @@ def not_back(spec, attempts, asked=None):
     now = kept.not_back([folder for folder in outs if folder not in told], places, asked)
     if now.left:
         said.append(_part(_earlier([f"{os.path.basename(folder)[:-9]} in {outs[folder]}" for folder in now.left]), "", now, [], False, True))
-    for path in _looks_owed(project):
-        out = path.parents[2]
-        if os.path.realpath(spec["trial"]["output_dir"]) == str(out) or runner.at_work(out):
+    for path, out in _looks_owed(project):
+        if os.path.realpath(spec["trial"]["output_dir"]) == out or runner.at_work(out) or not str(path).startswith(f"{out}/") and not os.path.isdir(f"{out}/runs"):   # the last is an orphan, below
             continue
         with suppress(OSError, ValueError):
             record = _record(json.loads((path.parent / "state.json").read_text()))
@@ -467,8 +466,8 @@ def not_back(spec, attempts, asked=None):
     for store, out, places in kept.orphans(project):
         if not runner.at_work(out):
             now = kept.Now()
-            now.left = [store]
             left = kept_reports.left(out)
+            now.left = [] if left else [store]   # nobody may delete these reports, and that run names what is gone
             reports = f" The reports of {inputfiles.listing(left)} lie in `{kept_reports.place(out)}`, and the next `ajx run` of that trial puts them back." if left else ""
             said.append(_part(_earlier([f"in {out}"]), f"ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in {', '.join(places)}.{reports}", now, [], True, True))
     return said
@@ -527,9 +526,9 @@ def gone_reports(out):
 
 def sees_reports(out):
     """For a command that looked at out: nothing is missing there, so no second name of a report stays behind."""
-    from . import runner
-    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out):
-        with suppress(OSError, runner.LockedError):
+    from . import left_worker, runner
+    if os.path.isdir(out) and os.path.isdir(kept_reports.place(out)) and not runner.at_work(out) and not left_worker.look(out, every=True):   # else it can still delete them
+        with suppress(OSError, ValueError, runner.LockedError):
             lock = runner.acquire_lock(Path(out))
             try:
                 kept_reports.drop(out)
@@ -565,14 +564,51 @@ def _record(state):
 
 
 def _looks_owed(project):
-    """The first looks at this project of attempts that an ajx was killed in, by their files."""
+    """The first looks at this project of attempts that an ajx was killed in: [(the file, the output folder)]."""
     found = []
     for _, out in kept._outputs():
-        for path in sorted(Path(out).glob(f"runs/*/{FILE}")):
+        for path in kept.store(out).looks():
             with suppress(OSError, ValueError, RecursionError):
                 if read(path).folder == os.path.realpath(project):
-                    found.append(path)
+                    found.append((path, out))
+    return sorted(found)
+
+
+def killed_elsewhere(trial, here):
+    """The other output folders of this trial in which an ajx was killed: nobody may go back to them."""
+    from . import runner   # it imports this module
+    found = []
+    for store, out in kept._outputs() if trial else ():
+        with suppress(OSError, ValueError, AttributeError, RecursionError):
+            if out != os.path.realpath(here) and os.path.isdir(f"{store}/reports/runs") and read_json(Path(f"{store}/reports/matrix-plan.json"), {}).get("trial_file") == str(trial) and not runner.at_work(out):
+                found.append(out)
     return found
+
+
+def attempts_of(out):
+    """The attempts in out, also those whose reports are gone and that ajx still has: [(name, folder)]."""
+    names = {path.name for place in (out, kept_reports.place(out)) for path in Path(place).glob("runs/*") if path.is_dir()}
+    return [(name, state_folder(out, name)) for name in sorted(names)]
+
+
+def cleanup_left_in(out, folder, state):
+    """leftover.left_cleanup for one of them."""
+    from . import leftover   # it imports this module
+    return leftover.left_cleanup(state if folder.is_relative_to(out) else {key: value for key, value in state.items() if key != "place"}, folder)   # it is no copy that a person made
+
+
+def _owed_elsewhere(spec):
+    """Parts of not_back for the cleanups that they owe."""
+    said, trial = [], str(spec.get("path") or "")
+    for out in killed_elsewhere(trial, spec["trial"]["output_dir"]):
+        for name, folder in attempts_of(out):
+            with suppress(OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+                why, again = cleanup_left_in(out, folder, read_json(folder / "state.json", {}))
+                if why:
+                    why += f". This goes on with it: `{again}`" if again else ""
+                    text = specmod.name_output({"trial": {"output_dir": out}, "_own_output_dir": "?"}, why).replace("<trial>", shlex.quote(trial))
+                    said.append(_part(_earlier([f"{name} in {out}"]), f"its cleanup is not confirmed: {text}.", kept.Now(), [], False, True))
+    return said
 
 
 def _earlier(names):
@@ -621,27 +657,44 @@ def looks_again(spec, out, log):
     would do it, but may be over, or be refused because of the very change, or nobody goes back to them. The caller holds the
     lock of out."""
     from . import abandoned, runner   # it imports this module
-    for path in _looks_owed(spec["task"].get("fixture_dir") or ""):
-        folder, of, lock = path.parent, path.parents[2], None
+    for path, of in _looks_owed(spec["task"].get("fixture_dir") or ""):
+        folder, of, lock = path.parent, Path(of), None
+        stored = not path.is_relative_to(of)   # the reports are gone, and the look is made with what ajx has of them
         try:
-            if str(of) != os.path.realpath(out):
+            if stored and not of.is_dir():
+                if runner.at_work(of):   # the lock itself would make the folder again
+                    continue
+            elif str(of) != os.path.realpath(out):
                 lock = runner.acquire_lock(of)
             state = json.loads((folder / "state.json").read_text())
+            place = {"place": state.pop("place")} if stored and "place" in state else {}   # it is no copy that a person made
             record = state["project_folder"]
             if abandoned.may_run(abandoned.look(folder, state)) or runner.left_running(state, folder) or runner.copied_attempt(folder, state):
                 continue   # its worker may be at work
+            state.update(place)
             if record.get("not_looked") == STOPPED:
                 record["paused"] = True
             run = SimpleNamespace(spec={**spec, "trial": {**spec["trial"], "output_dir": str(of)}}, run_id=folder.name, out_dir=of, run_dir=folder, state=state,
                                   log=log, save=lambda path=folder / "state.json", state=state: runner.write_record(path, state))
+            held = kept_reports.Reports(of, lambda text: None, bring=False)
+            if not stored and held.still_has(folder.name, "state.json"):   # else the state from before this look could come back
+                run.save = lambda path=folder / "state.json", state=state, held=held, name=folder.name: (runner.write_record(path, state), held.keep_output(name, True))
             watch = Watch(run)
             watch.open = True
             watch.closes(False)
+            kept.store(of).finish()   # the copy of all has done its work, unless another one still has to look
         except (OSError, ValueError, KeyError, TypeError, AttributeError, runner.LockedError):
             continue   # an ajx is at work there, or its record is damaged
         finally:
             if lock:
                 runner.release_lock(lock)
+    for path in Path(out).glob("runs/*/state.json"):
+        with suppress(OSError, ValueError, AttributeError, TypeError, RecursionError):
+            state = read_json(path, {})
+            record = _record(state)
+            if record.get("not_looked") == STOPPED and not (path.parent / FILE).exists():
+                record["not_looked"] = "it was stopped before it looked again, and what it had written down of the folder is gone"
+                runner.write_record(path, state)
 
 
 def project_gone(trial):
@@ -789,8 +842,8 @@ class Watch:
             for folder in old:
                 self.kept.drop_run(folder)
             if not left:
+                self.kept.closes(self.run.run_id)
                 self.path.unlink(missing_ok=True)
-                self.kept.open.discard(self.run.run_id)
             elif before and not self.path.exists():
                 save(before, self.path)   # a command of the trial removed it
         except OSError:

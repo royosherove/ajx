@@ -25,7 +25,6 @@ const (
 )
 
 func isStaged(ref string) bool { return strings.HasPrefix(ref, staged) }
-
 func askNow(top string, args ...string) (said, problem string) {
 	return askGit(top, time.Now().Add(20*time.Second), "", args...)
 }

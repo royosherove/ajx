@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,8 +40,14 @@ type MatrixOpts struct {
 // archive) and returns an error satisfying util.Interrupted; the lock is
 // always released.
 func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
-	if util.Truthy(sp["_cleanup_only"]) && !isDir(util.S(util.Get(sp, "trial", "output_dir"))) {
-		return nil, spec.Errorf("cleanup requires an existing matrix output directory")
+	out, tell := util.S(util.Get(sp, "trial", "output_dir")), o.Log
+	if tell == nil {
+		tell = func(m string) { fmt.Println(m) }
+	}
+	if util.Truthy(sp["_cleanup_only"]) && !isDir(out) {
+		if err := BringReports(out, tell); err != nil || !isDir(out) {
+			return nil, cmp.Or(err, error(spec.Errorf("cleanup requires an existing matrix output directory")))
+		}
 	}
 	if err := CheckFixture(sp, o); err != nil {
 		return nil, err
@@ -473,7 +480,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	hasStates := len(states) > 0
 	if !recovery && hasStates {
 		if changed := changedConditions(sp, meta, out, true); len(changed) > 0 {
-			return nil, spec.Errorf("%s", changed[0].refusal)
+			return nil, spec.Errorf("%s%s", changed[0].refusal, howBack(sp, out, states))
 		}
 	}
 	var inputs *spec.InputCheck
@@ -670,6 +677,52 @@ func DoctorOutputError(sp M) error {
 	return err
 }
 
+func reportsOf(out string, log func(string)) *spec.Reports {
+	reports, back := spec.ReportsOf(out, log)
+	if len(back) > 0 {
+		log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
+	}
+	for _, left := range LeftWorkers(out) { // its launch record came after the last second name: with it the worker can be ended
+		if path := filepath.Join(out, "runs", left.Run, left.Stage+".process.json"); slices.Contains(back, left.Run) && !lexists(path) {
+			if data, err := os.ReadFile(left.Path); err == nil {
+				_ = util.WriteFileAtomic(path, data, 0o600)
+			}
+		}
+	}
+	return reports
+}
+
+// ReportsAreBack is for `ajx ci`, which holds the lock and starts no attempt in a used folder: these came back, of an ajx that was killed.
+// once: a person who empties the folder after that means it, unless a cleanup is owed.
+func ReportsAreBack(trial, out string, once bool, log func(string)) (back, owed []string) {
+	if back = spec.ReportsLeft(out); len(back) == 0 {
+		return nil, nil
+	}
+	reports := reportsOf(out, log)
+	for _, id := range AttemptsOf(out) {
+		if text := cleanupOwed(trial, out, id); text != "" {
+			owed = append(owed, id+": "+text)
+		}
+	}
+	if once && len(owed) == 0 && len(spec.ReportsLeft(out)) == 0 {
+		reports.Drop()
+	}
+	return back, owed
+}
+
+// BringReports is for a command that names the attempts in out: they can be gone, and ajx still has them.
+func BringReports(out string, log func(string)) error {
+	if out == "" || len(spec.ReportsLeft(out)) == 0 {
+		return nil
+	}
+	lock, err := AcquireMatrixLock(out)
+	if err == nil {
+		defer lock.Close()
+		reportsOf(out, log)
+	}
+	return err
+}
+
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -678,16 +731,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
 	}
-	if !o.DryRun {
-		looksAgain(sp, util.S(util.Get(sp, "trial", "output_dir")), log)
-	}
 	var reports *spec.Reports
 	if !o.DryRun {
-		var back []string
-		if reports, back = spec.ReportsOf(util.S(util.Get(sp, "trial", "output_dir")), log); len(back) > 0 {
-			log(fmt.Sprintf("NOTE reports of %s were gone, and an ajx before this one was killed or could not put them back. ajx did it now. For new attempts, use a new output_dir.", spec.InputList(back)))
-		}
 		out := util.S(util.Get(sp, "trial", "output_dir"))
+		reports = reportsOf(out, log)
+		looksAgain(sp, out, log)
 		kept := keptReports(out, true)
 		maps.DeleteFunc(kept, func(id, _ string) bool { return lexists(filepath.Join(out, "runs", id, "state.json")) })
 		if len(kept) > 0 && !CleanupOnly(o.Stages) { // it would be paid again

@@ -154,18 +154,12 @@ func refsOfFolder(gitdirs map[string]string) map[string]map[string]lostRef {
 		for _, one := range cameFrom.FindAllStringSubmatch(said, -1) {
 			names[one[1]], names[one[2]] = true, true
 		}
-		if found[repo] == nil {
-			found[repo] = map[string]lostRef{}
+		for _, at := range []string{repo, gitdir} { // a worktree has an index of its own
+			if found[at] == nil {
+				found[at] = map[string]lostRef{}
+			}
 		}
-		if found[gitdir] == nil { // a worktree has an index of its own
-			found[gitdir] = map[string]lostRef{}
-		}
-		log, _ := os.Stat(gitdir + "/logs/HEAD")
-		size := int64(0)
-		if log != nil {
-			size = log.Size()
-		}
-		maps.Copy(found[gitdir], stagedIn(gitdirs[gitdir], "", "", size))
+		maps.Copy(found[gitdir], stagedIn(gitdirs[gitdir], "", "", int64(len(smallText(gitdir+"/logs/HEAD")))))
 		refs, commits := askedRefs(repo)
 		for ref, one := range refs {
 			on, _, _ := strings.Cut(one.text, ": ")

@@ -574,7 +574,9 @@ It performs these steps, in order:
 2. Refuses an output folder that already holds attempts, unless `--allow-reuse`
    (resuming never repeats a finished task, so a reused folder does not test a
    new product revision; when ajx sees that the product is another one now, or
-   cannot tell, it [refuses that too](#what-ajx-ci-does-not-cover)). It also refuses, with or without `--allow-reuse`, when
+   cannot tell, it [refuses that too](#what-ajx-ci-does-not-cover)). When an earlier ajx was killed there and
+   the folder was emptied since, ajx puts back what it still has first and then refuses. Empty the folder again, or pass a fresh `--output`.
+   When a cleanup is still owed there, the message names its command: until that is done the attempt comes back each time. It also refuses, with or without `--allow-reuse`, when
    a file it would replace was not written by AJX: another tool's `junit.xml` or
    `index.html` in a shared `reports/` folder, or a link. The message names each
    file; nothing is started and no file changes. Other files in the folder stay
