@@ -1,0 +1,212 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// A command of a later attempt deletes the reports of an earlier one (the Python suite: test_kept.py).
+
+var withArchive = []string{"prepare", "execute", "verify", "teardown", "render", "archive"}
+
+func (k *keptTrial) gone(out string) string {
+	var said []string
+	for _, part := range NotBack(TrialOnRecord(out), nil, nil, false) {
+		said = append(said, ProjectLine(part))
+	}
+	return strings.Join(said, "\n")
+}
+
+func TestReportsThatALaterAttemptDeletesComeBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] || { mkdir -p \"$OLDPWD/s\"; echo a > \"$OLDPWD/s/a\"; ln -s a \"$OLDPWD/s/l\"; chmod 555 \"$OLDPWD/s\"; }; "+
+		"[ -e n ] && { ls -lR "+out+"/runs/a-r1/workspace | awk '{print $1, $5, $9}' > before; chmod -R u+w "+out+"; rm -rf "+out+"; }; touch n", 2)
+	k.run(path, false, withArchive...)
+	k.sh("ls -lR " + out + "/runs/a-r1/workspace | awk '{print $1, $5, $9}' | cmp - before && test -L " + out + "/runs/a-r1/workspace/s/l && test -e " + out + "/.gitignore && test -e " + out + "/task-prompt.md && test ! -e state/ajx/kept/*/reports")
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1 were gone: something deleted them") != 1 || k.gone(out) != "" {
+		t.Fatal(said, k.gone(out))
+	}
+	k.run(path, true, "teardown", "render")                        // it is no copy of another attempt
+	k.sh("chmod -R u+w " + out + "; rm -rf " + out + "/runs/a-r1") // by the person, between two commands
+	k.said = nil
+	if k.run(path, false, "render"); k.gone(out) != "" || strings.Contains(strings.Join(k.said, "\n"), "were gone") {
+		t.Fatal(k.said, k.gone(out))
+	}
+	k.sh("test ! -e " + out + "/runs/a-r1/verify.json")
+}
+
+func TestReportsWithoutACopyAreToldAsLost(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && rm -rf "+out+"/runs/a-r1 state; touch n", 2)
+	sp := loadSpec(t, path)
+	if _, err := RunMatrix(t.Context(), sp, MatrixOpts{Stages: withArchive, Log: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	says := "a-r1: its reports are gone from `" + out + "`: something removed them while `ajx run` was at work, and ajx has no copy."
+	if said := k.gone(out); !strings.HasPrefix(said, says) || strings.Contains(said, "No finished cleanup") {
+		t.Fatal(said)
+	}
+	if _, err := RunMatrix(t.Context(), sp, MatrixOpts{Stages: withArchive, OnlyRuns: []string{"a-r1"}, Log: func(string) {}}); err != nil { // it is made again, and then the person removes it
+		t.Fatal(err)
+	}
+	k.sh("rm -rf " + out + "/runs/a-r1")
+	if k.gone(out) != "" {
+		t.Fatal(k.gone(out))
+	}
+}
+
+func TestReportsThatAKilledRunStillHas(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 1)
+	k.run(path, false, withArchive...)
+	kill := func(then string) {
+		r, _ := spec.ReportsOf(out, func(string) {})
+		r.Begin(nil)
+		spec.KeptFor(out).Finish()
+		k.sh(then)
+	}
+	kill("true")
+	SeesReports(out) // nothing is missing
+	k.sh("test ! -e state/ajx/kept/*/reports")
+	kill("mkdir else; rm -rf " + out + "/runs/a-r1; ln -s ../../../../../else " + out + "/runs/a-r1")
+	SeesReports(out)
+	says := "a-r1: reports of it are gone from `" + out + "`. ajx still has them in `" + spec.KeptFor(out).Reports() + "/runs/a-r1`"
+	if said := k.gone(out); !strings.HasPrefix(said, says) {
+		t.Fatal(said)
+	}
+	if _, back := spec.ReportsOf(out, func(string) {}); len(back) > 0 || k.sh("ls else") != "" { // no link is followed
+		t.Fatal(back)
+	}
+	k.sh("rm " + out + "/runs/a-r1; mv trial/trial.toml aside")
+	if _, err := spec.Load(path, spec.LoadOpts{}); err == nil || !strings.Contains(err.Error(), "The reports of a-r1 are gone from `"+out+"` too.") {
+		t.Fatal(err)
+	}
+	k.sh("mv aside trial/trial.toml")
+	k.run(path, false, "render")
+	if said := strings.Join(k.said, "\n"); k.gone(out) != "" || strings.Count(said, "ajx did it now") != 1 || strings.Count(said, "stage execute: running") != 1 {
+		t.Fatal(said, k.gone(out))
+	}
+	k.sh("test ! -e state/ajx/kept/*/reports")
+}
+
+func TestReportsThatCannotComeBackStayInTheStore(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && { rm -rf "+out+"/runs/a-r1; echo mine > "+out+"/runs/a-r1; }; touch n", 2)
+	for _, sig := range []bool{false, true} {
+		k.sh("rm -rf n " + out)
+		k.said = nil
+		ctx, stop := context.WithCancel(t.Context())
+		_, err := RunMatrix(ctx, loadSpec(t, path), MatrixOpts{Stages: withArchive, Log: func(line string) {
+			if k.said = append(k.said, line); sig && strings.HasSuffix(line, "[a-r2] stage execute: done") {
+				stop()
+			}
+		}})
+		stop()
+		says := "a-r1: reports of it are gone from `" + out + "`. ajx still has them in `"
+		if util.Interrupted(err) != sig || !strings.HasPrefix(k.gone(out), says) || sig != strings.Contains(strings.Join(k.said, "\n"), says) || k.sh("cat "+out+"/runs/a-r1") != "mine\n" {
+			t.Fatal(sig, err, k.said, k.gone(out))
+		}
+		if _, err := RunMatrix(t.Context(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err == nil || !strings.Contains(err.Error(), "cannot put them back: something else stands in their place") {
+			t.Fatal(err)
+		}
+		k.sh("rm " + out + "/runs/a-r1")
+		k.run(path, true, "render")
+		if k.sh("test -e " + out + "/runs/a-r1/verify.json"); k.gone(out) != "" {
+			t.Fatal(k.gone(out))
+		}
+	}
+}
+
+func TestAFinishedAttemptKeepsItsFirstCopy(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	k.run(k.trial("true", 2), false, withArchive...)
+	r, _ := spec.ReportsOf(out, func(string) {})
+	for _, name := range []string{"extract.reporter/config", "host-environment"} { // a killed ajx left a copy of a sign-in there
+		k.sh("mkdir -p " + out + "/runs/a-r2/" + name + "; echo x > " + out + "/runs/a-r2/" + name + "/auth.json")
+	}
+	r.Begin(nil)
+	k.sh("test -z \"$(find state -name auth.json)\" && rm -rf " + out + "/runs/a-r2/extract.reporter " + out + "/runs/a-r2/host-environment")
+	k.sh("rm -rf " + out + "/runs/a-r1 " + out + "/runs/a-r2/verify.json")
+	r.Keep("a-r1") // its turn comes in the plan, and nothing is to do for it
+	r.Keep("a-r2")
+	if back, gone := r.End(); fmt.Sprint(back, gone) != "[a-r1 a-r2] map[]" {
+		t.Fatal(back, gone)
+	}
+	spec.KeptFor(out).Finish()
+	k.sh("test -s " + out + "/runs/a-r1/verify.json && test -s " + out + "/runs/a-r2/verify.json && test ! -e state/ajx/kept/*/reports && test ! -e " + out + "/runs/a-r2/extract.reporter && test ! -e " + out + "/runs/a-r2/host-environment")
+}
+
+func TestAReportFileThatCannotComeBackIsTold(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && { chmod -R u+w "+out+"/runs/a-r1; rm -rf "+out+"/runs/a-r1/verify.json "+out+"/runs/a-r1/workspace; echo mine > "+out+"/runs/a-r1/workspace; }; mkdir -p \"$OLDPWD/s\"; echo a > \"$OLDPWD/s/a\"; touch n", 2)
+	k.run(path, false, withArchive...)
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: reports of it are gone from `"+out+"`. ajx still has them in `") {
+		t.Fatal(said)
+	}
+	k.sh("rm " + out + "/runs/a-r1/workspace")
+	k.run(path, false, "render")
+	if k.sh("test -s " + out + "/runs/a-r1/verify.json && test -e " + out + "/runs/a-r1/workspace/s/a"); k.gone(out) != "" {
+		t.Fatal(k.gone(out))
+	}
+}
+
+func TestAnAttemptThatIsNotPlannedAnyMoreIsNoLoss(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && rm -rf "+out+"/runs/a-r1 state; touch n", 2)
+	k.sh("mkdir -p " + out)
+	k.run2(path)
+	if !strings.HasPrefix(k.gone(out), "a-r1: its reports are gone") {
+		t.Fatal(k.gone(out))
+	}
+	k.sh("sed -i.b 's/^id = \"a\"/id = \"b\"/; s/repetitions = 2/repetitions = 1/' trial/trial.toml")
+	k.run2(path)
+	if k.gone(out) != "" {
+		t.Fatal(k.gone(out))
+	}
+}
+
+// run2 runs a trial of which attempt 1 may be gone then.
+func (k *keptTrial) run2(path string) {
+	if _, err := RunMatrix(k.t.Context(), loadSpec(k.t, path), MatrixOpts{Stages: withArchive, Log: func(string) {}}); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+func TestAReportFileThatALaterAttemptDeletesComesBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("[ -e n ] && rm "+out+"/runs/a-r1/verify.json; touch n", 2)
+	k.run(path, false, withArchive...)
+	if k.sh("test -s " + out + "/runs/a-r1/verify.json"); strings.Count(strings.Join(k.said, "\n"), "NOTE reports of a-r1 were gone") != 1 {
+		t.Fatal(k.said)
+	}
+}
+
+func TestATrialFileThatIsGoneHasAWayBack(t *testing.T) {
+	k := newKeptTrial(t)
+	k.sh("echo a > p/a")
+	path := k.trial("rm -f p/a p/t.toml", 1)
+	k.sh("cp trial/trial.toml p/t.toml")
+	k.run(path, false, withArchive...)
+	if _, err := spec.Load(k.root+"/p/t.toml", spec.LoadOpts{}); err == nil || !strings.Contains(err.Error(), "ajx kept what is gone now: a, t.toml. This brings it back") {
+		t.Fatal(err)
+	}
+	if _, err := spec.Load(k.root+"/p/other.toml", spec.LoadOpts{}); err == nil || err.Error() != "trial file not found: "+k.root+"/p/other.toml" {
+		t.Fatal(err)
+	}
+	if plan := util.ReadMap(k.root + "/trial/ajx-reports/p/t/matrix-plan.json"); plan["reports_gone"] != nil {
+		t.Fatal(plan)
+	}
+}

@@ -389,7 +389,7 @@ func dropKept(path string) {
 }
 
 func dropEmptyKept(folder string) {
-	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 {
+	if runs, err := os.ReadDir(folder + "/runs"); err == nil && len(runs) == 0 && len(allsIn(folder)) == 0 && !lexistsThere(folder+"/reports") {
 		_ = os.Remove(folder + "/.gitignore")
 		_ = os.Remove(folder + "/of")
 		_ = os.Remove(folder + "/runs")
@@ -417,7 +417,7 @@ func sweepKept(place, mine string) {
 				dropKept(path)
 			}
 		}
-		for _, name := range allsIn(folder) {
+		for _, name := range append(allsIn(folder), "reports") {
 			old(folder+"/"+name, out)
 		}
 		runs, _ := os.ReadDir(folder + "/runs")

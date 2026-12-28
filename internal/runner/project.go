@@ -270,6 +270,9 @@ func NotBackEach(sp M, ids []string, states []M, live bool) (each map[string]M, 
 
 func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	parts, places := attemptParts(ids, states, live, asked)
+	if sp != nil {
+		parts = append(parts, GoneReports(util.S(util.Get(sp, "trial", "output_dir")))...)
+	}
 	project := util.S(util.Get(sp, "task", "fixture_dir"))
 	if project == "" {
 		return parts
@@ -299,11 +302,96 @@ func notBack(sp M, ids []string, states []M, live bool, asked *spec.Asked) []M {
 	}
 	for _, one := range spec.Orphans(project) {
 		if LockError(one.Out) == nil {
-			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+".",
+			reports := ""
+			if left := spec.ReportsLeft(one.Out); len(left) > 0 {
+				reports = " The finished reports of " + spec.InputList(left) + " lie in `" + spec.KeptFor(one.Out).Reports() + "`, and the next `ajx run` of that trial puts them back."
+			}
+			parts = append(parts, partOf(earlierAttempts([]string{"in " + one.Out}), "ajx was stopped before it looked again, and the reports are gone. Your files as they were before lie in "+strings.Join(one.Places, ", ")+"."+reports,
 				spec.Now{Left: []string{one.Store}}, nil, true, true))
 		}
 	}
 	return parts
+}
+
+// keptReports: attempts without reports of which ajx still has them, and where. all: also what no run wrote down at its end.
+func keptReports(out string, all bool) map[string]string {
+	kept := map[string]string{}
+	for _, id := range spec.ReportsLeft(out) {
+		if !all {
+			break
+		}
+		kept[id] = filepath.Join(spec.KeptFor(out).Reports(), "runs", id)
+	}
+	for id, at := range util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"]) {
+		if place := util.S(at); place != "" && isDir(place) {
+			kept[id] = place
+		}
+	}
+	return kept
+}
+
+// GoneReports are parts of NotBack for attempts whose reports went while ajx ran, or before it was killed.
+func GoneReports(out string) (parts []M) {
+	tell := func(id, text string) {
+		parts = append(parts, partOf(id, "", spec.Now{Lines: []string{text}}, nil, false, false))
+		parts[len(parts)-1]["reports"] = true
+	}
+	gone := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["reports_gone"])
+	for _, id := range util.SortedKeys(gone) {
+		if owed, lost := gone[id].(bool); lost && !lexists(filepath.Join(out, "runs", id, "state.json")) {
+			text := "its reports are gone from `" + out + "`: something removed them while `ajx run` was at work, and ajx has no copy. Only another attempt makes new ones, and that is paid again."
+			if owed {
+				text += " No finished cleanup of it is known, and nobody knows now what it had made: look for that by hand."
+			}
+			tell(id, text)
+		}
+	}
+	kept := keptReports(out, LockError(out) == nil)
+	for _, id := range util.SortedKeys(kept) {
+		tell(id, "reports of it are gone from `"+out+"`. ajx still has them in `"+kept[id]+"`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
+	}
+	return parts
+}
+
+// SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
+func SeesReports(out string) {
+	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil { // the lock would make a folder in the place of one that was moved
+		return
+	}
+	if lock, err := AcquireMatrixLock(out); err == nil {
+		defer lock.Close()
+		spec.DropReports(out)
+	}
+}
+
+// noteGone writes down which attempts have no reports any more, for GoneReports: where ajx has them, or true when no finished
+// cleanup is known.
+func noteGone(meta, sp M, out string, runs []*Run, lost map[string]string) {
+	gone := util.Copy(util.MapOr(meta["reports_gone"]))
+	maps.DeleteFunc(gone, func(id string, how any) bool { // or the trial does not plan it any more
+		return util.S(how) != "" || lexists(filepath.Join(out, "runs", id, "state.json")) || !slices.Contains(util.List(meta["order"]), any(id))
+	})
+	for id, place := range lost {
+		if place != "" {
+			gone[id] = place
+			continue
+		}
+		at := slices.IndexFunc(runs, func(run *Run) bool { return run.RunID == id })
+		gone[id] = at < 0 || len(util.List(util.Get(sp, "task", "teardown"))) > 0 && util.Get(runs[at].State, "teardown", "status") != "ok"
+	}
+	if delete(meta, "reports_gone"); len(gone) > 0 {
+		meta["reports_gone"] = gone
+	}
+}
+
+// TrialOnRecord stands for the trial of an output folder whose trial file is gone, as far as NotBack asks for it.
+func TrialOnRecord(out string) M {
+	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+	project := util.S(util.Get(plan, "task_inputs", "fixture_dir"))
+	if project != "" && !filepath.IsAbs(project) {
+		project = filepath.Join(filepath.Dir(util.S(plan["trial_file"])), project)
+	}
+	return M{"task": M{"fixture_dir": project}, "trial": M{"output_dir": out}}
 }
 
 func earlierAttempts(names []string) string {
