@@ -3609,7 +3609,7 @@ class Run(held_sign_in.Holder):
         """Mark an attempt that an older ajx began and whose cleanup is owed, when this shell holds a variable with a path into
         the starting files: the older one gave it to the attempt's commands as it is, this one points it at the workspace. What
         they made can then be where the cleanup does not look. The mark stays until --cleaned-by-hand."""
-        if self.state.get("shell_led") or self.state.get("shell_values") or self.copied or self.environment_profile or not self.state.get("paths") \
+        if self.state.get("shell_led") or self.copied or self.environment_profile or not self.state.get("paths") \
                 or not self.spec["teardown"] or (self.state.get("teardown") or {}).get("status") == "ok" \
                 or not self.status("execute") and not self.spec["setup"] and not self.spec["preflight"]:   # nothing of the trial's ran
             return

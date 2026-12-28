@@ -157,7 +157,7 @@ func (r *Run) shellNames(commands []M) (names []string) {
 // the attempt's commands as it is, this one points it at the workspace. What they made can
 // then be where the cleanup does not look. The mark stays until --cleaned-by-hand.
 func (r *Run) noteOlderShell() error {
-	if r.State["shell_led"] == true || r.State["shell_values"] != nil || r.copied || r.EnvironmentProfile != nil || !util.Truthy(r.State["paths"]) ||
+	if r.State["shell_led"] == true || r.copied || r.EnvironmentProfile != nil || !util.Truthy(r.State["paths"]) ||
 		len(util.List(r.Spec["teardown"])) == 0 || util.S(util.Get(r.State, "teardown", "status")) == "ok" ||
 		r.Status("execute") == "" && len(util.List(r.Spec["setup"]))+len(util.List(r.Spec["preflight"])) == 0 { // nothing of the trial's ran
 		return nil
