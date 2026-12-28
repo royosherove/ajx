@@ -393,11 +393,12 @@ of the finished attempts has a second name in the store.
 | they were deleted, and ajx cannot put them back now (a full disk, something else stands there), or ajx was killed | the same, with the folder that has them. The next `ajx run` of the trial puts them back, or starts nothing and says what is in the way |
 
 - **It helps against a deletion only.** A second name is a hard link and has the same bytes: when a command empties or
-  rewrites a report, both change. ajx does not see that.
+  rewrites a report, both change. ajx does not see that. A report that was written anew under its name during the run, as many editors do, comes
+  back as it was before, and a file that you added there does not come back.
 - When other reports stand in the place of a finished attempt at the end, as after `git checkout .` of reports that you committed before you made the attempt
   anew, ajx puts back those that it wrote last, moves the others to `replaced/<attempt>-<random>` in the output folder, and says so. It tells them by the times in `state.json`. After a kill, or when they cannot be moved, the next `ajx run` does it.
 - The second names lie in `~/.local/state/ajx/kept/<id>/reports`. They go when `ajx run` ends. After a kill they stay until the next `ajx run` ends,
-  or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed:
+  or an `ajx status` that finds all reports there and finished. A command that only looks takes none away that the next run needs. After a run of some attempts (`--runs`) they stay while another one is still cut off. After a kill they also stay while a cleanup is owed, for example because its command failed, or because a run asked first or was stopped:
   ajx names it, also in a new output folder, until it is done or you close it with `--cleaned-by-hand`. When the output folder is gone, they go after 90 days.
 - To delete reports for good, for example because a secret is in them, delete them while no `ajx run` works. After a kill, `ajx status` tells
   you whether to delete that folder too.
