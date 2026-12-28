@@ -9,6 +9,7 @@ their own folder is not lost (project_files.py sees it). ajx brings nothing back
 The Go CLI does the same (internal/spec/kept.go), and each goes on with what the other left."""
 
 import base64
+import collections
 import errno
 import functools
 import glob
@@ -682,9 +683,12 @@ class _Lost:
             was = _refs((name[len(repo):], self.store.have.get((name, state), "")) for name, state in self.repos.items()
                         if name.startswith(repo + "/") and (packed or not name.endswith("/packed-refs")))
             was = {ref: (*one, os.path.dirname(place)) for ref, one in was.items()} | self.before.refs.get(repo, {})
-            now_is, loose = _refs_at(place), _loose(place, [(ref, one[0]) for ref, one in was.items()])
-            for ref, (ident, text, top) in sorted(was.items()):
-                if loose.get((ref, ident)) == "loose" and not (text and self.popped(place, top, ident)):
+            now_is, loose = _refs_at(place), _loose(place, [(ref, one[0], one[1] and one[2]) for ref, one in was.items()])
+            for ref, (ident, text, _) in sorted(was.items()):
+                state = loose.get((ref, ident))
+                if state == "gone" and (repo[0] != "/" or ref in now_is):   # gone from a repository in the project: lacks says it
+                    continue
+                if state:
                     self.refs.append((repo, ref, ident, text))
                     if repo[0] != "/":
                         self.found.beside[f"{repo}/refs/stash" if text else f"{repo}/{ref}"] = "changed" if text or ref in now_is else "gone"
@@ -716,25 +720,6 @@ class _Lost:
             for _, _, ident, _ in (one for one in self.refs if one[0] == repo):
                 Path(f"{own}/refs/kept/{ident}").write_text(f"{ident}\n")
             Path(f"{own}/HEAD").write_text("ref: refs/heads/none\n")   # last: only now it counts
-
-    def popped(self, repo, top, ident):
-        """Each file of the stash stands in the project as it was stashed, or was written since: `git stash pop` did that. The third
-        parent has the files that git did not know."""
-        from .owncopy import ask_git   # it imports this module
-        count = 0
-        for of in ([f"{ident}^1", ident], ["--root", "--no-commit-id", f"{ident}^3"]):
-            parts = ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "diff-tree", "-r", "-z", "--no-renames", *of)[0].split("\0")
-            for head, name in zip(parts[::2], parts[1::2]):
-                path, blob, count = f"{top}/{name}", head.split(" ")[3], count + 1
-                try:
-                    if path.startswith(self.before.folder + "/") and state_of(os.lstat(path)) != self.before.marks.get(path[len(self.before.folder) + 1:], ""):
-                        continue
-                    data = os.fsencode(os.readlink(path)) if os.path.islink(path) else Path(path).read_bytes()
-                except OSError:
-                    data = None
-                if (data is None) != (not blob.strip("0")) or data is not None and hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() != blob:
-                    return False
-        return count > 0
 
     def without_copy(self):
         """What is gone and has no copy: [(the outermost folder that is gone with nothing kept in it, or a file; how many files)]."""
@@ -977,7 +962,7 @@ class _Unit:
         """At the place stands what was kept. strict: byte for byte; else a repository only has to have each file, or
         the same commits, and no object with other bytes: a commit or a clean-up of git changes the rest."""
         if self.kind == "c":
-            return not is_repo(self.repo) or not _loose(self.repo, [(self.ref, self.kept)])
+            return not is_repo(self.repo) or not _loose(self.repo, [(self.ref, self.kept, self.text and os.path.dirname(self.repo))])
         if os.path.realpath(os.path.dirname(place)) != os.path.dirname(place):   # it is seen through a link that came since: another folder's
             return False
         if self.kind == "r":
@@ -1126,26 +1111,97 @@ def refs_of_folder(folder, gitdirs):
 
 
 def _loose(repo, refs):
-    """Of these (ref, its commit) those that nothing leads to now: {the two: "loose", or "gone" when git does not know the commit}. While
-    a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one."""
+    """Of these (ref, its commit, of a stash the folder of its files) those that nothing leads to now: {the two: "loose", or "gone" when git does not know the commit}. While
+    a branch is there, its own log leads to them, too: that is how an amend or a rebase leaves the old one. The log of HEAD does not count:
+    it goes on when a branch is deleted and made anew. A stash is not among them while what it changed stands somewhere."""
     from .owncopy import ask_git   # it imports this module
     now_is = _refs_at(repo)
     there, said = {one[0] for one in now_is.values()}, {}
-    asked = [one for one in refs if one[1] not in there]
+    tops = {one[:2]: one[2] for one in refs}
+    asked = [one for one in tops if one[1] not in there]
     if not asked:
         return {}
     git = "--git-dir=.", "--work-tree=."
     checked = ask_git(repo, None, "".join(f"{ident}^{{commit}}\n" for _, ident in asked), *git, "cat-file", "--batch-check=%(objectname)")[0].split("\n")
     commit = {one: None if line.endswith(" missing") else line for one, line in zip(asked, checked)}
-    for logs in (False, True):
-        of = [one for one in asked if commit.get(one) and (one[0] in now_is) == logs]
-        if logs and not os.path.isdir(f"{repo}/reftable"):   # without a log nobody can tell an amend from a new branch of that name
-            of = [one for one in of if os.path.lexists(f"{repo}/logs/{one[0]}")]
-        if of:
-            out, why = ask_git(repo, None, "".join(f"{commit[one]}\n" for one in of), *git, "rev-list", "--stdin", "--not", "--all", *["--reflog"][:logs])
-            loose = set(out.split("\n"))
-            said |= {one: "loose" for one in of if why or commit[one] in loose}
+    of = [one for one in asked if commit.get(one)]
+    if of:
+        out, why = ask_git(repo, None, "".join(f"{commit[one]}\n" for one in of), *git, "rev-list", "--stdin", "--not", "--all")
+        loose, until = set(out.split("\n")), time.monotonic() + 20   # for all of the stashes
+        said = {one: "loose" for one in of if (why or commit[one] in loose) and not (one[0] in now_is and (_in_own_log(repo, *one) or one[0].startswith("refs/tags/") and _in_branch_log(repo, commit[one], now_is)) or tops[one] and _stands(repo, tops[one], one[1], until))}
     return said | {one: "gone" for one in asked if not commit.get(one)}
+
+
+def _in_own_log(repo, ref, ident):
+    """A branch that is made anew begins a new log. Without a log nobody can tell that from an amend; a tag has none."""
+    from .owncopy import ask_git, small_text   # it imports this module
+    if os.path.isdir(f"{repo}/reftable"):
+        return ident in ask_git(repo, None, "", "--git-dir=.", "--work-tree=.", "reflog", "show", "--format=%H", ref, "--")[0]
+    log = f"{repo}/logs/{ref}"
+    return ident in small_text(log) or ref.startswith("refs/heads/") and not os.path.lexists(log)
+
+
+def _in_branch_log(repo, ident, now_is):
+    """A tag was moved along after an amend or a rebase, and the log of that branch leads to the old commit."""
+    return any(_in_own_log(repo, ref, ident) for ref in now_is
+               if ref.startswith("refs/heads/") and (os.path.isdir(f"{repo}/reftable") or os.path.lexists(f"{repo}/logs/{ref}")))
+
+
+def _stands(repo, top, ident, until):
+    """What the stash changed stands in the project now, as after `git stash pop`, or in a commit that a branch or a tag leads to. That a
+    file was written since says nothing. The third parent has the files that git did not know."""
+    from .owncopy import ask_git   # it imports this module
+
+    def ask(*args):
+        return ask_git(repo, until, "", "--git-dir=.", "--work-tree=.", *args)[0]
+    count, held = 0, ""
+    for of in ([f"{ident}^1", ident], ["--root", "--no-commit-id", f"{ident}^3"]):
+        parts = ask("diff-tree", "-r", "-z", "--no-renames", *of).split("\0")
+        for head, name in zip(parts[::2], parts[1::2]):
+            path, (_, mode, base, blob, _), count = f"{top}/{name}", head.split(" "), count + 1
+            if mode == "160000":   # a submodule: a pop leaves its files alone
+                continue
+            try:
+                data = os.fsencode(os.readlink(path)) if os.path.islink(path) else Path(path).read_bytes()
+            except OSError:
+                data = None
+            if not blob.strip("0"):   # the stash deleted it
+                if data is not None and not ask("log", "-1", "--format=%H", "--all", "--not", f"{ident}^1", "--full-history", "--no-renames", "--diff-filter=D", "--", f":(top,literal){name}"):
+                    return False
+                continue
+            if data is not None and hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == blob:
+                continue
+            held = held or "\n" + ask("rev-list", "--objects", "--all", "--not", f"{ident}^1")
+            if f"\n{blob}" in held:
+                continue
+            of = [os.fsencode(ask("cat-file", "blob", one)) for one in (base, blob)]
+            if data is None or not _brings_nothing(*of, data):   # the file as it was in the newest commits
+                versions = [line[:len(blob)] for line in held.split("\n") if line[len(blob):] == f" {name}"]
+                if not any(_brings_nothing(*of, os.fsencode(ask("cat-file", "blob", one))) for one in versions[:20]):
+                    return False
+    return count > 0 and time.monotonic() < until   # else an answer can be missing
+
+
+def _brings_nothing(base, stash, now):
+    """Each line that the stash brought to a file is in it now, and each that it took away is away. Lines that stand in the file more than
+    once, brackets and empty lines come and go with other work, so they count only when nothing else tells. Of a stash that only took
+    lines away, one that it left must be there: else the file is another one. Or the stash has only the name of a large file that git
+    keeps beside its own."""
+    was, has, there = (collections.Counter(line.rstrip(b"\r") for line in text.removesuffix(b"\n").split(b"\n") if text) for text in (base, stash, now))
+
+    def word(line):
+        return re.search(rb"[\w\x80-\xff]", line)
+
+    def telling(one, other):   # of the lines that one has more of, those that tell most
+        tells = {line: 1 if not word(line) else 2 if other[line] else 3 for line in one - other}
+        best = max(tells.values(), default=0)
+        return [line for line in tells if tells[line] == best], best
+    (more, brought), (less, took) = telling(has, was), telling(was, has)
+    if (brought > 1 or took < 2) and any(there[line] < has[line] for line in more):
+        return b"oid sha256:%s\n" % hashlib.sha256(now).hexdigest().encode() in stash
+    if (took > 1 or brought < 2) and any(there[line] > has[line] for line in less):
+        return False
+    return not has or bool(more) or bool(less) and any(there[line] and word(line) for line in has)
 
 
 def _missing_of(away):
@@ -1305,14 +1361,15 @@ def put_back(folder):
             failed.append(f"{_plain(place)} ({'something came there meanwhile' if os.path.lexists(place) else exc.strerror or exc})")
     failed += [f"{name} (its copy is not in the store any more)" for name in _missing_of(away)]
     said = "\n  ".join([f"Brought back {len(back)} of {len(back) + len(failed)}:", *back]) if back or failed else "Nothing to bring back: what can be is there."
-    all = [real]
+    all, of = [real], ""   # of: no more than this folder was looked at
     with suppress(*_DAMAGED):   # what came back can have the damage of an earlier attempt
-        all = list(of_project(os.fsdecode(base64.b64decode(_head_of(real)[3]))))
+        of = os.fsdecode(base64.b64decode(_head_of(real)[3]))
+        all = list(of_project(of))
         all += [] if real in all else [real]   # the project was moved, or the store does not say what it is for
     now = not_back(all)
     unsure = "" if away is not None else " ajx cannot tell whether a copy is missing there, for it has no list of them."
     if not now.left or now.only_never:   # the copies stay: a run that is at work can take the files again, or they went to the place of a disk that is away
-        what = "What lies there is back." if away is None else "All that ajx kept is back." if now.left else "All is back."
+        what = "What lies there is back." if away is None else "All that ajx kept is back." if now.left else f"All that ajx named is back in `{of}`." if of else "All that ajx named is back."
         now.lines = [*now.lines, f"{what} The copies stay in `{real}`.{unsure} Delete that folder when you go on with your work: else ajx tells what you change there as not as before."]
     elif unsure:
         now.lines.append(f"The copies stay in `{real}`.{unsure}")
@@ -1485,7 +1542,7 @@ def _brings_ref(unit, there):
     git = f"git -C {shlex.quote(os.path.dirname(unit.repo))}" if os.path.basename(unit.repo) == ".git" else f"git --git-dir={shlex.quote(unit.repo)}"
     short = unit.kept[:7]
     if ask_git(unit.repo, None, "", "--git-dir=.", "--work-tree=.", "cat-file", "-e", unit.kept)[1]:   # git cleaned it up since
-        if not os.path.isfile(f"{unit.own}/HEAD"):
+        if ask_git(unit.own, None, "", "--git-dir=.", "cat-file", "-e", unit.kept)[1]:
             return ""
         git = f"{git} fetch --no-tags {shlex.quote(unit.own)} refs/kept/{unit.kept} && {git}"
     if unit.text:
@@ -1527,7 +1584,7 @@ class Asked:
         key = unit.kind, unit.kept, place
         if key not in self.backs and unit.kind == "c" and is_repo(unit.repo):   # all of one folder at once: a large repository takes a second
             mine = {at: one for units, _ in self.units.values() if isinstance(units, tuple) for at, one in units[0].items() if one.kind == "c" and one.repo == unit.repo}
-            loose = _loose(unit.repo, [(one.ref, one.kept) for one in mine.values()])
+            loose = _loose(unit.repo, [(one.ref, one.kept, one.text and os.path.dirname(unit.repo)) for one in mine.values()])
             self.backs.update({("c", one.kept, at): (one.ref, one.kept) not in loose for at, one in mine.items()})
         if key not in self.backs:
             self.backs[key] = unit.is_back(place)

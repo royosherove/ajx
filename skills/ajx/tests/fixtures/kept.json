@@ -1,5 +1,5 @@
 {
- "comment": "Used by the Go and the Python suite. An attempt's worker runs `run` in the folder that holds the project p; then the command that ajx prints is typed word for word. before: makes the project. words: what ajx says, @ is that folder, K the attempt's folder in the store, <gone a>, <left a> and so on stand for the sentences below with these names; null: nothing. still: paths that differ from before after the command was typed: it brings back what is gone, and nothing else changes.",
+ "comment": "Used by the Go and the Python suite. An attempt's worker runs `run` in the folder that holds the project p; then the command that ajx prints is typed word for word. before: makes the project. words: what ajx says, @ is that folder, K the attempt's folder in the store, <gone a>, <left a> and so on stand for the sentences below with these names; null: nothing. still: paths that differ from before after the command was typed: it brings back what is gone, and nothing else changes. stash_lines: a file before a stash, in it, and now; and whether what the stash changed stands in it now.",
  "sentences": {
   "databases": "Not as before in `@/p`, and for you to decide: %. What stood there before lies under the same names in `K/0`.",
   "link": "In `@/p`, % is a link now: what you copy there goes into the folder that it leads to. Move it away, then ask `ajx status` again: ajx can bring back what stood there.",
@@ -123,6 +123,34 @@
   {"name": "the project is a part of a repository", "before": "mkdir -p m/x/q; rmdir p; ln -s m/x/q p; cd m; git init -q .; echo a > a; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; git checkout -qb f; git -c user.name=a -c user.email=a@example.com commit -qm own --allow-empty; git checkout -q -; echo 1 > x/q/n", "run": "cd m; git branch -qD f", "words": "<loose the branch f (*)>", "still": null},
   {"name": "a worktree made here of a repository elsewhere", "before": "mkdir m; cd m; git init -q .; echo a > a; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; rmdir ../p; git worktree add -q -b mine ../p; cd ../p; git worktree add -q -b f w; cd w; git -c user.name=a -c user.email=a@example.com commit -qm own --allow-empty", "run": "cd p; git worktree remove --force w; git branch -qD f", "words": "<gone w/.git, w/a> <loose the branch f (*)> <never @/m/.git/worktrees/w>", "still": null},
   {"name": "a journal that was done with is hot now", "before": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; d 1 a.db; head -c 512 /dev/zero > p/a.db-journal", "run": "d() { printf 'SQLite format 3\\000%s' $1 > p/$2; }; z() { printf '%s\\000' $1 > p/$2; }; d 2 a.db; printf '\\331\\325\\005\\371\\040\\241\\143\\327x' > p/a.db-journal", "words": "<databases a.db> <beside a.db|a.db, a.db-journal|a.db, a.db-journal>", "still": ["p/a.db", "p/a.db-journal"]},
-  {"name": "a stash made without a branch, and a nested worktree", "before": "mkdir m; cd m; git init -q .; echo a > a; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; rmdir ../p; git worktree add -q --detach ../p; cd ../p; echo b > a; git -c user.name=a -c user.email=a@example.com stash -q; git worktree add -q -b n w; cd w; echo c > a; git -c user.name=a -c user.email=a@example.com stash -q", "run": "cd p/w; git stash pop -q; git stash drop -q", "words": "<loose the stash * (*)> <left w/a>", "still": null}
+  {"name": "a stash made without a branch, and a nested worktree", "before": "mkdir m; cd m; git init -q .; echo a > a; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; rmdir ../p; git worktree add -q --detach ../p; cd ../p; echo b > a; git -c user.name=a -c user.email=a@example.com stash -q; git worktree add -q -b n w; cd w; echo c > a; git -c user.name=a -c user.email=a@example.com stash -q", "run": "cd p/w; git stash pop -q; git stash drop -q", "words": "<loose the stash * (*)> <left w/a>", "still": null},
+  {"name": "stashes are cleared whose files were written since", "before": "cd p; git init -q .; echo a > a; printf '1\\n2\\n' > b; echo c > c; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; echo 4 >> a; git -c user.name=a -c user.email=a@example.com stash -q; echo 1 > b; git -c user.name=a -c user.email=a@example.com stash -q; rm c; git -c user.name=a -c user.email=a@example.com stash -q; echo n > n; git -c user.name=a -c user.email=a@example.com stash -qu; echo today >> a", "run": "cd p; git reset -q --hard; echo new >> b; echo new >> c; echo new > n; git stash clear", "words": "<loose the stash * (*), the stash * (*), the stash * (*), the stash * (*)> <left a, b, c>", "still": null},
+  {"name": "stashes are popped whose files were written since", "before": "cd p; git init -q .; echo a > a; printf '1\\n2\\n' > b; echo c > c; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; echo 4 >> a; git -c user.name=a -c user.email=a@example.com stash -q; echo 1 > b; git -c user.name=a -c user.email=a@example.com stash -q; rm c; git -c user.name=a -c user.email=a@example.com stash -q; echo n > n; git -c user.name=a -c user.email=a@example.com stash -qu", "run": "cd p; git stash pop -q; echo more >> n; git stash pop -q; git stash pop -q; echo 3 >> b; git stash pop -q; git -c user.name=a -c user.email=a@example.com commit -qam p; echo new > a; git -c user.name=a -c user.email=a@example.com commit -qam q", "words": "<gone c> <left a, b>", "still": null},
+  {"name": "a branch and a tag are made anew and the log of HEAD has the old ones", "before": "cd p; git init -q .; echo a > a; printf '1\\n2\\n' > b; echo c > c; git add -A; git -c user.name=a -c user.email=a@example.com commit -qm x; git checkout -qb f; git -c user.name=a -c user.email=a@example.com commit -qm f --allow-empty; git checkout -q --detach; git -c user.name=a -c user.email=a@example.com commit -qm t --allow-empty; git tag v1; git checkout -q -", "run": "cd p; git checkout -q --detach HEAD~1; git branch -qD f; git branch f; git tag -d v1; git tag v1", "words": "<loose the branch f (*), the tag v1 (*)>", "still": null}
+ ],
+ "stash_lines": [
+  ["f\n}\ng\n}\n", "f\n}\ng\n}\nfour\n}\n", "g\n}\nfour\n}\n", true],
+  ["a\nerr\nb\nerr\n", "a\nerr\nb\nerr\nfour\nerr\n", "b\nerr\nfour\nerr\n", true],
+  ["a\nerr\n", "a\nerr\nerr\n", "a\nerr\n", false],
+  ["a\nerr\nerr\n", "a\nerr\n", "a\nerr\nerr\n", false],
+  ["a\nb\n", "a\n}\n", "a\nmore\n", true],
+  ["a\n}\n", "a\nfour\n", "a\n}\n", false],
+  ["1\n2\n", "1\n2\nnew\n", "1\n2\n", false],
+  ["1\n2\n", "1\n2\nnew\n", "0\n1\n2\nnew\nmore", true],
+  ["1\n2\n", "1\r\n2\r\nnew\r\n", "1\n2\nnew\n", true],
+  ["1\n2\n3\n", "1\ntwo\n3\n", "1\n2\n3\n", false],
+  ["1\n2\n3\n", "1\ntwo\n3\n", "1\ntwo\nthree\n", true],
+  ["1\n2\n3\n", "1\n3\n", "1\n2\n3\n4\n", false],
+  ["1\n2\n3\n4\n", "1\n4\n", "1\n3\n4\n", false],
+  ["1\n2\n}\n", "1\n", "1\n4\n}\n", true],
+  ["1\n2\n", "1\n", "other\n", false],
+  ["1\n}\n}\n", "1\n}\n", "1\n}\n}\n", false],
+  ["1\n\n\n", "1\n\n", "1\n\n", true],
+  ["1\n# \u00e9\u00e9\n\u00e9\u00e9\n", "1\n# \u00e9\u00e9\n", "1\n# \u00e9\u00e9\n\u00e9\u00e9\n", false],
+  ["1\n2\n", "2\n1\n", "1\n2\n3\n", false],
+  ["", "", "more\n", true],
+  ["1\n", "", "more\n", true],
+  ["1\n", "", "1\n", false],
+  ["", "version https://git-lfs.github.com/spec/v1\noid sha256:cd42404d52ad55ccfa9aca4adc828aa5800ad9d385a0671fbcbf724118320619\nsize 5\n", "value", true]
  ]
 }
