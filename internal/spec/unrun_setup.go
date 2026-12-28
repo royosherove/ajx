@@ -29,6 +29,7 @@ var (
 	stays = time.Date(2001, 2, 3, 4, 5, 0, 0, time.UTC)
 	// setting is a line that gives a name a value (NAME=value, name: value, "name": value, name "x" {), inQuotes a text in quotes.
 	lineOfComment = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|;|\*|/\*|<!--).*`)
+	someName      = regexp.MustCompile(`\w+`)
 	someWord      = regexp.MustCompile(`[\w-]{3,}`)
 	setting       = regexp.MustCompile(`(?m)^[ \t{,-]*(?:export )?["']?[A-Za-z](?:[\w.-]|\[[^\]\n]*\])*["']?[ \t]*(?:=>|[?:+]?=|:)[ \t]*[^\s=].*|^[ \t]*\w+(?:[ \t]+"[^"\n]*")*[ \t]*\{.*`)
 	givenValue    = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*:?=[ \t]*["']?([^"'\s]+)`)
@@ -808,19 +809,32 @@ func OwnKeys(root string) (names []string) {
 	return names
 }
 
-// SetsInFiles are the names that a file of the project gives a value: no source code, no prose, no sample.
-func SetsInFiles(root string) (names []string) {
-	for rel := range smallFiles(root) {
-		if quietFile(rel) || isSample(rel) {
+// KeysInFiles: which of these variables a file of the project, or one beside the trial, gives a value (sets), and which one has by its name
+// (named), tests and scripts too. No prose, no sample, no trial file, no reports.
+func KeysInFiles(sp M, workspace string, names []string) (sets, named []string) {
+	out, ws := util.S(util.Get(sp, "trial", "output_dir")), util.S(util.Get(sp, "trial", "workspace_root"))
+	for _, root := range []string{workspace, util.S(util.Get(sp, "task", "fixture_dir")), filepath.Dir(Resolve(util.S(sp["path"])))} {
+		if root == "" {
 			continue
 		}
-		for _, pair := range pairsOf(root, rel) {
-			if !noPlace.MatchString(pair[1]) {
-				names = append(names, pair[0])
+		for rel := range smallFiles(root, out, ws) {
+			code, text := realThings().Code.MatchString(rel), textOf(root, rel)
+			if !code && realThings().Aside.MatchString(rel) || isSample(rel) || strings.HasSuffix(rel, ".toml") && strings.Contains(text, "[[cells]]") {
+				continue
+			}
+			for _, name := range names {
+				if slices.Contains(someName.FindAllString(text, -1), name) {
+					named = append(named, name)
+				}
+			}
+			for _, pair := range pairsOf(root, rel) {
+				if !code && slices.Contains(names, pair[0]) && !noPlace.MatchString(pair[1]) {
+					sets = append(sets, pair[0])
+				}
 			}
 		}
 	}
-	return names
+	return sets, named
 }
 
 // AsksAgain: what runs in the workspace from now on is not what the person looked at.
@@ -850,8 +864,9 @@ func quietFile(rel string) bool {
 	return realThings().Code.MatchString(rel) || realThings().Aside.MatchString(rel)
 }
 
-// smallFiles are the small files below root, each with what tells that it was written again.
-func smallFiles(root string) map[string]string {
+// smallFiles are the small files below root, each with what tells that it was written again. past: folders to leave out, and with them
+// each one of ajx's own.
+func smallFiles(root string, past ...string) map[string]string {
 	out := map[string]string{}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		rel, _ := filepath.Rel(root, path)
@@ -862,7 +877,7 @@ func smallFiles(root string) map[string]string {
 			return nil
 		}
 		if d.IsDir() {
-			if name := d.Name(); path != root && (name == ".git" || name == "node_modules" || isVenv(path) || pastFiles.MatchString(rel+"/") || knownCache.MatchString(path)) {
+			if name := d.Name(); path != root && (len(past) > 0 && (slices.Contains(past, path) || name == ".ajx-console" || name == ".ajx-workspaces" || isFile(filepath.Join(path, "matrix-plan.json"))) || name == ".git" || name == "node_modules" || isVenv(path) || pastFiles.MatchString(rel+"/") || knownCache.MatchString(path)) {
 				return filepath.SkipDir
 			}
 			return nil

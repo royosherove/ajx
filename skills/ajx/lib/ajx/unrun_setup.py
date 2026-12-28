@@ -391,9 +391,18 @@ def own_keys(root):
     return {name for rel in _dates(root) if os.path.basename(rel) in (".env", ".env.local") for name, value in _GIVEN.findall(_text(root, rel)) if len(value) >= 16 and re.search("[0-9]", value)}
 
 
-def sets_in_files(root):
-    """The names that a file of the project gives a value: no source code, no prose, no sample."""
-    return {name for rel in _dates(root) if not _quiet(rel) and not _sample(rel) for name, value in _VALUE.findall(_text(root, rel)) if not _NOWHERE.match(value)}
+def keys_in_files(spec, workspace, names):
+    """(those of these variables that a file of the project, or one beside the trial, gives a value; those that one has by the name), tests and scripts
+    too. No prose, no sample, no trial file, no reports."""
+    sets, named, past = set(), set(), (str(spec["trial"].get("output_dir") or ""), str(spec["trial"].get("workspace_root") or ""))
+    for root in (workspace, spec["task"].get("fixture_dir"), os.path.dirname(os.path.realpath(spec["path"]))):
+        for rel in _dates(str(root), past) if root else ():
+            code, text = _has(LIST["code"], rel), _text(str(root), rel)
+            if not code and _has(LIST["aside"], rel) or _sample(rel) or rel.endswith(".toml") and "[[cells]]" in text:
+                continue
+            named |= names & set(re.findall(r"\w+", text, re.A))
+            sets |= {name for name, value in _VALUE.findall(text) if not code and name in names and not _NOWHERE.match(value)}
+    return sets, named
 
 
 def asks_again(workspace):
@@ -418,12 +427,14 @@ def _quiet(rel):
     return _has(LIST["code"], rel) or _has(LIST["aside"], rel)
 
 
-def _dates(root):
-    """The small files, with what tells that one was written again."""
+def _dates(root, past=()):
+    """The small files, with what tells that one was written again. past: folders to leave out, and with them each one of ajx's own."""
     out = {}
     for folder, names, files in os.walk(root):
         rel = os.path.relpath(folder, root)
         names[:] = [name for name in names if name not in (".git", "node_modules") and not is_venv(f"{folder}/{name}") and not waysback.PAST_FILES.search(os.path.normpath(f"{rel}/{name}") + "/") and not waysback.KNOWN_CACHE.search(f"{folder}/{name}")]
+        if past:
+            names[:] = [name for name in names if f"{folder}/{name}" not in past and name not in (".ajx-console", ".ajx-workspaces") and not os.path.isfile(f"{folder}/{name}/matrix-plan.json")]
         for name in files:
             at = os.path.normpath(f"{rel}/{name}")
             try:

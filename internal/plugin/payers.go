@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -210,6 +211,9 @@ var paysOnly = map[string]string{"ANTHROPIC_API_KEY": "claude-code", "ANTHROPIC_
 
 // AgentKey: nothing but an agent signs in with it.
 func AgentKey(name string) bool { return paysOnly[name] != "" }
+
+// AgentKeys are all of them.
+func AgentKeys() []string { return slices.Sorted(maps.Keys(paysOnly)) }
 
 // TableNames are the variables of the shell that a sign-in table names for the checks and the cleanup.
 func TableNames(auth Auth) (names []string) {

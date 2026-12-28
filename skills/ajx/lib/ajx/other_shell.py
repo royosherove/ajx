@@ -102,7 +102,11 @@ def others(run, cleans, checks):
     lost = marks_lost(run)
     reaches = not run.environment_profile and (cleans or any(check["type"] not in ("shell", "http") or unrun_setup.check_reaches(run.spec, run.cell, where(run), check) for check in checks))
     home, keys = payers.agents_own(run.spec)
-    in_file = functools.cache(lambda: unrun_setup.sets_in_files(where(run)) | unrun_setup.sets_in_files(run.spec["task"].get("fixture_dir") or "/nowhere"))
+    in_files = functools.cache(lambda: unrun_setup.keys_in_files(run.spec, where(run), payers.AGENT_KEYS | keys))
+
+    def leads(name, now):   # a missing key leads on where a file has another one, a renewed one where a script reads it
+        sets, words = in_files()
+        return name in sets or now and name in words
     due, out = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks]), {}
     for name in {*saved["values"], *due, *os.environ} if reaches else due:
         was, now = saved["values"].get(name) or (saved.get("others") or {}).get(_mark(key, name)), _mark(key, name, os.environ[name]) if name in os.environ else None   # others: as that ajx kept them
@@ -111,7 +115,7 @@ def others(run, cleans, checks):
         if not was and "others" in saved and env_name_matches(name, _LIST["before"].split()):   # an older ajx kept no mark of these
             continue
         agents = name in payers.AGENT_KEYS or name in keys
-        if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and name not in in_file()):
+        if agents and was != now and ("agent_keys" not in saved or (not now or was and not lost and name in _RENEWED) and name not in due and not leads(name, now)):
             continue   # a key that is only missing leads nowhere else, and a new token is that of the same person. An older ajx kept no mark of them
         anew = not agents and (env_name_matches(name, _ANEW) or name in home) or was and now and os.environ.get("CI") and env_name_matches(name, _JOB)
         if was != now and (name in due or not anew):

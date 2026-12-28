@@ -126,6 +126,22 @@ class OtherShellTest(unittest.TestCase):
                     for later in ({}, other):   # a command names it, or a table for the task
                         self.assertEqual(self.asks(files, first, later, teardown=f"drop ${name}"), ([name], []))
                         self.assertEqual(self.asks(files, first, later, table=(name,)), ([name], []))
+        token, sh = "CODEX_ACCESS_TOKEN", "#!/bin/sh\ncurl -H \"$CODEX_ACCESS_TOKEN\" h\n"
+        for file, asks in (("p/tools/reset.sh", True), ("p/tests/test_api.py", True), ("reset.sh", True), ("tools/reset", True), ("p/README.md", False), ("p/.github/workflows/ci.yml", False), ("t.toml", False),
+                           ("out/runs/a/state.json", False), ("old/runs/a/state.json", False), (".ajx-console/x", False), ("p/my.sh", False)):
+            run = self.attempt({}, (), "make reset")
+            root = Path(run.spec["path"]).parent
+            run.spec["trial"] = {"output_dir": str(root / "out"), "workspace_root": str(root / "ws")}
+            (root / "old").mkdir()
+            (root / "old" / "matrix-plan.json").write_text("{}")
+            (root / file).parent.mkdir(parents=True, exist_ok=True)
+            (root / file).write_text(sh.replace(token, "MY_" + token) if file == "p/my.sh" else sh + "[[cells]]\n" * (file == "t.toml"))
+            with self.subTest(file), mock.patch.dict(os.environ, {token: "1"}, clear=True):
+                other_shell.record(run)
+                with mock.patch.dict(os.environ, {token: "2"}, clear=True):
+                    self.assertEqual({*other_shell.others(run, True, ())[0]}, {token} if asks else set())
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    self.assertEqual(other_shell.others(run, True, ())[0], {})
         run = self.attempt({}, (), "make reset")   # the table hands it to its own agent: only missing says nothing, another one does
         run.auth.conf = {"env": {"ANTHROPIC_API_KEY": "${MY_KEY}"}}
         run.spec["auth"] = {"a": run.auth.conf}
