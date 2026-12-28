@@ -843,10 +843,11 @@ class SignalTest(unittest.TestCase):
     def test_no_signal_comes_after_a_process_at_its_time_limit_is_gone(self):
         """The narrator and the reporter have no owner: a late KILL would hit whoever has the number then."""
         with tempfile.TemporaryDirectory() as tmp:
+            before = set(threading.enumerate())   # a timer of an earlier test can still be ending
             result = run_streaming(["sleep", "600"], tmp, Path(tmp) / "o", Path(tmp) / "e", 0.3)
             self.assertTrue(result["timed_out"])
             time.sleep(0.2)
-            self.assertEqual([t for t in threading.enumerate() if isinstance(t, threading.Timer)], [])
+            self.assertEqual([t for t in threading.enumerate() if isinstance(t, threading.Timer) and t not in before], [])
 
     def test_without_a_subreaper_no_single_process_is_signalled(self):
         self.family.whole = False

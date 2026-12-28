@@ -5616,6 +5616,8 @@ def _reports_of(out, log):
 
 def bring_reports(out, log):
     """For a command that names the attempts in out: they can be gone, and ajx still has them."""
+    if dead := specmod.dead_link(out):
+        raise specmod.SpecError(dead)
     if str(out or "") and kept_reports.left(out):
         os.makedirs(out, exist_ok=True)
         lock = acquire_lock(Path(out))
@@ -5838,6 +5840,8 @@ def refuse_output(spec, plan=None, stages=None):
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck."""
     out = Path(spec["trial"]["output_dir"])
+    if dead := specmod.dead_output(spec):
+        raise specmod.SpecError(dead)
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
         raise render.ForeignFileError(found)
@@ -5958,6 +5962,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     if recovery and not cleanup_only(stages):
         raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
     out = Path(spec["trial"]["output_dir"])
+    if dead := specmod.dead_output(spec):   # before anything makes that folder
+        from . import left_worker
+        left_worker.refuse(spec)
+        if problem := lock_problem(out, spec.get("_output_name")):
+            raise LockedError(problem)
+        raise specmod.SpecError(dead)
     if recovery and not out.is_dir():
         bring_reports(out, log)
     if recovery and not out.is_dir():
@@ -6132,6 +6142,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if reports.ended:
                 return
             reports.ended = True
+            reports.owed = lambda name: project_files.owes(out, name)
             back, lost = reports.end()
             if back:
                 log(f"NOTE reports of {inputfiles.listing(back)} were gone: something deleted them while ajx was at work, maybe a command of a later attempt. "

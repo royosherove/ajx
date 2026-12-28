@@ -216,10 +216,13 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         escape.write_text("import os, time\nif os.fork():\n    os._exit(0)\nos.setsid()\n"
                           f"open({str(self.pidfile)!r}, 'w').write(str(os.getpid()))\n"
                           "for _ in range(3000):\n    os.write(1, b'x' * 1000)\n    time.sleep(0.01)\n")
-        threads = threading.active_count()
+        before = set(threading.enumerate())   # those of an earlier test can still be ending, so their number says nothing
         res = run_shell(f"{sys.executable} -I {escape}; sleep 611", self.tmp, timeout=1)
         self.assertTrue(res["timed_out"], res)
-        self.assertEqual(threading.active_count(), threads)
+        end = time.monotonic() + 5
+        while (stays := set(threading.enumerate()) - before) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(stays, set())
         self.assertTrue(_gone(self._child_pid()), "the pipe of the escaped child is still being read")
 
 

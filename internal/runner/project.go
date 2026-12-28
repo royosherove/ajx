@@ -356,6 +356,9 @@ func cleanupOwed(trial, out, id string) string {
 	return "its cleanup is not confirmed: " + strings.ReplaceAll(text, "<trial>", util.ShellQuote(trial)) + "."
 }
 
+// owes: the cleanup of this attempt in out is not confirmed.
+func owes(out, id string) bool { why, _ := CleanupLeftIn(out, id); return why != "" }
+
 // owedElsewhere are parts of NotBack for the cleanups that they owe.
 func owedElsewhere(trial, here string) (parts []M) {
 	for _, out := range KilledElsewhere(trial, here) {
@@ -429,7 +432,13 @@ func GoneReports(out string) (parts []M) {
 	}
 	kept := keptReports(out, LockError(out) == nil)
 	for _, id := range util.SortedKeys(kept) {
-		tell(id, "reports of it are gone from `"+out+"`. ajx still has them in `"+kept[id]+"`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. If you deleted them yourself, delete that folder too.")
+		text := "reports of it are gone from `" + out + "`. ajx still has them in `" + kept[id] + "`: the next `ajx run` of this trial puts them back, once nothing else stands in their place. "
+		if owed := cleanupOwed(util.S(util.ReadMap(spec.KeptFor(out).Reports() + "/matrix-plan.json")["trial_file"]), out, id); owed != "" {
+			text += "I" + owed[1:] + " After that: if"
+		} else {
+			text += "If"
+		}
+		tell(id, text+" you deleted them yourself, delete that folder too.")
 	}
 	return parts
 }
@@ -437,7 +446,7 @@ func GoneReports(out string) (parts []M) {
 // SeesReports is for a command that looked at out: nothing is missing there, so no second name of a report stays behind.
 func SeesReports(out string) {
 	if !isDir(out) || !isDir(spec.KeptFor(out).Reports()) || LockError(out) != nil || // the lock would make a folder in the place of one that was moved
-		len(allLeftWorkers(out, true, false)) > 0 { // it can still delete them
+		len(allLeftWorkers(out, true, false)) > 0 || slices.ContainsFunc(AttemptsOf(out), func(id string) bool { return owes(out, id) }) { // it can still delete them
 		return
 	}
 	if lock, err := AcquireMatrixLock(out); err == nil {

@@ -194,7 +194,8 @@ func LostSince(record string, left []string, known bool) bool {
 	if rec.Stopped {
 		return true
 	}
-	return !rec.lastWord() && RecordedWorker(record) != WorkerChildRuns
+	// In this order: the owner writes its last word and then ends, so when it does not run any more, the word is there.
+	return RecordedWorker(record) != WorkerChildRuns && !rec.lastWord()
 }
 
 func (r procRow) ended() bool {

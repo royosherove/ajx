@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "11bf2696264ed6c77f0550526999222758dfa7dc",
+  "sync_commit": "b14a42dbfe1315a6a74f6cc74f3176089db4f912",
   "checks": [
     {
       "id": "go",
@@ -468,12 +468,12 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "RunMatrix",
-      "sha256": "bd44563d698ff41547c33fafb03bd3cd2e15a5bf7257e10abd11a55a06cfb99b"
+      "sha256": "8f68458e69bb41184c97fbbdd8e4a93f55a6456e1f1c5d4de16e399eaa02dfed"
     },
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "39051db756f7d591c3c87928ceca81398c3022ab3b6f775906f61dd1fc581b3a"
+      "sha256": "142ec27d8a90d78b877b2eaad43fb48e2c8cd5b5139de696d924341a32df2d1b"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -593,12 +593,12 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "5128bbd27a4e4de5de26db8a63326a6498d1e1de437ba9e414749238361a6d5b"
+      "sha256": "b39c4b2be1f73a27bb9bdf8eccfb4c54011c3526164b9e178cbecbf0d869a890"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "refuse_output",
-      "sha256": "dbf23a1dd5a926ad8d2308e63a48197127520599a493f7beb0c735e8abf3bc49"
+      "sha256": "bd046ab9f5f91f0c1f0245f55fd829b1780ec2c5e8b30155c7b74eaadecdfc86"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -663,12 +663,12 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "inspectMatrix",
-      "sha256": "c9d3fcf5afadf0c2b6a584bb771a43f639756b9921f51a2c2f7161655e986617"
+      "sha256": "725ff45c8f20745612405b3de59244b6c76e202966996e0bff58d520c979e852"
     },
     {
       "file": "internal/ci/output.go",
       "function": "Session.claimOutput",
-      "sha256": "337d3b6f8b83b8d7815a13d4a871ac343a103f0bd9f7bac62d0a95ae736539f4"
+      "sha256": "eeba12f0b5a6952611cb600c8c02c33415f55a668631fa3a1e8de138e82ec4d7"
     },
     {
       "file": "internal/runner/run.go",

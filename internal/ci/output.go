@@ -54,6 +54,9 @@ func (s *Session) claimOutput(out string) error {
 	if left, _ := runner.LeftTexts(out, name, spec.Resolve(s.o.Trial), s.o.Output == ""); left != "" {
 		return &runner.LockedError{Msg: left}
 	}
+	if dead := spec.DeadOutput(util.M{"_output_name": name}); dead != "" {
+		return errors.New(dead)
+	}
 	lock, err := runner.AcquireMatrixLock(out, name)
 	if err != nil {
 		return err
