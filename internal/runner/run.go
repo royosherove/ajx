@@ -421,6 +421,7 @@ func nilIfEmpty(m M) any {
 // ------------------------------------------------------------------ state
 
 func (r *Run) save() error {
+	r.oursBack()
 	if err := r.ownFolder(); err != nil {
 		r.unsaved = err
 		return err
@@ -435,6 +436,16 @@ func (r *Run) save() error {
 	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
 	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
 	return err
+}
+
+// oursBack: a command that ran can have deleted the key of the marks, and the reports: their .gitignore comes back before ajx writes anything there.
+func (r *Run) oursBack() {
+	if path := spec.Resolve(util.S(r.Spec["path"])); r.settingsKey != "" && exists(path) {
+		spec.SettingsKey(path, true)
+	}
+	if r.reports != nil {
+		r.reports.OutOfGit(r.RunID)
+	}
 }
 
 func (r *Run) stages() M {
@@ -640,6 +651,7 @@ func (r *Run) command(cmd M, ctx *plugin.Ctx, defaultLocation string) (M, error)
 	spec.NoteWorkspace(ctx.Spec, ctx.Workspace)
 	r.addGiven()
 	res := plugin.ContextShell(util.S(cmd["run"]), ctx, util.Int(cmd["timeout"], 600), location)
+	r.oursBack()
 	if util.Truthy(res["interrupted"]) || ctx.Context().Err() != nil {
 		return res, util.ErrInterrupted
 	}
@@ -1149,6 +1161,9 @@ func (r *Run) stagePrepare() error {
 		if interruptedCmd || r.interrupted() {
 			return util.ErrInterrupted
 		}
+		for _, rec := range preflight {
+			rec["auth_errors"] = util.List(r.keepBack(rec, util.Strings(rec["auth_errors"])))
+		}
 		if err := r.writeJSON("preflight.json", mapsList(preflight)); err != nil {
 			return err
 		}
@@ -1203,6 +1218,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		r.afterDocker()
+		r.keepBack(res, nil)
 		setupResults = append(setupResults, pick(res, "cmd", "exit_code", "timed_out", "started_at",
 			"stopped_at", "stdout", "stderr", "location"))
 		if err := r.writeJSON("setup.json", setupResults); err != nil {
@@ -1296,6 +1312,7 @@ func (r *Run) stagePrepare() error {
 	if err != nil {
 		return err
 	}
+	productVersion = r.versionGiven(productVersion, nil)
 	// Asked again as a later run will ask it: only the two answers outside an attempt can be compared.
 	var outside any
 	if v := util.S(productVersion); v != "" && !strings.HasPrefix(v, noVersion) {
@@ -1304,7 +1321,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if o != "" {
-			outside = o
+			outside = r.versionGiven(o, v)
 		}
 	}
 	hb := r.Harness.Base()
@@ -1823,6 +1840,7 @@ func (r *Run) stageVerify() (err error) {
 			own = spec.OwnServersBefore(r.Spec, check, r.Cell)
 			gitSaid()
 			res, err = r.runCheck(plug, check, ctx)
+			r.oursBack()
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}
@@ -2157,7 +2175,11 @@ func (r *Run) salt(create bool) (salt, sign string) {
 		r.settingsKey = key
 	}
 	if key != "" {
-		return spec.KeyedDigest(key, token), spec.KeyedDigest(key, "key")
+		sign = spec.KeyedDigest(key, "key")
+		givenElsewhere.Lock()
+		givenElsewhere.keys[sign] = key
+		givenElsewhere.Unlock()
+		return spec.KeyedDigest(key, token), sign
 	}
 	return token, ""
 }
@@ -2640,10 +2662,7 @@ func (r *Run) stageTeardown() error {
 			if err != nil {
 				return err
 			}
-			if names := r.goneValues(); pv != env["product_version_before"] && len(names) > 0 { // that one is on record already
-				pv = "unavailable (" + whyNotKept(names) + ")"
-			}
-			env["product_version_after"] = pv
+			env["product_version_after"] = r.versionGiven(pv, env["product_version_before"])
 		}
 	}
 	if err := r.writeJSON("environment.json", env); err != nil && !util.DiskFull(err) {

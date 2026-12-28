@@ -26,8 +26,8 @@ HOLDS_SIGN_INS = re.compile(r"[a-z]+\.reporter|host-environment")
 OUT_FILES = (".gitignore", "task-prompt.md", "matrix-plan.json", "input-files.json")
 # What ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home, host-environment),
 # so only these files have a second name. ajx never takes one of them away, so they are missed at any time; only project-files goes, after
-# its second name (kept.Store.closes).
-OWN_FILES = tuple("""project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+# its second name (kept.Store.closes). The .gitignore comes back before the others: git takes in what stands there without it.
+OWN_FILES = tuple(""".gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
     telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
     journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
     execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
@@ -153,6 +153,14 @@ class Reports:
             if self._keep_files(folder, copies, OWN_FILES, begins):
                 self.came.add(name)
 
+    def out_of_git(self, name):
+        """The .gitignore of the output folder and of this attempt are there, when they were there before."""
+        with self.kept.lock, suppress(OSError, ValueError):
+            folder, copies = f"{self.kept.out}/runs/{name}", f"{self.kept.dir}/reports"
+            if kept.home() and os.path.realpath(folder) == folder and os.path.isdir(f"{copies}/runs/{name}"):
+                self._keep_files(self.kept.out, copies, OWN_FILES[:1])
+                self._keep_files(folder, f"{copies}/runs/{name}", OWN_FILES[:1])
+
     def _keep_files(self, folder, copies, names, begins=False):
         """Gives these files second names in copies. True: one that was gone came back."""
         came = False
@@ -165,7 +173,7 @@ class Reports:
             elif there and stat.S_ISREG(there.st_mode) and (not copy or (there.st_dev, there.st_ino) != (copy.st_dev, copy.st_ino) and (there.st_size, there.st_mtime_ns) != (copy.st_size, copy.st_mtime_ns)):
                 with suppress(FileNotFoundError):
                     os.unlink(new)
-                how = _gives(path, new, file == "state.json" or self.room >= there.st_size and not (begins and file.startswith("execute.")))
+                how = _gives(path, new, file in ("state.json", ".gitignore") or self.room >= there.st_size and not (begins and file.startswith("execute.")))
                 self.room -= there.st_size if how == "copied" else 0
                 if how:
                     os.replace(new, at)   # a kill leaves the old one or the new one
@@ -226,7 +234,7 @@ class Reports:
         back, gone, stays = [], {}, False
         with self.kept.lock:
             self.room = ROOM
-            for name in (*self.ids, *OUT_FILES):
+            for name in (*OUT_FILES[:1], *self.ids, *OUT_FILES[1:]):   # the .gitignore first, as in OWN_FILES
                 mark = "" if name in OUT_FILES else "/state.json"
                 there, copy = f"{self.kept.out}/{_at(name)}", f"{self.kept.dir}/reports/{_at(name)}"
                 missed, has, made = not os.path.lexists(there + mark), bool(kept.home()) and os.path.lexists(copy + mark), 0
@@ -248,6 +256,7 @@ class Reports:
                     continue
                 if has and (not mark or _miss(copy, there)) and os.path.realpath(there) == there:   # else a link that came in the place of the folder leads elsewhere
                     with suppress(OSError):
+                        os.makedirs(self.kept.out, exist_ok=True)   # _second would close it to others
                         made = self._second(copy, there)
                 if made and mark:
                     back.append(name)
@@ -286,7 +295,7 @@ class Reports:
                 os.mkdir(at, 0o700)
             elif not stat.S_ISDIR(os.lstat(at).st_mode):
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)   # or a link that leads elsewhere
-            for name in sorted(os.listdir(path), key=os.fsencode):
+            for name in sorted(os.listdir(path), key=lambda name: (name != ".gitignore", os.fsencode(name))):
                 if f"{path}/{name}" != but and not (but and HOLDS_SIGN_INS.fullmatch(name)):
                     self._give(f"{path}/{name}", f"{at}/{name}", made)
         elif there or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):

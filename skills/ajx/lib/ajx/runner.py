@@ -2146,6 +2146,7 @@ class Run(held_sign_in.Holder):
 
     def save(self):
         self._unsaved = True
+        self._ours_back()
         if not self.copied:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.state["place"] = _place_of(self.run_dir)
@@ -2156,6 +2157,13 @@ class Run(held_sign_in.Holder):
         if not self._git_asked:   # after the state: a folder with another file and no state is a damaged attempt
             self._git_asked = True
             util.own_folder(self.run_dir, ours=True, top=self.out_dir, siblings=True)
+
+    def _ours_back(self):
+        """A command that ran can have deleted the key of the marks, and the reports: their .gitignore comes back before ajx writes anything there."""
+        if self._settings_key and os.path.isfile(self.spec["path"]):
+            inputfiles.settings_key(Path(self.spec["path"]).resolve(), True)
+        if self.reports:
+            self.reports.out_of_git(self.run_id)
 
     def status(self, stage):
         return self.state["stages"].get(stage, {}).get("status")
@@ -2388,8 +2396,10 @@ class Run(held_sign_in.Holder):
     def _command(self, command, ctx, default_location="environment"):
         specmod.note_workspace(ctx["spec"], ctx["workspace"])
         given.add(self)
-        return context_shell(command["run"], ctx, timeout=command["timeout"],
-                             location=command.get("location", default_location))
+        res = context_shell(command["run"], ctx, timeout=command["timeout"],
+                            location=command.get("location", default_location))
+        self._ours_back()
+        return res
 
     # ------------------------------------------------------------------ stages
 
@@ -2546,6 +2556,9 @@ class Run(held_sign_in.Holder):
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
                                                executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx))[2])
+            for rec in preflight:
+                kept, rec["auth_errors"] = given.keep_back(self, rec, rec["auth_errors"])
+                rec.update(stdout=kept["stdout"], stderr=kept["stderr"])
             write_record(self.run_dir / "preflight.json", preflight)
             failed = [c for c in preflight if not c["passed"]]
             if failed:
@@ -2569,6 +2582,7 @@ class Run(held_sign_in.Holder):
                     if left and res["exit_code"] == 0:
                         self._look_owed = left, i   # a stop leaves the look after this [[setup]] to the cleanup, see _protect
                     docker_guard.after(self)
+                    res, _ = given.keep_back(self, res, [])
                     setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
@@ -2615,9 +2629,9 @@ class Run(held_sign_in.Holder):
             "harness": {"name": self.harness.name, **harness_facts, "verified_live": self.harness.verified_live,
                         "clean_supported": self.harness.clean_supported, "can_resume": self.harness.can_resume,
                         "telemetry": self.harness.telemetry},
-            "product_version_before": (version := self._product_version(ctx)),
+            "product_version_before": (version := given.version(self, self._product_version(ctx))),
             # asked again as a later run will ask it: only the two answers outside an attempt can be compared
-            "product_version_outside": version_outside(self.spec, self.cell)[0] if version and not version.startswith(NO_VERSION) else None,
+            "product_version_outside": given.version(self, version_outside(self.spec, self.cell)[0], version) if version and not version.startswith(NO_VERSION) else None,
             "auth": {**self.auth.describe(), "profile": self.auth.profile, "problems": problems,
                      "identity": checks["auth_identity"],
                      **({"provider_hint": self.auth.provider_hint(view["effective"])}
@@ -2969,6 +2983,7 @@ class Run(held_sign_in.Holder):
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
                         res["error"] = known_values.message(exc)  # the environment did not start the command
+                self._ours_back()
                 res = given.found(self, check, res)
                 unstarted = res.get("exit_code") is None and not res.get("timed_out")
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
@@ -3685,7 +3700,10 @@ class Run(held_sign_in.Holder):
         key, token = self._settings_key or inputfiles.settings_key(Path(self.spec["path"]).resolve(), create), self.state.get("run_token") or ""
         if create:   # the marks of this process are read with their key, also when its file goes meanwhile
             self._settings_key = key
-        return (inputfiles.keyed_digest(key, token), inputfiles.keyed_digest(key, "key")) if key else (token, "")
+        if not key:
+            return token, ""
+        given.keys[sign := inputfiles.keyed_digest(key, "key")] = key
+        return inputfiles.keyed_digest(key, token), sign
 
     def _note_left(self, left):
         self._left = {**left.record(), "key": self._salt(True)[1]}

@@ -457,17 +457,26 @@ func inputSettings(sp M) map[string]M {
 	return out
 }
 
+// keysHad is what was in each settings.key. A command that deletes it (`git clean -fdx`) makes no mark unreadable.
+var keysHad = struct {
+	sync.Mutex
+	at map[string]string
+}{at: map[string]string{}}
+
 // SettingsKey is the secret the settings' digests are made with. An output
 // folder is shared (a CI artifact, a report), and a plain digest of a short
 // password can be guessed there. So the key stays beside the trial file, which
 // holds the values themselves; nothing in the output folder can be tested
 // without it. "" when there is none and none may or can be made.
 func SettingsKey(trialFile string, create bool) string {
+	keysHad.Lock()
+	defer keysHad.Unlock()
 	dir := filepath.Join(filepath.Dir(trialFile), consoleState)
 	path := filepath.Join(dir, "settings.key")
 	read := func() string {
 		data, err := os.ReadFile(path)
 		if key := strings.TrimSpace(string(data)); err == nil && len(key) == 64 {
+			keysHad.at[path] = key
 			return key
 		}
 		return ""
@@ -493,7 +502,7 @@ func SettingsKey(trialFile string, create bool) string {
 	if err != nil {
 		return ""
 	}
-	_, err = f.WriteString(hex.EncodeToString(random) + "\n")
+	_, err = f.WriteString(util.OrStr(keysHad.at[path], hex.EncodeToString(random)) + "\n")
 	if cerr := f.Close(); err != nil || cerr != nil {
 		return ""
 	}

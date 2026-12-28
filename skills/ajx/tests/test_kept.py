@@ -691,6 +691,29 @@ class KeptTests(unittest.TestCase):
         self.run_all(["prepare", "execute", "verify", "teardown"])   # not archived, as with --keep-workspace
         self.assertEqual([json.loads((self.out / f"runs/{name}/verify.json").read_text())["outcome"] for name in ("a-r1", "a-r2")], ["failed", "succeeded"])
 
+    def test_reports_that_come_back_stay_out_of_git(self):
+        # `reports` was there before, so each attempt has a .gitignore of its own; the person changed that of the first
+        self.reports_trial("true", 2)
+        path, out = self.root / "trial/trial.toml", self.root / "trial/reports"
+        path.write_text(path.read_text().replace("[trial]\n", '[trial]\noutput_dir = "reports"\n', 1)
+                        + f"\n[[teardown]]\nrun = \"echo '# mine' >> '{out}/runs/a-r1/.gitignore'; rm -rf '{out}'\"\n[[teardown]]\nrun = \"ls -A '{out}'/runs/* >> '{self.root}/seen'\"\n")
+        out.mkdir()
+        self.spec = specmod.load(str(path))
+        self.out, given_back, link = out, [], os.link
+
+        def links(source, target, **more):
+            link(source, target, **more)
+            if str(target).startswith(f"{out}/runs/"):
+                given_back.append(str(target)[len(f"{out}/runs/"):])
+        with mock.patch.object(os, "link", links):
+            self.run_reports()
+        self.assertEqual((self.root / "seen").read_text().split("\n")[0], ".gitignore")   # before the first record
+        for name in ("a-r1", "a-r2"):
+            self.assertEqual(next(at for at in given_back if at.startswith(name)), f"{name}/.gitignore")
+            self.assertTrue((out / "runs" / name / ".gitignore").read_text().startswith("# ajx made this file"))
+        self.assertTrue((out / "runs/a-r1/.gitignore").read_text().endswith("# mine\n"))
+        self.assertFalse((out / ".gitignore").exists())
+
     def test_the_second_name_of_the_state_knows_of_the_cleanup_that_began(self):
         # After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.
         self.reports_trial("true", 1)

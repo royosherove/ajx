@@ -89,7 +89,7 @@ auth = "k"
 					if strings.HasPrefix(fmt.Sprint(server["detail"]), "request failed; not kept") == kept {
 						t.Errorf("the server's check says %q", server["detail"])
 					}
-					if strings.Contains(said, "what its checks and its cleanup print is not kept") == kept {
+					if strings.Contains(said, "what its commands print is not kept") == kept {
 						t.Errorf("the terminal says %s", said)
 					}
 					state := readJSON(filepath.Join(run, "state.json"))

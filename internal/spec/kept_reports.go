@@ -104,8 +104,8 @@ func archived(folder string) bool {
 
 // ownFiles are what ajx itself writes of an attempt. In the folder of one that is not finished a sign-in can lie (auth.json, a home,
 // host-environment), so only these files have a second name. ajx never takes one of them away, so they are missed at any time; only
-// project-files goes, after its second name (Closes).
-var ownFiles = strings.Fields(`project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
+// project-files goes, after its second name (Closes). The .gitignore comes back before the others: git takes in what stands there without it.
+var ownFiles = strings.Fields(`.gitignore project-files environment.json preflight.json setup.json setup-left.json execute.process.json verify.json teardown.json
 	telemetry.execute.json telemetry.narrate.json events.jsonl final-message.txt digest.md digest.narrator.md narrate.prompt.md extract.prompt.md
 	journey.md pretty-journey.html asks.json asks.md measurements.json measure.manifest.json measure.events.jsonl run.json report.html
 	execute.raw.jsonl execute.stderr.txt reconstruct.raw.jsonl reconstruct.stderr.txt narrate.raw.jsonl narrate.stderr.txt extract.raw.jsonl extract.stderr.txt
@@ -125,6 +125,16 @@ func (r *Reports) KeepOutput(id string, begins bool) {
 	r.keepFiles(r.kept.out, r.kept.Reports(), outFiles, false)
 	if r.keepFiles(from, to, ownFiles, begins) {
 		r.back = append(r.back, id)
+	}
+}
+
+// OutOfGit: the .gitignore of the output folder and of this attempt are there, when they were there before.
+func (r *Reports) OutOfGit(id string) {
+	r.kept.mu.Lock()
+	defer r.kept.mu.Unlock()
+	if from, to := r.kept.out+reportsAt(id), r.kept.Reports()+reportsAt(id); KeptHome() != "" && Resolve(from) == from && isDir(to) {
+		r.keepFiles(r.kept.out, r.kept.Reports(), ownFiles[:1], false)
+		r.keepFiles(from, to, ownFiles[:1], false)
 	}
 }
 
@@ -150,7 +160,7 @@ func (r *Reports) keepFiles(from, to string, names []string, begins bool) (came 
 		case gone == nil && is.Mode().IsRegular() && (none != nil || !os.SameFile(is, was) && (is.Size() != was.Size() || !is.ModTime().Equal(was.ModTime()))):
 			next := r.kept.Reports() + "/next" // a kill leaves the old one or the new one
 			_ = os.Remove(next)
-			linked, copied := give(from+"/"+name, next, name == "state.json" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
+			linked, copied := give(from+"/"+name, next, name == "state.json" || name == ".gitignore" || r.room >= is.Size() && !(begins && strings.HasPrefix(name, "execute.")))
 			if copied {
 				r.room -= is.Size()
 			}
@@ -285,7 +295,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 	r.kept.mu.Lock()
 	defer r.kept.mu.Unlock()
 	r.room, gone = reportsRoom, map[string]string{}
-	for _, id := range slices.Concat(r.ids, outFiles) {
+	for _, id := range slices.Concat(outFiles[:1], r.ids, outFiles[1:]) { // the .gitignore first, as in ownFiles
 		at, mark := reportsAt(id), "/state.json"
 		if at == "/"+id {
 			mark = ""
@@ -320,6 +330,7 @@ func (r *Reports) bring() (back []string, gone map[string]string, stays bool) {
 			continue
 		}
 		if has && (mark == "" || reportsMiss(copied, there)) && Resolve(there) == there { // else a link that came in the place of the folder leads elsewhere
+			_ = os.MkdirAll(r.kept.out, 0o755) // second would close it to others
 			made, err = r.second(copied, there)
 		}
 		switch {
@@ -370,6 +381,9 @@ func (r *Reports) second(from, to string) (int, error) {
 		return copyKept(path, at)
 	}
 	err := os.MkdirAll(filepath.Dir(to), 0o700)
+	if first := from + "/.gitignore"; err == nil && lexistsThere(first) {
+		err = errors.Join(give(from), give(first))
+	}
 	if err == nil {
 		err = filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || path == from+"/state.json" {

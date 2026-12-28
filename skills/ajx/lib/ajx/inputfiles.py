@@ -472,6 +472,9 @@ def reporter_used(out):
     return False
 
 
+_keys_had = {}   # settings.key: what was in it. A command that deletes it (`git clean -fdx`) makes no mark unreadable
+
+
 def settings_key(trial_file, create):
     """The secret the settings' digests are made with. An output folder is shared (a CI artifact, a report),
     and a plain digest of a short password can be guessed there. So the key stays beside the trial file, which
@@ -485,7 +488,10 @@ def settings_key(trial_file, create):
             key = path.read_text(encoding="ascii").strip()
         except (OSError, ValueError):
             return ""
-        return key if len(key) == 64 else ""
+        if len(key) != 64:
+            return ""
+        _keys_had[path] = key
+        return key
 
     if read() or not create:
         return read()
@@ -500,7 +506,7 @@ def settings_key(trial_file, create):
                     return read()
             fd = os.open(path, os.O_WRONLY | os.O_TRUNC)   # damaged: no digest can be tested with it
         with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write(secrets.token_hex(32) + "\n")
+            fh.write(_keys_had.get(path, secrets.token_hex(32)) + "\n")
     except OSError:
         return ""
     return read()

@@ -59,9 +59,9 @@ class GivenTest(unittest.TestCase):
         self.run_dir = self.root / "out/runs/c-r1"
         self.key, self.new = ("Zq7" + secrets.token_hex(12) for _ in range(2))
 
-    def ajx(self, stages, **env):
+    def ajx(self, stages, run="c-r1", **env):
         base = {name: value for name, value in os.environ.items() if name != "OPENAI_API_KEY"}
-        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", "c-r1", "--stages", stages],
+        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), "run", str(self.trial), "--runs", run, "--stages", stages],
                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env={**base, **env})
         return done.stdout + done.stderr
 
@@ -85,7 +85,7 @@ class GivenTest(unittest.TestCase):
                 said, stdout, shown = self.later(**env)
                 self.assertEqual(shown, set())
                 self.assertIn("a value of OPENAI_API_KEY that ajx does not find here", stdout)
-                self.assertEqual(said.count("what its checks and its cleanup print is not kept"), 1, said)
+                self.assertEqual(said.count("what its commands print is not kept"), 1, said)
 
     def test_the_output_is_kept_where_the_value_is(self):
         for env in ({"OPENAI_API_KEY": self.key}, {"OPENAI_API_KEY": self.new, "OLD": self.key}):
@@ -107,6 +107,30 @@ class GivenTest(unittest.TestCase):
         second = json.loads((self.run_dir / "state.json").read_text())["given"]
         self.assertEqual([list(marks.values()) for marks in second.values()], [["OPENAI_API_KEY"]] * 2)
         self.assertFalse({mark for marks in first.values() for mark in marks} & {mark for key, marks in second.items() if key not in first for mark in marks})
+
+    def test_what_another_attempt_was_given(self):
+        # The first attempt left its key in a log of the machine. The check deletes the reports, with the marks and the key of the marks, before it prints.
+        show = f"cat '{self.root}/app.log'"
+        text = self.trial.read_text().replace("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2").replace(">> dev.log", f">> '{self.root}/app.log'").replace("cat dev.log", show) \
+            .replace('run = "cat ', f"run = \"rm -rf '{self.root}/out/runs/c-r1' '{self.root}/.ajx-console'; cat ")
+        for env, kept in (({}, False), ({"OPENAI_API_KEY": self.new}, False), ({"OPENAI_API_KEY": self.key}, True), ({"OPENAI_API_KEY": self.new, "OLD": self.key}, True)):
+            with self.subTest(kept=kept, names=sorted(env)):
+                key, new, texts = self.key, self.new, []
+                self.setUp()
+                self.key, self.new = key, new
+                self.trial.write_text(text.replace(text.partition("cat '")[2].partition("/app.log")[0], str(self.root))
+                                      + "".join(f'[[{part}]]\nname = "n"\nrun = "cat {self.root}/app.log || true"\n'.replace('name = "n"\n' if part == "setup" else "\0", "") for part in ("preflight", "setup")))
+                self.ajx("prepare,execute,verify,teardown", OPENAI_API_KEY=self.key)
+                said = self.ajx("prepare,execute,verify,teardown", "c-r2", **env)
+                for path in sorted((self.root / "out").rglob("*")):
+                    if path.is_file():
+                        self.assertNotIn(self.key, path.read_text(errors="replace"), path)
+                run = self.root / "out/runs/c-r2"
+                texts = [json.loads((run / f"{name}.json").read_text()) for name in ("preflight", "setup")]
+                texts = [texts[0][0]["stdout"], texts[1][0]["stdout"], json.loads((run / "verify.json").read_text())["checks"][0]["stdout"]]
+                for one in texts:
+                    self.assertTrue(one.startswith("client key=<redacted>\n" if kept else "not kept: another attempt of this trial was given a value of OPENAI_API_KEY that ajx"), (one, said))
+                self.assertEqual(said.count("what its commands print is not kept"), int(not kept), said)
 
     def later_without_cleanup(self):
         said = self.ajx("verify", OPENAI_API_KEY=self.key)
