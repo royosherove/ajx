@@ -29,7 +29,7 @@ func TestReportsThatALaterAttemptDeletesComeBack(t *testing.T) {
 		"[ -e n ] && { ls -lR "+out+"/runs/a-r1/workspace | awk '{print $1, $5, $9}' > before; chmod -R u+w "+out+"; rm -rf "+out+"; }; touch n", 2)
 	k.run(path, false, withArchive...)
 	k.sh("ls -lR " + out + "/runs/a-r1/workspace | awk '{print $1, $5, $9}' | cmp - before && test -L " + out + "/runs/a-r1/workspace/s/l && test -e " + out + "/.gitignore && test -e " + out + "/task-prompt.md && test ! -e state/ajx/kept/*/reports")
-	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1 were gone: something deleted them") != 1 || k.gone(out) != "" {
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1, a-r2 were gone: something deleted them") != 1 || k.gone(out) != "" {
 		t.Fatal(said, k.gone(out))
 	}
 	k.run(path, true, "teardown", "render")                        // it is no copy of another attempt
@@ -69,7 +69,7 @@ func TestReportsThatAKilledRunStillHas(t *testing.T) {
 	k.run(path, false, withArchive...)
 	kill := func(then string) {
 		r, _ := spec.ReportsOf(out, func(string) {})
-		r.Begin(nil)
+		r.Begin()
 		spec.KeptFor(out).Finish()
 		k.sh(then)
 	}
@@ -134,7 +134,7 @@ func TestAFinishedAttemptKeepsItsFirstCopy(t *testing.T) {
 	for _, name := range []string{"extract.reporter/config", "host-environment"} { // a killed ajx left a copy of a sign-in there
 		k.sh("mkdir -p " + out + "/runs/a-r2/" + name + "; echo x > " + out + "/runs/a-r2/" + name + "/auth.json")
 	}
-	r.Begin(nil)
+	r.Begin()
 	k.sh("test -z \"$(find state -name auth.json)\" && rm -rf " + out + "/runs/a-r2/extract.reporter " + out + "/runs/a-r2/host-environment")
 	k.sh("rm -rf " + out + "/runs/a-r1 " + out + "/runs/a-r2/verify.json")
 	r.Keep("a-r1") // its turn comes in the plan, and nothing is to do for it
@@ -208,5 +208,83 @@ func TestATrialFileThatIsGoneHasAWayBack(t *testing.T) {
 	}
 	if plan := util.ReadMap(k.root + "/trial/ajx-reports/p/t/matrix-plan.json"); plan["reports_gone"] != nil {
 		t.Fatal(plan)
+	}
+}
+
+func TestOutputOfAnUnfinishedAttemptComesBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("echo from the worker $$; echo x >> starts; rm -rf "+out+"/runs", 2) // each worker deletes what it prints itself
+	text := k.sh("cat trial/trial.toml")
+	if err := util.WriteFileAtomic(path, []byte(strings.Replace(text, `run = "true"`, `run = "! grep -rl 'made-up-sign-i[n]' '`+k.root+`/state' && rm -rf '`+out+`/runs'"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, "prepare", "execute")
+	k.sh("cat " + out + "/runs/*/execute.raw.jsonl | tee all | grep -c 'from the worker' | grep -x 2")
+	for _, name := range []string{"auth.json", "harness-config/auth.json", "extract.reporter/config/auth.json", "host-environment/.env"} { // only what ajx wrote itself gets a second name
+		k.sh("mkdir -p $(dirname " + out + "/runs/a-r1/" + name + "); echo made-up-sign-in > " + out + "/runs/a-r1/" + name)
+	}
+	k.said = nil
+	k.run(path, false, "verify", "teardown", "render", "archive")
+	k.sh("cat " + out + "/runs/*/execute.raw.jsonl | cmp - all && grep -c x starts | grep -x 2 && test ! -e state/ajx/kept/*/reports && grep -q '\"status\": \"succeeded\"\\|\"outcome\": \"succeeded\"' " + out + "/runs/a-r1/verify.json")
+	if said := strings.Join(k.said, "\n"); strings.Count(said, "NOTE reports of a-r1, a-r2 were gone") != 1 || k.gone(out) != "" {
+		t.Fatal(said, k.gone(out))
+	}
+}
+
+func TestTheVerdictOfAnUnfinishedAttemptComesBack(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("true", 2)
+	check := fmt.Sprintf(`run = "[ -e '%s/n' ] && rm -rf '%s/runs' || { touch '%s/n'; exit 1; }"`, k.root, out, k.root) // the first attempt fails, and the check of the second deletes that
+	if err := util.WriteFileAtomic(path, []byte(strings.Replace(k.sh("cat trial/trial.toml"), `run = "true"`, check, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, "prepare", "execute", "verify", "teardown") // not archived, as with --keep-workspace
+	if said := util.S(util.ReadMap(out + "/runs/a-r1/verify.json")["outcome"]) + " " + util.S(util.ReadMap(out + "/runs/a-r2/verify.json")["outcome"]); said != "failed succeeded" {
+		t.Fatal(said)
+	}
+}
+
+// After a kill in the cleanup and a deletion this copy comes back: without the cleanup in it the checks would judge what the cleanup left.
+func TestTheSecondNameOfTheStateKnowsOfTheCleanupThatBegan(t *testing.T) {
+	k := newKeptTrial(t)
+	path := k.trial("true", 1)
+	text := k.sh("cat trial/trial.toml") + fmt.Sprintf("\n[[teardown]]\nrun = \"cp '%s'/state/ajx/kept/*/reports/runs/a-r1/state.json '%s/seen'\"\n", k.root, k.root)
+	if err := util.WriteFileAtomic(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.run(path, false, "prepare", "execute", "verify", "teardown")
+	if state := util.ReadMap(k.root + "/seen"); util.Get(state, "teardown", "status") != "unfinished" {
+		t.Fatal(state["teardown"])
+	}
+}
+
+func TestOutputWithoutACopyIsTold(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("rm -rf "+out+"/runs state", 1)
+	k.run(path, false, withArchive...)
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: what its worker printed is gone from `"+out+"/runs/a-r1`") {
+		t.Fatal(said)
+	}
+}
+
+func TestAnUnfinishedAttemptThatAKilledRunStillHas(t *testing.T) {
+	k := newKeptTrial(t)
+	out := k.root + "/trial/ajx-reports/p/t"
+	path := k.trial("echo x >> starts", 1)
+	k.run(path, false, "prepare", "execute")
+	r, _ := spec.ReportsOf(out, func(string) {})
+	r.Begin()
+	spec.KeptFor(out).Finish()
+	k.sh("rm -rf " + out + "/runs/a-r1")
+	if said := k.gone(out); !strings.HasPrefix(said, "a-r1: reports of it are gone from") || !strings.Contains(StateOf(out, "a-r1"), "/reports/runs/a-r1/") {
+		t.Fatal(said, StateOf(out, "a-r1"))
+	}
+	k.run(path, false, withArchive[2:]...)
+	k.sh("grep -c x starts | grep -x 1 && test -e " + out + "/runs/a-r1/execute.raw.jsonl")
+	if k.gone(out) != "" {
+		t.Fatal(k.gone(out))
 	}
 }
