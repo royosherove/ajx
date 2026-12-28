@@ -151,6 +151,7 @@ func (r *Run) askShell(cleans bool, checks []M) string {
 	yes := filepath.Join(filepath.Dir(path), ".ajx-console", "right-"+shellMark(spec.SettingsKey(path, false), filepath.Base(path), strings.Join(today, "\n")))
 	st, err := os.Stat(yes)
 	if r.saidRight = err == nil && st.ModTime().Unix() >= int64(util.Int(util.MapOr(r.State["shell_values"])["at"], 0)); r.saidRight {
+		r.saidDocker = found["DOCKER_HOST"]+found["DOCKER_CONTEXT"]+found["DOCKER_CONFIG"] != ""
 		return ""
 	}
 	later := func(name string) int { // what is likely to lead somewhere comes first
@@ -173,7 +174,7 @@ func (r *Run) acceptShell() error {
 	if !r.saidRight {
 		return nil
 	}
-	if r.saidDocker() {
+	if r.saidDocker {
 		r.State["docker_right"] = true
 	}
 	r.recordShell()

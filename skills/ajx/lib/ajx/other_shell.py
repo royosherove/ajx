@@ -10,7 +10,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import docker_guard, given, inputfiles, payers, unrun_setup
+from . import given, inputfiles, payers, unrun_setup
 from .util import SKILL_ROOT, env_name_matches
 
 _LIST = json.loads((SKILL_ROOT / "assets" / "another-terminal.json").read_text(encoding="utf-8"))
@@ -87,6 +87,7 @@ def asks(run, cleans, checks):
     yes = path.parent / ".ajx-console" / ("right-" + _mark(_key(run, False), path.name, "\n".join(f"{name} {found[name]} {os.environ.get(name, '')}" for name in asked)))
     if yes.exists() and int(yes.stat().st_mtime) >= run.state["shell_values"].get("at", 0):
         run.said_right = True
+        run.said_docker = any(name in found for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"))   # that is the same question
         return ""
     due = named(run, [*((*run.spec["teardown"], *run.spec["setup"]) if cleans else ()), *checks])
     asked.sort(key=lambda name: (name not in due, not re.search("(?i)DB|DATA|URL|CONN|HOST|ENV", name)))   # what is likely to lead somewhere first
@@ -98,7 +99,7 @@ def asks(run, cleans, checks):
 def accept(run):
     """Today's values are those of the attempt from now on."""
     if getattr(run, "said_right", False):
-        if docker_guard.said_right(run):
+        if run.said_docker:
             run.state["docker_right"] = True
         record(run)
         run.save()

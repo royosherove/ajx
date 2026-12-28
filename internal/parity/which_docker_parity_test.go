@@ -40,19 +40,22 @@ func TestParityAnotherServer(t *testing.T) {
 		{"no id any more", up, "rm HERE/d/id", down, "", "server unknown", "", both},
 		{"the command names another one itself", up, "", "docker --context x compose -p shop down -v", "", "succeeded", "another server", no},
 		{"the trial switches itself", go2 + up, "", go2 + "docker rm -f shop-db-1 x; docker context use ''", "", "succeeded", "another server", " | t1 "},
+		{"only its setup switches, owed", go2 + "docker run -d --name x1", "", first + "docker rm -f x1", late + again, "teardown=ok", "another server", no},
+		{"its setup types the same one, then the worker switches", "docker context use ''; " + up, go2, down, "", asks, "", both},
+		{"a check makes it anew on the other one", up, go2, "true", "CHECK docker rm -f t1", "docker led to another server than when", "", both},
 		{"it names its docker itself, owed", "DOCKER_HOST=2 docker compose -p mine up -d", "", first + "DOCKER_HOST=2 docker compose -p mine down -v", late + "docker context use 3; " + again, "teardown=", "another server", no},
 		{"another id each time", up, "echo random", down, "", "succeeded", "another server", " | shop-db-1 t1 "},
 		{"it is slow to say", up, "touch HERE/d/late", down, "", "docker gave ajx no whole answer", "another server", both},
 		{"a yes, then another server", up, "", first + down, "export DOCKER_CONTEXT=x; " + again + "; YES; " + again + "; YES; " + late + go2 + again, asks, "You said", both},
 		{"off now", up, "touch HERE/d/off", down, "", "CLEANUP NOT CONFIRMED", "another server", both},
 		{"no docker in the trial", "true", "echo 2 >HERE/now", "true", "", "succeeded", "another server", " | shop-db-1 t1 "},
-		{"a check on the other one", up, go2, "true", "CHECK", "docker led to another server than when this attempt began", "", both},
+		{"a check on the other one", up, go2, "true", "CHECK " + down, "docker led to another server than when this attempt began", "", both},
 	} {
 		var said [2]string
 		for i, which := range []string{"py", "go"} {
 			check, then := "true", c.then
-			if then == "CHECK" { // the person's stack there is safe from it
-				check, then = "! "+down, ""
+			if command, is := strings.CutPrefix(then, "CHECK "); is { // what the person has there is safe from it
+				check, then = "! "+command, ""
 			}
 			dir := printedTrial(t, "true; "+strings.TrimSuffix(c.worker, "; "), check, c.teardown, "[[setup]]\nrun = '''"+c.setup+"'''\n")
 			put(t, dir+"bin/docker", strings.ReplaceAll(table.Docker, "HERE", strings.TrimSuffix(dir, "/")))

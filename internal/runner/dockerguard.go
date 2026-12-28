@@ -73,7 +73,8 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	}
 	server := util.S(util.Map(r.State["docker_seen"])["server"])
 	moved := server != "" && r.dockerIs != "" && r.dockerIs != server
-	if moved { // the age of each thing tells there
+	stands := map[bool]string{true: "teardown", false: at}[moved]
+	if moved { // the age of each thing tells there, and a check removes nothing older either
 		if since = util.OrStr(util.S(util.Get(r.State, "stages", "prepare", "started_at")), firstGuard); at != "teardown" && r.usesDocker() {
 			r.Log(fmt.Sprintf("[%s] WARNING %s. The commands of this stage reach that one", r.RunID, r.dockerMoved(docker, env, r.dockerIs)))
 		}
@@ -93,7 +94,7 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 	}
 	for _, name := range []string{"docker", "docker-compose"} {
 		if util.WhichIn(name, map[string]string{"PATH": path}) != "" {
-			r.guardFiles[name] = " ajx_at=" + at + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_since=" + util.ShellQuote(since) +
+			r.guardFiles[name] = " ajx_at=" + stands + " ajx_own=" + util.ShellQuote(util.OrStr(util.S(r.State["compose_project"]), "?")) + " ajx_since=" + util.ShellQuote(since) +
 				" ajx_server=" + util.ShellQuote(server) + " ajx_usual=" + util.ShellQuote(dockerUsual(env)) + "\n" + res.MustText("assets/docker-guard.sh")
 		}
 	}
@@ -114,21 +115,31 @@ func (r *Run) guardDocker(ctx *plugin.Ctx, at string) func() {
 		}
 		return func() {}
 	}
+	did := func(name string) bool { return r.guardFolder != "" && exists(filepath.Join(r.guardFolder, name)) }
 	r.afterDocker = func() { // after a command of a setup or a check: what it brought is the attempt's, and what was not run is told, also when the command hid it
 		if names := r.guardHeld(); names == elsewhere {
 			r.Log(fmt.Sprintf("[%s] WARNING a docker command was not run: docker leads to another server than before, so it can reach what is yours there", r.RunID))
 		} else if names != "" {
 			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, strings.Replace(util.S(r.heldDocker(names)["why"]), " of the cleanup", "", 1)))
 		}
-		if seen := util.Map(r.State["docker_seen"]); seen != nil && seen["named"] == nil && r.guardFolder != "" && exists(filepath.Join(r.guardFolder, "named")) {
+		if did("switched") && r.EnvironmentProfile == nil { // by the trial itself: that one is its docker from here on
+			if now := r.whichDocker(docker, env); now != "" && now != util.Map(r.State["docker_seen"])["server"] {
+				r.takeDocker(docker, env, now)
+			}
+		}
+		if seen := util.Map(r.State["docker_seen"]); seen != nil && seen["named"] == nil && did("named") {
 			seen["named"] = true // commands of the trial say themselves which docker: nothing is asked before them
 			_ = r.save()
 		}
-		if r.guardFolder != "" && exists(filepath.Join(r.guardFolder, "brought")) {
+		if did("brought") {
 			r.lookAtDocker(docker, env, false)
 		}
 	}
-	return r.afterDocker
+	return func() {
+		if r.afterDocker(); did("switched") {
+			_ = os.Remove(filepath.Join(r.guardFolder, "switched")) // the worker's switch is another matter
+		}
+	}
 }
 
 // commandsOfAjx: the trial has a command that ajx starts by itself, where the worker runs.

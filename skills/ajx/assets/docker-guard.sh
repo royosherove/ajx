@@ -45,7 +45,7 @@ case "$ajx_group.$ajx_verb $* " in ".context "*" use "*) ajx_way=1; echo 2>/dev/
 [ ! "$ajx_way" ] && [ ! -e "$ajx_dir/switched" ] || ajx_server=
 case $ajx_at:$ajx_group.$ajx_verb in
 *. | *:.context | *:.help | *:.login | *:.logout | *:.version | *:compose.version | *:compose.config) ajx_server= ;; # these reach no container
-teardown:* | *:compose.down | *:compose.rm | *:compose.kill | *:compose.stop) ;;
+teardown:* | *.down | *.rm | *.remove | *.kill | *.stop | *.prune) ;;
 *) ajx_server= ;;
 esac
 if [ "$ajx_server" = slow ]; then
