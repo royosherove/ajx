@@ -221,8 +221,11 @@ func (c ownCopy) walk(src, dst string) error {
 			return err
 		}
 		parts = slices.DeleteFunc(parts, func(e os.DirEntry) bool { return util.Contains([]string{"objects", "refs", "worktrees"}, e.Name()) })
-		linked := map[string]bool{} // .git/hooks -> ../.githooks
+		linked := map[string]bool{} // .git/hooks -> ../.githooks. A file stays a copy: ajx settles config, and not the file of the project
 		for _, e := range parts {
+			if !e.IsDir() {
+				continue
+			}
 			if linked[e.Name()], err = c.relink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
 				return err
 			}
