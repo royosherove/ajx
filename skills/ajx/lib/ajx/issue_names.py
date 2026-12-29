@@ -699,11 +699,12 @@ _BETWEEN = "(?:[ \t]*[,|+\u00b7\u2022][ \t]*[\"'`]?|[\"'`]?[ \t]*[,|+\u00b7\u202
 _GROUPS_BEHIND = re.compile("<secret removed>(?:[ \t]*\n)?" + _BETWEEN + "([A-Za-z0-9]{2,12}(?:" + _BETWEEN + "[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\\Z)")   # or in front of another word
 # A word of a hidden value, whatever stands before it, but no $NAME and no host behind @; the n of V\\nV is a line end.
 _WIDE_SIGN = "\x80-\xbf\xd7\xf7\u2000-\u2bff\u3000-\u3004\u3008-\u3020\ue000-\uf8ff\ufe30-\ufe4f\ufeff-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\ufffd\U0001f000-\U0001ffff"   # “ … → ✔
-_IN_VALUE = re.compile("(?:^_{0,2}|[=/:][ \t]*[\"'-]?|\\\\{1,8}[nrt]|(?:[^A-Za-z0-9_.@$\x80-\U0010ffff-]|[" + _WIDE_SIGN + "])[-_]{0,2})((?:[A-Za-z0-9]|[^\x00-\x7f" + _WIDE_SIGN + "])(?:[A-Za-z0-9_.-]|[^\x00-\x7f" + _WIDE_SIGN + "])*)")
+_IN_VALUE = re.compile("(?:^_{0,2}|[=/:][ \t]*[\"'`*_-]{0,3}|\\\\{1,8}[nrt]|[^A-Za-z0-9_.@$\x80-\U0010ffff-][-_]{0,2})((?:[A-Za-z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*)")
+_WIDE_SIGNS, _WIDE_ENDS = re.compile("[" + _WIDE_SIGN + "]+"), re.compile("^[" + _WIDE_SIGN + "]+|[_.-]*[" + _WIDE_SIGN + "]*\\Z")
 _COLOR_WRITTEN = re.compile("(?:\\\\{1,4}(?:u001[bB]|x1[bB]|033|e)|\\^\\[)\\[[0-9;]*m")   # as a JSON log writes it
-_NAME_INSIDE = re.compile("(?:" + _STRONG + "|[^a-z](?:key|" + _SHORT + "))[a-z0-9_-]{0,20}[^a-z0-9\n]{0,4}[:=]")
+_NAME_INSIDE = re.compile("[a-z0-9_-]{0,20}(?:" + _STRONG + "|[^a-z](?:key|" + _SHORT + "))[a-z0-9_-]{0,20}[^a-z0-9\n\ue000-\ue004]{0,4}[:= ]")
 _LONGEST_VALUE = 5000
-_USER_FIRST = re.compile("(?:[^A-Za-z0-9 \t\n]+[ \t]+)?[\"']?[^ \t\n\"':/]+ ?[:/]")
+_USER_FIRST = re.compile("(?:[^A-Za-z0-9 \t\n]+[ \t]+)?[\"']?[^ \t\n\"':/]+[\"']? ?[:/]")
 _NO_VALUE_NEXT = re.compile("[(]|\\\\{0,8}[\"']?[ \t]*[:=]")   # it is a name, a call or a file
 _WORDISH, _ONLY_DIGITS = re.compile("[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*"), re.compile("[0-9]+")
 _WORDS = re.compile("[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}")
@@ -877,22 +878,25 @@ def _plain_value(word):
 def plain_words(value, behind=False):
     """The plain words that a hidden value holds, also in base64, to name them where they stand again. The layout does not
     tell which is the secret ("**Password:** V", "string = V"), so: the first word, each one behind a sign, and of those
-    behind a blank the first three that are not ordinary; more are a sentence. `behind`: only what stands behind a user or a secret's name."""
+    behind a blank the first three that are not ordinary; more are a sentence. `behind`: only what stands behind a user or
+    a secret's name."""
     value = _COLOR_WRITTEN.sub(" ", _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), value[:_LONGEST_VALUE]))
     out, others, first, user = [], 0, 0, _USER_FIRST.match(value)
-    inside = _NAME_INSIDE.search(lower(value)) if behind else None
-    if inside and not _ANY_MARK.search(value, inside.end(), inside.end() + 8):   # **User:** bob **Password:** V, that no rule hid on its own
-        out += plain_words(value[inside.end():])[:1]
+    names = list(_NAME_INSIDE.finditer(lower(value))) if behind else []
+    for name, following in zip(names, [*names[1:], None]):   # **User:** bob **Password:** V, that no rule hid on its own
+        rest = value[name.end() - 1:following.start() if following else None]
+        out += plain_words(rest)[:1] if not _ANY_MARK.search(rest[:9]) else []
     for match in _IN_VALUE.finditer(value):
-        word, at = match.group(1).rstrip("_.-"), match.start(1)
-        if not _plain_value(word) or _NO_VALUE_NEXT.match(value, match.end()):
+        word, at = _WIDE_ENDS.sub("", match.group(1)), match.start(1)
+        words = [part for part in dict.fromkeys([word, *_WIDE_SIGNS.split(word)]) if _plain_value(part)]   # l’été, V—change it
+        if not words or _NO_VALUE_NEXT.match(value, match.end()):
             continue
         sign = value[match.start():at]
         first = first or _BLANKS.match(value, at).end() * (not _ANY_MARK.search(value, 0, at))
-        other = not _ORDINARY.fullmatch(lower(word))
+        other = not _ORDINARY.fullmatch(lower(words[0]))
         others += other
         if sign[:1] in (":", "/") and user if behind else at < first or sign.strip(" \t\n([{<") or other and others < 4:
-            out.append(PLAIN + word)
+            out += [PLAIN + part for part in words]
     words = value.strip(" \t\n\"'")
     if " " in words and _WORDS.fullmatch(words) and not all(_ORDINARY.fullmatch(lower(word)) for word in words.split()):   # correct horse battery staple
         out.append(PLAIN + words)

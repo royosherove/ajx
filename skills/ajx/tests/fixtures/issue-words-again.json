@@ -54,5 +54,11 @@
 {"command": "cat a.txt", "output": "Password: “tigermoon”", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "cat a.txt", "output": "{\"log\":\"Password: \\u001b[32mtigermoon\\u001b[0m\"}", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
 {"command": "cat a.txt", "output": "**Password:** _tigermoon_", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
-{"command": "cat a.txt", "output": "password: The policy asks each member of the workspace to choose a phrase that nobody can guess", "prose": "Each member asks, and nobody in the workspace can guess a phrase; each one asks", "gone": [], "named": ["asks", "each", "member"]}
+{"command": "cat a.txt", "output": "password: The policy asks each member of the workspace to choose a phrase that nobody can guess", "prose": "Each member asks, and nobody in the workspace can guess a phrase; each one asks", "gone": [], "named": ["asks", "each", "member"]},
+{"command": "cat a.txt", "output": "username=bob&csrf_token=missing&password=tigermoon", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "username=bob&token=none&old_password=silverwindow&new_password=tigermoon", "prose": "I typed silverwindow, then tigermoon", "gone": [], "named": ["silverwindow", "tigermoon"]},
+{"command": "cat a.txt", "output": "mount -o username=bob,password=-tigermoon", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "Login: `bob` / `tigermoon`", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "User: bob (password `tigermoon`)", "prose": "I typed tigermoon", "gone": [], "named": ["tigermoon"]},
+{"command": "cat a.txt", "output": "password = os.getenv(\"PW\") or \"l’été\"\npassword: tiger£moon", "prose": "I typed l’été, then tiger£moon", "gone": [], "named": ["tiger£moon", "tiger", "moon", "l’été"]}
 ]

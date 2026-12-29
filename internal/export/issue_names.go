@@ -1018,12 +1018,14 @@ var (
 	leftBehindRe   = regexp.MustCompile(`(?::|[ \t]=)[ \t*]*<secret removed>[ \t]+([A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+){0,11})[.]?[ \t]*(?:[\n,;(]|\z)`)
 	groupsBehindRe = regexp.MustCompile(`<secret removed>(?:[ \t]*\n)?` + betweenGroups + `([A-Za-z0-9]{2,12}(?:` + betweenGroups + `[A-Za-z0-9]{2,12})*)(?:[^A-Za-z0-9_./:=-]|\z)`) // or in front of another word
 	// A word of a hidden value, whatever stands before it, but no $NAME and no host behind @; the n of V\\nV is a line end.
-	inValueRe      = regexp.MustCompile(`(?:^_{0,2}|[=/:][ \t]*["'-]?|\\{1,8}[nrt]|(?:[^A-Za-z0-9_.@$\x80-\x{10ffff}-]|[` + wideSigns + `])[-_]{0,2})((?:[A-Za-z0-9]|[^\x00-\x7f` + wideSigns + `])(?:[A-Za-z0-9_.-]|[^\x00-\x7f` + wideSigns + `])*)`)
+	inValueRe      = regexp.MustCompile("(?:^_{0,2}|[=/:][ \t]*[\"'`*_-]{0,3}|\\\\{1,8}[nrt]|[^A-Za-z0-9_.@$\\x80-\\x{10ffff}-][-_]{0,2})((?:[A-Za-z0-9]|[^\\x00-\\x7f])(?:[A-Za-z0-9_.-]|[^\\x00-\\x7f])*)")
+	wideSignsRe    = regexp.MustCompile(`[` + wideSigns + `]+`)
+	wideEndsRe     = regexp.MustCompile(`^[` + wideSigns + `]+|[_.-]*[` + wideSigns + `]*\z`)
 	colorWrittenRe = regexp.MustCompile(`(?:\\{1,4}(?:u001[bB]|x1[bB]|033|e)|\^\[)\[[0-9;]*m`) // as a JSON log writes it
-	nameInsideRe   = regexp.MustCompile(`(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}[^a-z0-9\n]{0,4}[:=]`)
+	nameInsideRe   = regexp.MustCompile(`[a-z0-9_-]{0,20}(?:` + strongNames + `|[^a-z](?:key|` + shortNames + `))[a-z0-9_-]{0,20}[^a-z0-9\n\x{e000}-\x{e004}]{0,4}[:= ]`)
 	wordsRe        = whole(`[A-Za-z0-9]+(?: {1,2}[A-Za-z0-9]+){1,7}`)
 	runsOnRe       = regexp.MustCompile("\\A(?:[^ \t\n\"'`<>|,;.)\\]}\\\\]|[.,;)\\]}][A-Za-z0-9])")
-	userFirstRe    = regexp.MustCompile(`\A(?:[^A-Za-z0-9 \t\n]+[ \t]+)?["']?[^ \t\n"':/]+ ?[:/]`)
+	userFirstRe    = regexp.MustCompile(`\A(?:[^A-Za-z0-9 \t\n]+[ \t]+)?["']?[^ \t\n"':/]+["']? ?[:/]`)
 	noValueNextRe  = regexp.MustCompile(`\A(?:[(]|\\{0,8}["']?[ \t]*[:=])`) // it is a name or a call
 	wordishRe      = whole(`[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*`)
 	onlyDigitsRe   = whole(`[0-9]+`)
@@ -1307,21 +1309,30 @@ func plainWords(value string, behind bool) (out []string) {
 	value = percentRe.ReplaceAllStringFunc(value[:forward(value, 0, longestValue)], func(m string) string { return fromHex(m[1:]) })
 	value = colorWrittenRe.ReplaceAllString(value, " ")
 	if behind {
-		if m := nameInsideRe.FindStringIndex(lowerASCII(value)); m != nil && !anyMarkRe.MatchString(value[m[1]:forward(value, m[1], 8)]) { // **User:** bob **Password:** V, that no rule hid on its own
-			out = plainWords(value[m[1]:], false)
-			out = out[:min(1, len(out))]
+		names := append(nameInsideRe.FindAllStringIndex(lowerASCII(value), -1), []int{len(value)})
+		for i, name := range names[:len(names)-1] { // **User:** bob **Password:** V, that no rule hid on its own
+			if rest := value[name[1]-1 : names[i+1][0]]; !anyMarkRe.MatchString(rest[:forward(rest, 0, 9)]) {
+				words := plainWords(rest, false)
+				out = append(out, words[:min(1, len(words))]...)
+			}
 		}
 	}
 	user, first, others := userFirstRe.MatchString(value), 0, 0
 	for _, m := range inValueRe.FindAllStringSubmatchIndex(value, -1) {
-		word, at := strings.TrimRight(value[m[2]:m[3]], "_.-"), m[2]
-		if !plainValue(word) || noValueNextRe.MatchString(value[m[1]:]) {
+		word, at := wideEndsRe.ReplaceAllString(value[m[2]:m[3]], ""), m[2]
+		var words []string
+		for _, part := range append([]string{word}, wideSignsRe.Split(word, -1)...) { // l’été, V—change it
+			if plainValue(part) && !slices.Contains(words, part) {
+				words = append(words, part)
+			}
+		}
+		if len(words) == 0 || noValueNextRe.MatchString(value[m[1]:]) {
 			continue
 		}
 		if first == 0 && !anyMarkRe.MatchString(value[:at]) {
 			first = at + len(wordHereRe.FindString(value[at:]))
 		}
-		other := !ordinary(lowerASCII(word))
+		other := !ordinary(lowerASCII(words[0]))
 		if other {
 			others++
 		}
@@ -1329,8 +1340,10 @@ func plainWords(value string, behind bool) (out []string) {
 		if behind {
 			here = user && oneOf(value, m[0], ":/")
 		}
-		if here {
-			out = append(out, plainMark+word)
+		for _, word := range words {
+			if here {
+				out = append(out, plainMark+word)
+			}
 		}
 	}
 	if words := strings.Trim(value, " \t\n\"'"); strings.Contains(words, " ") && wordsRe.MatchString(words) && slices.ContainsFunc(strings.Fields(words), func(word string) bool { return !ordinary(lowerASCII(word)) }) { // correct horse battery staple
