@@ -198,7 +198,14 @@ class Lines(unittest.TestCase):
             with mock.patch.object(os, "listdir", side_effect=os.listdir) as asked:
                 res = FileExistsCheck().run({"path": "app/[slug]/**/page.tsx"}, {"workspace": folder})
             self.assertIn("1 match(es): ['app/[slug]/page.tsx']", res["detail"])
+            self.assertNotIn(Path(folder), [call.args[0] for call in asked.call_args_list], "app is looked up by its name")
             self.assertFalse([call for call in asked.call_args_list if str(call.args[0]).endswith(("/s", "/own"))])
+
+    def test_a_plain_folder_is_found_as_the_disk_finds_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "app" / "[slug]").mkdir(parents=True)
+            (Path(folder) / "app" / "[slug]" / "page.tsx").write_text("x")
+            self.assertEqual(FileExistsCheck().run({"path": "App/[slug]/page.tsx"}, {"workspace": folder})["passed"], (Path(folder) / "App").exists())   # a Mac's does
 
     @unittest.skipIf(os.geteuid() == 0, "root enters every folder")
     def test_a_folder_that_cannot_be_entered_hides_no_other_file(self):

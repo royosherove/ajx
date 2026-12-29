@@ -916,15 +916,16 @@ class FileExistsCheck(Check):
                 return
             seen.add((folder, len(parts)))
             try:
-                names = sorted(os.listdir(folder))
+                plain = not re.search(r"[*?[]", parts[0])   # looked up by name: a Mac's disk takes App for app
+                names = [parts[0]] * os.path.lexists(folder / parts[0]) if plain else sorted(os.listdir(folder))
             except OSError:
                 return
             deep = parts[0] == "**"
             rest = parts[1:]
             if deep and rest:
                 yield from walk(folder, rest)
-            name = None if deep else re.compile(cls._part(parts[0]), re.S)
-            for path in (folder / one for one in names if deep or name.fullmatch(one)):
+            name = None if deep or plain else re.compile(cls._part(parts[0]), re.S)
+            for path in (folder / one for one in names if not name or name.fullmatch(one)):
                 if not rest:
                     yield path
                 if deep and os.path.isdir(path) and not os.path.islink(path):   # path.is_dir() raises where the folder cannot be entered
@@ -937,7 +938,7 @@ class FileExistsCheck(Check):
     def _part(cls, text):
         out, end = "", 0
         for found in [*cls._SET.finditer(text), None]:
-            out += "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in text[end:found.start() if found else None])
+            out += "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in re.sub(r"\*+", "*", text[end:found.start() if found else None]))
             if found:
                 body, end = found[1], found.end()
                 no, body = body[0] == "!", body.removeprefix("!")
